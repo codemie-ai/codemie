@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Stop the markdown cache read path from re-detecting encoding with chardet on CodeMie's own UTF-8 cache so non-ASCII text is preserved for parent agents and subagents.",
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 12,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are short and clear, but the ticket does not say which FILES_STORAGE_TYPE it covers. The detector runs only on AWS and Azure (bytes). Filesystem and GCP return str. FileSystemRepository also reads text with the locale encoding. These gaps are minor decisions, not blockers, so the score is M." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the strict UTF-8 decode used in gitlab_webhook_security. Nothing security-sensitive is involved. FileObject.to_string_content is shared with original-upload decoding (csv tool, workspace script runner, markitdown fallback), so the fix must keep that path unchanged. This is a moderate regression surface, scored S. The acceptance criteria list no enumerated edge cases that need a new test pattern. Existing tests mock string_content, so real bytes need new test coverage." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

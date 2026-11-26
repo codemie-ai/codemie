@@ -388,3 +388,83 @@ class TestMarkdownCacheService:
         assert "report.pdf" in log_args  # filename
         assert "application/pdf" in log_args  # mime_type
         assert 9 in log_args  # size (len(b"%PDF-fake"))
+
+
+_TICKET_TEXT = "ASCII log line\n" * 10_000 + "café\r\n"
+_SVC_PATH = "codemie.service.file_service.markdown_cache_service"
+
+
+def _cached(content) -> FileObject:
+    return FileObject(name="report.pdf-md-cache.md", content=content, mime_type="text/markdown", owner="user1")
+
+
+class TestMarkdownCacheUtf8Decoding:
+    @pytest.fixture
+    def svc_and_repo(self):
+        repo = MagicMock()
+        with (
+            patch(f"{_SVC_PATH}.FileRepositoryFactory") as factory,
+            patch(f"{_SVC_PATH}.convert_file_to_markdown") as convert,
+            patch("codemie_tools.base.file_object.chardet.detect", side_effect=AssertionError("chardet used")),
+        ):
+            factory.return_value.get_current_repository.return_value = repo
+            from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
+
+            yield MarkdownCacheService(), repo, convert
+
+    def test_bytes_hit_is_decoded_as_utf8_without_chardet(self, file_obj, svc_and_repo):
+        svc, repo, convert = svc_and_repo
+        repo.read_file.return_value = _cached(_TICKET_TEXT.encode("utf-8"))
+
+        result = svc.get_or_convert(file_obj)
+
+        assert result == _TICKET_TEXT
+        convert.assert_not_called()
+
+    def test_str_hit_is_returned_unchanged_without_chardet(self, file_obj, svc_and_repo):
+        svc, repo, convert = svc_and_repo
+        repo.read_file.return_value = _cached(_TICKET_TEXT)
+
+        result = svc.get_or_convert(file_obj)
+
+        assert result == _TICKET_TEXT
+        convert.assert_not_called()
+
+    def test_invalid_utf8_is_a_miss_and_reconverts(self, file_obj, svc_and_repo):
+        svc, repo, convert = svc_and_repo
+        repo.read_file.return_value = _cached(b"\xff\xfe\x00bad")
+        convert.return_value = "# Fresh"
+
+        result = svc.get_or_convert(file_obj)
+
+        assert result == "# Fresh"
+        convert.assert_called_once()
+        repo.write_file.assert_called_once()
+        assert repo.write_file.call_args.kwargs["mime_type"] == "text/markdown"
+
+    def test_empty_bytes_hit_is_a_miss(self, file_obj, svc_and_repo):
+        svc, repo, convert = svc_and_repo
+        repo.read_file.return_value = _cached(b"")
+        convert.return_value = "# Fresh"
+
+        assert svc.get_or_convert(file_obj) == "# Fresh"
+        convert.assert_called_once()
+
+    def test_read_file_is_called_with_binary_mime_type_and_no_encoding(self, file_obj, svc_and_repo):
+        svc, repo, _ = svc_and_repo
+        repo.read_file.return_value = _cached(b"# Cached")
+
+        svc.get_or_convert(file_obj)
+
+        repo.read_file.assert_called_once_with(
+            file_name="report.pdf-md-cache.md", owner="user1", mime_type="application/octet-stream"
+        )
+
+    def test_get_preconverted_twice_returns_equal_dicts(self, file_obj, svc_and_repo):
+        svc, repo, _ = svc_and_repo
+        repo.read_file.return_value = _cached(_TICKET_TEXT.encode("utf-8"))
+
+        first = svc.get_preconverted([file_obj])
+        second = svc.get_preconverted([file_obj])
+
+        assert first == second == {"report.pdf": _TICKET_TEXT}

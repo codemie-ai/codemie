@@ -20,6 +20,10 @@ from codemie.repository.repository_factory import FileRepositoryFactory
 
 _CACHE_SUFFIX = "-md-cache.md"
 _CACHE_MIME_TYPE = "text/markdown"
+_CACHE_ENCODING = "utf-8"
+# The read uses a non-text mime type so that every backend returns bytes (the filesystem opens 'rb', GCP decodes
+# only for text/*). The service then decodes once, strictly. The write keeps _CACHE_MIME_TYPE.
+_CACHE_READ_MIME_TYPE = "application/octet-stream"
 
 # These tools never read preconverted_content — CSVTool uses pandas, EmailAnalysisTool its own parser.
 _SKIP_PRECONVERT_MIME_TYPES: frozenset[str] = frozenset(
@@ -58,10 +62,13 @@ class MarkdownCacheService:
 
         logger.debug("MarkdownCache: reading cache %s/%s", file_obj.owner, cache_name)
         try:
-            cached = repo.read_file(file_name=cache_name, owner=file_obj.owner, mime_type=_CACHE_MIME_TYPE)
+            cached = repo.read_file(file_name=cache_name, owner=file_obj.owner, mime_type=_CACHE_READ_MIME_TYPE)
             if cached and cached.content:
                 logger.debug("MarkdownCache: hit for %s/%s", file_obj.owner, file_obj.name)
-                return cached.string_content()
+                # The cache is always written as UTF-8, so decode it strictly instead of guessing with chardet.
+                # A UnicodeDecodeError is caught below and treated as a miss.
+                content = cached.content
+                return content if isinstance(content, str) else content.decode(_CACHE_ENCODING)
         except Exception:
             logger.debug(
                 "MarkdownCache: read error for %s/%s, treating as miss", file_obj.owner, cache_name, exc_info=True
@@ -87,7 +94,7 @@ class MarkdownCacheService:
                 name=cache_name,
                 mime_type=_CACHE_MIME_TYPE,
                 owner=file_obj.owner,
-                content=markdown.encode("utf-8"),
+                content=markdown.encode(_CACHE_ENCODING),
             )
             logger.debug("MarkdownCache: wrote cache %s/%s", file_obj.owner, cache_name)
         except Exception as e:

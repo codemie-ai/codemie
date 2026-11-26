@@ -1,0 +1,135 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round: CR-001 resolved, no new findings."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now: filesystem text read rewrites CRLF to LF; user chose fix-now over keeping AR-1."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round: CR-001 resolved, no new findings."
+    }
+  ],
+  "reviewed_head": "26fe61ef8b0b444c12e69c45f37122b8cc6bf66a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The one fix-set finding, CR-001, is resolved: the text-mode open now passes newline='' with the encoding, and a real write/read round-trip test covers CRLF and lone CR. business_review and standards_review are carried forward from the prior verdict; no new findings are sought on this round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/repository/file_system_repository.py",
+      "line": 100,
+      "title": "Filesystem text read rewrites CRLF to LF",
+      "problem": "open(file_path, 'r', encoding=encoding) uses universal newlines, so \\r\\n and lone \\r in the cached markdown become \\n. AC4 requires the exact UTF-8 text. The bytes-based backends return the text unchanged, so backends differ. No test covers a non-UTF-8 locale or CRLF content.",
+      "impact": "Reachable on the live cache read path (get_or_convert passes encoding='utf-8' on every hit). Cached markdown that contains CRLF is returned altered on the filesystem backend, so AC4 is not met and parent agents see different text than bytes-backend deployments.",
+      "recommendation": "Pass newline='' with the encoding in the text-mode open: open_kwargs = {'encoding': encoding, 'newline': ''} when read_mode == 'r' and encoding. Add a test that writes CRLF content and asserts it is returned unchanged.",
+      "status": "resolved",
+      "check_notes": "file_system_repository.py:101 passes newline='' with encoding in text mode; test_crlf_and_lone_cr_are_returned_unchanged_with_encoding round-trips a\\r\\nb\\rc\\n unchanged.",
+      "fix": {
+        "change": "FileSystemRepository.read_file opens text files with newline='' when encoding is set, so CRLF and lone CR are kept",
+        "test": "tests/codemie/repository/test_file_system_repository.py::TestReadFileEncoding::test_crlf_and_lone_cr_are_returned_unchanged_with_encoding"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1 Bytes hit decoded as strict UTF-8",
+      "status": "pass",
+      "notes": "Covered by test_bytes_hit_is_decoded_as_utf8_without_chardet."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 str content returned unchanged",
+      "status": "pass",
+      "notes": "Covered by test."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3 Cache read path does not call chardet",
+      "status": "pass",
+      "notes": "chardet.detect patched to raise in fixture."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4 FileSystemRepository.read_file(encoding=utf-8) returns exact UTF-8 text",
+      "status": "partial",
+      "notes": "Text mode translates CRLF to LF; no non-UTF-8 locale test."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 Invalid UTF-8 cache is a miss and is re-written",
+      "status": "pass",
+      "notes": "Decode error raised inside try block; covered by test."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6 Parent agents and subagents share one read path",
+      "status": "pass",
+      "notes": "get_preconverted calls get_or_convert for every file."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 Original upload decoding unchanged",
+      "status": "pass",
+      "notes": "Diff does not touch FileObject or other chardet users."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run in this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run in this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run in this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "AC4 is partial: the filesystem text-mode read translates CRLF to LF, so the text is not exact (CR-001, blocking). Edge-case and acceptance lenses ran; blind and verification-gap were not in the compact profile. 2 candidates dismissed as noise (GCP backslashreplace is explicit non-goal NG5; decode-error log noise below floor); 0 deferred, 0 advisory.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

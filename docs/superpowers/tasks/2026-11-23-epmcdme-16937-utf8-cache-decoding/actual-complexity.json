@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The shared FileRepository abstract contract (read_file) gained an optional encoding argument. Four backends implement it (file system, AWS, Azure, GCP), and MarkdownCacheService now uses it. The change is backward compatible, but a shared abstraction is touched across 6 components in 2 layers." },
+    { "dimension": "file_change_estimate", "reason": "diffstat reports 11 files (6 source, 5 test), which maps to XL. The change is small (205 insertions, 8 deletions) and localized to the repository package and one service, so the score slightly overstates the effort." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
