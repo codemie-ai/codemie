@@ -420,6 +420,126 @@ async def test_delete_project_setting_logs_on_success(
     assert "set-1" in message
 
 
+async def _delete_project_setting():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        return await ac.delete("/v1/settings/project/set-1", headers={"user-id": "caller"})
+
+
+@pytest.mark.anyio
+@patch("codemie.service.settings.settings.SettingsService.delete_setting")
+@patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
+@patch("codemie.rest_api.routers.project_settings.Settings")
+@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+async def test_delete_project_setting_rejects_project_admin_deleting_other_users_personal_setting(
+    mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting
+):
+    from codemie.rest_api.models.settings import SettingType
+
+    mock_authenticate.return_value = _project_admin_user()
+    mock_settings.get_by_id.return_value = _stored_setting(SettingType.USER, "owner-a")
+
+    with pytest.raises(ExtendedHTTPException) as excinfo:
+        await _delete_project_setting()
+
+    _assert_forbidden_for(excinfo, "delete")
+    assert excinfo.value.message == "Access denied"
+    assert "owner-a" not in excinfo.value.details
+    mock_delete_entities.assert_not_called()
+    mock_delete_setting.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stored_type, stored_user_id", [(None, "owner-a"), ("user", None), ("user", "")])
+@patch("codemie.service.settings.settings.SettingsService.delete_setting")
+@patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
+@patch("codemie.rest_api.routers.project_settings.Settings")
+@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+async def test_delete_project_setting_rejects_project_admin_when_stored_type_is_null_or_owner_missing(
+    mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting, stored_type, stored_user_id
+):
+    from codemie.rest_api.models.settings import SettingType
+
+    mock_authenticate.return_value = _project_admin_user()
+    resolved_type = SettingType(stored_type) if stored_type else None
+    mock_settings.get_by_id.return_value = _stored_setting(resolved_type, stored_user_id)
+
+    with pytest.raises(ExtendedHTTPException) as excinfo:
+        await _delete_project_setting()
+
+    _assert_forbidden_for(excinfo, "delete")
+    mock_delete_entities.assert_not_called()
+    mock_delete_setting.assert_not_called()
+
+
+def _maintainer_user():
+    user = _admin_user()
+    user.is_admin = False
+    user.is_maintainer = True
+    return user
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "caller_factory, setting_type, stored_user_id",
+    [
+        (_project_admin_user, "user", "pa1"),
+        (_admin_user, "user", "owner-a"),
+        (_maintainer_user, "user", "owner-a"),
+        (_project_admin_user, "project", "owner-a"),
+        (_project_admin_user, None, "pa1"),
+    ],
+    ids=["owner_project_admin", "platform_admin", "maintainer", "project_admin_project_row", "owner_null_type"],
+)
+@patch("codemie.service.settings.settings.SettingsService.delete_setting")
+@patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
+@patch("codemie.rest_api.routers.project_settings.Settings")
+@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+async def test_delete_project_setting_still_allowed_for_permitted_callers(
+    mock_authenticate,
+    mock_settings,
+    mock_delete_entities,
+    mock_delete_setting,
+    caller_factory,
+    setting_type,
+    stored_user_id,
+):
+    from codemie.rest_api.models.settings import SettingType
+
+    mock_authenticate.return_value = caller_factory()
+    resolved_type = SettingType(setting_type) if setting_type else None
+    mock_settings.get_by_id.return_value = _stored_setting(resolved_type, stored_user_id)
+
+    response = await _delete_project_setting()
+
+    assert response.status_code == 200
+    mock_delete_entities.assert_called_once_with("set-1")
+    mock_delete_setting.assert_called_once()
+
+
+@pytest.mark.anyio
+@patch("codemie.service.settings.settings.SettingsService.delete_setting")
+@patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
+@patch("codemie.rest_api.routers.project_settings.Settings")
+@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+async def test_delete_project_setting_rejects_project_admin_of_other_project(
+    mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting
+):
+    from codemie.rest_api.models.settings import SettingType
+
+    mock_authenticate.return_value = _project_admin_user()
+    stored = _stored_setting(SettingType.USER, "pa1")
+    stored.project_name = "other_project"
+    mock_settings.get_by_id.return_value = stored
+
+    with pytest.raises(ExtendedHTTPException) as excinfo:
+        await _delete_project_setting()
+
+    assert excinfo.value.code == status.HTTP_403_FORBIDDEN
+    mock_delete_entities.assert_not_called()
+    mock_delete_setting.assert_not_called()
+
+
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
 @patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")

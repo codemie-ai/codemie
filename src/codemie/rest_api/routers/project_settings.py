@@ -219,6 +219,7 @@ def delete_project_setting(setting_id: str, user: User = Depends(authenticate)):
     """
     setting = Settings.get_by_id(setting_id)
     _check_permission(user, setting.project_name)
+    _ensure_personal_setting_deletable(setting, user)
     if SettingsService.is_budget_integration_hidden_from(setting, user):
         raise_forbidden("delete")
 
@@ -247,6 +248,14 @@ def _ensure_personal_setting_owner(setting: Settings, user: User, project_change
     stored_type = setting.setting_type or SettingType.USER
     if stored_type == SettingType.USER and (not setting.user_id or setting.user_id != user.id):
         raise_forbidden("convert" if project_changed else "update")
+
+
+def _ensure_personal_setting_deletable(setting: Settings, user: User) -> None:
+    if user.is_admin_or_maintainer:
+        return
+    stored_type = setting.setting_type or SettingType.USER
+    if stored_type == SettingType.USER and (not setting.user_id or setting.user_id != user.id):
+        raise_forbidden("delete")
 
 
 def _validate_update_request(request: SettingRequest, setting_id: str, user: User) -> None:

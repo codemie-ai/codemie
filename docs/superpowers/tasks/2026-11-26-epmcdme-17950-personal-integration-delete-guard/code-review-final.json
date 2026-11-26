@@ -1,0 +1,150 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Full review: approve, 0 findings, AC1-AC9 and D1-D5 pass"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Full review: approve, 0 findings, AC1-AC9 and D1-D5 pass"
+    }
+  ],
+  "reviewed_head": "afab7cdc7b2afa0c3b2aa704f10dcf6e316e7964",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran with no failures or truncation; every story criterion AC1-AC9 and decisions D1-D5 passed, and the guard in project_settings.py:253 was confirmed against its call site. 0 findings, 0 deferred, 10 blind-lens candidates dismissed (details in code-review-dismissed.local.md).",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: owner deletes own personal integration through project-level delete, removed as today",
+      "status": "pass",
+      "notes": "guard passes when setting.user_id == user.id; owner case expects 200"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: platform admin or maintainer deletes another user's personal integration, removed as today",
+      "status": "pass",
+      "notes": "early return on is_admin_or_maintainer; platform admin and maintainer tests expect 200"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: Project Admin of A deletes a project integration under A, removed as today",
+      "status": "pass",
+      "notes": "guard only applies to USER rows; project row test expects 200"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: Project Admin (non-owner) deleting another user's personal integration gets 403 Access denied naming 'delete'",
+      "status": "pass",
+      "notes": "guard runs before delete_all_entities/delete_setting; test asserts 403 and no deletes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: personal integration with no owner or no type refused for Project Admin and still exists",
+      "status": "pass",
+      "notes": "setting_type or USER fallback plus not-user_id check; parametrized test covers None type, None and empty owner"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: integration under project B refused for Project Admin of A as today",
+      "status": "pass",
+      "notes": "_check_permission still runs first; test expects 403 and no deletes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: exploit repeat (Project Admin deletes member's personal integration by id) no longer deletes",
+      "status": "pass",
+      "notes": "same path as AC4; regression test asserts no deletion"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: refusal has same shape as update refusal and does not reveal owner",
+      "status": "pass",
+      "notes": "shared raise_forbidden('delete'); test asserts message and absence of owner id"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: automated regression test fails on previous behavior and passes on repaired code",
+      "status": "pass",
+      "notes": "rejection test expects 403 where old code returned 200"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: owner, platform admin and maintainer may delete; Project Admin who is not admin/maintainer may not",
+      "status": "pass",
+      "notes": "early return for is_admin_or_maintainer, otherwise owner required on personal rows"
+    },
+    {
+      "kind": "spec",
+      "item": "D3: refusal is 403 'Access denied' with action 'delete', not 401",
+      "status": "pass",
+      "notes": "raise_forbidden('delete') yields 403 Access denied"
+    },
+    {
+      "kind": "spec",
+      "item": "D4: missing owner or missing type treated as personal, only admin/maintainer may delete",
+      "status": "pass",
+      "notes": "setting_type or USER plus not-user_id check (project_settings.py:256-257)"
+    },
+    {
+      "kind": "spec",
+      "item": "D5: owner check runs before any related data is removed",
+      "status": "pass",
+      "notes": "guard at line 222 precedes delete_all_entities at line 227"
+    },
+    {
+      "kind": "spec",
+      "item": "NG1/NG2/NG3: no change to cache handling, update/create/list/user-level delete, or PA visibility",
+      "status": "pass",
+      "notes": "diff changes only the project delete route and adds one helper"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 commit subjects in the range both match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed project_settings.py (new typed helper _ensure_personal_setting_deletable, in the module that owns the sibling owner check) and test_project_settings.py; no violation of the Python Style, Types And Imports, License Headers or Module Cohesion rules found; no new files added"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "guide path .ai-run/guides/security/security-practices.md is absent; adjudicated against .ai-run/guides/development/security-patterns.md. delete_project_setting keeps the authenticate dependency and now refuses deleting another user's personal (USER-type) setting for non-admin callers, failing closed when user_id is empty"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran with no failures or truncation; every story criterion AC1-AC9 and decisions D1-D5 passed, and the guard in project_settings.py:253 was confirmed against its call site. 0 findings, 0 deferred, 10 blind-lens candidates dismissed (details in code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}
