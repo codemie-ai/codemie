@@ -235,3 +235,70 @@ def test_disabled_manager_runs_without_slot_logs(caplog):
 
     process_func.assert_called_once()
     assert not [r for r in caplog.records if "Slot" in r.getMessage()]
+
+
+def test_stale_queued_job_after_slot_runs_nothing(caplog):
+    from codemie.rest_api.models.index import StaleRunException
+
+    manager = _make_manager()
+    release_holder = _hold_semaphore(manager)
+    es_client = MagicMock()
+    index_info = MagicMock(id="ds-1", repo_name="repo-a")
+    index_info.ensure_current_run.side_effect = StaleRunException("rotated")
+    process_func = MagicMock(__name__="process", side_effect=lambda: es_client.indices.delete(index="x"))
+
+    threading.Timer(0.2, release_holder).start()
+    with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
+        manager.run(process_func, index_info)  # must not raise
+
+    index_info.ensure_current_run.assert_called_once()
+    process_func.assert_not_called()
+    es_client.indices.delete.assert_not_called()
+    _assert_semaphore_free(manager)
+
+
+def test_run_with_limit_on_and_index_info_none():
+    manager = _make_manager()
+    process_func = MagicMock(__name__="process")
+
+    manager.run(process_func, None)
+
+    process_func.assert_called_once()
+    _assert_semaphore_free(manager)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_stale_run_raised_from_process_func_stops_quietly(enabled):
+    from codemie.rest_api.models.index import StaleRunException
+
+    manager = DatasourceConcurrencyManager(max_concurrent=1, enabled=enabled)
+    process_func = MagicMock(__name__="process", side_effect=StaleRunException("rotated"))
+
+    manager.run(process_func, MagicMock(id="ds-1", repo_name="repo-a"))  # must not raise
+
+    process_func.assert_called_once()
+    _assert_semaphore_free(manager)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_row_deleted_while_queued_does_not_raise(enabled):
+    """The user deletes the datasource while its job waits: run() returns quietly either way."""
+    from codemie.rest_api.models.index import IndexDeletedException
+
+    manager = DatasourceConcurrencyManager(max_concurrent=1, enabled=enabled, queue_timeout=5)
+    release_holder = _hold_semaphore(manager) if enabled else None
+    index_info = MagicMock(id="ds-1", repo_name="repo-a")
+    index_info.ensure_current_run.side_effect = IndexDeletedException("gone")
+    # Without the limit the processor's own deletion handling runs inside process_func.
+    process_func = MagicMock(__name__="process")
+
+    if release_holder is not None:
+        threading.Timer(0.2, release_holder).start()
+    manager.run(process_func, index_info)  # must not raise
+
+    if enabled:
+        process_func.assert_not_called()
+        index_info.ensure_current_run.assert_called_once()
+    else:
+        process_func.assert_called_once()
+    _assert_semaphore_free(manager)

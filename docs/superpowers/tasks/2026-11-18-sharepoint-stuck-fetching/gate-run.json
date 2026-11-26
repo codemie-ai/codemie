@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-13219_sharepoint-stuck-fetching",
+  "head": "909eded975df3ed8ebe55350785434d8f03fd574",
+  "runner": "custom",
+  "started_at": "2026-11-19T20:08:02Z",
+  "completed_at": "2026-11-19T20:21:36Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1061,
+      "exit_code": 0,
+      "command": "make ruff",
+      "notes": "Non-mutating pre-check (ruff format --check, ruff check) was clean first, so make ruff changed no files."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4710,
+      "exit_code": 0,
+      "command": "make build"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 925,
+      "exit_code": 0,
+      "command": "make license-check",
+      "notes": "Checked 3524 files, 0 missing license headers."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 34966,
+      "exit_code": 0,
+      "command": "make gitleaks",
+      "notes": "Docker available; 'no leaks found' over ~87.8 MB."
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1154,
+      "exit_code": 0,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "Self-skip: exit 0 but 'scanned ~0 bytes (0)' - nothing staged. Enable by staging changes with a container engine running; make gitleaks covers the full tree."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 216095,
+      "exit_code": 0,
+      "command": "make test",
+      "notes": "37083 passed, 734 skipped, 6 xfailed with MODELS_ENV=dial; skips include live Postgres analytics tests (Postgres intentionally stopped)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage (not requested in dispatch)."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 147,
+      "exit_code": 0,
+      "command": "make sonar-local",
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable by setting SONAR_TOKEN. Owed: Sonar quality gate, only CI ci-pipeline context will settle it."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 252710,
+      "exit_code": 0,
+      "command": "make verify",
+      "notes": "ruff, license (--fix then --check, no changes), gitleaks (no leaks), test (37083 passed, 734 skipped) all passed."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "Not rerun per dispatch: already ran separately with 189 passed, 4 skipped. Paste that summary into the MR '## Test harness' section."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 794,
+      "exit_code": 0,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "notes": "Pre-push hook check, not in guide gate list (guide/hook mismatch). Hook's python3 form used; make check-alembic needs 'python' on PATH."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 114,
+      "exit_code": 0,
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file> (per commit in origin/main..HEAD)",
+      "notes": "Both branch commits pass the EPMCDME-<n>: hook."
+    },
+    {
+      "id": "pre-push-pytest",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 242228,
+      "exit_code": 0,
+      "command": "poetry run pytest tests/ --ignore=tests/enterprise/ -W ignore::DeprecationWarning --cov --cov-report=xml:coverage.xml",
+      "notes": "35830 passed, 734 skipped, 6 xfailed. Wrote gitignored coverage.xml. Hook runs only with CODEMIE_PREPUSH_ENABLED=true."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 823,
+      "exit_code": 0,
+      "command": "make ruff-changed",
+      "notes": "No new strict ruff issue in 13 changed Python files vs merge base b7c95edea4a7."
+    },
+    {
+      "id": "check-deps",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 420,
+      "exit_code": 0,
+      "command": "python3 scripts/check_poetry_lock.py",
+      "notes": "'poetry.lock: matches pyproject.toml'. make check-deps itself exits 2 here ('make: python: No such file or directory'), so the python3 form of its recipe was run."
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "command": "external KRCI ci-pipeline + compliance-report contexts (awaited by .gitlab-ci.yml wait-ci-init)",
+      "notes": "External pipeline contexts run only on an MR; cannot be run locally. Owed to CI."
+    }
+  ],
+  "failures": {}
+}

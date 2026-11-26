@@ -119,6 +119,9 @@ class IndexStatusService:
         sections_failed = datasource.processing_info.get(BaseDatasourceLoader.SECTIONS_FAILED_KEY, 0)
         if sections_failed:
             content += f"#### Failed Sections Count: {sections_failed}\n"
+        denied_sections = datasource.processing_info.get(BaseDatasourceLoader.DENIED_SECTIONS_KEY)
+        if denied_sections:
+            content += f"#### Skipped Without Access: {', '.join(denied_sections)}\n"
 
         if datasource.is_code_index():
             content += f"#### Total Size (KB): {datasource.processing_info[GitBatchLoader.TOTAL_SIZE_KB_KEY]}\n"

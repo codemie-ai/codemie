@@ -12,13 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from langchain_core.documents import Document
 
-from codemie.datasource.exceptions import MissingIntegrationException, UnauthorizedException
+from codemie.datasource.exceptions import (
+    MissingIntegrationException,
+    SharePointAccessException,
+    SharePointAuthException,
+    SharePointUnavailableException,
+    UnauthorizedException,
+)
 from codemie.datasource.loader.sharepoint_loader import SharePointAuthConfig, SharePointLoader, _encode_url_path
+from codemie.rest_api.models.index import IndexDeletedException, StaleRunException
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +273,73 @@ class TestGetAppAccessToken:
 
     @patch('codemie.datasource.loader.sharepoint_loader.requests.post')
     @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_invalid_client_raises_typed_auth_error(self, mock_config, mock_post, loader):
+        """AAD 'invalid_client' (bad client ID/secret) raises SharePointAuthException."""
+        mock_config.loader_timeout = 30
+        mock_response = MagicMock()
+        mock_response.status_code = 400
+        mock_response.json.return_value = {
+            "error": "invalid_client",
+            "error_description": "AADSTS7000215: Invalid client secret is provided.",
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._get_app_access_token()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert "AADSTS" not in message
+        assert "400" not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.post')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_invalid_client_401_raises_typed_auth_error(self, mock_config, mock_post, loader):
+        """AAD answers a bad client secret with HTTP 401 invalid_client; it must map to the typed error too."""
+        mock_config.loader_timeout = 30
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.json.return_value = {
+            "error": "invalid_client",
+            "error_description": "AADSTS7000215: Invalid client secret is provided.",
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._get_app_access_token()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "client" in message.lower()
+        assert "Save & Reindex" in message
+        assert "AADSTS" not in message
+        assert "401" not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.post')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_invalid_tenant_raises_typed_auth_error(self, mock_config, mock_post, loader):
+        """AAD 'invalid_tenant' (bad tenant ID) raises SharePointAuthException."""
+        mock_config.loader_timeout = 30
+        mock_response = MagicMock()
+        mock_response.status_code = 400
+        mock_response.json.return_value = {
+            "error": "invalid_tenant",
+            "error_description": "AADSTS90002: Tenant not found.",
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._get_app_access_token()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert "AADSTS" not in message
+        assert "90002" not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.post')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
     def test_post_uses_correct_tenant_url(self, mock_config, mock_post, loader):
         """Token URL contains the configured tenant_id."""
         mock_config.loader_timeout = 30
@@ -294,17 +370,21 @@ class TestGetOauthAccessToken:
         assert oauth_loader._access_token == "stored-oauth-token"
 
     def test_raises_unauthorized_when_no_stored_token(self, oauth_loader):
-        """Empty stored token raises UnauthorizedException."""
+        """Missing stored token raises the typed SharePointAuthException."""
         oauth_loader._stored_access_token = None
 
-        with pytest.raises(UnauthorizedException):
+        with pytest.raises(SharePointAuthException) as exc_info:
             oauth_loader._get_oauth_access_token()
 
+        message = str(exc_info.value)
+        assert oauth_loader.site_url in message
+        assert "Save & Reindex" in message
+
     def test_raises_unauthorized_when_stored_token_empty_string(self, oauth_loader):
-        """Empty-string stored token raises UnauthorizedException."""
+        """Empty-string stored token raises the typed SharePointAuthException."""
         oauth_loader._stored_access_token = ""
 
-        with pytest.raises(UnauthorizedException):
+        with pytest.raises(SharePointAuthException):
             oauth_loader._get_oauth_access_token()
 
 
@@ -402,6 +482,72 @@ class TestGetSiteId:
         assert "tenant.sharepoint.com" in called_url
         assert "/sites/MySite" in called_url
 
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_site_401_raises_typed_auth_error(self, mock_config, mock_get, loader):
+        """A 401 resolving the site raises SharePointAuthException with a usable message."""
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_get.return_value = mock_response
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._get_site_id()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert "401" not in message
+
+    @pytest.mark.parametrize("status_code", [403, 404])
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_site_403_404_raises_typed_access_error(self, mock_config, mock_get, loader, status_code):
+        """A 403/404 resolving the site raises SharePointAccessException with a usable message."""
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        mock_response = MagicMock()
+        mock_response.status_code = status_code
+        mock_get.return_value = mock_response
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            loader._get_site_id()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert str(status_code) not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_site_lookup_timeout_not_typed_auth_error(self, mock_config, mock_get, loader):
+        """A timeout or a 500 at site lookup still raises the generic UnauthorizedException,
+        not a typed error — only a clear 401/403/404 response is specific enough to type."""
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+
+        mock_get.side_effect = requests.exceptions.Timeout("timed out")
+        with pytest.raises(UnauthorizedException) as exc_info:
+            loader._get_site_id()
+        assert not isinstance(exc_info.value, (SharePointAuthException, SharePointAccessException))
+
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError("500 Server Error")
+        mock_get.side_effect = None
+        mock_get.return_value = mock_response
+
+        with pytest.raises(UnauthorizedException) as exc_info:
+            loader._get_site_id()
+        assert not isinstance(exc_info.value, (SharePointAuthException, SharePointAccessException))
+
 
 # ---------------------------------------------------------------------------
 # TestValidateCreds
@@ -433,11 +579,15 @@ class TestValidateCreds:
             loader._validate_creds()
 
     def test_oauth_missing_token_raises(self, oauth_loader):
-        """OAuth flow with no stored token raises MissingIntegrationException."""
+        """OAuth flow with no stored token raises the typed SharePointAuthException."""
         oauth_loader._stored_access_token = None
 
-        with pytest.raises(MissingIntegrationException):
+        with pytest.raises(SharePointAuthException) as exc_info:
             oauth_loader._validate_creds()
+
+        message = str(exc_info.value)
+        assert oauth_loader.site_url in message
+        assert "Save & Reindex" in message
 
     def test_app_auth_calls_get_site_id(self, loader):
         """Valid app auth credentials lead to _get_site_id being called."""
@@ -595,21 +745,101 @@ class TestMakeGraphRequest:
     @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
     @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
     def test_401_exceeds_max_retries_stops_retrying(self, mock_config, mock_get, loader):
-        """401 responses beyond max_retries do not retry indefinitely."""
+        """A final 401 (retries exhausted) raises SharePointAuthException instead of
+        silently returning None — a stuck datasource must surface the auth failure."""
         mock_config.loader_timeout = 30
         mock_config.max_retries = 0
         loader._access_token = "tok"
 
         response_401 = MagicMock()
         response_401.status_code = 401
-        response_401.raise_for_status.side_effect = requests.exceptions.HTTPError("401")
         mock_get.return_value = response_401
 
-        # HTTPError is caught by the RequestException handler; returns None when retries exhausted
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._make_graph_request("https://example.com/resource")
+
+        assert mock_get.call_count == 1
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert "401" not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_oauth_expired_token_final_401_raises_typed_auth_error(self, mock_config, mock_get, oauth_loader):
+        """An OAuth token that never actually refreshes (no 'fresh' token to swap to) keeps
+        hitting 401 until retries exhaust, then raises SharePointAuthException."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 1
+        response_401 = MagicMock()
+        response_401.status_code = 401
+        mock_get.return_value = response_401
+
+        with pytest.raises(SharePointAuthException):
+            oauth_loader._make_graph_request("https://example.com/resource")
+
+        assert mock_get.call_count == 2  # initial + 1 retry, same expired token both times
+
+    @pytest.mark.parametrize("status_code", [403, 404])
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_403_404_with_raise_on_access_error_raises_typed_access_error(
+        self, mock_config, mock_get, loader, status_code
+    ):
+        """With raise_on_access_error=True (drives listing / library root), 403/404 raise
+        SharePointAccessException instead of returning None."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        loader._access_token = "tok"
+        response = MagicMock()
+        response.status_code = status_code
+        mock_get.return_value = response
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            loader._make_graph_request("https://example.com/resource", raise_on_access_error=True)
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert str(status_code) not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_403_404_without_raise_on_access_error_still_returns_none(self, mock_config, mock_get, loader):
+        """The default raise_on_access_error=False keeps the old silent-skip behavior."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        loader._access_token = "tok"
+        response = MagicMock()
+        response.status_code = 403
+        mock_get.return_value = response
+
         result = loader._make_graph_request("https://example.com/resource")
 
         assert result is None
-        assert mock_get.call_count == 1
+
+    @patch('codemie.datasource.loader.sharepoint_loader.time.sleep')
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_429_then_403_on_drive_list_raises_typed_access_error(self, mock_config, mock_get, mock_sleep, loader):
+        """raise_on_access_error survives the 429 retry: a 429 followed by a 403 still raises."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 1
+        loader._access_token = "tok"
+
+        rate_limited = MagicMock()
+        rate_limited.status_code = 429
+        rate_limited.headers = {"Retry-After": "1"}
+
+        forbidden = MagicMock()
+        forbidden.status_code = 403
+
+        mock_get.side_effect = [rate_limited, forbidden]
+
+        with pytest.raises(SharePointAccessException):
+            loader._make_graph_request("https://example.com/resource", raise_on_access_error=True)
+
+        assert mock_get.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -886,7 +1116,7 @@ class TestLoadSitePages:
 
         page = {"id": "p1", "title": "Home", "webUrl": "https://tenant/Home"}
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             if "?$expand" in url:
                 return {
                     "id": "p1",
@@ -916,7 +1146,7 @@ class TestLoadSitePages:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             if "?$expand" in url:
                 pid = "p1" if "p1" in url else "p2"
                 return {
@@ -959,7 +1189,7 @@ class TestLoadSitePages:
         # No title, no canvasLayout, no description → _extract_page_content returns ""
         page = {"id": "p1", "webUrl": "https://t/p1"}
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             if "?$expand" in url:
                 return {"id": "p1", "webUrl": "https://t/p1"}
             return {"value": [page]}
@@ -1046,7 +1276,7 @@ class TestGetAllDrives:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             call_count[0] += 1
             if call_count[0] == 1:
                 return {
@@ -1063,6 +1293,31 @@ class TestGetAllDrives:
             result = loader._get_all_drives()
 
         assert len(result) == 2
+
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_passes_raise_on_access_error_true(self, mock_config, loader):
+        """Listing drives always sets raise_on_access_error=True — a site-wide access
+        problem must fail the run instead of silently reporting zero libraries."""
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        loader._site_id = "site-id"
+
+        with patch.object(loader, '_make_graph_request', return_value={"value": []}) as mock_request:
+            loader._get_all_drives()
+
+        mock_request.assert_called_once()
+        assert mock_request.call_args.kwargs.get("raise_on_access_error") is True
+
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_403_raises_typed_access_error(self, mock_config, loader):
+        """A 403 listing drives propagates as SharePointAccessException."""
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        loader._site_id = "site-id"
+
+        with patch.object(loader, '_make_graph_request', side_effect=SharePointAccessException("blocked")):
+            with pytest.raises(SharePointAccessException):
+                loader._get_all_drives()
 
 
 # ---------------------------------------------------------------------------
@@ -1103,6 +1358,469 @@ class TestBuildFolderUrl:
 
         assert "my-site" in url
         assert "my-drive" in url
+
+
+# ---------------------------------------------------------------------------
+# TestLoadDocumentsRecursive
+# ---------------------------------------------------------------------------
+
+
+class TestLoadDocumentsRecursive:
+    """Tests for _load_documents_recursive root vs. subfolder access-error behavior."""
+
+    def test_root_folder_403_raises_typed_access_error(self, loader):
+        """A 403 listing a library's root folder is a config/access problem that fails
+        the run, unlike a 403 on an ordinary subfolder which is just skipped."""
+        loader._site_id = "site-id"
+
+        def fake_request(url, raise_on_access_error=False):
+            assert raise_on_access_error is True
+            raise SharePointAccessException("blocked")
+
+        with patch.object(loader, "_make_graph_request", side_effect=fake_request):
+            with pytest.raises(SharePointAccessException):
+                list(loader._load_documents_recursive("drive-id", "root"))
+
+    def test_subfolder_and_resolve_folder_start_404_still_skipped(self, loader):
+        """A 404 on an ordinary subfolder (not the library root) is still silently
+        skipped, and _resolve_folder_start still falls back to 'root' as before."""
+        loader._site_id = "site-id"
+
+        def fake_request(url, raise_on_access_error=False):
+            assert raise_on_access_error is False
+            return None
+
+        with patch.object(loader, "_make_graph_request", side_effect=fake_request):
+            result = list(loader._load_documents_recursive("drive-id", "some-subfolder-id"))
+            start = loader._resolve_folder_start("drive-id", "Missing/Folder")
+
+        assert result == []
+        assert start == "root"
+
+
+# ---------------------------------------------------------------------------
+# TestPagesAndListsAccessErrors
+# ---------------------------------------------------------------------------
+
+
+class TestPagesAndListsAccessErrors:
+    """The site-wide pages and lists listings raise on 403 only; a 404 there is still a skip."""
+
+    def test_page_and_list_listings_ask_to_raise_on_forbidden_only(self, loader):
+        """_load_site_pages and _load_lists pass raise_on_forbidden=True, never raise_on_access_error."""
+        loader._site_id = "site-id"
+        calls = []
+
+        def fake_request(url, raise_on_access_error=False, raise_on_forbidden=False):
+            calls.append((raise_on_access_error, raise_on_forbidden))
+            return None
+
+        with patch.object(loader, "_make_graph_request", side_effect=fake_request):
+            pages = list(loader._load_site_pages())
+            lists = list(loader._load_lists())
+
+        assert pages == []
+        assert lists == []
+        assert calls == [(False, True), (False, True)]
+
+    @pytest.mark.parametrize(("load", "section"), [("_load_site_pages", "site pages"), ("_load_lists", "lists")])
+    def test_403_on_pages_or_lists_listing_skips_and_records_the_section(self, loader, load, section):
+        """A 403 on one section's listing skips that section instead of failing the run."""
+        loader._site_id = "site-id"
+
+        with patch.object(loader, "_make_graph_request", side_effect=SharePointAccessException("blocked")):
+            assert list(getattr(loader, load)()) == []
+
+        assert loader.denied_sections == [section]
+
+    @pytest.mark.parametrize(("count", "section"), [("_count_pages", "site pages"), ("_count_lists", "lists")])
+    def test_403_on_page_and_list_counts_is_zero_and_recorded(self, loader, count, section):
+        with patch.object(loader, "_make_graph_request", side_effect=SharePointAccessException("blocked")):
+            assert getattr(loader, count)("site-id") == 0
+
+        assert loader.denied_sections == [section]
+
+    @pytest.mark.parametrize("count", ["_count_pages", "_count_lists"])
+    def test_page_and_list_counts_ask_to_raise_on_forbidden(self, loader, count):
+        """The pre-fetch counts use the same 403-only rule, so the check before saving reports it too."""
+        with patch.object(loader, "_make_graph_request", return_value=None) as mock_request:
+            getattr(loader, count)("site-id")
+
+        assert mock_request.call_args.kwargs.get("raise_on_forbidden") is True
+        assert not mock_request.call_args.kwargs.get("raise_on_access_error")
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_raise_on_forbidden_raises_on_403(self, mock_config, mock_get, loader):
+        """raise_on_forbidden=True turns a 403 into SharePointAccessException."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        loader._access_token = "tok"
+        response = MagicMock()
+        response.status_code = 403
+        mock_get.return_value = response
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            loader._make_graph_request("https://example.com/resource", raise_on_forbidden=True)
+
+        assert loader.site_url in str(exc_info.value)
+        assert "403" not in str(exc_info.value)
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_raise_on_forbidden_still_skips_404(self, mock_config, mock_get, loader):
+        """raise_on_forbidden=True keeps a 404 (a site without pages or lists) as a silent skip."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        loader._access_token = "tok"
+        response = MagicMock()
+        response.status_code = 404
+        mock_get.return_value = response
+
+        assert loader._make_graph_request("https://example.com/resource", raise_on_forbidden=True) is None
+
+    @patch('codemie.datasource.loader.sharepoint_loader.time.sleep')
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_raise_on_forbidden_survives_429_retry(self, mock_config, mock_get, mock_sleep, loader):
+        """A 429 followed by a 403 still raises when raise_on_forbidden is set."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 1
+        loader._access_token = "tok"
+        rate_limited = MagicMock()
+        rate_limited.status_code = 429
+        rate_limited.headers = {"Retry-After": "1"}
+        forbidden = MagicMock()
+        forbidden.status_code = 403
+        mock_get.side_effect = [rate_limited, forbidden]
+
+        with pytest.raises(SharePointAccessException):
+            loader._make_graph_request("https://example.com/resource", raise_on_forbidden=True)
+
+        assert mock_get.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# TestDownloadAndExtractFile
+# ---------------------------------------------------------------------------
+
+
+class TestDownloadAndExtractFile:
+    """Tests for _download_and_extract_file error handling."""
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_403_increments_forbidden_count_and_returns_empty(self, mock_config, mock_get, loader):
+        """A 403 downloading a single file counts it as forbidden and failed, without
+        raising — an item-level permission break is not a run-wide problem."""
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        response = MagicMock()
+        http_error = requests.exceptions.HTTPError("403 Forbidden")
+        http_error.response = MagicMock(status_code=403)
+        response.raise_for_status.side_effect = http_error
+        mock_get.return_value = response
+
+        result = loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+        assert result == []
+        assert loader.forbidden_file_count == 1
+        assert loader._total_files_failed == 0  # counted by the caller, not here
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_non_403_http_error_does_not_count_as_forbidden(self, mock_config, mock_get, loader):
+        """A non-403 HTTP error is still swallowed as a failed file, but not forbidden."""
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        response = MagicMock()
+        http_error = requests.exceptions.HTTPError("500 Server Error")
+        http_error.response = MagicMock(status_code=500)
+        response.raise_for_status.side_effect = http_error
+        mock_get.return_value = response
+
+        result = loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+        assert result == []
+        assert loader.forbidden_file_count == 0
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_generic_exception_still_returns_empty(self, mock_config, mock_get, loader):
+        """A plain connection failure is still swallowed as a failed file (unchanged)."""
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        mock_get.side_effect = requests.exceptions.ConnectionError("boom")
+
+        result = loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+        assert result == []
+        assert loader.forbidden_file_count == 0
+
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_typed_errors_reraised_from_download(self, mock_config, loader):
+        """A typed auth/access error raised while downloading propagates instead of being
+        swallowed as a per-file failure — it's a run-level problem, not a bad file."""
+        with patch.object(loader, '_get_headers', side_effect=SharePointAuthException("signed out")):
+            with pytest.raises(SharePointAuthException):
+                loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_single_file_403_among_others_still_completes_run(self, mock_config, mock_get, loader):
+        """One forbidden file among several succeeding files counts as failed; the run
+        is not interrupted."""
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+
+        forbidden_response = MagicMock()
+        http_error = requests.exceptions.HTTPError("403 Forbidden")
+        http_error.response = MagicMock(status_code=403)
+        forbidden_response.raise_for_status.side_effect = http_error
+
+        ok_response = MagicMock()
+        ok_response.raise_for_status.side_effect = None
+        ok_response.content = b"ok content"
+
+        mock_get.side_effect = [forbidden_response, ok_response]
+
+        with patch.object(
+            loader,
+            '_extract_documents_from_bytes',
+            return_value=[Document(page_content="hi", metadata={})],
+        ):
+            forbidden_item = {"id": "f1", "name": "secret.pdf", "size": 10, "webUrl": "https://t/secret.pdf"}
+            ok_item = {"id": "f2", "name": "ok.pdf", "size": 10, "webUrl": "https://t/ok.pdf"}
+
+            list(loader._process_file_item("site-id", "drive-id", forbidden_item))
+            list(loader._process_file_item("site-id", "drive-id", ok_item))
+
+        assert loader._total_files_failed == 1
+        assert loader._total_files_processed == 1
+        assert loader.forbidden_file_count == 1
+
+
+# ---------------------------------------------------------------------------
+# TestUnauthorizedDownload
+# ---------------------------------------------------------------------------
+
+
+def _response(status, *, content=b"", payload=None):
+    response = requests.Response()
+    response.status_code = status
+    response._content = content if payload is None else json.dumps(payload).encode()
+    return response
+
+
+class TestUnauthorizedDownload:
+    """A 401 on a download refreshes the token; a rejected sign-in stops the run."""
+
+    @pytest.fixture
+    def run(self):
+        """Answer Graph requests per kind and download one file with the given loader."""
+
+        def _run(loader, *, downloads, site):
+            urls = []
+
+            def fake_get(url, **kwargs):
+                urls.append(url)
+                answers = downloads if url.endswith("/content") else site
+                return answers.pop(0) if len(answers) > 1 else answers[0]
+
+            with (
+                patch("codemie.datasource.loader.sharepoint_loader.requests.get", side_effect=fake_get),
+                patch("codemie.datasource.loader.sharepoint_loader.time.sleep"),
+                patch.object(loader, "_get_app_access_token", return_value="fresh") as refresh,
+                patch.object(loader, "_extract_documents_from_bytes", return_value=["doc"]),
+            ):
+                loader._access_token = "expired"
+                result = loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+            return result, urls, refresh
+
+        return _run
+
+    def test_expired_token_is_refreshed_and_the_file_downloaded(self, loader, run):
+        result, urls, refresh = run(loader, downloads=[_response(401), _response(200, content=b"x")], site=[None])
+
+        assert result == ["doc"]
+        assert len(urls) == 2
+        refresh.assert_called()
+
+    def test_rejected_sign_in_stops_the_run_with_the_remedy(self, oauth_loader, run):
+        with pytest.raises(SharePointAuthException) as exc_info:
+            run(oauth_loader, downloads=[_response(401)], site=[_response(401)])
+
+        message = str(exc_info.value)
+        assert oauth_loader.site_url in message
+        assert "Sign in with Microsoft again" in message and "Save & Reindex" in message
+
+    def test_one_file_answering_401_while_the_sign_in_works_is_a_failed_file(self, loader, run):
+        result, urls, _ = run(loader, downloads=[_response(401)], site=[_response(200, payload={"id": "site-id"})])
+
+        assert result == []
+        assert loader.forbidden_file_count == 0
+        assert len([url for url in urls if url.endswith("/content")]) == 2
+
+
+# ---------------------------------------------------------------------------
+# TestRunGuard
+# ---------------------------------------------------------------------------
+
+
+def _guarded_loader(app_auth_config, run_guard, **flags):
+    return SharePointLoader(
+        site_url="https://tenant.sharepoint.com/sites/MySite",
+        auth_config=app_auth_config,
+        run_guard=run_guard,
+        **flags,
+    )
+
+
+class TestRunGuard:
+    """The injected run guard stops a stale job before each Graph/token request."""
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_run_guard_called_before_every_request_and_between_retries(self, mock_config, mock_get, app_auth_config):
+        """Requests fail twice; the guard passes once and raises on its second call
+        (before the first retry), so exactly one HTTP call is made."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        guard = MagicMock(side_effect=[None, StaleRunException("stale")])
+        loader = _guarded_loader(app_auth_config, guard)
+        loader._access_token = "tok"
+        mock_get.side_effect = [
+            requests.exceptions.ConnectionError("boom"),
+            requests.exceptions.ConnectionError("boom"),
+        ]
+
+        with pytest.raises(StaleRunException):
+            loader._make_graph_request("https://example.com/resource")
+
+        assert mock_get.call_count == 1
+        assert guard.call_count == 2
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.post')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_run_guard_checked_before_token_request(self, mock_config, mock_post, app_auth_config):
+        """A stale job never hits the AAD token endpoint."""
+        mock_config.loader_timeout = 30
+        loader = _guarded_loader(app_auth_config, MagicMock(side_effect=StaleRunException("stale")))
+
+        with pytest.raises(StaleRunException):
+            loader._get_app_access_token()
+
+        mock_post.assert_not_called()
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_run_guard_checked_before_site_lookup(self, mock_config, mock_get, app_auth_config):
+        """A stale job never resolves the site id."""
+        mock_config.loader_timeout = 30
+        loader = _guarded_loader(app_auth_config, MagicMock(side_effect=StaleRunException("stale")))
+        loader._access_token = "tok"
+
+        with pytest.raises(StaleRunException):
+            loader._get_site_id()
+
+        mock_get.assert_not_called()
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_run_guard_checked_before_file_download(self, mock_config, mock_get, app_auth_config):
+        """The guard raises inside the download try: the file is not requested and the
+        stale-run error propagates instead of being counted as one failed file."""
+        mock_config.loader_timeout = 30
+        loader = _guarded_loader(app_auth_config, MagicMock(side_effect=StaleRunException("stale")))
+        loader._access_token = "tok"
+
+        with pytest.raises(StaleRunException):
+            loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+        mock_get.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "section, count_method, load_method",
+        [
+            ("include_pages", "_count_pages", "_load_and_yield_pages"),
+            ("include_documents", "_count_documents", "_load_and_yield_all_documents"),
+            ("include_lists", "_count_lists", "_load_and_yield_lists"),
+        ],
+    )
+    def test_stale_run_reraised_from_fetch_remote_stats_and_lazy_load(
+        self, app_auth_config, section, count_method, load_method
+    ):
+        """A stale run is a run-level stop, not a per-section failure to swallow."""
+        flags = {"include_pages": False, "include_documents": False, "include_lists": False, section: True}
+        loader = _guarded_loader(app_auth_config, None, **flags)
+
+        with (
+            patch.object(loader, "_validate_creds"),
+            patch.object(loader, "_get_site_id", return_value="site-id"),
+            patch.object(loader, count_method, side_effect=StaleRunException("stale")),
+        ):
+            with pytest.raises(StaleRunException):
+                loader.fetch_remote_stats()
+
+        with (
+            patch.object(loader, "_validate_creds"),
+            patch.object(loader, load_method, side_effect=StaleRunException("stale")),
+        ):
+            with pytest.raises(StaleRunException):
+                list(loader.lazy_load())
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_deleted_row_reraised_from_file_download(self, mock_config, mock_get, app_auth_config):
+        """A deleted datasource stops the run instead of counting as one failed file."""
+        mock_config.loader_timeout = 30
+        loader = _guarded_loader(app_auth_config, MagicMock(side_effect=IndexDeletedException("gone")))
+        loader._access_token = "tok"
+
+        with pytest.raises(IndexDeletedException):
+            loader._download_and_extract_file("site-id", "drive-id", "item-id", "file.pdf")
+
+        mock_get.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "section, count_method, load_method",
+        [
+            ("include_pages", "_count_pages", "_load_and_yield_pages"),
+            ("include_documents", "_count_documents", "_load_and_yield_all_documents"),
+            ("include_lists", "_count_lists", "_load_and_yield_lists"),
+        ],
+    )
+    def test_deleted_row_reraised_from_fetch_remote_stats_and_lazy_load(
+        self, app_auth_config, section, count_method, load_method
+    ):
+        flags = {"include_pages": False, "include_documents": False, "include_lists": False, section: True}
+        loader = _guarded_loader(app_auth_config, None, **flags)
+
+        with (
+            patch.object(loader, "_validate_creds"),
+            patch.object(loader, "_get_site_id", return_value="site-id"),
+            patch.object(loader, count_method, side_effect=IndexDeletedException("gone")),
+        ):
+            with pytest.raises(IndexDeletedException):
+                loader.fetch_remote_stats()
+
+        with (
+            patch.object(loader, "_validate_creds"),
+            patch.object(loader, load_method, side_effect=IndexDeletedException("gone")),
+        ):
+            with pytest.raises(IndexDeletedException):
+                list(loader.lazy_load())
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_no_run_guard_by_default(self, mock_config, mock_get, loader):
+        """Without a guard the loader behaves as before."""
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 3
+        loader._access_token = "tok"
+        mock_get.return_value = MagicMock(status_code=200, json=MagicMock(return_value={"value": []}))
+
+        assert loader._make_graph_request("https://example.com/resource") == {"value": []}
 
 
 # ---------------------------------------------------------------------------
@@ -1605,7 +2323,7 @@ class TestProcessListItems:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             call_count[0] += 1
             if call_count[0] == 1:
                 return {
@@ -1708,7 +2426,7 @@ class TestCountPages:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             call_count[0] += 1
             if call_count[0] == 1:
                 return {"value": [{}, {}], "@odata.nextLink": "https://graph.microsoft.com/next"}
@@ -1768,7 +2486,7 @@ class TestCountFilesRecursive:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             call_count[0] += 1
             if call_count[0] == 1:
                 # Root contains one folder and one file
@@ -1849,7 +2567,7 @@ class TestCountListItems:
 
         call_count = [0]
 
-        def fake_graph(url):
+        def fake_graph(url, **kwargs):
             call_count[0] += 1
             if call_count[0] == 1:
                 return {"value": [{}, {}], "@odata.nextLink": "https://graph.microsoft.com/next"}
@@ -1995,6 +2713,17 @@ class TestFetchRemoteStats:
 
         mock_validate.assert_called_once()
 
+    def test_typed_error_reraised_from_fetch_remote_stats(self, loader):
+        """A typed auth/access error from one section (e.g. document counting) propagates
+        out of fetch_remote_stats instead of being logged and swallowed like a generic
+        failure — a sign-in/access problem will not go away by ignoring it."""
+        with patch.object(loader, '_validate_creds'):
+            with patch.object(loader, '_get_site_id', return_value="site-id"):
+                with patch.object(loader, '_count_pages', return_value=0):
+                    with patch.object(loader, '_count_documents', side_effect=SharePointAccessException("blocked")):
+                        with pytest.raises(SharePointAccessException):
+                            loader.fetch_remote_stats()
+
 
 # ---------------------------------------------------------------------------
 # TestLazyLoad
@@ -2102,6 +2831,17 @@ class TestLazyLoad:
         with patch.object(loader, '_validate_creds', side_effect=MissingIntegrationException("SharePoint")):
             with pytest.raises(MissingIntegrationException):
                 list(loader.lazy_load())
+
+    def test_typed_errors_reraised_from_lazy_load(self, loader):
+        """A typed auth/access error from document loading propagates out of lazy_load
+        instead of being counted as a failed section like a generic exception."""
+        with patch.object(loader, '_validate_creds'):
+            with patch.object(loader, '_load_and_yield_pages', return_value=iter([])):
+                with patch.object(
+                    loader, '_load_and_yield_all_documents', side_effect=SharePointAuthException("signed out")
+                ):
+                    with pytest.raises(SharePointAuthException):
+                        list(loader.lazy_load())
 
 
 # ---------------------------------------------------------------------------
@@ -2627,6 +3367,187 @@ class TestLoadAndYieldAllDocuments:
         mock_resolve.assert_called_once_with("d1", "Team", "site-abc")
         mock_load.assert_called_once_with("d1", "Shared Documents", "folder-item-id")
 
+    def test_forbidden_library_root_is_skipped_and_recorded(self, loader, two_drives):
+        """A library whose root is denied is skipped; the other libraries still load."""
+        loader.files_filter = ""
+        loader._get_site_id = MagicMock(return_value="site-id")
+        requested = []
+
+        def fake_request(url, raise_on_access_error=False):
+            requested.append(url)
+            if "/drives/d1/root/children" in url and raise_on_access_error:
+                raise SharePointAccessException("blocked")
+            return {"value": []}
+
+        with (
+            patch.object(loader, "_get_all_drives", return_value=two_drives),
+            patch.object(loader, "_resolve_all_scopes", return_value=[(two_drives, "", "")]),
+            patch.object(loader, "_make_graph_request", side_effect=fake_request),
+        ):
+            list(loader._load_and_yield_all_documents())
+
+        assert any("/drives/d2/root/children" in url for url in requested)
+        assert loader.denied_sections == [f"document library '{two_drives[0]['name']}'"]
+
+    @pytest.mark.parametrize("run", ["_load_and_yield_all_documents", "_count_documents"])
+    def test_every_library_denied_records_documents(self, loader, two_drives, run):
+        """With no readable library the whole documents section counts as denied."""
+        loader.files_filter = ""
+        loader._get_site_id = MagicMock(return_value="site-id")
+
+        with (
+            patch.object(loader, "_get_all_drives", return_value=two_drives),
+            patch.object(loader, "_resolve_all_scopes", return_value=[(two_drives, "", "")]),
+            patch.object(loader, "_make_graph_request", side_effect=SharePointAccessException("blocked")),
+        ):
+            result = getattr(loader, run)(*(["site-id"] if run == "_count_documents" else []))
+            if run == "_load_and_yield_all_documents":
+                list(result)
+            else:
+                assert result == (0, 0)
+
+        assert loader.denied_sections == ["documents"]
+
+
+# ---------------------------------------------------------------------------
+# TestUnavailableSite
+# ---------------------------------------------------------------------------
+
+
+def _http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.exceptions.HTTPError(response=response)
+
+
+class TestUnavailableSite:
+    """Only a failure that can pass on its own is reported as unavailable."""
+
+    TEMPORARY = [
+        requests.exceptions.ReadTimeout("slow"),
+        requests.exceptions.ConnectionError("no route"),
+        _http_error(408),
+        _http_error(429),
+        _http_error(503),
+    ]
+    REJECTED = [_http_error(400), _http_error(410)]
+
+    @pytest.mark.parametrize("error", TEMPORARY, ids=repr)
+    @pytest.mark.parametrize(("verb", "call"), [("get", "_get_site_id"), ("post", "_get_app_access_token")])
+    def test_temporary_failure_is_unavailable(self, loader, verb, call, error):
+        with (
+            patch.object(loader, "_get_headers", return_value={}),
+            patch(f"codemie.datasource.loader.sharepoint_loader.requests.{verb}", side_effect=error),
+            pytest.raises(SharePointUnavailableException),
+        ):
+            getattr(loader, call)()
+
+    @pytest.mark.parametrize("error", REJECTED, ids=repr)
+    @pytest.mark.parametrize(("verb", "call"), [("get", "_get_site_id"), ("post", "_get_app_access_token")])
+    def test_rejected_request_is_not_unavailable(self, loader, verb, call, error):
+        with (
+            patch.object(loader, "_get_headers", return_value={}),
+            patch(f"codemie.datasource.loader.sharepoint_loader.requests.{verb}", side_effect=error),
+            pytest.raises(UnauthorizedException) as exc_info,
+        ):
+            getattr(loader, call)()
+
+        assert not isinstance(exc_info.value, SharePointUnavailableException)
+
+
+# ---------------------------------------------------------------------------
+# TestDeniedSections
+# ---------------------------------------------------------------------------
+
+
+class TestDeniedSections:
+    """A denied section is skipped; the run fails only when nothing enabled could be read."""
+
+    @staticmethod
+    def _graph(denied, values=None):
+        values = values or {}
+
+        def fake_request(url, raise_on_access_error=False, raise_on_forbidden=False):
+            section = url.split("?")[0].rsplit("/", 1)[-1]
+            if section in denied and (raise_on_access_error or raise_on_forbidden):
+                raise SharePointAccessException("blocked")
+            return {"value": values.get(section, [])}
+
+        return fake_request
+
+    @pytest.fixture
+    def site_loader(self, loader):
+        loader._site_id = "site-id"
+        with patch.object(loader, "_validate_creds"):
+            yield loader
+
+    LIST = {"id": "l1", "displayName": "Tasks"}
+    ITEM = {"id": "1", "fields": {"Title": "x"}}
+
+    def test_denied_pages_do_not_stop_the_other_sections(self, site_loader):
+        graph = self._graph({"pages"}, {"lists": [self.LIST], "items": [self.ITEM]})
+        with patch.object(site_loader, "_make_graph_request", side_effect=graph):
+            docs = list(site_loader.lazy_load())
+
+        assert [doc.metadata["type"] for doc in docs] == ["list_item"]
+        assert site_loader.get_load_stats()["denied_sections"] == ["site pages"]
+
+    def test_denied_pages_do_not_stop_the_count(self, site_loader):
+        graph = self._graph({"pages"}, {"lists": [self.LIST], "items": [self.ITEM]})
+        with patch.object(site_loader, "_make_graph_request", side_effect=graph):
+            assert site_loader.fetch_remote_stats()["documents_count_key"] == 1
+
+    @pytest.mark.parametrize("run", ["fetch_remote_stats", "lazy_load"])
+    def test_every_enabled_section_denied_fails_and_names_them(self, site_loader, run):
+        site_loader.include_documents = False
+        with patch.object(site_loader, "_make_graph_request", side_effect=self._graph({"pages", "lists"})):
+            with pytest.raises(SharePointAccessException) as exc_info:
+                list(getattr(site_loader, run)())
+
+        message = str(exc_info.value)
+        assert site_loader.site_url in message
+        assert "site pages" in message and "lists" in message
+        assert "Save & Reindex" in message
+
+    @pytest.mark.parametrize("run", ["fetch_remote_stats", "lazy_load"])
+    def test_denied_only_section_fails(self, site_loader, run):
+        site_loader.include_documents = False
+        site_loader.include_lists = False
+        with patch.object(site_loader, "_make_graph_request", side_effect=self._graph({"pages"})):
+            with pytest.raises(SharePointAccessException):
+                list(getattr(site_loader, run)())
+
+    @pytest.mark.parametrize("run", ["fetch_remote_stats", "lazy_load"])
+    def test_denied_drives_listing_still_fails_the_run(self, site_loader, run):
+        with patch.object(site_loader, "_make_graph_request", side_effect=self._graph({"drives"})):
+            with pytest.raises(SharePointAccessException):
+                list(getattr(site_loader, run)())
+
+    def test_a_new_load_forgets_the_sections_denied_before(self, site_loader):
+        with patch.object(site_loader, "_make_graph_request", side_effect=self._graph({"pages"})):
+            list(site_loader.lazy_load())
+        with patch.object(site_loader, "_make_graph_request", side_effect=self._graph(set())):
+            list(site_loader.lazy_load())
+
+        assert site_loader.get_load_stats()["denied_sections"] == []
+
+    def test_stale_run_still_stops_while_reading_a_section(self, site_loader):
+        with patch.object(site_loader, "_make_graph_request", side_effect=StaleRunException("stale")):
+            with pytest.raises(StaleRunException):
+                list(site_loader.lazy_load())
+
+    def test_page_denied_midway_keeps_the_pages_already_read(self, site_loader):
+        """A later page of the listing turning 403 is not "nothing could be read"."""
+        site_loader.include_documents = False
+        site_loader.include_lists = False
+        first = {"value": [{"id": "p1"}], site_loader.ODATA_NEXT_LINK: "https://next"}
+        page = {"type": "page", "id": "p1", "content": "text"}
+        with (
+            patch.object(site_loader, "_make_graph_request", side_effect=[first, SharePointAccessException("blocked")]),
+            patch.object(site_loader, "_process_page", return_value=page),
+        ):
+            assert len(list(site_loader.lazy_load())) == 1
+
 
 # ---------------------------------------------------------------------------
 # TestCountDocuments
@@ -2776,3 +3697,68 @@ class TestMultiprocessExtraction:
             assert list(loader._process_file_item("site", "drive", item)) == []
 
         assert loader._total_files_failed == failed_before + 1
+
+
+# ---------------------------------------------------------------------------
+# Auth-error remedy depends on the auth type
+# ---------------------------------------------------------------------------
+
+
+class TestAuthMessageRemedyByAuthType:
+    """OAuth users are sent to Microsoft sign-in; integration users to the integration credentials."""
+
+    OAUTH_REMEDY = 'Sign in with Microsoft again on the edit page, then use "Save & Reindex".'
+
+    def test_oauth_missing_token_points_to_microsoft_sign_in(self, oauth_loader):
+        oauth_loader._stored_access_token = None
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            oauth_loader._validate_creds()
+
+        message = str(exc_info.value)
+        assert message.endswith(self.OAUTH_REMEDY)
+        assert "integration credentials" not in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_oauth_final_401_points_to_microsoft_sign_in(self, mock_config, mock_get, oauth_loader):
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 0
+        mock_get.return_value = MagicMock(status_code=401)
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            oauth_loader._make_graph_request("https://example.com/resource")
+
+        message = str(exc_info.value)
+        assert "Microsoft sign-in" in message
+        assert message.endswith(self.OAUTH_REMEDY)
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_integration_final_401_names_client_credentials(self, mock_config, mock_get, loader):
+        mock_config.loader_timeout = 30
+        mock_config.max_retries = 0
+        loader._access_token = "tok"
+        mock_get.return_value = MagicMock(status_code=401)
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._make_graph_request("https://example.com/resource")
+
+        message = str(exc_info.value)
+        assert "client ID or client secret" in message
+        assert "Microsoft sign-in" not in message
+        assert "Update the integration credentials" in message
+
+    @patch('codemie.datasource.loader.sharepoint_loader.requests.get')
+    @patch('codemie.datasource.loader.sharepoint_loader.SHAREPOINT_CONFIG')
+    def test_integration_site_401_names_client_credentials(self, mock_config, mock_get, loader):
+        mock_config.graph_base_url = "https://graph.microsoft.com"
+        mock_config.graph_api_version = "v1.0"
+        mock_config.loader_timeout = 30
+        loader._access_token = "tok"
+        mock_get.return_value = MagicMock(status_code=401)
+
+        with pytest.raises(SharePointAuthException) as exc_info:
+            loader._get_site_id()
+
+        assert "client ID or client secret" in str(exc_info.value)

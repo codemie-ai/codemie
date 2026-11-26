@@ -21,6 +21,8 @@ from langchain_core.documents import Document
 from codemie.datasource.loader.sharepoint_loader import SharePointAuthConfig, SharePointLoader
 from codemie.datasource.exceptions import (
     MissingIntegrationException,
+    SharePointAccessException,
+    SharePointAuthException,
 )
 
 
@@ -410,7 +412,7 @@ class TestSharePointLoaderStats:
         """Test fetching remote stats for documents."""
         mock_site_id.return_value = "test-site-id"
 
-        def mock_request_side_effect(url):
+        def mock_request_side_effect(url, **kwargs):
             if "drives" in url and "drives/" not in url:
                 return {"value": [{"id": "drive1", "name": "Documents"}]}
             elif "root/children" in url or "items/" in url:
@@ -451,7 +453,7 @@ class TestSharePointLoaderStats:
         """Test fetching remote stats for lists."""
         mock_site_id.return_value = "test-site-id"
 
-        def mock_request_side_effect(url):
+        def mock_request_side_effect(url, **kwargs):
             if "lists" in url and "items" not in url:
                 return {
                     "value": [
@@ -489,7 +491,7 @@ class TestSharePointLoaderStats:
         """Test fetching remote stats with all content types enabled."""
         mock_site_id.return_value = "test-site-id"
 
-        def mock_request_side_effect(url):
+        def mock_request_side_effect(url, **kwargs):
             if "pages" in url:
                 return {"value": [{"id": "page1"}]}
             elif "drives" in url and "drives/" not in url:
@@ -662,6 +664,30 @@ class TestSharePointLoaderGraphAPI:
         result = loader._make_graph_request("https://graph.microsoft.com/v1.0/test")
 
         assert result is None
+
+    @patch("codemie.datasource.loader.sharepoint_loader.requests.get")
+    def test_make_graph_request_forbidden_with_raise_on_access_error(self, mock_get):
+        """A 403 raises SharePointAccessException when raise_on_access_error=True
+        (drives listing / library root), instead of the default silent None."""
+        mock_get.return_value.status_code = 403
+
+        loader = SharePointLoader(
+            site_url="https://tenant.sharepoint.com/sites/testsite",
+            auth_config=SharePointAuthConfig(
+                tenant_id="test-tenant-id",
+                client_id="test-client-id",
+                client_secret="test-client-secret",
+            ),
+        )
+        loader._access_token = "test-token"
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            loader._make_graph_request("https://graph.microsoft.com/v1.0/test", raise_on_access_error=True)
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
+        assert "403" not in message
 
     @patch("codemie.datasource.loader.sharepoint_loader.requests.get")
     def test_make_graph_request_network_error(self, mock_get):
@@ -1304,9 +1330,8 @@ class TestSharePointLoaderOAuthAuthentication:
         assert loader._access_token == "stored-oauth-token"
 
     def test_get_oauth_access_token_missing_raises(self):
-        """Test _get_access_token raises UnauthorizedException when stored token is absent."""
-        from codemie.datasource.exceptions import UnauthorizedException
-
+        """Test _get_access_token raises the typed SharePointAuthException when the
+        stored token is absent."""
         loader = SharePointLoader(
             site_url="https://tenant.sharepoint.com/sites/testsite",
             auth_config=SharePointAuthConfig(
@@ -1315,8 +1340,12 @@ class TestSharePointLoaderOAuthAuthentication:
             ),
         )
 
-        with pytest.raises(UnauthorizedException):
+        with pytest.raises(SharePointAuthException) as exc_info:
             loader._get_access_token()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
 
     def test_get_oauth_access_token_cached(self):
         """Test that OAuth token is cached and returned on subsequent calls without re-resolving."""
@@ -1334,7 +1363,8 @@ class TestSharePointLoaderOAuthAuthentication:
         assert token1 == token2 == "stored-oauth-token"
 
     def test_validate_creds_oauth_missing_token_raises(self):
-        """Test _validate_creds raises MissingIntegrationException for OAuth with no stored token."""
+        """Test _validate_creds raises the typed SharePointAuthException for OAuth with
+        no stored token."""
         loader = SharePointLoader(
             site_url="https://tenant.sharepoint.com/sites/testsite",
             auth_config=SharePointAuthConfig(
@@ -1343,8 +1373,12 @@ class TestSharePointLoaderOAuthAuthentication:
             ),
         )
 
-        with pytest.raises(MissingIntegrationException):
+        with pytest.raises(SharePointAuthException) as exc_info:
             loader._validate_creds()
+
+        message = str(exc_info.value)
+        assert loader.site_url in message
+        assert "Save & Reindex" in message
 
     @patch("codemie.datasource.loader.sharepoint_loader.requests.get")
     def test_validate_creds_oauth_valid_token_calls_get_site_id(self, mock_get):

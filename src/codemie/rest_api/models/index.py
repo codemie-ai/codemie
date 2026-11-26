@@ -13,10 +13,12 @@
 # limitations under the License.
 
 import secrets
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Literal, Optional, List, ClassVar, Dict, Sequence
+from collections.abc import Iterator, Sequence
+from typing import Any, Literal, Optional, List, ClassVar, Dict
 from typing_extensions import Annotated
 from uuid import uuid4
 
@@ -36,6 +38,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.constants import FullDatasourceTypes
 from codemie.service.llm_service.llm_service import llm_service
 from sqlmodel import Field as SQLField, Session, select, Column, and_, or_, Index, text as sqltext
+from sqlalchemy import ColumnElement, case, func, type_coerce
 from sqlalchemy import update as sa_update
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB
@@ -106,6 +109,12 @@ class IndexTypeByContextTypeMapping(Enum):
 
 
 class IndexDeletedException(Exception): ...
+
+
+class StaleRunException(Exception):
+    """Raised when a guarded write or `ensure_current_run()` finds the row's persisted
+    run_token no longer matches the token this instance is bound to -- a newer job has
+    rotated it, so this (older) job must stop touching the row."""
 
 
 class GuardrailBlockedException(Exception): ...
@@ -282,6 +291,13 @@ class ProgressUpdate:
     tokens_usage: Optional[dict] = None
     lifecycle_state: Optional["LifecycleState"] = None
     clear_marked_stale_at: bool = False
+    fetch_started_at: datetime | None = None
+
+
+def _error_columns(text: str) -> dict[str, object]:
+    """Columns written when a run ends in error: shared by `set_error` and
+    `IndexInfo.rotate_run_token`'s `error_text` mode (Task 7 reuses this set)."""
+    return {"error": True, "text": text, "is_fetching": False, "is_queued": False}
 
 
 class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
@@ -333,6 +349,18 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
     )
     is_fetching: Optional[bool] = False
     is_queued: bool = SQLField(default=False)
+    run_token: str | None = SQLField(
+        default=None,
+        exclude=True,
+        nullable=True,
+        description="Opaque token of the job currently allowed to write fetch/progress state for this row",
+    )
+    fetch_started_at: datetime | None = SQLField(
+        default=None,
+        exclude=True,
+        nullable=True,
+        description="When the current fetch run started; used to detect a stuck fetch",
+    )
     last_reindex_triggered_at: Optional[datetime] = SQLField(default=None, nullable=True)
     setting_id: Optional[str] = None
     vcs_type: str = SQLField(default="git")
@@ -448,6 +476,52 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
     def repo_type(self) -> Literal["git", "svn"]:
         return self.vcs_type
 
+    def bind_job_token(self, token: str | None) -> None:
+        """Bind the run token this in-memory instance's guarded writers must match to persist.
+
+        Set with `object.__setattr__` rather than a `PrivateAttr` default: pydantic private
+        attributes live in `__pydantic_private__`, which is `None` (not a dict) on instances
+        SQLAlchemy hydrates from the database, so indexing into it raises. Guarded writers read
+        the bound token with `getattr(self, "_job_token", None)`, so an instance that was never
+        bound guards with `None` -- NULL-safe for tokenless rows, but it drops a write to a row
+        that already carries a token as stale.
+        """
+        object.__setattr__(self, "_job_token", token)
+
+    def ensure_current_run(self) -> None:
+        """Verify this instance's bound run token still matches the persisted row.
+
+        A no-op when unbound (`bind_job_token` was never called): tokenless callers and shared
+        paths exercised with a bare `MagicMock()` index must not be guarded. The name avoids an
+        `assert`-prefixed name on purpose -- `MagicMock` raises `AttributeError` for those,
+        treating them as a likely typo on an unconfigured mock.
+
+        Raises:
+            IndexDeletedException: the row no longer exists.
+            StaleRunException: a newer job has rotated the row's run_token.
+        """
+        token = getattr(self, "_job_token", None)
+        if token is None:
+            return
+        with Session(self.get_engine()) as session:
+            row = session.get(type(self), self.id)
+        if row is None:
+            raise IndexDeletedException(f"Index {self.id} was deleted")
+        if row.run_token != token:
+            raise StaleRunException(f"Index {self.id} run token no longer current")
+
+    def _raise_for_missed_write(self) -> None:
+        """Called when a guarded UPDATE affects 0 rows.
+
+        Distinguishes "row deleted" from "a newer job holds a different token" by checking
+        whether the row still exists.
+        """
+        with Session(self.get_engine()) as session:
+            row = session.get(type(self), self.id)
+        if row is None:
+            raise IndexDeletedException(f"Index {self.id} was deleted during update")
+        raise StaleRunException(f"Index {self.id} run token no longer current")
+
     @classmethod
     def create_from_repo(cls, repo, user):
         return cls.new(
@@ -485,7 +559,46 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             uploaded_files=file_processor.uploaded_files,
         )
 
+    # Written only by targeted UPDATEs (guarded writers, rotate_run_token(), try_expire_fetch()):
+    # the base class's full merge leaves them out of its UPDATE, so a rotation committed after
+    # this instance was loaded is never overwritten with the stale in-memory value.
+    _MERGE_EXCLUDED_COLUMNS: ClassVar[tuple[str, ...]] = ("run_token", "fetch_started_at")
+
+    # Run state a plain config save must not write back over a concurrent sweep or rotation.
+    _RUN_STATE_COLUMNS: ClassVar[tuple[str, ...]] = ("is_fetching", "is_queued", "error", "text")
+
+    @contextmanager
+    def preserving_run_state(self) -> Iterator[None]:
+        """Within the block, update() writes config only: the persisted run state columns and the
+        stored SharePoint OAuth token (access_token/expires_at) are kept from the row and copied
+        back onto this instance. Other update() calls are unaffected."""
+        object.__setattr__(self, "_preserve_run_state", True)
+        try:
+            yield
+        finally:
+            object.__setattr__(self, "_preserve_run_state", False)
+
+    def _columns_kept_on_merge(self, existing: Any) -> tuple[str, ...]:
+        columns = super()._columns_kept_on_merge(existing)
+        if not getattr(self, "_preserve_run_state", False):
+            return columns
+        if self.sharepoint is not None and existing.sharepoint is not None:
+            # The sharepoint column also carries config, so it is merged, but with the row's token.
+            self.sharepoint = self.sharepoint.model_copy(
+                update={
+                    "access_token": existing.sharepoint.access_token,
+                    "expires_at": existing.sharepoint.expires_at,
+                }
+            )
+        return columns + self._RUN_STATE_COLUMNS
+
+    def _merge_row_lock(self) -> dict[str, bool] | None:
+        # A token cleanup between the read and the commit would otherwise be undone by the merge.
+        # FOR NO KEY UPDATE: foreign-key checks on the row are not blocked.
+        return {"key_share": True} if getattr(self, "_preserve_run_state", False) else None
+
     def update(self, refresh=False, validate=True):
+        """Full merge-based update; run_token/fetch_started_at are never written by it."""
         try:
             super().update(refresh=refresh, validate=validate)
         except StaleDataError:
@@ -493,6 +606,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
 
     def start_fetching(self, is_incremental: bool = False):
         self._reset_state(is_incremental=is_incremental, is_fetching=True)
+        self.fetch_started_at = datetime.now()
         self.update_progress(
             ProgressUpdate(
                 completed=self.completed,
@@ -503,6 +617,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
                 complete_state=self.complete_state,
                 current__chunks_state=self.current__chunks_state,
                 processed_files=self.processed_files,
+                fetch_started_at=self.fetch_started_at,
             )
         )
 
@@ -673,18 +788,18 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         self.text = message
         self.is_fetching = False
         self.is_queued = False
-        self.update_progress(ProgressUpdate(error=True, text=self.text, is_fetching=False, is_queued=False))
+        self.update_progress(ProgressUpdate(**_error_columns(message)))
 
     def set_queued(self):
         self.is_queued = True
         self.completed = False
         self.error = False
         self.is_fetching = False
-        self.update()
+        self.update_progress(ProgressUpdate(is_queued=True, completed=False, error=False, is_fetching=False))
 
     def clear_queued(self):
         self.is_queued = False
-        self.update()
+        self.update_progress(ProgressUpdate(is_queued=False))
 
     def generate_otp(self):
         otp = secrets.token_urlsafe(32)
@@ -714,7 +829,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         return data
 
     @classmethod
-    def new(
+    def new(  # noqa: PLR0913  # existing factory; run_token adds one argument
         cls,
         project_name: str,
         repo_name: str,
@@ -727,6 +842,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         embeddings_model: str | None = None,
         summarization_model: str | None = None,
         setting_id: Optional[str] = None,
+        run_token: str | None = None,
         **kwargs,
     ) -> "IndexInfo":
         # Resolved lazily rather than as a default argument: default_embedding_model/default_llm_model
@@ -775,6 +891,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             google_doc_link=google_doc_link,
             uploaded_files=uploaded_files,
             vcs_type=vcs_type,
+            run_token=run_token,
         )
         obj.save(refresh=True)
         return obj
@@ -1078,6 +1195,15 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         return entries
 
     @classmethod
+    def _not_queued_sharepoint(cls) -> ColumnElement[bool]:
+        """Excludes queued SharePoint rows from the stale-job watchdog.
+
+        A queued SharePoint job waits for a slot without refreshing update_date. Resuming it would
+        rotate its run token, and the queued full reprocess would then run nothing when its slot opens.
+        """
+        return or_(cls.index_type != "knowledge_base_sharepoint", cls.is_queued.is_not(True))
+
+    @classmethod
     def get_stale_in_progress(cls, threshold_seconds: int, limit: int = 5) -> list["IndexInfo"]:
         """Return IndexInfo records stuck in IN_PROGRESS for longer than threshold.
 
@@ -1092,6 +1218,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
                 .where(cls.completed == False)  # noqa: E712
                 .where(cls.error == False)  # noqa: E712
                 .where(cls.is_fetching == False)  # noqa: E712
+                .where(cls._not_queued_sharepoint())
                 .where(or_(cls.update_date.is_(None), cls.update_date < cutoff))
                 .order_by(cls.update_date.asc())
                 .limit(limit)
@@ -1122,6 +1249,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             .where(cls.id == index_id)
             .where(cls.completed == False)  # noqa: E712
             .where(cls.error == False)  # noqa: E712
+            .where(cls._not_queued_sharepoint())
             .where(or_(cls.update_date.is_(None), cls.update_date < cutoff))
             .values(update_date=claim_timestamp)
         )
@@ -1129,6 +1257,53 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             result = session.execute(stmt)
             session.commit()
             return result.rowcount == 1
+
+    @classmethod
+    def _sharepoint_fetch_expired_filters(cls, timeout_seconds: int) -> tuple[ColumnElement[bool], ...]:
+        cutoff = datetime.now() - timedelta(seconds=timeout_seconds)
+        return (
+            cls.index_type == "knowledge_base_sharepoint",
+            cls.is_fetching == True,  # noqa: E712
+            or_(cls.fetch_started_at.is_(None), cls.fetch_started_at < cutoff),
+        )
+
+    @classmethod
+    def get_expired_sharepoint_fetching(cls, timeout_seconds: int, limit: int) -> list["IndexInfo"]:
+        """Return SharePoint datasources still Fetching past the time limit (NULL fetch_started_at counts)."""
+        with Session(cls.get_engine()) as session:
+            statement = (
+                select(cls)
+                .where(*cls._sharepoint_fetch_expired_filters(timeout_seconds))
+                .order_by(cls.fetch_started_at.asc())
+                .limit(limit)
+            )
+            return list(session.exec(statement).all())
+
+    @classmethod
+    def try_expire_fetch(cls, index_id: str, timeout_seconds: int, message: str) -> bool:
+        """Atomically move an expired SharePoint fetch to Error, rotating the run token so the
+        hung job's later writes are rejected, and clearing its stored OAuth token (the hung job
+        never reaches its own cleanup). True only for the caller whose UPDATE matched."""
+        stmt = (
+            sa_update(cls)
+            .where(cls.id == index_id)
+            .where(*cls._sharepoint_fetch_expired_filters(timeout_seconds))
+            .values(run_token=uuid4().hex, sharepoint=cls.cleared_sharepoint_oauth_token(), **_error_columns(message))
+        )
+        with Session(cls.get_engine()) as session:
+            result = session.execute(stmt)
+            session.commit()
+            return result.rowcount == 1
+
+    @classmethod
+    def cleared_sharepoint_oauth_token(cls) -> ColumnElement[Any]:
+        """SQL value for `sharepoint` with access_token/expires_at blanked and every other key kept.
+
+        A row whose sharepoint is not a JSON object (SQL NULL or JSON null) keeps its value.
+        """
+        column = type_coerce(cls.sharepoint, JSONB)
+        cleared = func.jsonb_build_object("access_token", "", "expires_at", 0)
+        return case((func.jsonb_typeof(column) == "object", column.op("||")(cleared)), else_=column)
 
     @classmethod
     def stamp_reindex_triggered_at(cls, index_id: str) -> datetime:
@@ -1148,6 +1323,57 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             session.commit()
         return ts
 
+    @classmethod
+    def rotate_run_token(
+        cls,
+        index_id: str,
+        *,
+        set_fetch_start: bool = False,
+        error_text: str | None = None,
+        unchanged_row: "IndexInfo | None" = None,
+    ) -> str | None:
+        """Issue a fresh run token for index_id with one UPDATE, invalidating any older job's
+        token, and return the new token.
+
+        The mode is chosen by whether error_text is not None:
+          - plain (default): writes run_token only; update_date is left untouched.
+          - set_fetch_start=True: also writes fetch_started_at=now, is_fetching=True,
+            is_queued=False, error=False, text="".
+          - error_text=...: also writes the shared _error_columns() set (error=True, text,
+            is_fetching=False, is_queued=False) and clears the stored SharePoint OAuth token,
+            since the superseded run never reaches its own cleanup. Only a row still Fetching
+            is changed: a run that finished meanwhile keeps its state, and None is returned.
+
+        unchanged_row makes the rotation conditional on the row still carrying the token it had when
+        unchanged_row was read: if another run took over since, or the row is gone, nothing is
+        written and None is returned.
+        """
+        new_token = uuid4().hex
+        values: dict[str, object] = {"run_token": new_token}
+        if error_text is not None:
+            values.update(_error_columns(error_text))
+            values["sharepoint"] = cls.cleared_sharepoint_oauth_token()
+        elif set_fetch_start:
+            values.update(
+                fetch_started_at=datetime.now(),
+                is_fetching=True,
+                is_queued=False,
+                error=False,
+                text="",
+            )
+        stmt = sa_update(cls).where(cls.id == index_id)
+        if error_text is not None:
+            stmt = stmt.where(cls.is_fetching.is_(True))
+        if unchanged_row is not None:
+            stmt = stmt.where(cls.run_token.is_not_distinct_from(unchanged_row.run_token))
+        stmt = stmt.values(**values)
+        with Session(cls.get_engine()) as session:
+            result = session.execute(stmt)
+            session.commit()
+        if (error_text is not None or unchanged_row is not None) and result.rowcount == 0:
+            return None
+        return new_token
+
     def update_progress(self, update: ProgressUpdate) -> None:
         """Update progress fields only, preserving metadata (description, project_space_visible).
 
@@ -1157,56 +1383,54 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         This method prevents the metadata-revert bug where full object merge would write stale
         in-memory metadata values back to the database during long-running async processes.
         Only provided fields are updated; None values are skipped.
+
+        Guarded by the bound run token (see bind_job_token()): the UPDATE only matches a row
+        whose run_token is NOT DISTINCT FROM the bound token (NULL-safe, so tokenless rows are
+        unaffected). A miss raises IndexDeletedException (row gone) or StaleRunException (a
+        newer job rotated the token) via _raise_for_missed_write().
         """
         update_kwargs = self._build_progress_update_kwargs(update)
 
         if not update_kwargs:
             return
 
-        stmt = sa_update(self.__class__).where(self.__class__.id == self.id).values(**update_kwargs)
+        token = getattr(self, "_job_token", None)
+        stmt = (
+            sa_update(self.__class__)
+            .where(self.__class__.id == self.id)
+            .where(self.__class__.run_token.is_not_distinct_from(token))
+            .values(**update_kwargs)
+        )
 
-        try:
-            with Session(self.get_engine()) as session:
-                result = session.execute(stmt)
-                session.commit()
-                if result.rowcount == 0:
-                    raise StaleDataError(f"Record {self.id} has been deleted")
-        except Exception as e:
-            if "deleted" in str(e).lower():
-                raise IndexDeletedException(f"Index {self.id} was deleted during update")
-            raise
+        with Session(self.get_engine()) as session:
+            result = session.execute(stmt)
+            session.commit()
+            if result.rowcount == 0:
+                self._raise_for_missed_write()
+
+    _PROGRESS_UPDATE_FIELDS: ClassVar[tuple] = (
+        'current_state',
+        'complete_state',
+        'completed',
+        'error',
+        'is_fetching',
+        'is_queued',
+        'current__chunks_state',
+        'processing_info',
+        'processed_files',
+        'uploaded_files',
+        'text',
+        'last_reindex_triggered_at',
+        'tokens_usage',
+        'lifecycle_state',
+        'fetch_started_at',
+    )
 
     def _build_progress_update_kwargs(self, update: ProgressUpdate) -> dict:
         """Build kwargs dict for update_progress, skipping None values."""
-        update_kwargs = {}
-        if update.current_state is not None:
-            update_kwargs['current_state'] = update.current_state
-        if update.complete_state is not None:
-            update_kwargs['complete_state'] = update.complete_state
-        if update.completed is not None:
-            update_kwargs['completed'] = update.completed
-        if update.error is not None:
-            update_kwargs['error'] = update.error
-        if update.is_fetching is not None:
-            update_kwargs['is_fetching'] = update.is_fetching
-        if update.is_queued is not None:
-            update_kwargs['is_queued'] = update.is_queued
-        if update.current__chunks_state is not None:
-            update_kwargs['current__chunks_state'] = update.current__chunks_state
-        if update.processing_info is not None:
-            update_kwargs['processing_info'] = update.processing_info
-        if update.processed_files is not None:
-            update_kwargs['processed_files'] = update.processed_files
-        if update.uploaded_files is not None:
-            update_kwargs['uploaded_files'] = update.uploaded_files
-        if update.text is not None:
-            update_kwargs['text'] = update.text
-        if update.last_reindex_triggered_at is not None:
-            update_kwargs['last_reindex_triggered_at'] = update.last_reindex_triggered_at
-        if update.tokens_usage is not None:
-            update_kwargs['tokens_usage'] = update.tokens_usage
-        if update.lifecycle_state is not None:
-            update_kwargs['lifecycle_state'] = update.lifecycle_state
+        update_kwargs = {
+            field: value for field in self._PROGRESS_UPDATE_FIELDS if (value := getattr(update, field)) is not None
+        }
         if update.clear_marked_stale_at:
             update_kwargs['marked_stale_at'] = None
 

@@ -266,3 +266,16 @@ def test_enrich_index_with_schedule_no_schedule(mock_get, mock_index_info):
 
     assert result["cron_expression"] is None
     assert result["timezone"] == "UTC"
+
+
+@pytest.mark.parametrize(
+    ("denied", "line"),
+    [(["site pages", "lists"], "#### Skipped Without Access: site pages, lists\n"), ([], None)],
+)
+def test_processing_summary_names_sections_skipped_without_access(denied, line):
+    datasource = MagicMock(processing_info={"denied_sections": denied}, current__chunks_state=1)
+    datasource.is_code_index.return_value = False
+
+    summary = IndexStatusService.get_processing_summary_markdown(datasource)
+
+    assert (line in summary) if line else ("Skipped Without Access" not in summary)

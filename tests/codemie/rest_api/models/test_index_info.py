@@ -13,9 +13,12 @@
 # limitations under the License.
 
 import json
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import class_mapper
 from sqlalchemy.orm.exc import StaleDataError
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +28,7 @@ from codemie.rest_api.models.index import (
     JiraIndexInfo,
     LifecycleState,
     ProgressUpdate,
+    StaleRunException,
 )
 from codemie.rest_api.security.user import User
 
@@ -652,3 +656,503 @@ class TestStampReindexTriggeredAt:
         assert returned == params["last_reindex_triggered_at"]
         assert "update_date" not in params
         session.commit.assert_called_once()
+
+
+def _mock_session(mocker, rowcount=1, existing_row=None):
+    """Patch codemie.rest_api.models.index.Session for every `with Session(...)` call site.
+
+    `execute(...).rowcount` drives the guarded-write success/miss branch; `get(...)` drives the
+    existence check `_raise_for_missed_write()`/`ensure_current_run()` run on a miss.
+    """
+    mock_session_cls = mocker.patch('codemie.rest_api.models.index.Session')
+    session = mock_session_cls.return_value.__enter__.return_value
+    session.execute.return_value.rowcount = rowcount
+    session.get.return_value = existing_row
+    return session
+
+
+def _bare_index_info() -> IndexInfo:
+    """Build an unbound IndexInfo the way SQLAlchemy hydrates a loaded row: __new__ plus
+    instance-state setup (no __init__), leaving __pydantic_private__ as None -- the shape
+    bind_job_token's docstring calls out as incompatible with a PrivateAttr default.
+    tests/conftest.py:143-149 mocks get_engine, so a real DB load is impossible here.
+    """
+    obj = IndexInfo.__new__(IndexInfo)
+    class_mapper(IndexInfo).class_manager.setup_instance(obj)
+    for name, value in {
+        "id": "idx-null-token",
+        "project_name": "proj",
+        "repo_name": "repo",
+        "index_type": "knowledge_base_sharepoint",
+        "description": "",
+        "current_state": 0,
+        "complete_state": 0,
+        "current__chunks_state": 0,
+        "processed_files": [],
+        "completed": False,
+        "error": False,
+        "is_fetching": False,
+        "is_queued": False,
+        "text": "",
+        "processing_info": {},
+        "lifecycle_state": LifecycleState.ACTIVE,
+        "marked_stale_at": None,
+        "run_token": None,
+        "fetch_started_at": None,
+        "update_date": None,
+    }.items():
+        object.__setattr__(obj, name, value)
+    assert obj.__pydantic_private__ is None
+    return obj
+
+
+class TestGuardedWrites:
+    def test_guarded_write_dropped_on_token_mismatch(self, mocker, index_info):
+        index_info.bind_job_token("a")
+        _mock_session(mocker, rowcount=0, existing_row=MagicMock())
+
+        with pytest.raises(StaleRunException):
+            index_info.set_error("x")
+
+    def test_guarded_write_deleted_row_raises_index_deleted(self, mocker, index_info):
+        index_info.bind_job_token("a")
+        _mock_session(mocker, rowcount=0, existing_row=None)
+
+        with pytest.raises(IndexDeletedException):
+            index_info.set_error("x")
+
+    def test_update_progress_stale_not_converted_to_index_deleted(self, mocker, index_info):
+        index_info.bind_job_token("a")
+        _mock_session(mocker, rowcount=0, existing_row=MagicMock())
+
+        with pytest.raises(StaleRunException) as exc_info:
+            index_info.update_progress(ProgressUpdate(current_state=1))
+
+        assert not isinstance(exc_info.value, IndexDeletedException)
+
+    def test_guarded_sql_uses_is_not_distinct_from(self, mocker, index_info):
+        session = _mock_session(mocker, rowcount=1)
+
+        index_info.set_error("boom")
+
+        stmt = session.execute.call_args[0][0]
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        assert "run_token IS NOT DISTINCT FROM" in sql
+        # Unbound instance: the bound token is None, which renders as a literal NULL, not a param.
+        assert "run_token IS NOT DISTINCT FROM NULL" in sql
+        assert "run_token" not in compiled.params
+
+    def test_ensure_current_run_noop_when_unbound(self, mocker, index_info):
+        mock_session_cls = mocker.patch('codemie.rest_api.models.index.Session')
+
+        index_info.ensure_current_run()
+
+        mock_session_cls.assert_not_called()
+
+    def test_ensure_current_run_raises_stale_run_exception_on_mismatch(self, mocker, index_info):
+        index_info.bind_job_token("a")
+        _mock_session(mocker, existing_row=MagicMock(run_token="b"))
+
+        with pytest.raises(StaleRunException):
+            index_info.ensure_current_run()
+
+    def test_ensure_current_run_raises_index_deleted_when_row_gone(self, mocker, index_info):
+        index_info.bind_job_token("a")
+        _mock_session(mocker, existing_row=None)
+
+        with pytest.raises(IndexDeletedException):
+            index_info.ensure_current_run()
+
+
+class TestNullTokenLifecycle:
+    def test_null_token_lifecycle(self, mocker):
+        obj = _bare_index_info()
+        session = _mock_session(mocker, rowcount=1)
+
+        obj.start_fetching()
+        obj.set_queued()
+        obj.clear_queued()
+        obj.start_progress(complete_state=10)
+        obj.move_progress(count=1)
+        obj.complete_progress()
+
+        assert obj.completed is True
+        assert obj.is_queued is False
+        assert len(session.execute.call_args_list) == 6
+
+        set_queued_stmt = session.execute.call_args_list[1].args[0]
+        clear_queued_stmt = session.execute.call_args_list[2].args[0]
+        for stmt in (set_queued_stmt, clear_queued_stmt):
+            assert "update_date" in stmt.compile().params
+
+
+class TestRotateRunToken:
+    def test_rotate_plain_writes_token_only(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        token = IndexInfo.rotate_run_token("idx-1")
+
+        params = session.execute.call_args[0][0].compile().params
+        assert params["run_token"] == token
+        assert "update_date" not in params
+        assert "fetch_started_at" not in params
+        assert "is_fetching" not in params
+
+    def test_rotate_set_fetch_start_columns(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", set_fetch_start=True)
+
+        params = session.execute.call_args[0][0].compile().params
+        assert "run_token" in params
+        assert "fetch_started_at" in params
+        assert params["is_fetching"] is True
+        assert params["is_queued"] is False
+        assert params["error"] is False
+        assert params["text"] == ""
+
+    def test_rotate_error_text_columns(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", error_text="boom")
+
+        params = session.execute.call_args[0][0].compile().params
+        assert "run_token" in params
+        assert "fetch_started_at" not in params
+        assert params["error"] is True
+        assert params["text"] == "boom"
+        assert params["is_fetching"] is False
+        assert params["is_queued"] is False
+
+
+def test_start_fetching_sets_fetch_started_at(mocker, index_info):
+    _mock_session(mocker, rowcount=1)
+    before = datetime.now()
+
+    index_info.start_fetching()
+
+    assert index_info.fetch_started_at is not None
+    assert index_info.fetch_started_at >= before
+
+
+def test_start_fetching_persists_fetch_started_at(mocker, index_info):
+    session = _mock_session(mocker, rowcount=1)
+
+    index_info.start_fetching()
+
+    params = session.execute.call_args[0][0].compile().params
+    assert params["fetch_started_at"] is not None
+    assert params["fetch_started_at"] == index_info.fetch_started_at
+
+
+def test_update_merge_never_writes_run_token_or_fetch_started_at(index_info):
+    """A full-object update() leaves run_token/fetch_started_at out of the merge's UPDATE, so a
+    rotation committed by another session after the row was read is never overwritten."""
+    from sqlalchemy import inspect as sa_inspect
+
+    persisted_start = datetime(2026, 1, 1, 12, 0)
+    existing = MagicMock(run_token="rotated-token", fetch_started_at=persisted_start)
+    merged = _bare_index_info()
+    object.__setattr__(merged, "run_token", "stale-token")
+    object.__setattr__(merged, "fetch_started_at", None)
+    index_info.run_token = "stale-token"
+    session = MagicMock()
+    session.get.return_value = existing
+    session.merge.return_value = merged
+
+    with patch('codemie.rest_api.models.base.get_session') as mock_get_session:
+        mock_get_session.return_value.__enter__.return_value = session
+        index_info.update(validate=False)
+
+    state = sa_inspect(merged)
+    assert not state.attrs.run_token.history.has_changes()
+    assert not state.attrs.fetch_started_at.history.has_changes()
+    assert merged.run_token == "rotated-token"
+    assert merged.fetch_started_at == persisted_start
+    assert index_info.run_token == "rotated-token"
+    session.commit.assert_called_once()
+
+
+class TestOAuthTokenClearedOnExpiry:
+    """Expiring or superseding a run with an error clears the stored OAuth token in the same UPDATE."""
+
+    @staticmethod
+    def _set_clause(session) -> str:
+        sql = " ".join(str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect())).split())
+        return sql.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
+
+    def test_try_expire_fetch_clears_oauth_token(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.try_expire_fetch("idx-1", 1800, "msg")
+
+        set_clause = self._set_clause(session)
+        assert "sharepoint=" in set_clause
+        assert "jsonb_build_object(" in set_clause
+        params = set(session.execute.call_args[0][0].compile().params.values())
+        assert {"access_token", "expires_at"} <= params
+
+    def test_rotate_error_text_clears_oauth_token(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", error_text="boom")
+
+        assert "sharepoint=" in self._set_clause(session)
+
+    @pytest.mark.parametrize("kwargs", [{}, {"set_fetch_start": True}])
+    def test_rotate_without_error_keeps_oauth_token(self, mocker, kwargs):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", **kwargs)
+
+        assert "sharepoint=" not in self._set_clause(session)
+
+
+def test_guarded_columns_not_in_model_dump_or_schema(index_info):
+    dump = index_info.model_dump()
+    assert "run_token" not in dump
+    assert "fetch_started_at" not in dump
+
+    serialization_schema = IndexInfo.model_json_schema(mode="serialization")
+    assert "run_token" not in serialization_schema.get("properties", {})
+    assert "fetch_started_at" not in serialization_schema.get("properties", {})
+
+    # exclude=True only drops a field from serialization; validation (input) still accepts it.
+    validation_schema = IndexInfo.model_json_schema(mode="validation")
+    assert "run_token" in validation_schema.get("properties", {})
+    assert "fetch_started_at" in validation_schema.get("properties", {})
+
+
+class TestSharePointFetchExpiry:
+    def test_expires_sharepoint_fetching_over_limit_and_null_fetch_start(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+        session.exec.return_value.all.return_value = []
+
+        IndexInfo.get_expired_sharepoint_fetching(1800, 5)
+
+        sql = str(session.exec.call_args[0][0].compile(dialect=postgresql.dialect()))
+        assert "index_info.is_fetching" in sql
+        assert "index_info.fetch_started_at IS NULL" in sql
+        assert "index_info.fetch_started_at <" in sql
+        assert "LIMIT" in sql
+
+        assert IndexInfo.try_expire_fetch("idx-1", 1800, "msg") is True
+        params = session.execute.call_args[0][0].compile().params
+        assert params["error"] is True
+        assert params["text"] == "msg"
+        assert params["is_fetching"] is False
+        assert params["is_queued"] is False
+        assert params["run_token"]
+
+    def test_try_expire_fetch_sql_filters_sharepoint_type(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.try_expire_fetch("idx-1", 1800, "msg")
+
+        stmt = session.execute.call_args[0][0]
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert "index_info.index_type =" in sql
+        assert "index_info.is_fetching" in sql
+        assert "index_info.fetch_started_at IS NULL OR index_info.fetch_started_at <" in sql
+        assert "knowledge_base_sharepoint" in stmt.compile().params.values()
+
+    def test_does_not_touch_non_sharepoint_fetching(self, mocker):
+        session = _mock_session(mocker, rowcount=0)
+        session.exec.return_value.all.return_value = []
+
+        IndexInfo.get_expired_sharepoint_fetching(1800, 5)
+        select_params = session.exec.call_args[0][0].compile().params
+        assert "knowledge_base_sharepoint" in select_params.values()
+        assert IndexInfo.try_expire_fetch("idx-git", 1800, "msg") is False
+
+    def test_second_claim_returns_false(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+        assert IndexInfo.try_expire_fetch("idx-1", 1800, "msg") is True
+        session.execute.return_value.rowcount = 0
+        assert IndexInfo.try_expire_fetch("idx-1", 1800, "msg") is False
+
+
+# EPMCDME-13219 review fixes
+
+
+def _where_sql(session) -> str:
+    sql = " ".join(str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect())).split())
+    return sql.split(" WHERE ", 1)[1]
+
+
+class TestRotateErrorTextGuard:
+    def test_error_rotation_only_matches_a_fetching_row(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        token = IndexInfo.rotate_run_token("idx-1", error_text="boom")
+
+        assert token is not None
+        assert "is_fetching IS true" in _where_sql(session)
+
+    def test_error_rotation_on_finished_row_changes_nothing_and_returns_none(self, mocker):
+        _mock_session(mocker, rowcount=0)
+
+        assert IndexInfo.rotate_run_token("idx-1", error_text="boom") is None
+
+    @pytest.mark.parametrize("kwargs", [{}, {"set_fetch_start": True}])
+    def test_other_rotations_stay_unconditional(self, mocker, kwargs):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", **kwargs)
+
+        assert "is_fetching" not in _where_sql(session)
+        assert "run_token" not in _where_sql(session)
+
+
+class TestRotateUnchangedRowGuard:
+    def test_rotation_only_matches_the_token_that_was_read(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        token = IndexInfo.rotate_run_token("idx-1", unchanged_row=MagicMock(run_token="tok-read"))
+
+        assert "run_token IS NOT DISTINCT FROM" in _where_sql(session)
+        params = session.execute.call_args[0][0].compile(dialect=postgresql.dialect()).params
+        assert "tok-read" in params.values()
+        assert token == params["run_token"]
+
+    def test_rotation_matches_a_row_that_never_had_a_run(self, mocker):
+        session = _mock_session(mocker, rowcount=1)
+
+        IndexInfo.rotate_run_token("idx-1", unchanged_row=MagicMock(run_token=None))
+
+        assert "run_token IS NOT DISTINCT FROM NULL" in _where_sql(session)
+
+    def test_rotation_after_another_run_took_over_returns_none(self, mocker):
+        _mock_session(mocker, rowcount=0)
+
+        assert IndexInfo.rotate_run_token("idx-1", unchanged_row=MagicMock(run_token="tok-read")) is None
+
+    def test_failed_precheck_does_not_touch_a_run_started_meanwhile(self, mocker):
+        session = _mock_session(mocker, rowcount=0)
+
+        token = IndexInfo.rotate_run_token("idx-1", error_text="bad", unchanged_row=MagicMock(run_token="tok-read"))
+
+        assert token is None
+        where = _where_sql(session)
+        assert "is_fetching IS true" in where and "run_token IS NOT DISTINCT FROM" in where
+
+
+class TestWatchdogSkipsQueuedSharePoint:
+    _QUEUED_SHAREPOINT_GUARD = "index_info.index_type != %(index_type_1)s OR index_info.is_queued IS NOT true"
+
+    def test_get_stale_in_progress_excludes_queued_sharepoint(self, mocker):
+        session = _mock_session(mocker)
+
+        IndexInfo.get_stale_in_progress(threshold_seconds=300)
+
+        stmt = session.exec.call_args[0][0]
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        assert self._QUEUED_SHAREPOINT_GUARD in " ".join(str(compiled).split())
+        assert compiled.params["index_type_1"] == "knowledge_base_sharepoint"
+
+    def test_try_claim_for_resume_excludes_queued_sharepoint(self, mocker):
+        session = _mock_session(mocker, rowcount=0)
+
+        assert IndexInfo.try_claim_for_resume("idx-1", 300) is False
+
+        compiled = session.execute.call_args[0][0].compile(dialect=postgresql.dialect())
+        assert self._QUEUED_SHAREPOINT_GUARD in " ".join(str(compiled).split())
+        assert compiled.params["index_type_1"] == "knowledge_base_sharepoint"
+
+
+class TestBoundTokenGuard:
+    """The guarded WHERE uses the token bound to the job, not the row's persisted run_token."""
+
+    @pytest.mark.parametrize("write", ["set_error", "complete_progress"])
+    def test_guard_uses_bound_job_token(self, mocker, index_info, write):
+        index_info.run_token = "persisted"
+        index_info.bind_job_token("job")
+        session = _mock_session(mocker, rowcount=1)
+
+        getattr(index_info, write)(*(["boom"] if write == "set_error" else []))
+
+        compiled = session.execute.call_args[0][0].compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        assert "run_token IS NOT DISTINCT FROM %(run_token_1)s" in sql
+        assert compiled.params["run_token_1"] == "job"
+        assert "persisted" not in compiled.params.values()
+
+
+class TestPreservingRunState:
+    """A plain save merges config but leaves the run state and the stored OAuth token alone."""
+
+    @staticmethod
+    def _merge(index_info, existing, merged):
+        session = MagicMock()
+        session.get.return_value = existing
+        session.merge.return_value = merged
+        with patch('codemie.rest_api.models.base.get_session') as mock_get_session:
+            mock_get_session.return_value.__enter__.return_value = session
+            index_info.update(validate=False)
+        return session
+
+    @staticmethod
+    def _rows():
+        from codemie.rest_api.models.index import SharePointIndexInfo
+
+        site = "https://t.sharepoint.com/sites/a"
+        existing = MagicMock(
+            run_token="rotated",
+            fetch_started_at=None,
+            is_fetching=False,
+            is_queued=False,
+            error=True,
+            text="expired",
+            sharepoint=SharePointIndexInfo(site_url=site, access_token="", expires_at=0),
+        )
+        merged = _bare_index_info()
+        for name, value in {"is_fetching": True, "error": False, "text": "", "is_queued": False}.items():
+            object.__setattr__(merged, name, value)
+        return existing, merged, SharePointIndexInfo(site_url=site + "-new", access_token="old-enc", expires_at=99)
+
+    def test_state_columns_and_oauth_token_kept_from_the_row(self, index_info):
+        from sqlalchemy import inspect as sa_inspect
+
+        existing, merged, stale_config = self._rows()
+        index_info.is_fetching, index_info.error, index_info.text = True, False, ""
+        index_info.sharepoint = stale_config
+
+        with index_info.preserving_run_state():
+            session = self._merge(index_info, existing, merged)
+
+        state = sa_inspect(merged)
+        for name in ("is_fetching", "error", "text", "is_queued"):
+            assert not getattr(state.attrs, name).history.has_changes(), name
+        written = session.merge.call_args[0][0].sharepoint
+        assert written.site_url.endswith("-new")
+        assert (written.access_token, written.expires_at) == ("", 0)
+        assert (index_info.is_fetching, index_info.error, index_info.text) == (False, True, "expired")
+
+    def test_plain_save_locks_the_row_so_a_cleared_token_cannot_come_back(self, index_info):
+        existing, merged, stale_config = self._rows()
+        index_info.sharepoint = stale_config
+
+        with index_info.preserving_run_state():
+            session = self._merge(index_info, existing, merged)
+
+        assert session.get.call_args.kwargs["with_for_update"] == {"key_share": True}
+
+    def test_other_updates_do_not_lock_the_row(self, index_info):
+        existing, merged, stale_config = self._rows()
+        index_info.sharepoint = stale_config
+
+        session = self._merge(index_info, existing, merged)
+
+        assert not session.get.call_args.kwargs.get("with_for_update")
+
+    def test_full_update_unchanged_outside_the_context(self, index_info):
+        existing, merged, stale_config = self._rows()
+        index_info.sharepoint = stale_config
+
+        with index_info.preserving_run_state():
+            pass
+        session = self._merge(index_info, existing, merged)
+
+        assert session.merge.call_args[0][0].sharepoint.access_token == "old-enc"
+        assert index_info.error is True  # fixture value, not the row's

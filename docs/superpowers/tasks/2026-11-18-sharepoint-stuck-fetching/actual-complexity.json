@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-11-19T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 25,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches 4+ components across subsystems: IndexInfo model (run token, fetch expiry, stale-run guard), DatasourceConcurrencyManager, BaseDatasourceProcessor, SharePoint loader and processor, SharePoint/index routers, datasource trigger actors and the cron stale-indexing watchdog. Introduces a new run-token fencing abstraction (StaleRunException / ensure_current_run) shared across the indexing pipeline." },
+    { "dimension": "technical_risk", "reason": "Concurrency-sensitive change with no exact precedent: run-token rotation to drop writes from superseded jobs, atomic DB-level fetch expiry in the watchdog, and stale-run handling inside the semaphore slot. The existing try_claim_for_resume watchdog pattern covers part of it, so L rather than XL; the schema change is two nullable columns with a clean downgrade." },
+    { "dimension": "file_change_estimate", "reason": "25 files changed (3616 insertions): 13 source/config/migration files across src/codemie/datasource, rest_api, triggers, external/alembic and config, plus 12 test files. 16+ files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "API (index and SharePoint routers), Service/datasource processing, DB-Persistence (alembic migration adding run_token and fetch_started_at to index_info), Infrastructure (cron watchdog, datasource config) and the External SharePoint/Graph loader. Persistence schema change puts it at L; calibration example epmcdme-10401 (L, 22) is consistent with the total." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

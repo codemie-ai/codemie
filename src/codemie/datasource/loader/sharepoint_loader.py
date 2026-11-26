@@ -21,11 +21,14 @@ using Microsoft Graph API with Azure AD application authentication.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from collections.abc import Callable, Iterator
+from http import HTTPStatus
+from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 import requests
@@ -37,13 +40,85 @@ from codemie.core.utils import _create_pathspec_from_filter
 from codemie.datasource.datasources_config import SHAREPOINT_CONFIG
 from codemie.datasource.exceptions import (
     MissingIntegrationException,
+    SharePointAccessException,
+    SharePointAuthException,
+    SharePointUnavailableException,
     UnauthorizedException,
 )
 from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoader
 from codemie.datasource.loader.file_extraction_utils import extract_documents_from_bytes
 from codemie.datasource.loader.file_processor_pool import maybe_pool_submit
+from codemie.rest_api.models.index import IndexDeletedException, StaleRunException
 
 _MAX_RETRY_AFTER_SECONDS = 60
+
+# Causes used to build SharePoint auth-error messages in user terms. AADSTS codes and
+# HTTP status numbers are never included in the message itself — only in the log line
+# next to the raise.
+SHAREPOINT_SIGNIN_REJECTED_CAUSE = "the stored Microsoft sign-in credentials are no longer valid"
+SHAREPOINT_TOKEN_MISSING_CAUSE = "the Microsoft sign-in token is missing or has expired"  # noqa: S105  # user-facing message, not a credential
+SHAREPOINT_CLIENT_INVALID_CAUSE = "the client ID or client secret is invalid"
+SHAREPOINT_TENANT_INVALID_CAUSE = "the tenant ID is invalid"
+SHAREPOINT_CREDENTIALS_INVALID_CAUSE = "the client ID, client secret, or tenant ID is invalid"
+
+# Microsoft identity platform (AAD) token-endpoint error codes, mapped to a user-facing cause.
+_AAD_TOKEN_ERROR_CAUSES = {
+    "invalid_client": SHAREPOINT_CLIENT_INVALID_CAUSE,
+    "unauthorized_client": SHAREPOINT_CLIENT_INVALID_CAUSE,
+    "invalid_tenant": SHAREPOINT_TENANT_INVALID_CAUSE,
+}
+
+
+def build_sharepoint_auth_message(site_url: str, cause: str, *, oauth: bool = False) -> str:
+    """Build the user-facing message for a SharePoint authentication failure.
+
+    `cause` names the problem in user terms (client ID/secret, tenant ID, Microsoft
+    sign-in). Never include AADSTS codes or HTTP status numbers here — log them instead.
+    `oauth` selects the remedy: OAuth datasources have no integration credentials, so their
+    users are sent back to Microsoft sign-in instead.
+    """
+    remedy = (
+        'Sign in with Microsoft again on the edit page, then use "Save & Reindex".'
+        if oauth
+        else "Update the integration credentials in the datasource settings, then Save & Reindex."
+    )
+    return f"Cannot sign in to SharePoint site {site_url} because {cause}. {remedy}"
+
+
+def build_sharepoint_access_message(site_url: str) -> str:
+    """Build the user-facing message for a SharePoint access/permission failure."""
+    return (
+        f"The configured account does not have access to SharePoint site {site_url}. "
+        f"Grant it access (or fix the site URL), then Save & Reindex."
+    )
+
+
+# Section names used in the denied-section message and the load stats.
+SECTION_PAGES = "site pages"
+SECTION_DOCUMENTS = "documents"
+SECTION_LISTS = "lists"
+
+
+def build_sharepoint_denied_sections_message(site_url: str, sections: list[str]) -> str:
+    """Build the user-facing message for a run that could read nothing because sections were denied."""
+    return (
+        f"The configured account cannot read {', '.join(sections)} on SharePoint site {site_url}. "
+        f"Grant it access, or turn off what it should not read on the edit page, then Save & Reindex."
+    )
+
+
+# Run-level stops: a stale or deleted run, or a sign-in/access failure the user must fix.
+# Broad per-file and per-section handlers re-raise these instead of counting a failure.
+_RUN_LEVEL_STOPS = (StaleRunException, IndexDeletedException, SharePointAuthException, SharePointAccessException)
+
+
+def _connection_error(error: requests.exceptions.RequestException) -> UnauthorizedException:
+    """Tell a failure that can pass on its own (no response, 408, 429, 5xx) from a rejected request."""
+    status = error.response.status_code if error.response is not None else None
+    temporary = (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+    if status is None or status in temporary or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        return SharePointUnavailableException()
+    return UnauthorizedException(datasource_type="SharePoint")
 
 
 def _encode_url_path(path: str) -> str:
@@ -139,7 +214,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         ".webm",
     }
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # existing loader constructor; run_guard adds one argument
         self,
         site_url: str,
         auth_config: SharePointAuthConfig | None = None,
@@ -151,6 +226,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         request_uuid: str | None = None,
         modified_since: datetime | None = None,
         datasource_id: str = "",
+        run_guard: Callable[[], None] | None = None,
     ):
         """
         Initialize SharePoint loader.
@@ -166,6 +242,8 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                 traversal to that folder; other lines are gitignore-style file name patterns.
             request_uuid: Request UUID for tracking LLM usage
             datasource_id: Datasource ID used for file repository storage of extracted images
+            run_guard: Called before each Graph/token request, retry and file download; raises
+                StaleRunException once a newer job has taken over this datasource
         """
         if auth_config is None:
             auth_config = SharePointAuthConfig()
@@ -200,6 +278,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
 
         self.modified_since = modified_since
         self.datasource_id = datasource_id
+        self._run_guard = run_guard
 
         self._access_token: str | None = None
         self._site_id: str | None = None
@@ -217,9 +296,21 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         self._total_pages_loaded = 0
         self._total_lists_loaded = 0
         self._sections_failed = 0
+        # Of _total_files_failed, how many failed specifically because the download was
+        # forbidden (403). Used by SharePointDatasourceProcessor._validate_indexing_result
+        # to tell "everything failed because of access" from "everything failed for other
+        # reasons" (the latter keeps the generic no-chunks-imported error).
+        self.forbidden_file_count = 0
+        # What this run skipped because access was denied: section names, or single libraries.
+        self.denied_sections: list[str] = []
 
         # Parse site URL
         self._parse_site_url()
+
+    def _check_run(self) -> None:
+        """Stop a stale job before it makes another request (no-op without a guard)."""
+        if self._run_guard is not None:
+            self._run_guard()
 
     def _normalize_path_filter(self, line: str) -> str:
         """
@@ -321,6 +412,27 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
 
         return self._get_app_access_token()
 
+    def _auth_message(self, cause: str) -> str:
+        """User-facing auth-error message with the remedy for this loader's auth type."""
+        return build_sharepoint_auth_message(self.site_url, cause, oauth=self.auth_type == "oauth")
+
+    def _rejected_cause(self) -> str:
+        """Cause of a final 401 from Graph, in user terms for this loader's auth type."""
+        return SHAREPOINT_SIGNIN_REJECTED_CAUSE if self.auth_type == "oauth" else SHAREPOINT_CLIENT_INVALID_CAUSE
+
+    def _raise_for_token_error(self, response: requests.Response) -> None:
+        """Map a 400/401 response from the AAD token endpoint to a typed auth exception.
+
+        Logs the AAD error code (never surfaced to the user) and raises
+        SharePointAuthException with a message naming the likely cause in user terms.
+        """
+        error_code = ""
+        with contextlib.suppress(ValueError):
+            error_code = response.json().get("error", "")
+        logger.error(f"SharePoint token request rejected (AAD error={error_code!r})")
+        cause = _AAD_TOKEN_ERROR_CAUSES.get(error_code, SHAREPOINT_CREDENTIALS_INVALID_CAUSE)
+        raise SharePointAuthException(self._auth_message(cause))
+
     def _get_app_access_token(self) -> str:
         """Acquire token via client credentials (app auth)."""
         token_url = f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
@@ -332,8 +444,12 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             "grant_type": "client_credentials",
         }
 
+        self._check_run()
         try:
             response = requests.post(token_url, data=data, timeout=SHAREPOINT_CONFIG.loader_timeout)
+            # AAD answers a bad client secret with 401 and a bad tenant with 400.
+            if response.status_code in (400, 401):
+                self._raise_for_token_error(response)
             response.raise_for_status()
             token_data = response.json()
             self._access_token = token_data["access_token"]
@@ -341,12 +457,13 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             return self._access_token
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to acquire SharePoint access token: {e}")
-            raise UnauthorizedException(datasource_type="SharePoint")
+            raise _connection_error(e)
 
     def _get_oauth_access_token(self) -> str:
         """Return stored OAuth delegated access token."""
         if not self._stored_access_token:
-            raise UnauthorizedException(datasource_type="SharePoint")
+            logger.error("Missing or expired SharePoint OAuth access token")
+            raise SharePointAuthException(self._auth_message(SHAREPOINT_TOKEN_MISSING_CAUSE))
         self._access_token = self._stored_access_token
         return self._access_token
 
@@ -377,8 +494,15 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             f"sites/{self._site_hostname}:{site_path_encoded}"
         )
 
+        self._check_run()
         try:
             response = requests.get(url, headers=self._get_headers(), timeout=SHAREPOINT_CONFIG.loader_timeout)
+            if response.status_code == 401:
+                logger.error(f"SharePoint site lookup unauthorized (401): {url}")
+                raise SharePointAuthException(self._auth_message(self._rejected_cause()))
+            if response.status_code in (403, 404):
+                logger.error(f"SharePoint site lookup denied ({response.status_code}): {url}")
+                raise SharePointAccessException(build_sharepoint_access_message(self.site_url))
             response.raise_for_status()
             site_data = response.json()
             self._site_id = site_data["id"]
@@ -386,20 +510,21 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             return self._site_id
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to resolve SharePoint site ID: {e}")
-            raise UnauthorizedException(datasource_type="SharePoint")
+            raise _connection_error(e)
 
     def _validate_creds(self):
         """
         Validate credentials by attempting to access the site.
 
         Raises:
-            MissingIntegrationException: If credentials missing
+            MissingIntegrationException: If credentials missing (app auth)
+            SharePointAuthException: If the stored OAuth token is missing (oauth auth)
             UnauthorizedException: If authentication fails
         """
         if self.auth_type == "oauth":
             if not self._stored_access_token:
-                logger.error("Missing SharePoint OAuth access token")
-                raise MissingIntegrationException("SharePoint")
+                logger.error("Missing or expired SharePoint OAuth access token")
+                raise SharePointAuthException(self._auth_message(SHAREPOINT_TOKEN_MISSING_CAUSE))
         else:
             if not self.tenant_id or not self.client_id or not self.client_secret:
                 logger.error("Missing SharePoint credentials")
@@ -408,39 +533,97 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         # Validate by getting site ID
         self._get_site_id()
 
-    def _make_graph_request(self, url: str, retry_count: int = 0) -> dict | None:
+    def _deny_section(self, section: str) -> None:
+        """Record a section or library that is skipped because access to it was denied."""
+        logger.warning(f"SharePoint access denied, skipping {section}: {self.site_url}")
+        if section not in self.denied_sections:
+            self.denied_sections.append(section)
+
+    def _deny_libraries(self, denied: dict[str, str], attempted: set[str]) -> None:
+        """Record the denied libraries (drive id -> name), or all documents when none was readable."""
+        if denied and denied.keys() >= attempted:
+            self._deny_section(SECTION_DOCUMENTS)
+            return
+        for name in denied.values():
+            self._deny_section(f"document library '{name}'")
+
+    def _raise_if_nothing_readable(self, items_read: int) -> None:
+        """Fail the run when every enabled section was denied and nothing was read from any of them."""
+        enabled = [
+            section
+            for section, included in (
+                (SECTION_PAGES, self.include_pages),
+                (SECTION_DOCUMENTS, self.include_documents),
+                (SECTION_LISTS, self.include_lists),
+            )
+            if included
+        ]
+        if enabled and not items_read and all(section in self.denied_sections for section in enabled):
+            logger.error(f"SharePoint access denied to every enabled section: {self.site_url}")
+            raise SharePointAccessException(build_sharepoint_denied_sections_message(self.site_url, enabled))
+
+    def _make_graph_request(
+        self, url: str, retry_count: int = 0, *, raise_on_access_error: bool = False, raise_on_forbidden: bool = False
+    ) -> dict | None:
         """
         Make a Graph API request with error handling and retry logic.
 
         Args:
             url: Graph API URL
             retry_count: Current retry attempt
+            raise_on_access_error: When True, a 403/404 raises SharePointAccessException
+                instead of returning None. The drives listing passes True and fails the run;
+                a library's root folder listing passes True and its caller skips that library.
+                An ordinary missing subfolder or file is still silently skipped.
+            raise_on_forbidden: When True, only a 403 raises SharePointAccessException; a 404
+                still returns None. The site-wide pages and lists listings pass it and skip the
+                section: a 403 there means the account cannot read it, while a 404 is normal for
+                a site without pages or lists.
 
         Returns:
             Response JSON or None if failed
         """
+        # Runs on every attempt, so a stale job also stops between retries.
+        self._check_run()
         try:
             response = requests.get(url, headers=self._get_headers(), timeout=SHAREPOINT_CONFIG.loader_timeout)
 
-            if response.status_code == 401 and retry_count < SHAREPOINT_CONFIG.max_retries:
-                # Token expired, refresh and retry
-                logger.warning("Access token expired, refreshing...")
-                self._access_token = None
-                return self._make_graph_request(url, retry_count + 1)
+            if response.status_code == HTTPStatus.UNAUTHORIZED:
+                if retry_count < SHAREPOINT_CONFIG.max_retries:
+                    # Token expired, refresh and retry
+                    logger.warning("Access token expired, refreshing...")
+                    self._access_token = None
+                    return self._make_graph_request(
+                        url,
+                        retry_count + 1,
+                        raise_on_access_error=raise_on_access_error,
+                        raise_on_forbidden=raise_on_forbidden,
+                    )
+                logger.error(f"Graph API request exhausted retries with 401 Unauthorized: {url}")
+                raise SharePointAuthException(self._auth_message(self._rejected_cause()))
 
             if response.status_code == 429 and retry_count < SHAREPOINT_CONFIG.max_retries:
                 # Rate limited, wait and retry
                 retry_after = min(int(response.headers.get("Retry-After", 5)), _MAX_RETRY_AFTER_SECONDS)
                 logger.warning(f"Rate limited, retrying after {retry_after} seconds...")
                 time.sleep(retry_after)
-                return self._make_graph_request(url, retry_count + 1)
+                return self._make_graph_request(
+                    url,
+                    retry_count + 1,
+                    raise_on_access_error=raise_on_access_error,
+                    raise_on_forbidden=raise_on_forbidden,
+                )
 
             if response.status_code == 404:
                 logger.info(f"Resource not found: {url}")
+                if raise_on_access_error:
+                    raise SharePointAccessException(build_sharepoint_access_message(self.site_url))
                 return None
 
-            if response.status_code == 403:
+            if response.status_code == HTTPStatus.FORBIDDEN:
                 logger.warning(f"Access denied to resource: {url}")
+                if raise_on_access_error or raise_on_forbidden:
+                    raise SharePointAccessException(build_sharepoint_access_message(self.site_url))
                 return None
 
             response.raise_for_status()
@@ -449,7 +632,12 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         except requests.exceptions.RequestException as e:
             logger.error(f"Graph API request failed: {e}")
             if retry_count < SHAREPOINT_CONFIG.max_retries:
-                return self._make_graph_request(url, retry_count + 1)
+                return self._make_graph_request(
+                    url,
+                    retry_count + 1,
+                    raise_on_access_error=raise_on_access_error,
+                    raise_on_forbidden=raise_on_forbidden,
+                )
             return None
 
     def _fetch_page_details(self, site_id: str, page_id: str, page: dict) -> dict:
@@ -502,7 +690,11 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         pages_with_content = 0
 
         while url:
-            data = self._make_graph_request(url)
+            try:
+                data = self._make_graph_request(url, raise_on_forbidden=True)
+            except SharePointAccessException:
+                self._deny_section(SECTION_PAGES)
+                return
             if not data:
                 break
 
@@ -602,7 +794,10 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         site_prefix = urlparse(self.site_url).path.rstrip("/")
         url = drives_url
         while url:
-            data = self._make_graph_request(url)
+            # Not being able to list a site's document libraries at all is a site-wide
+            # access/configuration problem, not a per-item issue — raise instead of
+            # silently reporting no libraries.
+            data = self._make_graph_request(url, raise_on_access_error=True)
             if not data:
                 break
 
@@ -1001,9 +1196,14 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         """
         site_id = self._get_site_id()
         url = self._build_folder_url(site_id, drive_id, folder_path)
+        # A forbidden/not-found library root is a config/access problem the user must fix
+        # (e.g. the service account was never granted access to that library), so it raises
+        # and the caller records the library as denied, unlike an ordinary missing subfolder.
+        # Applies to every page of the root listing, not just the first.
+        raise_on_access_error = folder_path == "root"
 
         while url:
-            data = self._make_graph_request(url)
+            data = self._make_graph_request(url, raise_on_access_error=raise_on_access_error)
             if not data:
                 break
 
@@ -1039,6 +1239,26 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
 
             url = data.get(self.ODATA_NEXT_LINK)
 
+    def _request_download(self, site_id: str, url: str) -> requests.Response:
+        """Download a file, refreshing the access token once on a 401.
+
+        A 401 that remains is either a rejected sign-in or this one file. The site request tells
+        them apart: it raises SharePointAuthException when the sign-in itself is rejected.
+        """
+        self._check_run()
+        response = requests.get(url, headers=self._get_headers(), timeout=SHAREPOINT_CONFIG.loader_timeout)
+        if response.status_code == HTTPStatus.UNAUTHORIZED:
+            logger.warning("Access token expired during a download, refreshing...")
+            self._access_token = None
+            self._check_run()
+            response = requests.get(url, headers=self._get_headers(), timeout=SHAREPOINT_CONFIG.loader_timeout)
+            if response.status_code == HTTPStatus.UNAUTHORIZED:
+                self._make_graph_request(
+                    f"{SHAREPOINT_CONFIG.graph_base_url}/{SHAREPOINT_CONFIG.graph_api_version}/sites/{site_id}"
+                )
+        response.raise_for_status()
+        return response
+
     def _download_and_extract_file(self, site_id: str, drive_id: str, item_id: str, file_name: str) -> list[Document]:
         """
         Download file from SharePoint and extract documents using appropriate loader.
@@ -1059,9 +1279,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         )
 
         try:
-            response = requests.get(download_url, headers=self._get_headers(), timeout=SHAREPOINT_CONFIG.loader_timeout)
-            response.raise_for_status()
-            file_bytes = response.content
+            file_bytes = self._request_download(site_id, download_url).content
 
             # Extract documents using file loaders
             if config.ENABLE_FILE_MULTIPROCESSING:
@@ -1069,6 +1287,22 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             else:
                 return self._extract_documents_from_bytes(file_bytes, file_name)
 
+        except requests.exceptions.HTTPError as e:
+            # A single forbidden file is a per-item problem (e.g. an item-level permission
+            # break-inheritance), not a run-wide access failure — keep counting it as a
+            # failed file instead of raising. Tracked separately so
+            # SharePointDatasourceProcessor can tell "every failure was a 403" from a mix
+            # of causes.
+            if e.response is not None and e.response.status_code == HTTPStatus.FORBIDDEN:
+                logger.warning(f"Access denied downloading file: {file_name}")
+                self.forbidden_file_count += 1
+            else:
+                logger.error(f"Failed to download/extract file {file_name}: {e}")
+            return []
+        except _RUN_LEVEL_STOPS:
+            # A run-level stop (stale run, or a rejected sign-in) — propagate instead of
+            # counting it as one bad file. A 401 on this file alone is an HTTPError above.
+            raise
         except Exception as e:
             logger.error(f"Failed to download/extract file {file_name}: {e}")
             return []
@@ -1200,7 +1434,11 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         site_id = self._get_site_id()
         lists_url = f"{SHAREPOINT_CONFIG.graph_base_url}/{SHAREPOINT_CONFIG.graph_api_version}/sites/{site_id}/lists"
 
-        lists_data = self._make_graph_request(lists_url)
+        try:
+            lists_data = self._make_graph_request(lists_url, raise_on_forbidden=True)
+        except SharePointAccessException:
+            self._deny_section(SECTION_LISTS)
+            return
         if not lists_data:
             return
 
@@ -1293,6 +1531,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         scopes = self._resolve_all_scopes(drives)
         site_id = self._get_site_id() if any(sub for _, sub, _ in scopes) else None
         seen_drive_sub: set[tuple[str, str]] = set()
+        denied: dict[str, str] = {}
         original_files_filter = self.files_filter
 
         try:
@@ -1307,9 +1546,14 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                     drive_name = drive["name"]
                     start_folder = self._resolve_folder_start(drive_id, sub_path, site_id) if sub_path else "root"
                     logger.info(f"Loading documents from library: {drive_name}")
-                    yield from self._load_and_yield_documents_from_drive(drive_id, drive_name, start_folder)
+                    try:
+                        yield from self._load_and_yield_documents_from_drive(drive_id, drive_name, start_folder)
+                    except SharePointAccessException:
+                        denied[drive_id] = drive_name
         finally:
             self.files_filter = original_files_filter
+
+        self._deny_libraries(denied, {drive_id for drive_id, _ in seen_drive_sub})
 
         logger.info(
             f"Documents summary: Found {self._total_files_found} files, "
@@ -1342,12 +1586,19 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         self._total_pages_loaded = 0
         self._total_lists_loaded = 0
         self._sections_failed = 0
+        self.forbidden_file_count = 0
+        self.denied_sections = []
 
         # Load site pages
         if self.include_pages:
             logger.info("Loading SharePoint site pages...")
             try:
                 yield from self._load_and_yield_pages()
+            except _RUN_LEVEL_STOPS:
+                # A sign-in failure or a denied site is a run-level problem the user must fix,
+                # not a per-section hiccup — propagate instead of swallowing it as a failed
+                # section. A denied section never gets here: it is skipped and recorded.
+                raise
             except Exception as e:
                 self._sections_failed += 1
                 logger.error(f"Failed to load site pages: {e}", exc_info=True)
@@ -1357,6 +1608,8 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             logger.info("Loading SharePoint documents from all libraries...")
             try:
                 yield from self._load_and_yield_all_documents()
+            except _RUN_LEVEL_STOPS:
+                raise
             except Exception as e:
                 self._sections_failed += 1
                 logger.error(f"Failed to load documents: {e}", exc_info=True)
@@ -1366,9 +1619,13 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             logger.info("Loading SharePoint lists...")
             try:
                 yield from self._load_and_yield_lists()
+            except _RUN_LEVEL_STOPS:
+                raise
             except Exception as e:
                 self._sections_failed += 1
                 logger.error(f"Failed to load lists: {e}", exc_info=True)
+
+        self._raise_if_nothing_readable(self._total_files_found + self._total_pages_loaded + self._total_lists_loaded)
 
         logger.info(
             f"SharePoint loader completed. "
@@ -1387,6 +1644,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             self.SKIPPED_DOCUMENTS_KEY: self._total_files_skipped,
             self.FAILED_DOCUMENTS_KEY: self._total_files_failed,
             self.SECTIONS_FAILED_KEY: self._sections_failed,
+            self.DENIED_SECTIONS_KEY: list(self.denied_sections),
         }
 
     def _would_skip_file_for_count(self, item: dict) -> bool:
@@ -1414,9 +1672,12 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         total_files = 0
         skipped_files = 0
         url = self._build_folder_url(site_id, drive_id, folder_path)
+        # See _load_documents_recursive: a forbidden/not-found library root is a
+        # config/access problem, not an ordinary missing subfolder.
+        raise_on_access_error = folder_path == "root"
 
         while url:
-            data = self._make_graph_request(url)
+            data = self._make_graph_request(url, raise_on_access_error=raise_on_access_error)
             if not data:
                 break
 
@@ -1440,7 +1701,11 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         pages_count = 0
         url = f"{SHAREPOINT_CONFIG.graph_base_url}/{SHAREPOINT_CONFIG.graph_api_version}/sites/{site_id}/pages"
         while url:
-            data = self._make_graph_request(url)
+            try:
+                data = self._make_graph_request(url, raise_on_forbidden=True)
+            except SharePointAccessException:
+                self._deny_section(SECTION_PAGES)
+                break
             if not data:
                 break
             pages_count += len(data.get("value", []))
@@ -1457,6 +1722,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
             return total_count, skipped_count
         scopes = self._resolve_all_scopes(drives)
         seen_drive_sub: set[tuple[str, str]] = set()
+        denied: dict[str, str] = {}
         original_files_filter = self.files_filter
         try:
             for target_drives, sub_path, scope_filter in scopes:
@@ -1467,7 +1733,11 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                         continue
                     seen_drive_sub.add(key)
                     start_folder = self._resolve_folder_start(drive["id"], sub_path, site_id) if sub_path else "root"
-                    drive_total, drive_skipped = self._count_files_recursive(site_id, drive["id"], start_folder)
+                    try:
+                        drive_total, drive_skipped = self._count_files_recursive(site_id, drive["id"], start_folder)
+                    except SharePointAccessException:
+                        denied[drive["id"]] = drive["name"]
+                        continue
                     total_count += drive_total
                     skipped_count += drive_skipped
                     logger.info(
@@ -1476,6 +1746,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                     )
         finally:
             self.files_filter = original_files_filter
+        self._deny_libraries(denied, {drive_id for drive_id, _ in seen_drive_sub})
         return total_count, skipped_count
 
     def _should_skip_list_for_count(self, list_info: dict[str, Any]) -> bool:
@@ -1507,7 +1778,11 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         lists_count = 0
         lists_url = f"{SHAREPOINT_CONFIG.graph_base_url}/{SHAREPOINT_CONFIG.graph_api_version}/sites/{site_id}/lists"
 
-        lists_data = self._make_graph_request(lists_url)
+        try:
+            lists_data = self._make_graph_request(lists_url, raise_on_forbidden=True)
+        except SharePointAccessException:
+            self._deny_section(SECTION_LISTS)
+            return lists_count
         if lists_data:
             for list_info in lists_data.get("value", []):
                 if self._should_skip_list_for_count(list_info):
@@ -1546,6 +1821,7 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
         """
         self._validate_creds()
 
+        self.denied_sections = []
         total_count = 0
         skipped_count = 0
         pages_count = 0
@@ -1558,6 +1834,10 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                 pages_count = self._count_pages(site_id)
                 total_count += pages_count
                 logger.info(f"Found {pages_count} SharePoint pages (excluded from expected count)")
+            except _RUN_LEVEL_STOPS:
+                # A sign-in failure or a denied site is a run-level problem the user must fix,
+                # not a per-section hiccup — propagate instead of reporting a silent zero count.
+                raise
             except Exception as e:
                 logger.error(f"Failed to count pages: {e}")
 
@@ -1568,6 +1848,8 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                 docs_total, docs_skipped = self._count_documents(site_id)
                 total_count += docs_total
                 skipped_count += docs_skipped
+            except _RUN_LEVEL_STOPS:
+                raise
             except Exception as e:
                 logger.error(f"Failed to count documents: {e}")
 
@@ -1578,8 +1860,12 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
                 lists_count = self._count_lists(site_id)
                 total_count += lists_count
                 logger.info(f"Found {lists_count} total list items across user-created lists only")
+            except _RUN_LEVEL_STOPS:
+                raise
             except Exception as e:
                 logger.error(f"Failed to count lists: {e}")
+
+        self._raise_if_nothing_readable(total_count)
 
         processable_count = total_count - skipped_count - pages_count
         logger.info(

@@ -351,6 +351,26 @@ class TestWatchStaleIndexing:
 
         assert "idx-lost" not in cron_watchdog._resuming_ids
 
+    def test_failed_claim_writes_nothing(self, cron_watchdog):
+        """EPMCDME-13219: a lost claim neither resumes nor rotates the SharePoint run token."""
+        mock_index = MagicMock()
+        mock_index.id = "idx-sp-lost"
+        mock_index.index_type = "knowledge_base_sharepoint"
+
+        with (
+            patch("codemie.triggers.bindings.cron.IndexInfo.get_stale_in_progress", return_value=[mock_index]),
+            patch("codemie.triggers.bindings.cron.IndexInfo.try_claim_for_resume", return_value=False),
+            patch("codemie.triggers.bindings.cron.IndexInfo.rotate_run_token") as rotate,
+            patch("codemie.triggers.bindings.cron.IndexInfo.find_by_id") as find_by_id,
+            patch.object(cron_watchdog._watchdog_executor, "submit") as submit,
+        ):
+            cron_watchdog._Cron__watch_stale_indexing()
+
+        rotate.assert_not_called()
+        find_by_id.assert_not_called()
+        submit.assert_not_called()
+        mock_index.set_error.assert_not_called()
+
     def test_fresh_index_vanished_removes_id(self, cron_watchdog):
         """When IndexInfo disappears after claim, id is removed."""
         mock_index = MagicMock()
@@ -422,6 +442,26 @@ class TestRunResume:
             cron_watchdog._Cron__run_resume(index_info)
 
         mock_resume.assert_called_once_with(index_info)
+
+    def test_stale_run_stops_quietly(self, cron_watchdog):
+        """A stale job (run token rotated by a newer job) is not logged as a failed resume."""
+        from codemie.rest_api.models.index import StaleRunException
+
+        index_info = MagicMock()
+        index_info.id = "idx-stale"
+        cron_watchdog._resuming_ids.add("idx-stale")
+
+        with (
+            patch(
+                "codemie.triggers.bindings.cron.resume_stale_datasource",
+                side_effect=StaleRunException("rotated"),
+            ),
+            patch("codemie.triggers.bindings.cron.logger") as mock_logger,
+        ):
+            cron_watchdog._Cron__run_resume(index_info)
+
+        assert not any("failed to resume" in str(c) for c in mock_logger.error.call_args_list)
+        assert "idx-stale" not in cron_watchdog._resuming_ids
 
 
 # ---------------------------------------------------------------------------
@@ -1466,3 +1506,27 @@ def test_core_actor_runs_without_consulting_core_when_not_standalone():
     called, repo, avail, _ = _run_tracked("invoke_workflow", False, CORE_OFF)
     assert called
     avail.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cron_does_not_run_the_sharepoint_fetch_sweep(cron_instance):
+    """The app's startup owns the SharePoint fetch time limit, so it also runs with the trigger engine off."""
+    with (
+        patch('codemie.triggers.bindings.cron.AsyncIOScheduler') as mock_aps,
+        patch('codemie.triggers.bindings.cron.logger'),
+        patch('codemie.triggers.bindings.cron.config.STALE_INDEXING_WATCHDOG_ENABLED', True),
+    ):
+        await cron_instance.start_async()
+
+    jobs = [c.args[0] for c in mock_aps.return_value.add_job.call_args_list]
+    assert jobs == [cron_instance._Cron__watch_settings, cron_instance._Cron__watch_stale_indexing]
+
+
+def test_the_stale_indexing_watchdog_does_not_run_the_sharepoint_fetch_sweep(cron_watchdog):
+    with (
+        patch("codemie.triggers.bindings.cron.IndexInfo.get_stale_in_progress", return_value=[]),
+        patch("codemie.triggers.bindings.cron.IndexInfo.get_expired_sharepoint_fetching") as sweep,
+    ):
+        cron_watchdog._Cron__watch_stale_indexing()
+
+    sweep.assert_not_called()

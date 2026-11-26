@@ -15,7 +15,7 @@
 from __future__ import annotations
 from datetime import datetime
 from enum import Enum, StrEnum
-from typing import Dict, Any, Generic, TypeVar, Type, List, get_origin, Union, get_args, Self
+from typing import Dict, Any, ClassVar, Generic, TypeVar, Type, List, get_origin, Union, get_args, Self
 from uuid import uuid4
 
 from elasticsearch import Elasticsearch, NotFoundError
@@ -30,6 +30,7 @@ from codemie.clients.postgres import PostgresClient, get_session
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.mutable import MutableList
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import StaleDataError
 
 
@@ -374,6 +375,20 @@ MutableList.associate_with(PydanticListType)
 class BaseModelWithSQLSupport(CommonBaseModel):
     """Base class for SQL database models with common CRUD operations"""
 
+    # Columns that update()'s full merge never writes: the persisted value is kept and copied
+    # back onto the instance. For columns owned by targeted UPDATEs elsewhere.
+    _MERGE_EXCLUDED_COLUMNS: ClassVar[tuple[str, ...]] = ()
+
+    def _columns_kept_on_merge(self, existing: Any) -> tuple[str, ...]:  # noqa: ARG002  # hook argument, used by the IndexInfo override
+        """Columns this update()'s merge leaves out. A subclass may widen it for one call and
+        adjust its own values from the persisted row (`existing`) before the merge."""
+        return self._MERGE_EXCLUDED_COLUMNS
+
+    def _merge_row_lock(self) -> dict[str, bool] | None:
+        """`with_for_update` options for the row update() reads before its merge; None takes no lock.
+        A subclass whose merge copies values from that row locks it, so they can't go stale."""
+        return None
+
     def __new__(cls, *args, **kwargs):
         new_object = super().__new__(cls, *args, **kwargs)
         if new_object.__pydantic_private__ is None and cls.__private_attributes__:
@@ -541,11 +556,18 @@ class BaseModelWithSQLSupport(CommonBaseModel):
                 raise ValueError(validation_message)
 
         with get_session(self.get_engine()) as session:
-            existing = session.get(type(self), self.id)
+            existing = session.get(type(self), self.id, with_for_update=self._merge_row_lock())
             if existing is None:
                 raise StaleDataError(f"Record {self.id} has been deleted")
-            session.merge(self)
+            preserved = {name: getattr(existing, name) for name in self._columns_kept_on_merge(existing)}
+            merged = session.merge(self)
+            for name, value in preserved.items():
+                # Marks the column unchanged, so the flush's UPDATE leaves it out entirely and a
+                # value committed by another session after the read above is not overwritten.
+                set_committed_value(merged, name, value)
             session.commit()
+        for name, value in preserved.items():
+            setattr(self, name, value)
         return PostResponse(id=self.id)
 
     def refresh(self) -> None:

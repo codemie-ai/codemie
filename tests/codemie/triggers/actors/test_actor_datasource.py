@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1038,7 +1039,8 @@ class TestReindexActorStampsTriggeredAt:
             oauth_tenant_id=None,
         )
 
-        reindex_sharepoint(payload)
+        with patch.object(IndexInfo, "find_by_id", return_value=payload.index_info):
+            reindex_sharepoint(payload)
 
         mock_stamp.assert_called_once_with(payload.index_info.id)
         payload.index_info.update.assert_not_called()
@@ -1092,3 +1094,179 @@ class TestEarlyReturnsReportFailedOutcome:
 
         assert outcome["status"] == "failed"
         assert "SVN repository" in outcome["reason"]
+
+
+def _sharepoint_info(auth_type: str = "integration") -> MagicMock:
+    return MagicMock(
+        site_url="https://tenant.sharepoint.com/sites/test",
+        include_pages=True,
+        include_documents=True,
+        include_lists=True,
+        max_file_size_mb=50,
+        files_filter="",
+        auth_type=auth_type,
+        oauth_client_id=None,
+        oauth_tenant_id=None,
+        access_token="",
+        expires_at=1,
+    )
+
+
+class TestSharePointRunTokenRotation:
+    """EPMCDME-13219: every SharePoint job request rotates the run token and hands it to the processor."""
+
+    @staticmethod
+    def _scheduled_run(saved_row, *, rotated_token="tok-new"):
+        """Run reindex_sharepoint with a payload captured before saved_row was stored."""
+        from codemie.triggers.actors import datasource as actor
+
+        payload = MagicMock()
+        payload.index_info = _make_index_info("knowledge_base_sharepoint")
+        payload.index_info.sharepoint = _sharepoint_info()
+        order = MagicMock()
+
+        with (
+            patch.object(IndexInfo, "stamp_reindex_triggered_at"),
+            patch.object(actor.SettingsService, "get_sharepoint_creds", return_value=MagicMock()) as get_creds,
+            patch.object(actor.IndexInfo, "find_by_id", return_value=saved_row),
+            patch.object(actor.IndexInfo, "rotate_run_token", return_value=rotated_token) as rotate,
+            patch.object(actor, "SharePointDatasourceProcessor") as processor_cls,
+            patch.object(actor, "datasource_concurrency_manager") as concurrency,
+        ):
+            order.attach_mock(rotate, "rotate")
+            order.attach_mock(concurrency.run, "run")
+            outcome = actor.reindex_sharepoint.__wrapped__(payload)
+
+        return SimpleNamespace(
+            outcome=outcome,
+            payload=payload,
+            get_creds=get_creds,
+            rotate=rotate,
+            processor_cls=processor_cls,
+            run=concurrency.run,
+            order=[c[0] for c in order.mock_calls],
+        )
+
+    @staticmethod
+    def _saved_row(auth_type: str = "integration"):
+        row = _make_index_info("knowledge_base_sharepoint")
+        row.run_token = "tok-read"
+        row.setting_id = "setting-corrected"
+        row.sharepoint = _sharepoint_info(auth_type)
+        row.sharepoint.site_url = "https://tenant.sharepoint.com/sites/corrected"
+        return row
+
+    def test_reindex_sharepoint_rotates_before_concurrency_run(self, mock_logger):
+        saved_row = self._saved_row()
+
+        result = self._scheduled_run(saved_row)
+
+        result.rotate.assert_called_once_with(saved_row.id, unchanged_row=saved_row)
+        assert result.processor_cls.call_args.kwargs["run_token"] == "tok-new"
+        assert result.order == ["rotate", "run"]
+
+    def test_reindex_sharepoint_uses_the_saved_settings_not_the_scheduled_copy(self, mock_logger):
+        saved_row = self._saved_row()
+
+        result = self._scheduled_run(saved_row)
+
+        kwargs = result.processor_cls.call_args.kwargs
+        assert kwargs["sp_config"].site_url == "https://tenant.sharepoint.com/sites/corrected"
+        assert kwargs["setting_id"] == "setting-corrected"
+        assert kwargs["index_info"] is saved_row
+        assert result.get_creds.call_args.kwargs["setting_id"] == "setting-corrected"
+
+    def test_reindex_sharepoint_skips_when_a_newer_run_took_over(self, mock_logger):
+        result = self._scheduled_run(self._saved_row(), rotated_token=None)
+
+        assert result.outcome["status"] == "skipped"
+        result.processor_cls.assert_not_called()
+        result.run.assert_not_called()
+
+    def test_reindex_sharepoint_skips_a_deleted_datasource(self, mock_logger):
+        result = self._scheduled_run(None)
+
+        assert result.outcome["status"] == "skipped"
+        result.rotate.assert_not_called()
+        result.run.assert_not_called()
+
+    @pytest.mark.parametrize("auth_type", ["oauth_codemie", "oauth_custom"])
+    def test_reindex_sharepoint_leaves_a_microsoft_sign_in_run_alone(self, auth_type, mock_logger):
+        """A datasource switched to Microsoft sign-in keeps its old schedule, which has no token to fetch with."""
+        result = self._scheduled_run(self._saved_row(auth_type))
+
+        assert result.outcome["status"] == "skipped"
+        result.rotate.assert_not_called()
+        result.run.assert_not_called()
+
+    @patch.object(IndexInfo, "stamp_reindex_triggered_at")
+    def test_reindex_sharepoint_credential_failure_writes_no_token(self, _stamp, mock_logger):
+        from codemie.triggers.actors import datasource as actor
+
+        payload = MagicMock()
+        payload.index_info = _make_index_info("knowledge_base_sharepoint")
+
+        with (
+            patch.object(actor.SettingsService, "get_sharepoint_creds", side_effect=ValueError("missing")),
+            patch.object(actor.IndexInfo, "find_by_id", return_value=self._saved_row()),
+            patch.object(actor.IndexInfo, "rotate_run_token") as rotate,
+        ):
+            outcome = actor.reindex_sharepoint.__wrapped__(payload)
+
+        assert outcome["status"] == "failed"
+        rotate.assert_not_called()
+
+    def test_resume_sharepoint_rotates_only_token_after_claim(self, mock_logger):
+        from codemie.triggers.actors import datasource as actor
+
+        index_info = _make_index_info("knowledge_base_sharepoint")
+        index_info.sharepoint = _sharepoint_info()
+
+        with (
+            patch.object(actor.SettingsService, "get_sharepoint_creds", return_value=MagicMock()),
+            patch.object(actor.IndexInfo, "rotate_run_token", return_value="tok-resume") as rotate,
+            patch.object(actor, "SharePointDatasourceProcessor") as processor_cls,
+        ):
+            actor._resume_sharepoint(index_info, MagicMock(id="u1"), "req-1")
+
+        # Plain mode: only the token is written, no fetch-start or error columns.
+        rotate.assert_called_once_with(index_info.id)
+        assert processor_cls.call_args.kwargs["run_token"] == "tok-resume"
+        processor_cls.return_value.resume.assert_called_once()
+
+    @pytest.mark.parametrize("auth_type", ["integration", "oauth_codemie"])
+    def test_resume_sharepoint_credential_early_return_writes_no_token(self, auth_type, mock_logger):
+        from codemie.triggers.actors import datasource as actor
+
+        index_info = _make_index_info("knowledge_base_sharepoint")
+        index_info.sharepoint = _sharepoint_info(auth_type)
+
+        with (
+            patch.object(actor.SettingsService, "get_sharepoint_creds", side_effect=ValueError("missing")),
+            patch.object(actor, "_get_sharepoint_oauth_creds", return_value=None),
+            patch.object(actor.IndexInfo, "rotate_run_token") as rotate,
+            patch.object(actor, "SharePointDatasourceProcessor") as processor_cls,
+        ):
+            actor._resume_sharepoint(index_info, MagicMock(id="u1"), "req-1")
+
+        rotate.assert_not_called()
+        processor_cls.assert_not_called()
+
+    def test_inactive_owner_sharepoint_row_with_token_reaches_error(self, mock_logger):
+        from codemie.triggers.actors import datasource as actor
+
+        index_info = _make_index_info("knowledge_base_sharepoint")
+        fresh_row = MagicMock(run_token="tok-row")
+        order = MagicMock()
+        order.attach_mock(index_info.bind_job_token, "bind")
+        order.attach_mock(index_info.set_error, "set_error")
+
+        with (
+            patch.object(actor.IndexInfo, "find_by_id", return_value=fresh_row),
+            patch.object(actor.IndexInfo, "stamp_reindex_triggered_at"),
+            patch("codemie.triggers.bindings.utils.is_trigger_owner_active", return_value=False),
+        ):
+            actor.resume_stale_datasource.__wrapped__(index_info)
+
+        index_info.bind_job_token.assert_called_once_with("tok-row")
+        assert [c[0] for c in order.mock_calls] == ["bind", "set_error"]

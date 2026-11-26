@@ -637,6 +637,11 @@ def reindex_xray(payload: XrayReindexTask):
     )
 
 
+def _skip_sharepoint_reindex(payload: SharePointReindexTask, reason: str):
+    logger.info(f"Skipping scheduled SharePoint reindex: datasource_id={payload.index_info.id} reason={reason}")
+    return reindex_outcome("skipped", reason)
+
+
 @with_datasource_job_lock
 def reindex_sharepoint(payload: SharePointReindexTask):
     """Initiates the reindexing process for a SharePoint datasource."""
@@ -650,7 +655,12 @@ def reindex_sharepoint(payload: SharePointReindexTask):
         payload.resource_name,
     )
 
-    sp_index_info = payload.index_info.sharepoint
+    # The payload's row was captured when the schedule was created: read the settings saved since.
+    index_info = IndexInfo.find_by_id(payload.index_info.id)
+    if index_info is None:
+        return _skip_sharepoint_reindex(payload, "Datasource no longer exists")
+
+    sp_index_info = index_info.sharepoint
     if not sp_index_info:
         error_msg = (
             f"SharePoint index info not found for resource '{payload.resource_name}' "
@@ -666,11 +676,14 @@ def reindex_sharepoint(payload: SharePointReindexTask):
         )
         return reindex_outcome("failed", error_msg)
 
+    if sp_index_info.auth_type in ("oauth_codemie", "oauth_custom"):
+        return _skip_sharepoint_reindex(payload, "Microsoft sign-in datasources cannot be refreshed on a schedule")
+
     try:
         sharepoint_creds = SettingsService.get_sharepoint_creds(
             user_id=payload.user.id,
             project_name=payload.project_name,
-            setting_id=payload.index_info.setting_id,
+            setting_id=index_info.setting_id,
         )
     except ValueError:
         error_msg = f"SharePoint credentials not found for project '{payload.project_name}'."
@@ -683,6 +696,11 @@ def reindex_sharepoint(payload: SharePointReindexTask):
             error_msg,
         )
         return reindex_outcome("failed", error_msg)
+
+    # Invalidate any older job before queueing, unless a newer one (a recovery save) took over since the read.
+    run_token = IndexInfo.rotate_run_token(index_info.id, unchanged_row=index_info)
+    if run_token is None:
+        return _skip_sharepoint_reindex(payload, "A newer SharePoint run already took over")
 
     processor = SharePointDatasourceProcessor(
         datasource_name=payload.resource_name,
@@ -699,13 +717,14 @@ def reindex_sharepoint(payload: SharePointReindexTask):
             auth_type=sp_index_info.auth_type,
             oauth_client_id=sp_index_info.oauth_client_id,
             oauth_tenant_id=sp_index_info.oauth_tenant_id,
-            description=payload.index_info.description or "",
-            project_space_visible=payload.index_info.project_space_visible or False,
+            description=index_info.description or "",
+            project_space_visible=index_info.project_space_visible or False,
         ),
-        setting_id=payload.index_info.setting_id,
-        embedding_model=payload.index_info.embeddings_model,
-        index_info=payload.index_info,
+        setting_id=index_info.setting_id,
+        embedding_model=index_info.embeddings_model,
+        index_info=index_info,
         request_uuid=str(uuid4()),
+        run_token=run_token,
     )
 
     datasource_concurrency_manager.run(processor.reprocess, processor.index)
@@ -956,6 +975,7 @@ def _resume_sharepoint(index_info: IndexInfo, user: User, request_uuid: str) -> 
                 f"project='{index_info.project_name}', index_id={index_info.id}"
             )
             return
+    run_token = IndexInfo.rotate_run_token(index_info.id)
     SharePointDatasourceProcessor(
         datasource_name=index_info.repo_name,
         user=user,
@@ -978,6 +998,7 @@ def _resume_sharepoint(index_info: IndexInfo, user: User, request_uuid: str) -> 
         embedding_model=index_info.embeddings_model,
         index_info=index_info,
         request_uuid=request_uuid,
+        run_token=run_token,
     ).resume()
 
 
@@ -1156,7 +1177,9 @@ def resume_stale_datasource(index_info: IndexInfo) -> None:
             f"Skipping stale resume: owner user_id={index_info.created_by.id} is not active "
             f"(index_id={index_info.id})"
         )
-        # Terminal state, as for unsupported types, so the watchdog does not re-claim the row every tick
+        # Terminal state, as for unsupported types, so the watchdog does not re-claim the row every tick.
+        # Bind the row's current token first: an unbound guarded write to a tokened row is dropped as stale.
+        index_info.bind_job_token(fresh_check.run_token)
         index_info.set_error("Indexing was interrupted and was not resumed because its owner is not active.")
         return
 

@@ -48,6 +48,7 @@ APPLICATION_NOT_FOUND_HELP = (
 INVALID_INPUT_PARAMETERS_HELP = "Ensure that the submitted parameters are correct"
 INCORRECT_DATASOURCE_SETUP_MESSAGE = "Datasource setup is incorrect"
 EDIT_SUCCESSFUL = "Edit successful"
+SHAREPOINT_FETCH_RESTARTED = "Saved. Fetching restarted with the updated details."
 
 
 # Project change related constants

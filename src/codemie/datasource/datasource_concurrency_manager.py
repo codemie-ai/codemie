@@ -18,6 +18,8 @@ import threading
 import uuid
 from typing import Callable, Optional
 
+from codemie.rest_api.models.index import IndexDeletedException, StaleRunException
+
 logger = logging.getLogger(__name__)
 
 
@@ -117,7 +119,7 @@ class DatasourceConcurrencyManager:
                         index_info.repo_name when omitted.
         """
         if not self._enabled:
-            process_func()
+            self._run_unless_stale(process_func, index_info)
             return
 
         resolved_name = self._resolve_datasource_name(index_info, datasource_name)
@@ -145,12 +147,41 @@ class DatasourceConcurrencyManager:
                 operation=str(getattr(process_func, '__name__', None) or type(process_func).__name__),
             )
             logger.info(f"DatasourceConcurrencyManager. SlotAcquired. {slot_context}")
+            # A newer job may have rotated the run token while this one waited for the slot, or
+            # the datasource may have been deleted: either way there is nothing left to run.
+            ensure_current_run = getattr(index_info, 'ensure_current_run', None)
+            if ensure_current_run is not None:
+                try:
+                    ensure_current_run()
+                except StaleRunException:
+                    self._log_stale(index_info)
+                    return
+                except IndexDeletedException:
+                    logger.info(
+                        f"DatasourceConcurrencyManager. Deleted. "
+                        f"datasource_id={getattr(index_info, 'id', 'unknown')}: deleted while queued, skipping"
+                    )
+                    return
             if queued_set:
                 self._try_clear_queued(index_info)
-            process_func()
+            self._run_unless_stale(process_func, index_info)
         finally:
             self._semaphore.release()
             self._log_slot_released(slot_context)
+
+    def _run_unless_stale(self, process_func: Callable[[], None], index_info: object | None) -> None:
+        """Run process_func; a stale job raised from anywhere inside it stops quietly."""
+        try:
+            process_func()
+        except StaleRunException:
+            self._log_stale(index_info)
+
+    @staticmethod
+    def _log_stale(index_info: object | None) -> None:
+        logger.info(
+            f"DatasourceConcurrencyManager. StaleRun. datasource_id={getattr(index_info, 'id', 'unknown')}: "
+            f"a newer job owns this datasource, skipping"
+        )
 
     @staticmethod
     def _log_slot_released(slot_context: Optional[str]) -> None:

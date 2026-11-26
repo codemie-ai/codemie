@@ -501,6 +501,13 @@ def _schedule_customer_config_refresh(tasks: list[asyncio.Task]) -> None:
     tasks.append(asyncio.create_task(_loop(), name="customer_config_refresh"))
 
 
+def _start_sharepoint_fetch_sweep() -> asyncio.Task:
+    """Enforce the SharePoint fetch time limit for the life of the app, trigger engine or not (EPMCDME-13219)."""
+    from codemie.service.index.sharepoint_fetch_sweep import run_sharepoint_fetch_sweep
+
+    return asyncio.create_task(run_sharepoint_fetch_sweep(), name="sharepoint_fetch_sweep")
+
+
 def _schedule_event_loop_lag_monitor(tasks: list[asyncio.Task]) -> None:
     """Sample event-loop lag for the life of the app unless the interval is 0 (EPMCDME-15537).
 
@@ -1371,7 +1378,7 @@ async def lifespan(app: FastAPI):
     _initialize_deployment_version()
 
     # Start background tasks
-    tasks = []
+    tasks = [_start_sharepoint_fetch_sweep()]
     _schedule_customer_config_refresh(tasks)
     _schedule_litellm_models_recovery(app, tasks)
     if config.TRIGGER_ENGINE_ENABLED:

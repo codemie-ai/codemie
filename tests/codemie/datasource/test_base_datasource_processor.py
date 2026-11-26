@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import threading
+
 import pytest
 from unittest.mock import MagicMock, patch
 from langchain_core.documents import Document
@@ -787,10 +789,12 @@ def test_base_retry_uses_exception_type_not_status_predicate():
     is independent of the Confluence loader's transient-HTTP-only filter.
     Changing CONFLUENCE_CONFIG.retry_transient_status_codes must not affect this.
     """
-    from tenacity import retry_if_exception_type
+    from tenacity import retry_all, retry_if_exception_type, retry_if_not_exception_type
 
     retry_pred = BaseDatasourceProcessor._process_document.retry.retry
-    assert isinstance(retry_pred, retry_if_exception_type)
+    # Any Exception is retried, except a stale run (EPMCDME-13219), which is final.
+    assert isinstance(retry_pred, retry_all)
+    assert [type(r) for r in retry_pred.retries] == [retry_if_exception_type, retry_if_not_exception_type]
 
 
 # ---------------------------------------------------------------------------
@@ -822,3 +826,350 @@ def test_schedule_without_func_does_not_stamp(mock_user):
         processor.schedule(MagicMock())
 
     mock_stamp.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# EPMCDME-13219 — a stale job (run token rotated by a newer job) drops every write
+# ---------------------------------------------------------------------------
+
+
+def _rotate(index, *, after_calls=0):
+    """Make index.ensure_current_run() raise StaleRunException once it has passed `after_calls` times,
+    and make every guarded writer raise it too -- what Task 1's guarded UPDATEs do after a rotation."""
+    from codemie.rest_api.models.index import StaleRunException
+
+    calls = {"n": 0}
+    lock = threading.Lock()
+
+    def ensure():
+        with lock:
+            calls["n"] += 1
+            if calls["n"] > after_calls:
+                raise StaleRunException("rotated")
+
+    index.ensure_current_run = MagicMock(side_effect=ensure)
+    if after_calls == 0:
+        for writer in ("start_fetching", "start_progress", "complete_progress", "set_error", "update_progress"):
+            setattr(index, writer, MagicMock(side_effect=StaleRunException("rotated")))
+    return index
+
+
+def _quiet_process_setup(processor):
+    processor._pre_scheduled = True
+    processor._create_or_update_scheduler = MagicMock()
+    processor._setup_processing_context = MagicMock()
+    processor._on_process_end = MagicMock()
+    processor._notify_callbacks_on_error = MagicMock()
+    processor._notify_callbacks_on_complete = MagicMock()
+    processor._persist_load_stats = MagicMock(return_value=None)
+    processor.client = MagicMock()
+    return processor
+
+
+def _batch_processor(mock_user, mock_index, **kwargs):
+    processor = ConcreteDatasourceProcessor("ds", mock_user, mock_index, **kwargs)
+    processor._apply_guardrails_for_dict = MagicMock(side_effect=lambda d: d)
+    processor.client = MagicMock()
+    return processor
+
+
+def test_old_job_finishing_late_leaves_new_index_intact(processor):
+    _rotate(processor.index)
+    _quiet_process_setup(processor)
+    processor._cleanup_data = MagicMock()
+    store = MagicMock()
+    processor._get_store_by_index = MagicMock(return_value=store)
+    loader = MagicMock()
+    loader.lazy_load.return_value = iter([Document(page_content="hello", metadata={"source": "a"})])
+    loader.fetch_remote_stats.return_value = {}
+    processor._init_loader = MagicMock(return_value=loader)
+
+    with patch("codemie.datasource.base_datasource_processor.llm_service"):
+        processor.reprocess()
+
+    store.add_documents.assert_not_called()
+    processor.client.indices.delete.assert_not_called()
+    processor._cleanup_data.assert_not_called()
+    processor.index.set_error.assert_not_called()
+    processor.index.complete_progress.assert_not_called()
+    processor._on_process_end.assert_not_called()
+    processor._notify_callbacks_on_error.assert_not_called()
+
+
+def test_loader_runtime_error_after_rotation_returns_quietly(processor):
+    _rotate(processor.index)
+    processor.index.start_fetching = MagicMock()
+    processor.index.set_error = MagicMock()
+    _quiet_process_setup(processor)
+    loader = MagicMock()
+    loader.fetch_remote_stats.side_effect = RuntimeError("loader blew up")
+    processor._init_loader = MagicMock(return_value=loader)
+
+    processor.process()  # must not raise
+
+    processor.index.set_error.assert_not_called()
+    processor._on_process_end.assert_not_called()
+    processor._notify_callbacks_on_error.assert_not_called()
+
+
+def test_stale_guardrail_blocked_does_not_delete_index(processor):
+    _rotate(processor.index)
+    processor.index.start_fetching = MagicMock()
+    processor.index.start_progress = MagicMock()
+    processor.index.set_error = MagicMock()
+    _quiet_process_setup(processor)
+    processor._process = MagicMock(side_effect=GuardrailBlockedException("blocked"))
+
+    processor.process()
+
+    processor.client.indices.delete.assert_not_called()
+    processor.index.set_error.assert_not_called()
+    processor._on_process_end.assert_not_called()
+    processor._notify_callbacks_on_error.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["reprocess", "resume", "incremental_reindex"])
+def test_reprocess_resume_incremental_stale_skip_es_delete(processor, entry):
+    _rotate(processor.index)
+    processor.client = MagicMock()
+    processor.process = MagicMock()
+
+    getattr(processor, entry)()
+
+    processor.client.indices.delete.assert_not_called()
+    processor.client.delete_by_query.assert_not_called()
+    processor.process.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["reprocess", "resume", "incremental_reindex"])
+def test_stale_entry_returns_normally_with_limit_disabled(processor, entry, caplog):
+    from codemie.datasource.datasource_concurrency_manager import DatasourceConcurrencyManager
+
+    _rotate(processor.index)
+    processor.client = MagicMock()
+    processor.process = MagicMock()
+    manager = DatasourceConcurrencyManager(max_concurrent=1, enabled=False)
+
+    manager.run(getattr(processor, entry), processor.index)  # must not raise
+
+    processor.process.assert_not_called()
+    processor.client.indices.delete.assert_not_called()
+
+
+@patch("codemie.datasource.base_datasource_processor.llm_service")
+def test_rotation_between_batches_stops_before_next_batch(mock_llm, mock_user, mock_index):
+    from codemie.rest_api.models.index import StaleRunException
+
+    mock_index.complete_state = 0
+    _rotate(mock_index, after_calls=1)
+    processor = _batch_processor(mock_user, mock_index)
+    processor.is_incremental_reindex = True
+    processor._cleanup_data_for_incremental_reindex = MagicMock()
+    processor._process_document = MagicMock(
+        return_value=MagicMock(processed_documents_count=1, processed_chunks_count=1, processed_document="a")
+    )
+    processor._get_store_by_index = MagicMock(return_value=MagicMock())
+    loader = MagicMock()
+    loader.lazy_load.return_value = iter(
+        [Document(page_content="one", metadata={"source": "a"}), Document(page_content="two", metadata={"source": "b"})]
+    )
+
+    with pytest.raises(StaleRunException):
+        processor._load_and_process_documents(loader=loader, index=mock_index, batch_size=1)
+
+    assert processor._cleanup_data_for_incremental_reindex.call_count == 1
+    assert processor._process_document.call_count == 1
+
+
+def test_rotation_mid_batch_stops_before_next_add_documents(mock_user, mock_index):
+    from codemie.rest_api.models.index import StaleRunException
+
+    # 1st check: top of _process_batch; 2nd: before the first source's add_documents; 3rd raises.
+    _rotate(mock_index, after_calls=2)
+    processor = _batch_processor(mock_user, mock_index)
+    store = MagicMock()
+    key = ConcreteDatasourceProcessor.SOURCE
+    docs = [Document(page_content="one", metadata={key: "a"}), Document(page_content="two", metadata={key: "b"})]
+
+    with pytest.raises(StaleRunException):
+        processor._process_batch(docs=docs, index=mock_index, store=store)
+
+    assert store.add_documents.call_count == 1
+    # No tenacity retry of the stale source: exactly one more check after the passing two.
+    assert mock_index.ensure_current_run.call_count == 3
+
+
+def test_stale_run_is_not_retried_by_process_document():
+    from codemie.rest_api.models.index import StaleRunException
+
+    retry_pred = BaseDatasourceProcessor._process_document.retry.retry
+    stale_state = MagicMock()
+    stale_state.outcome.failed = True
+    stale_state.outcome.exception.return_value = StaleRunException("rotated")
+    other_state = MagicMock()
+    other_state.outcome.failed = True
+    other_state.outcome.exception.return_value = RuntimeError("es down")
+
+    assert retry_pred(stale_state) is False
+    assert retry_pred(other_state) is True
+
+
+def test_stale_run_reraised_through_process_batch_and_commit_stats(mock_user, mock_index):
+    from codemie.rest_api.models.index import StaleRunException
+
+    processor = _batch_processor(mock_user, mock_index)
+    processor._process_document = MagicMock(side_effect=StaleRunException("rotated"))
+    docs = [Document(page_content="one", metadata={"source": "a"})]
+
+    with pytest.raises(StaleRunException):
+        processor._process_batch(docs=docs, index=mock_index, store=MagicMock())
+
+    mock_index.commit_stats.side_effect = StaleRunException("rotated")
+    with pytest.raises(StaleRunException):
+        processor._try_commit_stats(mock_index)
+
+
+def test_processor_binds_run_token_once(mock_user, mock_index):
+    ConcreteDatasourceProcessor("ds", mock_user, mock_index, run_token="tok-1")
+
+    mock_index.bind_job_token.assert_called_once_with("tok-1")
+
+
+def test_non_sharepoint_lifecycle_unchanged_with_null_token(mock_user, mock_index):
+    processor = ConcreteDatasourceProcessor("ds", mock_user, mock_index)
+    _quiet_process_setup(processor)
+    processor._process = MagicMock(return_value=1)
+    processor._validate_indexing_result = MagicMock()
+
+    processor.process()
+
+    mock_index.bind_job_token.assert_not_called()
+    mock_index.start_fetching.assert_called_once()
+    mock_index.complete_progress.assert_called_once()
+    processor._on_process_end.assert_called_once()
+    processor._notify_callbacks_on_complete.assert_called_once_with(1)
+
+
+# ---------------------------------------------------------------------------
+# EPMCDME-13219 review fixes — late stale writes and deletion during indexing
+# ---------------------------------------------------------------------------
+
+
+def _bound_store_events(mock_index, events, *, fail_after_embedding=False):
+    """Store whose embedding call and bulk writes are recorded in `events` next to token checks."""
+    from codemie.rest_api.models.index import StaleRunException
+
+    store = MagicMock()
+    store.embeddings.embed_documents.side_effect = lambda texts: events.append("embed") or [[0.1]] * len(texts)
+    store.add_embeddings.side_effect = lambda **kwargs: events.append("write")
+
+    def ensure():
+        events.append("check")
+        if fail_after_embedding and "embed" in events:
+            raise StaleRunException("rotated")
+
+    mock_index.ensure_current_run = MagicMock(side_effect=ensure)
+    return store
+
+
+def test_bound_job_rechecks_token_after_embedding_before_bulk_write(mock_user, mock_index):
+    events = []
+    store = _bound_store_events(mock_index, events)
+    processor = _batch_processor(mock_user, mock_index, run_token="tok-1")
+    chunks = [Document(page_content="one", metadata={"source": "a"}), Document(page_content="two", metadata={})]
+
+    processor._process_document("ds", "a", chunks, store)
+
+    assert events == ["check", "embed", "check", "write"]
+    store.add_documents.assert_not_called()
+    kwargs = store.add_embeddings.call_args.kwargs
+    assert kwargs["text_embeddings"] == [("one", [0.1]), ("two", [0.1])]
+    assert kwargs["metadatas"] == [{"source": "a"}, {}]
+    assert kwargs["create_index_if_not_exists"] is False
+    assert kwargs["refresh_indices"] is False
+
+
+def test_bound_job_rotated_during_embedding_never_bulk_writes(mock_user, mock_index):
+    from codemie.rest_api.models.index import StaleRunException
+
+    events = []
+    store = _bound_store_events(mock_index, events, fail_after_embedding=True)
+    processor = _batch_processor(mock_user, mock_index, run_token="tok-1")
+
+    with pytest.raises(StaleRunException):
+        processor._process_document("ds", "a", [Document(page_content="one", metadata={})], store)
+
+    assert events == ["check", "embed", "check"]
+    store.add_embeddings.assert_not_called()
+    store.add_documents.assert_not_called()
+
+
+def test_unbound_job_keeps_add_documents_path(mock_user, mock_index):
+    store = MagicMock()
+    processor = _batch_processor(mock_user, mock_index)
+
+    processor._process_document("ds", "a", [Document(page_content="one", metadata={})], store)
+
+    store.add_documents.assert_called_once()
+    store.add_embeddings.assert_not_called()
+    store.embeddings.embed_documents.assert_not_called()
+
+
+def test_index_deleted_is_not_retried_by_process_document():
+    from codemie.rest_api.models.index import IndexDeletedException
+
+    retry_pred = BaseDatasourceProcessor._process_document.retry.retry
+    deleted_state = MagicMock()
+    deleted_state.outcome.failed = True
+    deleted_state.outcome.exception.return_value = IndexDeletedException("gone")
+
+    assert retry_pred(deleted_state) is False
+
+
+def test_index_deleted_reraised_through_process_batch(mock_user, mock_index):
+    from codemie.rest_api.models.index import IndexDeletedException
+
+    processor = _batch_processor(mock_user, mock_index)
+    processor._process_document = MagicMock(side_effect=IndexDeletedException("gone"))
+    docs = [Document(page_content="one", metadata={"source": "a"})]
+
+    with pytest.raises(IndexDeletedException):
+        processor._process_batch(docs=docs, index=mock_index, store=MagicMock())
+
+
+@patch("codemie.datasource.base_datasource_processor.llm_service")
+def test_rotation_after_first_batch_write_stops_process_quietly(mock_llm, processor):
+    """process() runs past its entry check, writes the first batch, then the token is rotated:
+    it returns normally and the stale job makes no error, cleanup, callback or ES-delete write."""
+    from codemie.rest_api.models.index import StaleRunException
+
+    _quiet_process_setup(processor)
+    processor._validate_indexing_result = MagicMock()
+    processor.index.complete_state = 0
+    store = MagicMock()
+    processor._get_store_by_index = MagicMock(return_value=store)
+    processor._apply_guardrails_for_dict = MagicMock(side_effect=lambda d: d)
+    key = ConcreteDatasourceProcessor.SOURCE
+
+    def ensure():
+        if store.add_documents.call_count >= 1:
+            raise StaleRunException("rotated")
+
+    processor.index.ensure_current_run = MagicMock(side_effect=ensure)
+    loader = MagicMock()
+    loader.fetch_remote_stats.return_value = {}
+    loader.lazy_load.return_value = iter(
+        [Document(page_content="one", metadata={key: "a"}), Document(page_content="two", metadata={key: "b"})]
+    )
+    processor._init_loader = MagicMock(return_value=loader)
+
+    with patch.object(ConcreteDatasourceProcessor, "_processing_batch_size", 1):
+        processor.process()  # must not raise
+
+    assert store.add_documents.call_count == 1
+    processor.index.set_error.assert_not_called()
+    processor.index.complete_progress.assert_not_called()
+    processor._on_process_end.assert_not_called()
+    processor._notify_callbacks_on_error.assert_not_called()
+    processor._notify_callbacks_on_complete.assert_not_called()
+    processor.client.indices.delete.assert_not_called()

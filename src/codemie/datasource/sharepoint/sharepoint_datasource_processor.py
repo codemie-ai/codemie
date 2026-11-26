@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 import requests
 from langchain_core.documents import Document
+from sqlalchemy import update as sa_update
+from sqlmodel import Session
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from codemie.configs import logger
@@ -32,9 +35,15 @@ from codemie.datasource.datasources_config import SHAREPOINT_CONFIG
 from codemie.datasource.exceptions import (
     InvalidQueryException,
     MissingIntegrationException,
+    SharePointAccessException,
     UnauthorizedException,
 )
-from codemie.datasource.loader.sharepoint_loader import SharePointAuthConfig, SharePointLoader
+from codemie.datasource.loader.sharepoint_loader import (
+    SharePointAuthConfig,
+    SharePointLoader,
+    build_sharepoint_access_message,
+    build_sharepoint_denied_sections_message,
+)
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem
 from codemie.rest_api.models.index import IndexInfo, SharePointIndexInfo
 from codemie.rest_api.models.settings import SharePointCredentials
@@ -84,7 +93,7 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
 
     INDEX_TYPE = "knowledge_base_sharepoint"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # existing constructor; run_token adds one argument
         self,
         *,
         datasource_name: str,
@@ -99,6 +108,7 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
         callbacks: list[DatasourceProcessorCallback] | None = None,
         request_uuid: str | None = None,
         guardrail_assignments: list[GuardrailAssignmentItem] | None = None,
+        run_token: str | None = None,
     ):
         """
         Initialize SharePoint datasource processor.
@@ -116,6 +126,7 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
             callbacks: Processing callbacks
             request_uuid: Request UUID for tracking
             guardrail_assignments: Guardrail assignments
+            run_token: Run token of this job; a newer job rotating it drops this job's writes
         """
         self.project_name = project_name
         self.description = sp_config.description
@@ -149,6 +160,7 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
             request_uuid=request_uuid,
             guardrail_assignments=guardrail_assignments,
             cron_expression=cron_expression,
+            run_token=run_token,
         )
 
     @property
@@ -186,13 +198,31 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
             request_uuid=self.request_uuid,
             modified_since=modified_since,
             datasource_id=self.index.id or "" if self.index else "",
+            run_guard=self.index.ensure_current_run if self.index else None,
         )
+
+    def _cleanup_data(self) -> None:
+        """Delete the index, then recreate it with the explicit vector mapping right away.
+
+        A superseded job can still be inside a bulk write. Without the recreate, that write
+        auto-creates the index with a dynamic mapping, and this job then skips the kNN mapping.
+        """
+        super()._cleanup_data()
+        try:
+            embeddings_model = llm_service.get_embedding_deployment_name(self.index.embeddings_model)
+            self._get_store_by_index(self._index_name, embeddings_model)._store._create_index_if_not_exists()
+        except Exception as e:
+            # Indexing recreates the index before its first write, so this is not fatal here.
+            logger.error(f"Failed recreating index {self._index_name} after cleanup: {e}")
 
     def _cleanup_data_for_incremental_reindex(self, docs_to_be_indexed: list[Document]) -> None:
         """Delete existing index chunks for documents that have changed, so they get re-indexed cleanly."""
         sources = [doc.metadata["source"] for doc in docs_to_be_indexed if doc.metadata.get("source")]
         if not sources:
             return
+        # Outside the try below: a stale job must stop, not log and carry on deleting.
+        if self.index is not None:
+            self.index.ensure_current_run()
         try:
             self.client.delete_by_query(
                 index=self._index_name,
@@ -207,7 +237,11 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
     def _init_index(self):
         """Initialize or retrieve the index configuration."""
         if not self.index:
+            # The create path has no row to rotate yet: issue the token here and persist it with
+            # the new row. Binding in __init__ would bind None, which reads as stale on this row.
+            self._run_token = uuid4().hex
             self.index = IndexInfo.new(
+                run_token=self._run_token,
                 repo_name=self.datasource_name,
                 full_name=self.datasource_name,
                 project_name=self.project_name,
@@ -231,6 +265,7 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
                 embeddings_model=self.embedding_model or llm_service.default_embedding_model,
                 setting_id=self.setting_id,
             )
+            self._bind_run_token()
         else:
             # Update existing index configuration with current values
             if not self.index.sharepoint:
@@ -327,7 +362,55 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
         ):
             self.index.sharepoint.access_token = ""
             self.index.sharepoint.expires_at = 0
-            self.index.update()
+            self._clear_persisted_oauth_token()
+
+    def _validate_indexing_result(self) -> None:
+        """Raise a typed SharePointAccessException when no chunks were imported and access is
+        the only cause: a section or library was denied, or files were forbidden (403), and no
+        file failed for another reason. The generic no-chunks-imported error covers the rest.
+
+        Zero files found with nothing denied is NOT a permission problem. A denied section next
+        to imported chunks is not an error either: the rest of the site was indexed.
+        """
+        denied = getattr(self.loader, "denied_sections", []) if self.loader else []
+        forbidden = getattr(self.loader, "forbidden_file_count", 0) if self.loader else 0
+        total_failed = getattr(self.loader, "_total_files_failed", 0) if self.loader else 0
+        access_denied = bool(denied) or forbidden > 0
+        if self.index.current__chunks_state == 0 and access_denied and forbidden == total_failed:
+            logger.error(
+                f"IndexDatasource. SharePointAccessDenied. Datasource={self.datasource_name}. "
+                f"DeniedSections={denied}. ForbiddenFiles={forbidden}. TotalFailed={total_failed}"
+            )
+            raise SharePointAccessException(
+                build_sharepoint_denied_sections_message(self.site_url, denied)
+                if denied
+                else build_sharepoint_access_message(self.site_url)
+            )
+        super()._validate_indexing_result()
+
+    def _clear_persisted_oauth_token(self) -> None:
+        """Clear sharepoint.access_token and sharepoint.expires_at in one guarded UPDATE.
+
+        Merges only those two JSONB keys, so the rest of the stored sharepoint config is left as is,
+        and matches only while the row still carries this job's run token (NULL-safe for tokenless
+        rows), so a newer job's freshly stored token is never wiped. A miss never raises: this runs
+        inside the processor's error handlers, and whichever run superseded this one (a newer job,
+        try_expire_fetch(), rotate_run_token(error_text=...)) owns the token's cleanup.
+        """
+        stmt = (
+            sa_update(IndexInfo)
+            .where(IndexInfo.id == self.index.id)
+            .where(IndexInfo.run_token.is_not_distinct_from(self._run_token))
+            .values(sharepoint=IndexInfo.cleared_sharepoint_oauth_token())
+        )
+        with Session(IndexInfo.get_engine()) as session:
+            result = session.execute(stmt)
+            session.commit()
+        if result.rowcount == 0:
+            logger.info(
+                f"IndexDatasource. OAuthTokenCleanupSkipped. Datasource={self.datasource_name}: "
+                f"the run was superseded or the index was deleted"
+            )
 
     @classmethod
     def validate_creds_and_loader(

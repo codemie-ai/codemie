@@ -884,6 +884,93 @@ class TestParseJwtExp:
         assert result >= int(time.time()) + 3590
 
 
+class TestSharePointFullReindexRunToken:
+    """EPMCDME-13219: a full SharePoint reindex rotates the run token after the checks, before schedule()."""
+
+    @staticmethod
+    def _call(kb_index, request_kwargs=None):
+        from codemie.rest_api.models.index import UpdateKnowledgeBaseSharePointRequest
+        from codemie.rest_api.routers.index.kb_sharepoint import update_knowledge_base_sharepoint
+
+        request = UpdateKnowledgeBaseSharePointRequest(name="sp", project_name="proj", **(request_kwargs or {}))
+        raw_request = MagicMock()
+        raw_request.state.user = MagicMock(id="u1")
+        raw_request.state.uuid = "req-1"
+        return update_knowledge_base_sharepoint(request, raw_request, MagicMock(), full_reindex=True)
+
+    @staticmethod
+    def _kb_index():
+        kb_index = MagicMock()
+        kb_index.id = "idx-sp"
+        kb_index.setting_id = "sid"
+        kb_index.sharepoint = MagicMock(auth_type="integration", files_filter="")
+        return kb_index
+
+    def test_full_reindex_rotates_before_schedule_after_checks(self):
+        from codemie.rest_api.routers.index import kb_sharepoint
+
+        kb_index = self._kb_index()
+        order = MagicMock()
+        with (
+            patch.object(kb_sharepoint.KnowledgeBaseIndexInfo, "filter_by_project_and_repo", return_value=[kb_index]),
+            patch.object(kb_sharepoint, "_validate_project_change"),
+            patch.object(kb_sharepoint.SettingsService, "get_sharepoint_creds", return_value=MagicMock()),
+            patch.object(kb_sharepoint.IndexInfo, "rotate_run_token", return_value="tok-new") as rotate,
+            patch.object(kb_sharepoint, "SharePointDatasourceProcessor") as processor_cls,
+        ):
+            order.attach_mock(rotate, "rotate")
+            order.attach_mock(processor_cls.return_value.schedule, "schedule")
+            self._call(kb_index)
+
+        rotate.assert_called_once_with("idx-sp")
+        assert processor_cls.call_args.kwargs["run_token"] == "tok-new"
+        assert [c[0] for c in order.mock_calls] == ["rotate", "schedule"]
+
+    def test_full_reindex_missing_config_writes_no_token(self):
+        from codemie.rest_api.routers.index import kb_sharepoint
+
+        kb_index = self._kb_index()
+        kb_index.sharepoint = None
+        with (
+            patch.object(kb_sharepoint.KnowledgeBaseIndexInfo, "filter_by_project_and_repo", return_value=[kb_index]),
+            patch.object(kb_sharepoint, "_validate_project_change"),
+            patch.object(kb_sharepoint.IndexInfo, "rotate_run_token") as rotate,
+            pytest.raises(ExtendedHTTPException),
+        ):
+            self._call(kb_index)
+
+        rotate.assert_not_called()
+
+    def test_full_reindex_oauth_without_token_writes_no_token(self):
+        from codemie.rest_api.routers.index import kb_sharepoint
+
+        kb_index = self._kb_index()
+        with (
+            patch.object(kb_sharepoint.KnowledgeBaseIndexInfo, "filter_by_project_and_repo", return_value=[kb_index]),
+            patch.object(kb_sharepoint, "_validate_project_change"),
+            patch.object(kb_sharepoint.IndexInfo, "rotate_run_token") as rotate,
+            pytest.raises(ExtendedHTTPException),
+        ):
+            self._call(kb_index, {"auth_type": "oauth_codemie"})
+
+        rotate.assert_not_called()
+
+    def test_full_reindex_missing_credentials_writes_no_token(self):
+        from codemie.rest_api.routers.index import kb_sharepoint
+
+        kb_index = self._kb_index()
+        with (
+            patch.object(kb_sharepoint.KnowledgeBaseIndexInfo, "filter_by_project_and_repo", return_value=[kb_index]),
+            patch.object(kb_sharepoint, "_validate_project_change"),
+            patch.object(kb_sharepoint.SettingsService, "get_sharepoint_creds", side_effect=ValueError("missing")),
+            patch.object(kb_sharepoint.IndexInfo, "rotate_run_token") as rotate,
+            pytest.raises(ValueError),
+        ):
+            self._call(kb_index)
+
+        rotate.assert_not_called()
+
+
 @patch('codemie.rest_api.routers.index.kb_atlassian.SettingsService.get_jira_creds')
 @patch('codemie.rest_api.routers.index.kb_atlassian.JiraDatasourceProcessor')
 @patch('codemie.rest_api.routers.index.kb_atlassian.KnowledgeBaseIndexInfo.filter_by_project_and_repo')

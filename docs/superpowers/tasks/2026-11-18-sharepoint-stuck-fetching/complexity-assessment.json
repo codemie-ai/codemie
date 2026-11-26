@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "Let a user recover a SharePoint datasource stuck in Fetching by invalidating the previous fetch and starting a fresh one on saving corrected details, add a Fetching time limit that moves a stalled datasource to Error, and make SharePoint failure messages actionable (codemie backend + codemie-ui).",
+  "generated": "2026-11-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Backend touches the SharePoint update router, the shared BaseDatasourceProcessor schedule/process lifecycle, IndexInfo state writers, the stale-job watchdog query, the SharePoint loader and exceptions; the UI touches the edit page, dataSourceUtils predicates and status display. The codebase has no job handle or run identity, so cancel/invalidate is a new abstraction (AC1, AC8) in code shared by every datasource type." },
+    { "dimension": "requirements_clarity", "reason": "The Fetching time limit (AC5) is an open question, the root cause of the reported stuck state was not reproduced, and the cancel/invalidate mechanism (token, run id, thread signal) and the trigger for the auto-started fetch are unmade design decisions. AC wording is otherwise concrete and testable." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the PG advisory job lock in triggers/job_lock.py, which covers only trigger/cron/watchdog actors and is a duplicate-prevention lock, not cancellation, so there is no precedent. All progress writes target the row by id with no run identifier, so an old job can overwrite a new job's state (AC8). The watchdog deliberately excludes is_fetching rows, so a timeout needs a new recovery path. The change sits in shared code with wide regression surface (AC9), and likely needs a staged rollout. Calibrated against epmcdme-10303 (XL risk, external-dependency and security driven) and epmcdme-10401 (L risk); this sits above L because of the concurrency and shared-lifecycle hazard." },
+    { "dimension": "file_change_estimate", "reason": "About 6-10 source files across codemie and codemie-ui (kb_sharepoint.py, base_datasource_processor.py, index.py, exceptions.py, sharepoint_loader.py, watchdog/cron, datasources-config.yaml, DataSourceEditPage.tsx, dataSourceUtils.ts, dataSourceStatus.ts), plus a few new or extended test files. There are no existing tests for the SharePoint PUT router. Four or more directories across two repositories." },
+    { "dimension": "affected_layers", "reason": "UI, API (PUT endpoint behaviour), Service (processor/job lifecycle), persistence (IndexInfo state, possibly a run identifier column or migration), Infrastructure (watchdog and time-limit config) and External (SharePoint/Graph error mapping). Cross-cutting concerns are added in several layers across two repositories." }
+  ],
+  "red_flags_applied": [
+    "Component Scope held at XL: touches core shared utilities (BaseDatasourceProcessor, IndexInfo state methods) used by all datasource types",
+    "Technical Risk held at XL: no existing precedent for job cancellation; concurrent writers on a single IndexInfo row",
+    "Requirements Clarity at L: open question on the time limit and unmade cancel/invalidate design (analogous to a TBD signal)"
+  ],
+  "split_recommendation": null
+}

@@ -44,6 +44,36 @@ class UnauthorizedException(Exception):
         super().__init__(self.ERROR_MSG.format(_format_datasource_name(datasource_type)), *args, **kwargs)
 
 
+class SharePointAuthException(UnauthorizedException):
+    """Raised when SharePoint sign-in fails: missing, invalid, or expired credentials.
+
+    Carries a user-actionable message (no AADSTS codes or HTTP status numbers) that is
+    also used verbatim as the 422 response detail and the persisted IndexInfo.text.
+    """
+
+    def __init__(self, message: str) -> None:
+        Exception.__init__(self, message)
+
+
+class SharePointAccessException(UnauthorizedException):
+    """Raised when SharePoint sign-in succeeds but the account lacks access to a resource.
+
+    Carries a user-actionable message (no AADSTS codes or HTTP status numbers) that is
+    also used verbatim as the 422 response detail and the persisted IndexInfo.text.
+    """
+
+    def __init__(self, message: str) -> None:
+        Exception.__init__(self, message)
+
+
+class SharePointUnavailableException(UnauthorizedException):
+    """Raised when SharePoint or Microsoft sign-in could not be reached (timeout, connection
+    failure, 408, 429 or 5xx): the stored details may be fine, so a retry can succeed."""
+
+    def __init__(self) -> None:
+        super().__init__("SharePoint")
+
+
 class ConnectionException(Exception):
     """Exception raised when connection to datasource fails."""
 

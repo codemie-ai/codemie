@@ -24,6 +24,7 @@ class BaseDatasourceLoader(ABC):
     SKIPPED_DOCUMENTS_KEY = 'skipped_documents'
     FAILED_DOCUMENTS_KEY = 'failed_documents'
     SECTIONS_FAILED_KEY = 'sections_failed'
+    DENIED_SECTIONS_KEY = 'denied_sections'
 
     @abstractmethod
     def fetch_remote_stats(self) -> dict[str, Any]:

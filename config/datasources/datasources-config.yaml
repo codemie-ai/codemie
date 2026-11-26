@@ -169,6 +169,7 @@ loaders:
     max_retries: 3
     graph_api_version: "v1.0"
     graph_base_url: "https://graph.microsoft.com"
+    fetch_timeout_seconds: 1800
 
   svn_loader:
     loader_batch_size: 250

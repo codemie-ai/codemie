@@ -129,6 +129,7 @@ class SharePointConfig(BaseModel):
     max_retries: int
     graph_api_version: str
     graph_base_url: str
+    fetch_timeout_seconds: int = 1800
 
 
 class SVNConfig(BaseModel):

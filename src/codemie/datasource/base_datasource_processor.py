@@ -28,7 +28,14 @@ from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type, before_sleep_log
+from tenacity import (
+    before_sleep_log,
+    retry,
+    retry_if_exception_type,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.configs import logger
@@ -42,7 +49,13 @@ from codemie.datasource.datasources_config import STORAGE_CONFIG, CODE_CONFIG
 from codemie.datasource.exceptions import NoChunksImportedException
 from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoader
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity, GuardrailSource
-from codemie.rest_api.models.index import GuardrailBlockedException, IndexInfo, IndexDeletedException, ProgressUpdate
+from codemie.rest_api.models.index import (
+    GuardrailBlockedException,
+    IndexDeletedException,
+    IndexInfo,
+    ProgressUpdate,
+    StaleRunException,
+)
 from codemie.rest_api.security.user import User
 from codemie.rest_api.utils.default_applications import ensure_application_exists
 from codemie.service.llm_service.llm_service import llm_service
@@ -71,7 +84,7 @@ class BaseDatasourceProcessor(ABC):
     DEFAULT_PROCESSING_BATCH_SIZE: int = 50
 
     user: Optional[User] = None
-    index: Optional[IndexInfo] = None
+    index: IndexInfo | None = None
     is_full_reindex: Optional[bool] = False
     is_resume_indexing: Optional[bool] = False
     is_incremental_reindex: Optional[bool] = False
@@ -79,19 +92,25 @@ class BaseDatasourceProcessor(ABC):
 
     callbacks: Optional[list[DatasourceProcessorCallback]] = None
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # existing constructor; the run token adds index and run_token
         self,
         datasource_name: str,
         user: User,
-        index: Optional[IndexInfo] = None,
+        index: IndexInfo | None = None,
         callbacks: Optional[list[DatasourceProcessorCallback]] = None,
         request_uuid: Optional[str] = None,
         guardrail_assignments: Optional[List[GuardrailAssignmentItem]] = None,
         cron_expression: Optional[str] = None,
+        run_token: str | None = None,
     ):
         self.loader = None
         self.datasource_name = datasource_name
         self.index = index
+        # Token of the run this job belongs to. Bound onto the index once; the index's guarded
+        # writers then drop this job's writes after a newer job rotates the persisted token.
+        self._run_token = run_token
+        self._bound_index: IndexInfo | None = None
+        self._bind_run_token()
         self._pre_scheduled = False
         self.user = user
         self.callbacks = callbacks if callbacks else []
@@ -112,6 +131,32 @@ class BaseDatasourceProcessor(ABC):
     def _index_name(self) -> str:
         pass
 
+    def _bind_run_token(self) -> None:
+        """Bind the run token to the current index, once per index object. No-op without a token."""
+        if self._run_token is None or self.index is None or self.index is self._bound_index:
+            return
+        self.index.bind_job_token(self._run_token)
+        self._bound_index = self.index
+
+    def _stale(self) -> bool:
+        """True when a newer job has rotated this index's run token, so this job must stop quietly.
+
+        False when unbound (no token) or when the row is gone: deletion keeps its existing handling.
+        """
+        if self.index is None:
+            return False
+        try:
+            self.index.ensure_current_run()
+        except StaleRunException:
+            logger.info(
+                f"IndexDatasource. StaleRun. Datasource={self.datasource_name}. "
+                f"A newer job owns index {self.index.id}, stopping without writes"
+            )
+            return True
+        except IndexDeletedException:
+            return False
+        return False
+
     @property
     def _processing_batch_size(self) -> int:
         # Default processing batch size if not overridden by subclasses
@@ -130,6 +175,7 @@ class BaseDatasourceProcessor(ABC):
         if self.index is None:
             self._init_index()
             self._pre_scheduled = True
+        self._bind_run_token()
 
         if func is not None:
             # Manual reindex entry point. Set in memory too: later full update() calls
@@ -147,7 +193,7 @@ class BaseDatasourceProcessor(ABC):
             "request_uuid": self.request_uuid,
         }
     )
-    def process(self):
+    def process(self):  # noqa: PLR0915  # existing pipeline method; run-token checks add the extra statements
         """
         Processes the data source by initializing the necessary components, starting the fetching process,
         and handling callbacks for completion and error scenarios.
@@ -195,6 +241,7 @@ class BaseDatasourceProcessor(ABC):
                 self._load_stats_persisted = False
                 if not self._pre_scheduled:
                     self._init_index()
+                    self._bind_run_token()
                 self._setup_processing_context()
 
                 # The schedule is user configuration, not a result of indexing. Persist it
@@ -237,6 +284,12 @@ class BaseDatasourceProcessor(ABC):
                 self.index.complete_progress(self.index.current_state)
 
                 self._notify_callbacks_on_complete(result)
+            except StaleRunException:
+                logger.info(
+                    f"IndexDatasource. StaleRun. Datasource={self.datasource_name}. "
+                    f"A newer job owns this index, stopping without writes"
+                )
+                return
             except IndexDeletedException as ex:
                 record_exception_on_span(ex)
                 logger.info(f"Stopping, index was deleted for datasource {self.index.repo_name}")
@@ -249,6 +302,8 @@ class BaseDatasourceProcessor(ABC):
                 return
             except GuardrailBlockedException as ex:
                 record_exception_on_span(ex)
+                if self._stale():
+                    return
                 logger.error(
                     f"Stopping, index was blocked by guardrail for datasource {self.index.repo_name}", exc_info=True
                 )
@@ -266,6 +321,8 @@ class BaseDatasourceProcessor(ABC):
                         exc_info=True,
                     )
                     raise
+                if self._stale():
+                    return
                 logger.error(f"Error occurred while indexing repo {self.index.repo_name}", exc_info=True)
                 if not self._load_stats_persisted:
                     self._persist_load_stats()
@@ -410,6 +467,8 @@ class BaseDatasourceProcessor(ABC):
             - Any exceptions raised by the `_cleanup_data` or `process` methods will propagate up the call stack.
         """
         self.is_full_reindex = True
+        if self._stale():
+            return
         self._cleanup_data()
         self.process()
 
@@ -434,6 +493,8 @@ class BaseDatasourceProcessor(ABC):
             Any exceptions that may occur during the `process` method execution.
         """
         self.is_resume_indexing = True
+        if self._stale():
+            return
         self.process()
 
     def incremental_reindex(self):
@@ -457,6 +518,8 @@ class BaseDatasourceProcessor(ABC):
             Any exceptions that may occur during the `process` method execution.
         """
         self.is_incremental_reindex = True
+        if self._stale():
+            return
         self.process()
 
     def _cleanup_data(self):
@@ -795,6 +858,8 @@ class BaseDatasourceProcessor(ABC):
         """
         logger.info(f"IndexDatasource. ProcessBatch. Datasource={self.datasource_name}. FilesCount={len(docs)}")
 
+        index.ensure_current_run()
+
         if self.is_incremental_reindex:
             self._cleanup_data_for_incremental_reindex(docs)
 
@@ -843,6 +908,8 @@ class BaseDatasourceProcessor(ABC):
                         f"CompleteState={index.complete_state}. "
                         f"Progress={index.current_state}/{index.complete_state}"
                     )
+                except (StaleRunException, IndexDeletedException):
+                    raise
                 except TimeoutError:
                     logger.error(
                         f"IndexDatasource. TimeoutProcessingDocument. Datasource={self.datasource_name}. Timeout=300s"
@@ -860,7 +927,7 @@ class BaseDatasourceProcessor(ABC):
     def _try_commit_stats(self, index: IndexInfo) -> None:
         try:
             index.commit_stats()
-        except IndexDeletedException:
+        except (IndexDeletedException, StaleRunException):
             raise
         except Exception as e:
             logger.error(f"IndexDatasource. CommitStatsFailed. Datasource={self.datasource_name}. Error={e}")
@@ -953,7 +1020,9 @@ class BaseDatasourceProcessor(ABC):
             min=STORAGE_CONFIG.indexing_error_retry_wait_min_seconds,
             max=STORAGE_CONFIG.indexing_error_retry_wait_max_seconds,
         ),
-        retry=retry_if_exception_type(Exception),
+        # A stale run or a deleted row is final: retrying would only re-check a state that will not come back.
+        retry=retry_if_exception_type(Exception)
+        & retry_if_not_exception_type((StaleRunException, IndexDeletedException)),
         reraise=True,
         before_sleep=before_sleep_log(logger, logging.ERROR, exc_info=True),
     )
@@ -995,7 +1064,12 @@ class BaseDatasourceProcessor(ABC):
 
         if len(chunks_to_process) > 0:
             self._store_document_chunks(
-                datasource_name=datasource_name, source=source, chunks=chunks_to_process, store=store
+                datasource_name=datasource_name,
+                source=source,
+                chunks=chunks_to_process,
+                store=store,
+                index=self.index,
+                recheck_after_embedding=self._run_token is not None,
             )
 
         return DatasourceBatchProcessingResult.new(
@@ -1005,7 +1079,15 @@ class BaseDatasourceProcessor(ABC):
         )
 
     @classmethod
-    def _store_document_chunks(cls, datasource_name: str, source: str, chunks: List[Document], store: VectorStore):
+    def _store_document_chunks(  # noqa: PLR0913  # existing helper; the run-token re-check adds its arguments
+        cls,
+        datasource_name: str,
+        source: str,
+        chunks: List[Document],
+        store: VectorStore,
+        index: Optional[IndexInfo] = None,
+        recheck_after_embedding: bool = False,
+    ):
         """
         Stores document chunks in the specified VectorStore in batches.
 
@@ -1021,6 +1103,11 @@ class BaseDatasourceProcessor(ABC):
             source (str): The source identifier of the document.
             chunks (List[Document]): A list of document chunks to be stored.
             store (VectorStore): The store used for storing document chunks.
+            index (IndexInfo, optional): When given, its run token is checked before every bulk
+                write, so a run rotated mid-batch stops before writing more chunks.
+            recheck_after_embedding (bool): For a job bound to a run token: embed each sub-batch
+                first, check the token again, then bulk-write the precomputed vectors, so a run
+                rotated while embedding never writes into the index a newer job just rebuilt.
 
         Returns:
             None
@@ -1051,15 +1138,20 @@ class BaseDatasourceProcessor(ABC):
             )
 
             sub_batch_start = time.time()
-            store.add_documents(
-                documents=sub_batch,
-                create_index_if_not_exists=False,
-                refresh_indices=False,
-                bulk_kwargs={
+            if index is not None:
+                index.ensure_current_run()
+            write_kwargs = {
+                "create_index_if_not_exists": False,
+                "refresh_indices": False,
+                "bulk_kwargs": {
                     "max_chunk_bytes": STORAGE_CONFIG.indexing_bulk_max_chunk_bytes,
                     "max_retries": STORAGE_CONFIG.indexing_max_retries,
                 },
-            )
+            }
+            if index is not None and recheck_after_embedding:
+                cls._embed_check_and_write(sub_batch, store, index, write_kwargs)
+            else:
+                store.add_documents(documents=sub_batch, **write_kwargs)
             sub_batch_time = time.time() - sub_batch_start
 
             logger.debug(
@@ -1074,6 +1166,24 @@ class BaseDatasourceProcessor(ABC):
             f"ChunksCount={len(chunks)}. "
             f"TotalBatches={total_batches}. "
             f"ExecutionTimeSeconds={execution_time:.2f}"
+        )
+
+    @staticmethod
+    def _embed_check_and_write(sub_batch: list[Document], store: VectorStore, index: IndexInfo, write_kwargs) -> None:
+        """Embed, re-check the run token, then bulk-write the precomputed vectors.
+
+        Same embedding call and bulk write as `add_documents`, split so the token check sits
+        right before the bulk write instead of before the (slow, retried) embedding call.
+        """
+        texts = [doc.page_content for doc in sub_batch]
+        vectors = store.embeddings.embed_documents(texts)
+        index.ensure_current_run()
+        ids = [doc.id for doc in sub_batch]
+        store.add_embeddings(
+            text_embeddings=list(zip(texts, vectors, strict=True)),
+            metadatas=[doc.metadata for doc in sub_batch],
+            ids=ids if any(ids) else None,
+            **write_kwargs,
         )
 
     @staticmethod

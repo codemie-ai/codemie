@@ -25,6 +25,7 @@ from codemie.datasource.sharepoint.sharepoint_datasource_processor import (
     SharePointDatasourceProcessor,
     SharePointProcessorConfig,
 )
+from codemie.datasource.exceptions import NoChunksImportedException, SharePointAccessException
 from codemie.rest_api.models.index import SharePointIndexInfo
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.security.user import User
@@ -271,6 +272,82 @@ class TestSharePointProcessorIndex:
         mock_index_new.assert_called_once()
 
 
+class TestSharePointCreateRunToken:
+    """EPMCDME-13219: the create path persists a run token and binds the processor to it."""
+
+    @staticmethod
+    def _new_processor(sharepoint_credentials):
+        return SharePointDatasourceProcessor(
+            datasource_name="test_sharepoint_ds",
+            user=User(id="1", username="testuser"),
+            project_name="test_project",
+            credentials=sharepoint_credentials,
+            sp_config=SharePointProcessorConfig(
+                site_url="https://tenant.sharepoint.com/sites/testsite",
+                include_pages=True,
+                include_documents=True,
+                include_lists=True,
+                max_file_size_mb=50,
+            ),
+            setting_id="setting_id",
+        )
+
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.llm_service")
+    def test_create_sets_run_token(self, mock_llm_service, sharepoint_credentials):
+        from codemie.rest_api.models import index as index_module
+        from codemie.rest_api.models.index import IndexInfo
+
+        mock_llm_service.default_embedding_model = "text-embedding-3-small"
+        created = {}
+
+        def fake_new(**kwargs):
+            created["index"] = IndexInfo(
+                id="idx-new",
+                repo_name=kwargs["repo_name"],
+                project_name=kwargs["project_name"],
+                index_type=kwargs["index_type"],
+                run_token=kwargs.get("run_token"),
+            )
+            return created["index"]
+
+        processor = self._new_processor(sharepoint_credentials)
+        background_tasks = MagicMock()
+        with (
+            patch.object(IndexInfo, "new", side_effect=fake_new) as mock_new,
+            patch.object(processor, "_assign_and_sync_guardrails"),
+        ):
+            processor.schedule(background_tasks)
+
+        token = mock_new.call_args.kwargs["run_token"]
+        assert token
+        assert processor._run_token == token
+        assert getattr(processor.index, "_job_token", None) == token
+        background_tasks.add_task.assert_called_once()
+
+        # The job's start-of-run check sees its own token on the row, so it is not stale.
+        session = MagicMock()
+        session.__enter__.return_value.get.return_value = created["index"]
+        with patch.object(index_module, "Session", return_value=session):
+            processor.index.ensure_current_run()
+
+    def test_non_sharepoint_create_leaves_run_token_null(self):
+        from codemie.rest_api.models.index import IndexInfo
+
+        user = User(id="1", username="testuser")
+        with patch.object(IndexInfo, "save"):
+            index = IndexInfo.new(
+                project_name="p",
+                repo_name="r",
+                index_type="knowledge_base_confluence",
+                user=user,
+                embeddings_model="e",
+                summarization_model="s",
+            )
+
+        assert index.run_token is None
+        assert getattr(index, "_job_token", None) is None
+
+
 class TestSharePointProcessorProcessing:
     """Test SharePoint processor document processing."""
 
@@ -396,15 +473,34 @@ class TestSharePointProcessorSplitter:
 class TestSharePointProcessorCleanup:
     """Test SharePoint processor cleanup."""
 
-    def test_cleanup_data(self, sharepoint_processor):
-        """Test cleanup data uses base implementation."""
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.llm_service")
+    def test_cleanup_data(self, mock_llm_service, sharepoint_processor):
+        """The index is deleted, then recreated right away with the explicit vector mapping, so a
+        late write from a superseded job cannot auto-create it with a dynamic mapping."""
         processor = sharepoint_processor
         processor.client = MagicMock()
+        events = []
+        processor.client.indices.delete.side_effect = lambda **kwargs: events.append("delete")
+        store = MagicMock()
+        store._store._create_index_if_not_exists.side_effect = lambda: events.append("create")
+        processor._get_store_by_index = MagicMock(return_value=store)
+        mock_llm_service.get_embedding_deployment_name.return_value = "embed-model"
 
         processor._cleanup_data()
 
-        # SharePoint uses base implementation which deletes entire index
         processor.client.indices.delete.assert_called_once_with(index=processor._index_name)
+        processor._get_store_by_index.assert_called_once_with(processor._index_name, "embed-model")
+        assert events == ["delete", "create"]
+
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.llm_service")
+    def test_cleanup_data_recreate_failure_is_logged_not_raised(self, mock_llm_service, sharepoint_processor):
+        processor = sharepoint_processor
+        processor.client = MagicMock()
+        processor._get_store_by_index = MagicMock(side_effect=RuntimeError("es down"))
+
+        processor._cleanup_data()  # must not raise: indexing recreates the index before writing
+
+        processor.client.indices.delete.assert_called_once()
 
 
 class TestSharePointProcessorContentTypeFilters:
@@ -669,47 +765,72 @@ class TestSharePointProcessorValidateCredsExtended:
 
 
 class TestSharePointProcessorOnProcessEnd:
-    """Tests for SharePointDatasourceProcessor._on_process_end."""
+    """Tests for SharePointDatasourceProcessor._on_process_end (one guarded JSONB UPDATE)."""
 
-    def test_clears_token_for_oauth_codemie(self, sharepoint_processor):
-        """_on_process_end clears token & expires_at for oauth_codemie auth type."""
-        processor = sharepoint_processor
+    SESSION = "codemie.datasource.sharepoint.sharepoint_datasource_processor.Session"
+
+    @staticmethod
+    def _oauth_processor(processor, auth_type, run_token=None):
+        processor.index.id = "sp-1"
         processor.index.sharepoint = MagicMock()
-        processor.index.sharepoint.auth_type = "oauth_codemie"
+        processor.index.sharepoint.auth_type = auth_type
         processor.index.sharepoint.access_token = "secret-token"
         processor.index.sharepoint.expires_at = 9999999999
         processor.index.update = MagicMock()
+        processor._run_token = run_token
+        return processor
 
-        processor._on_process_end()
+    @pytest.mark.parametrize("auth_type", ["oauth_codemie", "oauth_custom"])
+    def test_on_process_end_clears_only_access_token_and_expires_at_when_token_matches(
+        self, sharepoint_processor, auth_type
+    ):
+        from sqlalchemy.dialects import postgresql
 
+        processor = self._oauth_processor(sharepoint_processor, auth_type, run_token="tok-1")
+        with patch(self.SESSION) as mock_session_cls:
+            session = mock_session_cls.return_value.__enter__.return_value
+            session.execute.return_value.rowcount = 1
+            processor._on_process_end()
+
+        session.execute.assert_called_once()
+        session.commit.assert_called_once()
+        compiled = session.execute.call_args[0][0].compile(dialect=postgresql.dialect())
+        sql = " ".join(str(compiled).split())
+        # Only the sharepoint column is written, and only by merging the two cleared keys into it:
+        # every other sharepoint key (site_url, include_*, oauth ids, ...) is left as stored.
+        set_clause = sql.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
+        assert set_clause.startswith("sharepoint=CASE WHEN (jsonb_typeof(index_info.sharepoint) =")
+        assert "index_info.sharepoint || jsonb_build_object(" in set_clause
+        assert " ELSE index_info.sharepoint END" in set_clause
+        assert "run_token IS NOT DISTINCT FROM" in sql
+        params = list(compiled.params.values())
+        assert {"access_token", "expires_at", "", 0, "tok-1", "sp-1"} <= set(params)
+        assert "site_url" not in params
+        processor.index.update.assert_not_called()
+        processor.index._raise_for_missed_write.assert_not_called()
         assert processor.index.sharepoint.access_token == ""
         assert processor.index.sharepoint.expires_at == 0
-        processor.index.update.assert_called_once()
 
-    def test_clears_token_for_oauth_custom(self, sharepoint_processor):
-        """_on_process_end clears token & expires_at for oauth_custom auth type."""
-        processor = sharepoint_processor
-        processor.index.sharepoint = MagicMock()
-        processor.index.sharepoint.auth_type = "oauth_custom"
-        processor.index.sharepoint.access_token = "custom-token"
-        processor.index.sharepoint.expires_at = 1234567890
-        processor.index.update = MagicMock()
+    def test_on_process_end_missed_write_does_not_raise(self, sharepoint_processor):
+        """A miss means a newer job owns the row (and its own token) or the row is gone: the
+        cleanup must not raise StaleRunException from inside the processor's error handlers."""
+        from codemie.rest_api.models.index import StaleRunException
 
-        processor._on_process_end()
+        processor = self._oauth_processor(sharepoint_processor, "oauth_codemie", run_token="old")
+        processor.index._raise_for_missed_write = MagicMock(side_effect=StaleRunException("rotated"))
+        with patch(self.SESSION) as mock_session_cls:
+            mock_session_cls.return_value.__enter__.return_value.execute.return_value.rowcount = 0
+            processor._on_process_end()
 
-        assert processor.index.sharepoint.access_token == ""
-        assert processor.index.sharepoint.expires_at == 0
-        processor.index.update.assert_called_once()
+        processor.index._raise_for_missed_write.assert_not_called()
 
     def test_no_op_for_integration_auth_type(self, sharepoint_processor):
         """_on_process_end is a no-op for integration auth type."""
-        processor = sharepoint_processor
-        processor.index.sharepoint = MagicMock()
-        processor.index.sharepoint.auth_type = "integration"
-        processor.index.update = MagicMock()
+        processor = self._oauth_processor(sharepoint_processor, "integration")
+        with patch(self.SESSION) as mock_session_cls:
+            processor._on_process_end()
 
-        processor._on_process_end()
-
+        mock_session_cls.assert_not_called()
         processor.index.update.assert_not_called()
 
     def test_no_op_when_index_is_none(self, sharepoint_processor):
@@ -717,7 +838,10 @@ class TestSharePointProcessorOnProcessEnd:
         processor = sharepoint_processor
         processor.index = None
 
-        processor._on_process_end()  # should not raise
+        with patch(self.SESSION) as mock_session_cls:
+            processor._on_process_end()  # should not raise
+
+        mock_session_cls.assert_not_called()
 
     def test_no_op_when_sharepoint_is_none(self, sharepoint_processor):
         """_on_process_end is safe when index.sharepoint is None."""
@@ -725,8 +849,10 @@ class TestSharePointProcessorOnProcessEnd:
         processor.index.sharepoint = None
         processor.index.update = MagicMock()
 
-        processor._on_process_end()
+        with patch(self.SESSION) as mock_session_cls:
+            processor._on_process_end()
 
+        mock_session_cls.assert_not_called()
         processor.index.update.assert_not_called()
 
 
@@ -737,6 +863,34 @@ class TestSharePointProcessorOnProcessEnd:
 
 class TestSharePointProcessorCleanupIncremental:
     """Tests for SharePointDatasourceProcessor._cleanup_data_for_incremental_reindex."""
+
+    def test_stale_run_skips_delete_by_query(self, sharepoint_processor):
+        """A stale job must not delete chunks a newer job owns."""
+        from codemie.rest_api.models.index import StaleRunException
+
+        processor = sharepoint_processor
+        processor.client = MagicMock()
+        processor.index.ensure_current_run = MagicMock(side_effect=StaleRunException("rotated"))
+        docs = [Document(page_content="c", metadata={"source": "https://sp.com/doc"})]
+
+        with pytest.raises(StaleRunException):
+            processor._cleanup_data_for_incremental_reindex(docs)
+
+        processor.client.delete_by_query.assert_not_called()
+
+    def test_init_binds_run_token(self, sharepoint_credentials):
+        index_info = MagicMock()
+        SharePointDatasourceProcessor(
+            datasource_name="ds",
+            user=User(id="1", username="u"),
+            project_name="p",
+            credentials=sharepoint_credentials,
+            sp_config=SharePointProcessorConfig(site_url="https://tenant.sharepoint.com/sites/s"),
+            index_info=index_info,
+            run_token="tok-1",
+        )
+
+        index_info.bind_job_token.assert_called_once_with("tok-1")
 
     def test_deletes_stale_chunks_for_given_sources(self, sharepoint_processor):
         """Calls delete_by_query with the document sources."""
@@ -843,6 +997,28 @@ class TestSharePointProcessorInitLoaderModifiedSince:
         _, kwargs = mock_loader_class.call_args
         assert kwargs.get("modified_since") == update_date
 
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.SharePointLoader")
+    def test_passes_index_run_guard_to_loader(self, mock_loader_class, sharepoint_processor):
+        """The loader checks the index's run token before every Graph request."""
+        processor = sharepoint_processor
+        processor.is_incremental_reindex = False
+
+        processor._init_loader()
+
+        _, kwargs = mock_loader_class.call_args
+        assert kwargs["run_guard"] == processor.index.ensure_current_run
+
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.SharePointLoader")
+    def test_no_run_guard_without_index(self, mock_loader_class, sharepoint_processor):
+        processor = sharepoint_processor
+        processor.is_incremental_reindex = False
+        processor.index = None
+
+        processor._init_loader()
+
+        _, kwargs = mock_loader_class.call_args
+        assert kwargs["run_guard"] is None
+
 
 # ---------------------------------------------------------------------------
 # Tests for _encrypt_oauth_token / _decrypt_oauth_token
@@ -933,3 +1109,83 @@ class TestSharePointMultiChunkRetrievability:
         chunks = result[source]
         assert len(chunks) > 1
         assert len({doc.metadata["chunk_num"] for doc in chunks}) == len(chunks)
+
+
+class TestSharePointProcessorValidateIndexingResult:
+    """Test the SharePoint override of _validate_indexing_result."""
+
+    def test_all_403_zero_chunks_reports_permission_error(self, sharepoint_processor):
+        """When every failed file failed because of a 403 and no chunks were imported,
+        the typed SharePointAccessException is raised instead of the generic
+        no-chunks-imported error — a forbidden library root is a configuration/access
+        problem the user must fix, not a transient indexing failure."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 0
+        processor.index.current_state = 0
+        processor.loader = MagicMock(forbidden_file_count=3, _total_files_failed=3, denied_sections=[])
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            processor._validate_indexing_result()
+
+        message = str(exc_info.value)
+        assert processor.site_url in message
+        assert "Save & Reindex" in message
+
+    def test_mixed_failure_causes_keep_existing_no_chunks_error(self, sharepoint_processor):
+        """When failures are a mix of forbidden and other causes, the all-403 rule does
+        not match and the generic no-chunks-imported error is kept."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 0
+        processor.index.current_state = 0
+        processor.loader = MagicMock(forbidden_file_count=2, _total_files_failed=5, denied_sections=[])
+
+        with pytest.raises(NoChunksImportedException):
+            processor._validate_indexing_result()
+
+    def test_zero_files_zero_chunks_keeps_existing_result(self, sharepoint_processor):
+        """Zero files found (nothing to index) is not a permission problem — it falls
+        through to the base no-chunks-imported behaviour, same as before this change."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 0
+        processor.index.current_state = 0
+        processor.loader = MagicMock(forbidden_file_count=0, _total_files_failed=0, denied_sections=[])
+
+        with pytest.raises(NoChunksImportedException):
+            processor._validate_indexing_result()
+
+    def test_denied_section_and_nothing_else_to_index_names_the_section(self, sharepoint_processor):
+        """A denied section with no content anywhere else is a permission problem, not "no content"."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 0
+        processor.index.current_state = 0
+        processor.loader = MagicMock(forbidden_file_count=0, _total_files_failed=0, denied_sections=["site pages"])
+
+        with pytest.raises(SharePointAccessException) as exc_info:
+            processor._validate_indexing_result()
+
+        assert "site pages" in str(exc_info.value)
+
+    def test_denied_section_with_other_failures_keeps_no_chunks_error(self, sharepoint_processor):
+        """Files that failed for another reason are not blamed on the denied section."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 0
+        processor.index.current_state = 0
+        processor.loader = MagicMock(forbidden_file_count=0, _total_files_failed=2, denied_sections=["site pages"])
+
+        with pytest.raises(NoChunksImportedException):
+            processor._validate_indexing_result()
+
+    def test_denied_section_with_imported_chunks_completes(self, sharepoint_processor):
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 5
+        processor.loader = MagicMock(forbidden_file_count=0, _total_files_failed=0, denied_sections=["site pages"])
+
+        processor._validate_indexing_result()
+
+    def test_chunks_imported_does_not_raise(self, sharepoint_processor):
+        """When chunks were imported, nothing is raised regardless of forbidden count."""
+        processor = sharepoint_processor
+        processor.index.current__chunks_state = 5
+        processor.loader = MagicMock(forbidden_file_count=1, _total_files_failed=1, denied_sections=[])
+
+        processor._validate_indexing_result()
