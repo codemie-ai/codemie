@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 from codemie.core.models import SYSTEM_USER
 from codemie.rest_api.models.assistant import ToolKitDetails
 from codemie.rest_api.models.skill import Skill, SkillVisibility
+from codemie_tools.azure_devops.work_item.toolkit import AzureDevOpsWorkItemToolkitUI
 from codemie_tools.base.models import ToolSet
 from external.deployment_scripts.preconfigured_skills import (
     create_or_update_skill,
@@ -429,6 +430,13 @@ class TestAdoWorkItemFieldsTemplate:
     def test_template_declares_the_ado_work_item_toolkit(self, template):
         assert template["name"] == "azure-devops-work-item-fields"
         assert ToolKitDetails(**template["toolkits"][0]).toolkit == ToolSet.AZURE_DEVOPS_WORK_ITEM
+
+    def test_template_toolkit_enables_every_tool_of_the_real_ado_work_item_toolkit(self, template):
+        """A merged toolkit entry with no tools adds the category but no callable tool."""
+        declared = {tool.name for tool in ToolKitDetails(**template["toolkits"][0]).tools}
+        expected = {tool.name for tool in AzureDevOpsWorkItemToolkitUI().tools}
+
+        assert declared == expected
 
     def test_content_is_the_full_field_table_not_a_small_partial_list(self, template):
         # Markdown table rows, discounting the header separator row.

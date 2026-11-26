@@ -128,6 +128,28 @@ categories:
   - project_management
 toolkits:
   - toolkit: "Azure DevOps Work Item"
-    tools: []
+    tools:
+      - name: search_work_items
+        label: "Search Work Items"
+      - name: create_work_item
+        label: "Create Work Item"
+      - name: update_work_item
+        label: "Update Work Item"
+      - name: get_work_item
+        label: "Get Work Item"
+      - name: link_work_items
+        label: "Link Work Items"
+      - name: get_relation_types
+        label: "Get Relation Types"
+      - name: remove_work_item_relation
+        label: "Remove Work Item Relation"
+      - name: move_work_item
+        label: "Move Work Item"
+      - name: get_comments
+        label: "Get Comments"
+      - name: create_comment
+        label: "Create Comment"
+      - name: get_work_item_attachment_content
+        label: "Get Work Item Attachment Content"
     label: "Azure DevOps Work Item"
     settings_config: true

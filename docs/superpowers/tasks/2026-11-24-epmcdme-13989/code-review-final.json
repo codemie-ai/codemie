@@ -1,0 +1,37 @@
+{
+  "decision": "request-changes",
+  "rationale": "One blocking standards finding: commit f82c05d166 subject 'ado-builtin-fields-skill: add planning artifacts' lacks the required EPMCDME-#### prefix. The edge-case lens returned no findings; acceptance did not run (no spec), so confidence is low and decision_needed was unavailable. 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "git-workflow.md requires 'EPMCDME-####: Description'; 1 of 6 non-merge subjects in the range ('ado-builtin-fields-skill: add planning artifacts', f82c05d166) has no ticket prefix; the other 5 conform; 3 merge commits not adjudicated"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2 changed files (skill template YAML with license header, test additions at test_preconfigured_skills.py:26 and :434-440); no documented code-quality rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no secrets, auth, input-parsing or logging changes; template YAML only enumerates toolkit tool names and a field reference table"
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Commit subject missing EPMCDME ticket prefix",
+      "problem": "Commit f82c05d166 has the subject 'ado-builtin-fields-skill: add planning artifacts'. git-workflow.md requires 'EPMCDME-####: Description'. This subject uses a branch-style slug instead of a ticket prefix.",
+      "impact": "commit-format is a documented blocking standard. The ticket prefix ties the commit to its Jira work item in history, and the commit violates it.",
+      "recommendation": "Reword the subject to 'EPMCDME-13989: Add ADO built-in fields skill planning artifacts', or squash it into a ticket-prefixed commit, before merge."
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "decision": "approve",
+  "rationale": "The one blocking finding (CR-001, commit subject lacking the EPMCDME prefix) is resolved by id-mapped evidence. The sha256 of cr001-evidence.txt matches, its recorded HEAD equals the current HEAD, and every non-merge subject in origin/main..HEAD now carries the EPMCDME-13989 prefix. Confidence is medium. The count-zero grep command recorded exit_code 1, which is the expected result for zero matches. The dispatch's reviewed_head (bc943991fa) differs from the current HEAD (23cf38c2c0). The evidence was not re-run, since Stage 7 owns execution.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "git-workflow.md requires 'EPMCDME-####: Description'; 1 of 6 non-merge subjects in the range ('ado-builtin-fields-skill: add planning artifacts', f82c05d166) has no ticket prefix; the other 5 conform; 3 merge commits not adjudicated"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2 changed files (skill template YAML with license header, test additions at test_preconfigured_skills.py:26 and :434-440); no documented code-quality rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no secrets, auth, input-parsing or logging changes; template YAML only enumerates toolkit tool names and a field reference table"
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Commit subject missing EPMCDME ticket prefix",
+      "problem": "Commit f82c05d166 has the subject 'ado-builtin-fields-skill: add planning artifacts'. git-workflow.md requires 'EPMCDME-####: Description'. This subject uses a branch-style slug instead of a ticket prefix.",
+      "impact": "commit-format is a documented blocking standard. The ticket prefix ties the commit to its Jira work item in history, and the commit violates it.",
+      "recommendation": "Reword the subject to 'EPMCDME-13989: Add ADO built-in fields skill planning artifacts', or squash it into a ticket-prefixed commit, before merge."
+    }
+  ],
+  "finding_status": [
+    {
+      "id": "CR-001",
+      "status": "resolved",
+      "notes": "Evidence artifact signature verified. Its git log shows all 7 non-merge subjects prefixed EPMCDME-13989, and 0 subjects lack the prefix. The commit was reworded to 27d90cc736, and the tree is identical to the pre-rewrite backup. The evidence head matches the current HEAD. The mapped count-zero grep recorded exit 1, which is expected for zero matches. The finding named f82c05d166, but the offending commit was d29aac284c, now 27d90cc736."
+    }
+  ]
+}
