@@ -520,6 +520,21 @@ class Settings(BaseModelWithSQLSupport, SettingsBase, table=True):
             return session.exec(statement).all()
 
     @classmethod
+    def find_all_by_resource_id(cls, credential_type: CredentialTypes, resource_id: str) -> list["Settings"]:
+        """
+        Find settings of the given credential_type linked to a resource, across all projects and users.
+
+        Same JSONB containment match as `find_by_resource_id`, without the project filter.
+        """
+        with Session(cls.get_engine()) as session:
+            statement = (
+                select(cls)
+                .where(cls.credential_type == credential_type)
+                .where(cls.credential_values.contains([{"key": "resource_id", "value": resource_id}]))
+            )
+            return session.exec(statement).all()
+
+    @classmethod
     def get_all_project_litellm_settings(cls) -> list["Settings"]:
         """Return all PROJECT-scoped LITE_LLM settings across all projects.
 

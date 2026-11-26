@@ -323,13 +323,12 @@ class IndexStatusService:
         return datasource_id
 
     @classmethod
-    def enrich_index_with_schedule(cls, index: IndexInfo, user: User) -> Dict[str, Any]:
+    def enrich_index_with_schedule(cls, index: IndexInfo) -> Dict[str, Any]:
         """
         Enrich index information with cron expression from scheduler settings.
 
         Args:
             index: IndexInfo object to enrich
-            user: User object for fetching scheduler settings
 
         Returns:
             Dict containing index data with cron_expression field added
@@ -337,7 +336,7 @@ class IndexStatusService:
         from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
 
         try:
-            scheduler_map = SchedulerSettingsService.get_scheduler_settings_for_datasources(user.id, [str(index.id)])
+            scheduler_map = SchedulerSettingsService.get_scheduler_settings_for_datasources([str(index.id)])
             schedule_entry = scheduler_map.get(str(index.id))
         except Exception as e:
             logger.error(f"Failed to fetch scheduler settings for index {index.id}: {e}", exc_info=True)

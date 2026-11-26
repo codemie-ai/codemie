@@ -1077,6 +1077,11 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
 
         self.update()
 
+        # Keep the datasource schedule's ownership type and project in line with sharing and project changes
+        from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+
+        SchedulerSettingsService.sync_datasource_schedule(self)
+
         GuardrailService.sync_guardrail_assignments_for_entity(
             user=user,
             entity_type=GuardrailEntity.KNOWLEDGEBASE,

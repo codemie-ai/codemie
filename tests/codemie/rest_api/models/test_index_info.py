@@ -143,6 +143,25 @@ def test_update_index_empty_setting_id_when_already_none(index_info, mock_update
     assert index_info.setting_id is None
 
 
+def test_update_index_syncs_schedule_after_persist(index_info, mock_update_path):
+    calls = []
+    with (
+        patch(mock_update_path, side_effect=lambda *a, **k: calls.append("update")),
+        patch(
+            "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.sync_datasource_schedule",
+            side_effect=lambda idx: calls.append(("sync", idx.project_name, idx.project_space_visible)),
+        ) as mock_sync,
+    ):
+        index_info.update_index(
+            user=MagicMock(spec=User),
+            project_space_visible=False,
+            project_name="new-project",
+        )
+
+    mock_sync.assert_called_once_with(index_info)
+    assert calls == ["update", ("sync", "new-project", False)]
+
+
 def test_update_index_fields_default_set(index_info, mock_update_path):
     with patch(mock_update_path, return_value=True) as mock_update:
         index_info.update_index(

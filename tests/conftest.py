@@ -140,7 +140,14 @@ def mock_database_engine():
     per test session (scope="session"). It ensures that no actual database connections
     are made during test execution, even when modules are imported.
     """
-    with patch("codemie.clients.postgres.PostgresClient.get_engine") as mock_get_engine:
+    with (
+        patch("codemie.clients.postgres.PostgresClient.get_engine") as mock_get_engine,
+        # The schedule advisory lock takes its connection from a dedicated engine, not from get_engine
+        patch(
+            "codemie.service.settings.scheduler_settings_service._get_lock_engine",
+            side_effect=lambda: mock_get_engine.return_value,
+        ),
+    ):
         # Return a mock engine that won't try to connect to a real database
         mock_engine = MagicMock()
         mock_engine.__enter__ = MagicMock(return_value=mock_engine)

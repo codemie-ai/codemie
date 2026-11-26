@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "task": "Derive datasource scheduler integration ownership (project vs user) from project_space_visible, and delete/re-create the scheduler on sharing toggle or project change without orphans (EPMCDME-16243).",
+  "generated": "2026-10-22",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Delete-and-re-create lifecycle is non-atomic. Lookups and deletes are currently user_id-scoped, so project-type schedulers would be missed. Ownership and permissions of project-level integrations are affected. Cron execution of project-type settings is unverified. Alias uniqueness can collide on re-create." },
+    { "dimension": "component_scope", "reason": "SchedulerSettingsService, the _common.py scheduler helper, BaseDatasourceProcessor._create_or_update_scheduler (plus the SharePoint override), IndexInfo.update_index, and about 10 index routers. Scheduler wiring is duplicated between the router and processor paths." },
+    { "dimension": "file_change_estimate", "reason": "About 5-10 source files modified (mostly scheduler_settings_service.py, _common.py, base_datasource_processor.py, models/index.py, sharepoint processor), plus 4-5 existing test files updated and new tests added." },
+    { "dimension": "affected_layers", "reason": "API/router, Service, DB-Persistence (settings table, no schema change), and the Workflow/cron trigger execution path that must not regress." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: project-level integration ownership and permissions are affected (authorization-adjacent), and the change is hard to roll back for existing schedules.",
+    "Borderline handling: the raw total is at the 20/21 boundary. Technical Risk is XL, so Affected Layers was scored L (cron execution path included) and the result leans to L."
+  ],
+  "split_recommendation": null
+}

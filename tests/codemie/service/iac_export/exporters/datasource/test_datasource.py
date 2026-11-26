@@ -85,7 +85,7 @@ def _resolver() -> NameResolver:
 def _collaborators(monkeypatch):
     monkeypatch.setattr(
         f"{BASE}.base.SchedulerSettingsService.get_scheduler_settings_for_datasources",
-        lambda user_id, ids: {INDEX_ID: {"cron_expression": "0 3 * * *", "timezone": "Europe/Warsaw"}},
+        lambda ids: {INDEX_ID: {"cron_expression": "0 3 * * *", "timezone": "Europe/Warsaw"}},
     )
 
 
@@ -323,7 +323,7 @@ def test_provider_spec_carries_provider_name_toolkit_and_settings(_provider):
 
 def test_provider_spec_has_no_schedule_while_other_types_keep_it(_provider, monkeypatch):
     # The SDK provider request has no schedule fields, so the real engine could never write them.
-    def _must_not_be_called(user_id, ids):
+    def _must_not_be_called(ids):
         raise AssertionError("schedule lookup is pointless for a provider datasource")
 
     monkeypatch.setattr(
@@ -424,18 +424,19 @@ def test_registry_keys():
     )
 
 
-def test_schedule_is_looked_up_for_the_datasource_owner_not_the_requester(monkeypatch):
+def test_schedule_is_looked_up_by_datasource_id_only(monkeypatch):
     seen = []
 
-    def _schedules(user_id, ids):
-        seen.append(user_id)
+    def _schedules(ids):
+        seen.append(ids)
         return {INDEX_ID: {"cron_expression": "0 3 * * *", "timezone": "UTC"}}
 
     monkeypatch.setattr(f"{BASE}.base.SchedulerSettingsService.get_scheduler_settings_for_datasources", _schedules)
     index = _code("git")
     index.created_by = CreatedByUser(id="owner-7", username="owner", name="Owner")
-    _export(index)
-    assert seen == ["owner-7"]
+    spec = _export(index)["spec"]
+    assert seen == [[INDEX_ID]]
+    assert spec["cron_expression"] == "0 3 * * *"
 
 
 def test_null_vcs_type_is_not_a_500():

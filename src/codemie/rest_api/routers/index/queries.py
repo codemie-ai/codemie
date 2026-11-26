@@ -171,7 +171,7 @@ def get_index_info(request: Request, index_id: str, user: User = Depends(authent
     )
 
     # Enrich with cron_expression and return as dict
-    return IndexStatusService.enrich_index_with_schedule(index, user)
+    return IndexStatusService.enrich_index_with_schedule(index)
 
 
 @router.post(

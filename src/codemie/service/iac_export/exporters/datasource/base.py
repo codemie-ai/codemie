@@ -62,8 +62,7 @@ class ExportContext:
         return self.resolver.resolve("integration", index.setting_id, ExportScope(project=index.project_name))
 
     def schedule(self, index: IndexInfo) -> dict[str, str | None]:
-        owner = index.created_by.id if index.created_by and index.created_by.id else self.user.id
-        found = SchedulerSettingsService.get_scheduler_settings_for_datasources(owner, [str(index.id)])
+        found = SchedulerSettingsService.get_scheduler_settings_for_datasources([str(index.id)])
         entry = found.get(str(index.id)) or {}
         return {"cron_expression": entry.get("cron_expression"), "timezone": entry.get("timezone")}
 

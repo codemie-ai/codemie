@@ -552,6 +552,43 @@ def test_create_or_update_scheduler_none_cron_skips_handle(mock_handle, processo
     mock_handle.assert_not_called()
 
 
+@pytest.mark.parametrize("shared,expected_type", [(True, "PROJECT"), (False, "USER")])
+@patch("codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.handle_schedule")
+def test_create_or_update_scheduler_passes_setting_type_from_index(mock_handle, processor, shared, expected_type):
+    from codemie.rest_api.models.settings import SettingType
+
+    processor.index.repo_name = "my-repo"
+    processor.index.project_space_visible = shared
+
+    processor._create_or_update_scheduler(cron_expression="0 9 * * *")
+
+    _, kwargs = mock_handle.call_args
+    assert kwargs["setting_type"] == SettingType[expected_type]
+
+
+@patch("codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.sync_datasource_schedule")
+@patch("codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.handle_schedule")
+def test_create_or_update_scheduler_without_cron_syncs_existing_schedule(mock_handle, mock_sync, processor):
+    processor.cron_expression = None
+
+    processor._create_or_update_scheduler()
+
+    mock_handle.assert_not_called()
+    mock_sync.assert_called_once_with(processor.index)
+
+
+@patch(
+    "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.sync_datasource_schedule",
+    side_effect=RuntimeError("db down"),
+)
+def test_create_or_update_scheduler_without_cron_swallows_sync_errors(mock_sync, processor):
+    processor.cron_expression = None
+
+    processor._create_or_update_scheduler()
+
+    mock_sync.assert_called_once()
+
+
 class SourceKeyedProcessor(ConcreteDatasourceProcessor):
     """Uses the production metadata key so document grouping matches real connectors."""
 

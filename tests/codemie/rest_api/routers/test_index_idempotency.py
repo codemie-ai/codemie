@@ -493,6 +493,12 @@ def idem_external_mocks(monkeypatch):
         _idem_patch_all(enter, "SettingsService")
         _idem_patch_all(enter, "JiraDatasourceProcessor")
         _idem_patch_all(enter, "_update_datasource_scheduler")
+        # update_index re-syncs the schedule with a Postgres-only JSONB query that the sqlite test DB cannot run
+        enter(
+            patch(
+                "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.sync_datasource_schedule"
+            )
+        )
         _idem_patch_all(enter, "_validate_git_credentials")
         _idem_patch_all(enter, "_build_git_faq_processor_from_index")
         _idem_patch_all(enter, "SVNIndexService")

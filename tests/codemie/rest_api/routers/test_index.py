@@ -1663,6 +1663,26 @@ def test_update_datasource_scheduler_no_timezone_passes_none(mock_handle):
     assert kwargs["timezone"] is None
 
 
+@pytest.mark.parametrize("shared,expected_type", [(True, "PROJECT"), (False, "USER")])
+@patch("codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.handle_schedule")
+def test_update_datasource_scheduler_passes_setting_type_from_sharing(mock_handle, shared, expected_type):
+    from codemie.rest_api.models.settings import SettingType
+    from codemie.rest_api.routers.index._common import _update_datasource_scheduler
+    from codemie.rest_api.models.index import IndexInfo
+
+    index_info = MagicMock(spec=IndexInfo)
+    index_info.project_name = "proj"
+    index_info.id = "abc-123"
+    index_info.repo_name = "my-repo"
+    index_info.project_space_visible = shared
+
+    _update_datasource_scheduler("user-1", index_info, "0 9 * * *")
+
+    _, kwargs = mock_handle.call_args
+    assert kwargs["setting_type"] == SettingType[expected_type]
+    assert kwargs["project_name"] == "proj"
+
+
 @pytest.fixture
 def mock_jira_request_with_custom_fields():
     return IndexKnowledgeBaseJIRARequest(

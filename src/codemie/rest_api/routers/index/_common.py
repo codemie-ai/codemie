@@ -73,7 +73,10 @@ def _update_datasource_scheduler(
         cron_expression: Cron expression for scheduling, or empty string to remove schedule
         timezone: Optional IANA timezone name (e.g. 'Europe/Warsaw')
     """
-    from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+    from codemie.service.settings.scheduler_settings_service import (
+        SchedulerSettingsService,
+        datasource_schedule_type,
+    )
 
     SchedulerSettingsService.handle_schedule(
         user_id=user_id,
@@ -82,6 +85,7 @@ def _update_datasource_scheduler(
         resource_name=index_info.repo_name,
         cron_expression=cron_expression,
         timezone=timezone,
+        setting_type=datasource_schedule_type(index_info.project_space_visible),
     )
 
 

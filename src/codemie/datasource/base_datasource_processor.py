@@ -424,17 +424,21 @@ class BaseDatasourceProcessor(ABC):
         # Determine which cron expression to use
         cron_expr = cron_expression if cron_expression is not None else self.cron_expression
 
-        # If no cron expression was explicitly set, don't modify the scheduler
-        # This preserves existing schedules when reindexing is triggered by cron
-        if cron_expr is None:
-            return
-
         if not self.index or not self.index.id:
             return
 
-        from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+        from codemie.service.settings.scheduler_settings_service import (
+            SchedulerSettingsService,
+            datasource_schedule_type,
+        )
 
         try:
+            # If no cron expression was explicitly set, keep the existing schedule (preserves it when
+            # reindexing is triggered by cron) but make sure its ownership still matches the datasource
+            if cron_expr is None:
+                SchedulerSettingsService.sync_datasource_schedule(self.index)
+                return
+
             result = SchedulerSettingsService.handle_schedule(
                 user_id=self.user.id,
                 project_name=self.index.project_name,
@@ -442,10 +446,11 @@ class BaseDatasourceProcessor(ABC):
                 resource_name=self.index.repo_name,
                 cron_expression=cron_expr,
                 timezone=timezone,
+                setting_type=datasource_schedule_type(self.index.project_space_visible),
             )
             if result:
                 logger.info(f"Scheduler created/updated for datasource {self.index.id}")
-            elif cron_expr is not None:
+            else:
                 logger.info(f"Scheduler deleted for datasource {self.index.id}")
         except Exception as e:
             logger.error(f"Failed to update scheduler for datasource {self.index.id}: {e}", exc_info=True)

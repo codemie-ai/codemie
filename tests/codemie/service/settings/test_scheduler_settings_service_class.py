@@ -14,19 +14,34 @@
 
 """Tests for SchedulerSettingsService class methods."""
 
+from contextlib import nullcontext
 import pytest
+from datetime import datetime
 from unittest.mock import Mock, patch
 
-from codemie.rest_api.models.settings import Settings
+from codemie.configs.config import config
+from codemie.rest_api.models.settings import Settings, SettingType
 from codemie.service.settings.scheduler_settings_service import (
     SchedulerSettingsService,
     RESOURCE_TYPE_DATASOURCE,
     DATASOURCE_SCHEDULE_ALIAS_PREFIX,
+    datasource_schedule_type,
 )
 from codemie_tools.base.models import CredentialTypes
 
 
 # ===================== handle_schedule tests =====================
+
+
+@pytest.fixture(autouse=True)
+def _no_database_lock():
+    """Skip the advisory lock; the datasource counts as not stored, so passed ownership applies."""
+    module = "codemie.service.settings.scheduler_settings_service"
+    with (
+        patch(f"{module}._datasource_schedule_lock", lambda resource_id: nullcontext()),
+        patch(f"{module}._find_persisted_datasource", return_value=None),
+    ):
+        yield
 
 
 @pytest.mark.parametrize(
@@ -56,84 +71,158 @@ def test_handle_schedule_routes_correctly(mock_delete, mock_create_update, cron_
 # ===================== create_or_update_schedule tests =====================
 
 
-@patch.object(SchedulerSettingsService, "_find_schedule_by_resource_id")
-@patch.object(SchedulerSettingsService, "_create_new_schedule")
-def test_create_or_update_schedule_creates_new(mock_create, mock_find):
-    """Test creating a new schedule when none exists."""
-    mock_find.return_value = None
-    mock_new_schedule = Mock(spec=Settings)
-    mock_new_schedule.save = Mock()
-    mock_create.return_value = mock_new_schedule
+def _existing_schedule(project_name="project", setting_type=SettingType.USER, user_id="owner"):
+    existing = Mock(spec=Settings)
+    existing.project_name = project_name
+    existing.setting_type = setting_type
+    existing.user_id = user_id
+    return existing
 
-    result = SchedulerSettingsService.create_or_update_schedule(
-        user_id="user123",
-        project_name="project",
+
+def _create_or_update(setting_type=SettingType.USER, project_name="project", user_id="user123"):
+    return SchedulerSettingsService.create_or_update_schedule(
+        user_id=user_id,
+        project_name=project_name,
         resource_type=RESOURCE_TYPE_DATASOURCE,
         resource_id="res123",
         resource_name="test-resource",
         cron_expression="0 9 * * *",
         is_enabled=True,
+        setting_type=setting_type,
     )
 
-    mock_new_schedule.save.assert_called_once()
-    assert result == mock_new_schedule
+
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules", return_value=[])
+def test_create_or_update_creates_project_schedule_when_shared(mock_find):
+    saved = []
+    with patch.object(Settings, "save", lambda self, *a, **k: saved.append(self)):
+        result = _create_or_update(setting_type=SettingType.PROJECT, project_name="p1")
+
+    assert saved == [result]
+    assert result.setting_type == SettingType.PROJECT
+    assert result.project_name == "p1"
+    assert result.user_id == "user123"
+    assert result.is_global is False
+
+
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules", return_value=[])
+def test_create_or_update_creates_user_schedule_by_default(mock_find):
+    with patch.object(Settings, "save"):
+        result = _create_or_update()
+
+    assert result.setting_type == SettingType.USER
 
 
 @patch("codemie.service.settings.scheduler_settings_service.flag_modified")
-@patch.object(SchedulerSettingsService, "_find_schedule_by_resource_id")
+@patch.object(SchedulerSettingsService, "_replace_schedules")
 @patch.object(SchedulerSettingsService, "_update_schedule_values")
-def test_create_or_update_schedule_updates_existing(mock_update_values, mock_find, mock_flag_modified):
-    """Test updating an existing schedule."""
-    mock_existing = Mock(spec=Settings)
-    mock_existing.update = Mock()
-    mock_find.return_value = mock_existing
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_create_or_update_updates_in_place_when_matching(mock_find, mock_update_values, mock_replace, mock_flag):
+    existing = _existing_schedule(project_name="p1", setting_type=SettingType.USER)
+    mock_find.return_value = [existing]
 
-    result = SchedulerSettingsService.create_or_update_schedule(
+    result = _create_or_update(setting_type=SettingType.USER, project_name="p1")
+
+    mock_update_values.assert_called_once()
+    existing.update.assert_called_once()
+    mock_replace.assert_not_called()
+    assert result == existing
+
+
+@patch.object(SchedulerSettingsService, "_replace_schedules", side_effect=lambda old, new: new)
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_create_or_update_replaces_when_type_differs(mock_find, mock_replace):
+    existing = _existing_schedule(project_name="p1", setting_type=SettingType.USER, user_id="owner")
+    mock_find.return_value = [existing]
+
+    result = _create_or_update(setting_type=SettingType.PROJECT, project_name="p1", user_id="editor")
+
+    old, new = mock_replace.call_args.args
+    assert old == [existing]
+    assert new is result
+    assert new.user_id == "owner"
+    assert new.setting_type == SettingType.PROJECT
+
+
+@patch.object(SchedulerSettingsService, "_replace_schedules", side_effect=lambda old, new: new)
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_create_or_update_replaces_when_project_differs(mock_find, mock_replace):
+    existing = _existing_schedule(project_name="old-p", setting_type=SettingType.PROJECT)
+    mock_find.return_value = [existing]
+
+    result = _create_or_update(setting_type=SettingType.PROJECT, project_name="new-p")
+
+    assert mock_replace.call_args.args[0] == [existing]
+    assert result.project_name == "new-p"
+
+
+@patch.object(SchedulerSettingsService, "create_or_update_schedule")
+def test_handle_schedule_forwards_setting_type(mock_create_update):
+    SchedulerSettingsService.handle_schedule(
         user_id="user123",
-        project_name="project",
-        resource_type=RESOURCE_TYPE_DATASOURCE,
+        project_name="p1",
         resource_id="res123",
         resource_name="test-resource",
         cron_expression="0 9 * * *",
+        setting_type=SettingType.PROJECT,
+    )
+
+    assert mock_create_update.call_args.kwargs["setting_type"] == SettingType.PROJECT
+
+
+@patch("codemie.service.settings.scheduler_settings_service.Session")
+@patch.object(Settings, "get_engine")
+def test_replace_schedules_updates_newest_in_place_and_deletes_the_rest(mock_engine, mock_session_cls):
+    session = mock_session_cls.return_value.__enter__.return_value
+    kept, extra = Mock(spec=Settings), Mock(spec=Settings)
+    new = SchedulerSettingsService._create_new_schedule(
+        user_id="u",
+        project_name="p",
+        resource_type=RESOURCE_TYPE_DATASOURCE,
+        resource_id="res1",
+        resource_name="n",
+        cron_expression="0 9 * * *",
         is_enabled=True,
+        setting_type=SettingType.PROJECT,
     )
 
-    mock_update_values.assert_called_once()
-    mock_existing.update.assert_called_once()
-    assert result == mock_existing
+    result = SchedulerSettingsService._replace_schedules([kept, extra], new)
+
+    assert result is kept
+    # only the extra duplicate is deleted, so the kept row's id and run history survive
+    session.delete.assert_called_once_with(session.merge.return_value)
+    session.merge.assert_called_once_with(extra)
+    session.commit.assert_called_once()
+    assert kept.setting_type == SettingType.PROJECT
+    assert kept.project_name == "p"
+    assert kept.user_id == "u"
+    assert kept.alias == new.alias
+    assert kept.credential_values == new.credential_values
+    kept.update.assert_called_once_with(validate=False)
 
 
-# ===================== _find_schedule_by_resource_id tests =====================
+# ===================== _find_datasource_schedules / datasource_schedule_type tests =====================
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_find_schedule_by_resource_id_returns_matching(mock_get_all):
-    """Test finding a schedule by resource_id with correct alias prefix."""
-    mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(return_value="res123")
-    mock_schedule.alias = f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}test-resource"
-    mock_get_all.return_value = [mock_schedule]
+@patch.object(Settings, "find_all_by_resource_id")
+def test_find_datasource_schedules_filters_prefix_and_sorts_newest_first(mock_find_all):
+    older = Mock(spec=Settings, alias=f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}a", update_date=datetime(2026, 1, 1))
+    other = Mock(spec=Settings, alias="Other", update_date=datetime(2026, 3, 1))
+    newer = Mock(spec=Settings, alias=f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}b", update_date=datetime(2026, 2, 1))
+    mock_find_all.return_value = [older, other, newer]
 
-    result = SchedulerSettingsService._find_schedule_by_resource_id(
-        user_id="user123", project_name="project", resource_id="res123"
-    )
+    result = SchedulerSettingsService._find_datasource_schedules("res1")
 
-    assert result == mock_schedule
+    assert result == [newer, older]
+    mock_find_all.assert_called_once_with(CredentialTypes.SCHEDULER, "res1")
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_find_schedule_by_resource_id_ignores_wrong_prefix(mock_get_all):
-    """Test that schedules without index router prefix are ignored."""
-    mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(return_value="res123")
-    mock_schedule.alias = "OtherPrefix_test-resource"
-    mock_get_all.return_value = [mock_schedule]
-
-    result = SchedulerSettingsService._find_schedule_by_resource_id(
-        user_id="user123", project_name="project", resource_id="res123"
-    )
-
-    assert result is None
+@pytest.mark.parametrize(
+    "visible,expected",
+    [(True, SettingType.PROJECT), (False, SettingType.USER), (None, SettingType.USER)],
+)
+def test_datasource_schedule_type(visible, expected):
+    assert datasource_schedule_type(visible) == expected
 
 
 # ===================== _create_new_schedule tests =====================
@@ -167,70 +256,63 @@ def test_create_new_schedule_structure():
 # ===================== get_scheduler_settings_for_datasources tests =====================
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_get_scheduler_settings_returns_matching(mock_get_all):
-    """Test getting scheduler settings for datasources."""
-
-    def credential_mock(key):
-        mapping = {"resource_id": "res1", "schedule": "0 9 * * *", "is_enabled": True, "timezone": None}
-        return mapping.get(key)
-
+def _schedule_mock(resource_id="res1", cron="0 9 * * *", enabled=True, timezone=None, user_id="creator"):
+    values = {"resource_id": resource_id, "schedule": cron, "is_enabled": enabled, "timezone": timezone}
     mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(side_effect=credential_mock)
+    mock_schedule.credential = Mock(side_effect=values.get)
     mock_schedule.alias = f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}resource1"
-    mock_get_all.return_value = [mock_schedule]
-
-    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(
-        user_id="user123", datasource_ids=["res1", "res2"]
-    )
-
-    assert result == {"res1": {"cron_expression": "0 9 * * *", "timezone": "UTC"}}
+    mock_schedule.user_id = user_id
+    return mock_schedule
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_get_scheduler_settings_ignores_disabled(mock_get_all):
-    """Test that disabled schedules are excluded."""
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_get_scheduler_settings_returns_matching(mock_find):
+    mock_find.side_effect = lambda rid: [_schedule_mock(resource_id=rid)] if rid == "res1" else []
 
-    def credential_mock(key):
-        mapping = {"resource_id": "res1", "schedule": "0 9 * * *", "is_enabled": False}
-        return mapping.get(key)
+    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(datasource_ids=["res1", "res2"])
 
-    mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(side_effect=credential_mock)
-    mock_schedule.alias = f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}resource1"
-    mock_get_all.return_value = [mock_schedule]
+    assert result == {"res1": {"cron_expression": "0 9 * * *", "timezone": config.TIMEZONE}}
 
-    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(user_id="user123", datasource_ids=["res1"])
 
-    assert result == {}
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_get_scheduler_settings_ignores_disabled(mock_find):
+    mock_find.return_value = [_schedule_mock(enabled=False)]
+
+    assert SchedulerSettingsService.get_scheduler_settings_for_datasources(datasource_ids=["res1"]) == {}
+
+
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_get_scheduler_settings_returns_schedule_owned_by_other_user(mock_find):
+    mock_find.return_value = [_schedule_mock(user_id="someone-else", timezone="Europe/Warsaw")]
+
+    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(datasource_ids=["res1"])
+
+    assert result == {"res1": {"cron_expression": "0 9 * * *", "timezone": "Europe/Warsaw"}}
+
+
+def test_get_scheduler_settings_empty_ids_returns_empty():
+    assert SchedulerSettingsService.get_scheduler_settings_for_datasources(datasource_ids=[]) == {}
 
 
 # ===================== delete_schedule tests =====================
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_delete_schedule_deletes_matching(mock_get_all):
-    """Test that matching schedule is deleted successfully."""
-    mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(return_value="res123")
-    mock_schedule.alias = f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}resource"
-    mock_schedule.delete = Mock()
-    mock_get_all.return_value = [mock_schedule]
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_delete_schedule_deletes_all_matches_regardless_of_owner(mock_find):
+    project_row = Mock(spec=Settings, user_id="creator", setting_type=SettingType.PROJECT)
+    user_row = Mock(spec=Settings, user_id="other", setting_type=SettingType.USER)
+    mock_find.return_value = [project_row, user_row]
 
-    result = SchedulerSettingsService.delete_schedule(resource_id="res123", user_id="user123")
+    result = SchedulerSettingsService.delete_schedule(resource_id="res123")
 
-    mock_schedule.delete.assert_called_once()
+    project_row.delete.assert_called_once()
+    user_row.delete.assert_called_once()
     assert result is True
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_delete_schedule_returns_false_when_not_found(mock_get_all):
-    """Test that False is returned when schedule not found."""
-    mock_get_all.return_value = []
-
-    result = SchedulerSettingsService.delete_schedule(resource_id="res123", user_id="user123")
-
-    assert result is False
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules", return_value=[])
+def test_delete_schedule_returns_false_when_not_found(mock_find):
+    assert SchedulerSettingsService.delete_schedule(resource_id="res123") is False
 
 
 # ===================== timezone threading tests =====================
@@ -315,18 +397,11 @@ def test_update_schedule_values_none_timezone_leaves_absent():
     assert "timezone" not in keys
 
 
-@patch.object(Settings, "get_all_by_fields")
-def test_get_scheduler_settings_returns_dict_with_timezone(mock_get_all):
-    def credential_mock(key):
-        mapping = {"resource_id": "res1", "schedule": "0 9 * * *", "is_enabled": True, "timezone": "Asia/Tokyo"}
-        return mapping.get(key)
+@patch.object(SchedulerSettingsService, "_find_datasource_schedules")
+def test_get_scheduler_settings_returns_dict_with_timezone(mock_find):
+    mock_find.return_value = [_schedule_mock(timezone="Asia/Tokyo")]
 
-    mock_schedule = Mock(spec=Settings)
-    mock_schedule.credential = Mock(side_effect=credential_mock)
-    mock_schedule.alias = f"{DATASOURCE_SCHEDULE_ALIAS_PREFIX}resource1"
-    mock_get_all.return_value = [mock_schedule]
-
-    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(user_id="user123", datasource_ids=["res1"])
+    result = SchedulerSettingsService.get_scheduler_settings_for_datasources(datasource_ids=["res1"])
 
     assert result == {"res1": {"cron_expression": "0 9 * * *", "timezone": "Asia/Tokyo"}}
 

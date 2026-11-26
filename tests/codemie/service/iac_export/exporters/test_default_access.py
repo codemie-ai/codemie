@@ -73,7 +73,7 @@ def test_workflow_export_rejects_an_unreadable_reference():
 def test_datasource_export_rejects_an_unreadable_integration(monkeypatch):
     monkeypatch.setattr(
         f"{test_datasource.BASE}.base.SchedulerSettingsService.get_scheduler_settings_for_datasources",
-        lambda user_id, ids: {},
+        lambda ids: {},
     )
     index = test_datasource._code("git")
     with (

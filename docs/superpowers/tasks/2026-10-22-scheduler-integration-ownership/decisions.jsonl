@@ -1,0 +1,4 @@
+{"gate_id":"spec.approved","mode":"hitl","decision":"approve","at":"2026-10-22T08:55:30Z"}
+{"gate_id":"plan.approved","mode":"hitl","decision":"approve","at":"2026-10-22T08:59:34Z"}
+{"ts":"2026-10-22T09:20:17Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"(provided by user)","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false,"prior_context":{"phase":6,"risk_flags":[],"artifact_refs":["spec.md","plan.md","code-review.diff"],"prior_orchestrator_verdict":"code-review-final.json (approve, high, 0 findings)"}}
+{"ts":"2026-10-22T09:24:39Z","gate_id":"feature.verification","mode":"hitl","verdict":{"decision":"Re-run with .kube moved aside","rationale":"(provided by user)","follow_ups":["gitleaks re-run clean"],"confidence":"high","source":"hitl"},"escalated":false,"prior_context":{"phase":7,"artifact_refs":["qa-report.md","gate-plan.json"]}}

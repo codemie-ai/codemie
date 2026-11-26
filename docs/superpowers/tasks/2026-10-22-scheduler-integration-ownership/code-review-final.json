@@ -1,0 +1,30 @@
+{
+  "decision": "approve",
+  "rationale": "All three lenses ran (blind, edge-case, acceptance) against the full 13-file diff at HEAD 9a2645201; every spec requirement is implemented and no stale callers of the changed signatures remain (verified by grep). No blocking defect survived triage: 17 raw concerns were dismissed as spec-sanctioned (sync raises after persist per spec 'Error handling'), pre-existing patterns (no locking on schedule writes), duplicate-row-only or malformed-row-only edge cases, or unreachable (alias collision on project move). One acceptance 'partial' (sync uses bool(is_enabled)) was overridden to pass: is_enabled is always written as a bool by _create_new_schedule and an absent timezone has nothing to carry, so it only matters for hand-edited rows. Deferred notes: (1) FileDatasourceUpdateProcessor sets project_space_visible without update_index and relies on the new cron-None sync branch in BaseDatasourceProcessor; (2) no unique constraint or per-resource lock guards concurrent schedule writes.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "Rules: shared -> PROJECT, private -> USER, project_name = ds.project_name, is_global False", "status": "pass", "notes": "datasource_schedule_type() helper; _create_new_schedule keeps is_global=False"},
+    {"kind": "spec", "item": "At most one index-router schedule per datasource", "status": "pass", "notes": "in-place update only when exactly one row matches; otherwise _replace_schedules collapses all rows into one"},
+    {"kind": "spec", "item": "Behaviour 1: create via processor path (incl. SharePoint override) uses type and project from the table", "status": "pass", "notes": "base processor passes setting_type; SharePoint override reaches it via super()"},
+    {"kind": "spec", "item": "Behaviour 2: update with cron replaces mismatched schedule; empty cron deletes all index-router schedules", "status": "pass", "notes": "_common._update_datasource_scheduler and processor pass setting_type; delete_schedule(resource_id) has no owner filter"},
+    {"kind": "spec", "item": "Behaviour 3: update_index calls sync_datasource_schedule after persisting; keeps cron, timezone, is_enabled", "status": "pass", "notes": "models/index.py after self.update(); test asserts update-then-sync ordering"},
+    {"kind": "spec", "item": "Behaviour 3: every datasource update path syncs", "status": "pass", "notes": "router paths go through update_index; FileDatasourceUpdateProcessor covered by the cron-None sync branch"},
+    {"kind": "spec", "item": "Behaviour 3: sync failure logs at error level and raises; processor wrapper log-and-swallow", "status": "pass", "notes": "tests cover both"},
+    {"kind": "spec", "item": "Behaviour 4: get_scheduler_settings_for_datasources looks up by datasource id only", "status": "pass", "notes": "user_id removed; index_service caller updated; test covers other-owner schedule"},
+    {"kind": "spec", "item": "Behaviour 5: delete_schedule has no user filter, deletes all matches", "status": "pass", "notes": "datasource deletion path untouched"},
+    {"kind": "spec", "item": "Design: project-agnostic Settings.find_all_by_resource_id + Schedule_ prefix filter", "status": "pass", "notes": "new classmethod; prefix filter in _find_datasource_schedules"},
+    {"kind": "spec", "item": "Design: replaced schedule keeps original user_id; new uses acting user", "status": "pass", "notes": "owner_id from existing row; sync uses source.user_id"},
+    {"kind": "spec", "item": "Design: atomic delete-then-insert in one transaction", "status": "pass", "notes": "_replace_schedules flushes deletes before add; test checks order"},
+    {"kind": "spec", "item": "Design: single type helper at every write site; no schema change", "status": "pass", "notes": "helper used in _common, base processor, sync; no migration"},
+    {"kind": "spec", "item": "Anti-goal: sharing toggle must not reset cron/timezone or re-enable a disabled schedule", "status": "pass", "notes": "acceptance lens rated partial for bool(is_enabled) on malformed rows; triage override: is_enabled is always stored as bool, absent timezone has nothing to carry; tests cover disabled-state and no-timezone cases"},
+    {"kind": "spec", "item": "Anti-goal: no duplicate or orphaned schedule after create, update, toggle or project change", "status": "pass", "notes": "project-agnostic lookup + replace of all rows"},
+    {"kind": "spec", "item": "Acceptance: project members see cron on shared datasource page; cron-triggered reindex unaffected", "status": "pass", "notes": "owner filter removed; cron-None path only syncs ownership"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "all 6 commits use EPMCDME-16243: Description"},
+    {"kind": "code-quality", "status": "pass", "notes": "no blocking rule in code-quality.md beyond Ruff config; last commit applied ruff formatting"},
+    {"kind": "security", "status": "pass", "notes": "visibility widened to project members by design (spec item 4); callers reach it only via already-authorised datasource detail; no secrets or injection surface added"}
+  ],
+  "findings": []
+}
