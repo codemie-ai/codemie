@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Security-sensitive fix: prevents stored secrets being sent to a caller-supplied endpoint in SettingsTester. No existing endpoint-change guard to copy; adds per-credential-type ENDPOINT_KEYS and KEY_ALIASES tables covering 17 types (including MS_EXCHANGE NTLM ews_url and legacy aliases such as kubernetes_url and xray url), plus a secret re-supply check. Enumerated edge cases per type needed a large parameterized test suite. Security red flag bumped risk from M to L." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (secret exfiltration via caller-controlled endpoint)"
+  ],
+  "split_recommendation": null
+}

@@ -1,0 +1,201 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after the fix-up closed CR-001..004 and CR-006; CR-005 accepted as intended design."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001..004 and CR-006 fix-now, CR-005 accepted (intended design)."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after the fix-up closed CR-001..004 and CR-006; CR-005 accepted as intended design."
+    }
+  ],
+  "reviewed_head": "5887c3981a7775ea51b927b66203dea73efcb3a0",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Acceptance did not run (no spec), so confidence is low; no lens failed or was truncated. Kubernetes (kubernetes_url) and Xray (legacy url) aliases bypass the endpoint guard and still send stored secrets to a caller-supplied host, plus a standards violation and a seven-type test gap; 4 blocking, 2 advisory, 0 deferred, 10 dismissed (see code-review-dismissed.local.md). Sidecars brief and fix-pack written.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 70,
+      "title": "Kubernetes legacy url alias bypasses endpoint guard",
+      "problem": "ENDPOINT_KEYS[KUBERNETES] is only (\"url\",). KubernetesConfig's before-validator (codemie_tools/cloud/kubernetes/models.py:55) replaces url with a supplied kubernetes_url. A by-id test sending kubernetes_url=<attacker> (stored token left masked or omitted) is not seen as an endpoint change by _endpoint_changed, so the decrypted stored token is merged and sent to the attacker host.",
+      "impact": "Exact exploit AC1 forbids: a stored Kubernetes bearer token is sent to a caller-chosen address. Reachable from POST /v1/settings/test by any user with READ ability on the setting; the router credential_type check does not stop it.",
+      "recommendation": "Add the legacy alias to the endpoint keys: CredentialTypes.KUBERNETES: (\"url\", \"kubernetes_url\"), and add a by-id test for it.",
+      "status": "fixed",
+      "fix": {
+        "change": "Kubernetes endpoint keys now include kubernetes_url; supplied aliases are compared against stored values under the canonical key",
+        "test": "test_by_id_changed_endpoint_refused_for_type (kubernetes_url cases)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 78,
+      "title": "Xray legacy url alias bypasses base_url guard",
+      "problem": "ENDPOINT_KEYS[XRAY] is only (\"base_url\",). XrayConfig maps url to base_url when base_url is absent (codemie_tools/qa/xray/models.py:85). For a setting stored with the legacy url key, a by-id test sending url=<attacker> is not seen as an endpoint change and the stored client_secret is sent to the attacker host.",
+      "impact": "Stored Xray client_secret exfiltration for rows stored with legacy url. Whether such rows still exist in a given deployment was not confirmed, so graded major (uncertain precondition); rows with base_url are not affected.",
+      "recommendation": "Guard both keys: CredentialTypes.XRAY: (\"base_url\", \"url\"), and add a by-id test with a legacy-keyed stored setting.",
+      "status": "fixed",
+      "fix": {
+        "change": "Xray endpoint keys now include legacy url; url and base_url compared as one endpoint",
+        "test": "test_by_id_changed_endpoint_refused_for_type (Xray url cases), test_by_id_legacy_xray_url_unchanged_endpoint_merges_stored_secret"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 241,
+      "title": "New guard methods use bare list annotations",
+      "problem": "code-quality.md Types And Imports lists bare list annotations under Avoid; _endpoint_changed(self, stored: list, supplied: list) and _ensure_secrets_resupplied(self, stored: list, supplied: list) use bare list.",
+      "impact": "Documented blocking code-quality standard is broken by new code; the standards review is partial. Trivial to fix. Pre-existing methods in the same file also use bare list, which is not in scope.",
+      "recommendation": "Parameterize both annotations, e.g. list[CredentialValues], in the two new methods.",
+      "status": "fixed",
+      "fix": {
+        "change": "_endpoint_changed and _ensure_secrets_resupplied annotate list[CredentialValues]",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/settings/test_settings_tester.py",
+      "line": 348,
+      "title": "Seven endpoint types lack by-id changed-endpoint tests",
+      "problem": "CONFLUENCE, KUBERNETES, ZEPHYR_SCALE, XWIKI, SONAR, SERVICENOW and REPORT_PORTAL have ENDPOINT_KEYS entries but no by-id test with a changed url; test_by_id_changed_endpoint_refused_for_type covers only GIT, XRAY, SHAREPOINT, EMAIL, SQL, and test_endpoint_keys_cover_every_handler_type only checks key presence. The Kubernetes alias bypass in CR-001 is exactly the kind of defect these tests would catch.",
+      "impact": "Emptying or mis-keying any of these entries would reintroduce the secret leak with no test failing; AC4 regression coverage is incomplete.",
+      "recommendation": "Add the seven types to the parametrized test (stored url plus secret, supplied attacker url plus masked secret, assert ExtendedHTTPException 422 with the fixed refusal and _decrypt_fields not called), plus Kubernetes kubernetes_url and Xray legacy url cases.",
+      "status": "fixed",
+      "fix": {
+        "change": "Added Confluence, Kubernetes, Zephyr, XWiki, Sonar, ServiceNow, Report Portal and alias cases to a shared parametrized refusal list, plus a fresh-secret test over the same list",
+        "test": "test_by_id_changed_endpoint_refused_for_type, test_by_id_changed_endpoint_fresh_secret_uses_caller_values_only_for_type"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 104,
+      "title": "Are stored non-secret values dropped intentionally?",
+      "problem": "When the endpoint changed, credential_values is reset to [], discarding stored non-secret values (username, mailbox, auth_type) together with secrets; the refusal text only says to re-enter the credentials.",
+      "impact": "A caller supplying only a new url and fresh secret gets a config missing stored non-secret fields and may see an unrelated error; the UI sends the full form so the trigger is narrow. Task intent covers stored secrets only.",
+      "recommendation": "Question for the author: should only stored secrets be dropped, with non-secret stored values retained? If dropping all is intended, say so in the refusal help text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 253,
+      "title": "Legacy-named stored secret causes spurious refusal",
+      "problem": "_ensure_secrets_resupplied requires every stored key in LIST_OF_SENSITIVE_FIELDS to be resupplied under the same key. A row stored with legacy kubernetes_token (listed as sensitive) and tested after an endpoint edit with the secret under the current key token is refused.",
+      "impact": "Fails closed. Trigger: legacy-keyed Kubernetes setting plus endpoint edit in the test dialog; workaround: save the setting, then test without changing the endpoint.",
+      "recommendation": "Compare secrets by alias-normalised key, or only require stored secret keys the supplied form can carry.",
+      "status": "fixed",
+      "fix": {
+        "change": "Stored secrets compared by alias-normalised key (kubernetes_token to token, Jira password to token); still refuses when no fresh secret is supplied",
+        "test": "test_by_id_legacy_kubernetes_token_with_fresh_current_key_after_endpoint_edit_is_not_refused, test_by_id_legacy_kubernetes_token_masked_after_endpoint_edit_is_refused, test_by_id_legacy_jira_password_with_fresh_token_after_endpoint_edit_is_not_refused"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in the review range all match the documented EPMCDME-####: Description format (EPMCDME-17682 prefix, colon, capitalized sentence)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md Types And Imports prefers parameterized generics; new methods _endpoint_changed and _ensure_secrets_resupplied annotate stored and supplied as bare list. Ruff and license gates were not run."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Adjudicated against development/security-patterns.md (no security-practices.md exists). Fixed refusal text, no credentials logged; stored secrets not sent to a changed endpoint. No concrete defect found by the standards audit."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance did not run (no spec), so confidence is low; no lens failed or was truncated. Kubernetes (kubernetes_url) and Xray (legacy url) aliases bypass the endpoint guard and still send stored secrets to a caller-supplied host, plus a standards violation and a seven-type test gap; 4 blocking, 2 advisory, 0 deferred, 10 dismissed (see code-review-dismissed.local.md). Sidecars brief and fix-pack written.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

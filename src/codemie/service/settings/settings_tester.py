@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Tuple
+import copy
+from typing import Any, Tuple
 
 from pydantic import ValidationError
 
@@ -51,10 +52,43 @@ from codemie_tools.report_portal.tools import GetAllLaunchesTool
 from codemie_tools.data_management.sql.models import SQLConfig
 from codemie_tools.data_management.sql.tools import SQLTool
 
+from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import CodeRepoType
-from codemie.rest_api.models.settings import Settings, TestSettingRequest
+from codemie.rest_api.models.settings import CredentialValues, Settings, TestSettingRequest
 from codemie_tools.base.models import CredentialTypes
 from codemie.service.settings.settings import SettingsService
+
+
+ENDPOINT_CHANGED_DETAILS = "The endpoint was changed. Re-enter the credentials to test the new endpoint."
+ENDPOINT_CHANGED_HELP = (
+    "Enter the credentials again for the new endpoint, or test the setting without changing its endpoint."
+)
+
+ENDPOINT_KEYS: dict[CredentialTypes, tuple[str, ...]] = {
+    CredentialTypes.JIRA: ("url",),
+    CredentialTypes.CONFLUENCE: ("url",),
+    CredentialTypes.KUBERNETES: ("url", "kubernetes_url"),
+    CredentialTypes.ZEPHYR_SCALE: ("url",),
+    CredentialTypes.XWIKI: ("url",),
+    CredentialTypes.SONAR: ("url",),
+    CredentialTypes.SERVICENOW: ("url",),
+    CredentialTypes.REPORT_PORTAL: ("url",),
+    CredentialTypes.GIT: ("url",),
+    CredentialTypes.SHAREPOINT: ("url",),
+    CredentialTypes.XRAY: ("base_url", "url"),
+    CredentialTypes.EMAIL: ("url", "oauth_authority"),
+    CredentialTypes.SQL: ("host", "url", "port"),
+    CredentialTypes.MS_EXCHANGE: ("ews_url",),
+    CredentialTypes.AWS: (),
+    CredentialTypes.GCP: (),
+    CredentialTypes.AZURE: (),
+}
+
+KEY_ALIASES: dict[CredentialTypes, dict[str, str]] = {
+    CredentialTypes.KUBERNETES: {"kubernetes_url": "url", "kubernetes_token": "token"},
+    CredentialTypes.XRAY: {"url": "base_url"},
+    CredentialTypes.JIRA: {SettingsService.PASSWORD: SettingsService.TOKEN},
+}
 
 
 class SettingsTesterHandlerNotFound(Exception):
@@ -65,15 +99,19 @@ class SettingsTester(SettingsService):
     def __init__(self, request: TestSettingRequest):
         self.credential_type = request.credential_type
 
+        supplied_values = self._filter_masked_values(request.credential_values)
+
         if request.setting_id:
             setting = Settings.get_by_id(request.setting_id)
-            credential_values = setting.credential_values
+            credential_values = copy.deepcopy(setting.credential_values)
+            supplied_values = copy.deepcopy(supplied_values)
+            if self._endpoint_changed(credential_values, supplied_values):
+                self._ensure_secrets_resupplied(credential_values, supplied_values)
+                credential_values = []
         else:
             credential_values = []
 
-        credential_values = self._overwrite_credential_values(
-            credential_values, self._filter_masked_values(request.credential_values)
-        )
+        credential_values = self._overwrite_credential_values(credential_values, supplied_values)
         credential_values = self._decrypt_fields(credential_values)
 
         self.credential_values = self._normalize_credential_values(credential_values)
@@ -197,6 +235,48 @@ class SettingsTester(SettingsService):
 
     def _test_sql(self) -> Tuple[bool, str]:
         return SQLTool(config=SQLConfig(**self.credential_values)).healthcheck()
+
+    @staticmethod
+    def _is_blank(value: Any) -> bool:
+        return value is None or (isinstance(value, str) and not value.strip())
+
+    @staticmethod
+    def _canonical_endpoint(value: Any) -> str:
+        return str(value).strip().rstrip("/")
+
+    def _canonical_key(self, key: str) -> str:
+        return KEY_ALIASES.get(self.credential_type, {}).get(key, key)
+
+    def _endpoint_changed(self, stored: list[CredentialValues], supplied: list[CredentialValues]) -> bool:
+        endpoint_keys = ENDPOINT_KEYS.get(self.credential_type, ())
+        stored_endpoints: dict[str, set[str]] = {}
+        for item in stored:
+            if item.key in endpoint_keys and not self._is_blank(item.value):
+                stored_endpoints.setdefault(self._canonical_key(item.key), set()).add(
+                    self._canonical_endpoint(item.value)
+                )
+        for item in supplied:
+            if item.key not in endpoint_keys:
+                continue
+            if self._is_blank(item.value):
+                return True
+            known = stored_endpoints.get(self._canonical_key(item.key), set())
+            if self._canonical_endpoint(item.value) not in known:
+                return True
+        return False
+
+    def _ensure_secrets_resupplied(self, stored: list[CredentialValues], supplied: list[CredentialValues]) -> None:
+        supplied_keys = {self._canonical_key(item.key) for item in supplied if not self._is_blank(item.value)}
+        for item in stored:
+            canonical_key = self._canonical_key(item.key)
+            is_secret_key = item.key in self.LIST_OF_SENSITIVE_FIELDS or canonical_key in self.LIST_OF_SENSITIVE_FIELDS
+            if is_secret_key and not self._is_blank(item.value) and canonical_key not in supplied_keys:
+                raise ExtendedHTTPException(
+                    code=422,
+                    message="Cannot test specified setting",
+                    details=ENDPOINT_CHANGED_DETAILS,
+                    help=ENDPOINT_CHANGED_HELP,
+                )
 
     def _normalize_credential_values(self, credential_values: list) -> dict:
         """Normalize credential values to a dictionary"""

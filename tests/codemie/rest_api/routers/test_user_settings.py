@@ -21,7 +21,7 @@ from httpx import AsyncClient, ASGITransport
 
 from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.settings import Settings, CredentialTypes, SettingType
+from codemie.rest_api.models.settings import Settings, CredentialTypes, CredentialValues, SettingType
 from codemie.rest_api.routers.user_settings import router
 from codemie.rest_api.security.authentication import User
 
@@ -267,6 +267,40 @@ async def test_test_setting_owner_allowed(mock_auth, mock_get_by_id, mock_test):
         )
     assert resp.status_code == 200
     mock_test.assert_called_once()
+
+
+@pytest.mark.anyio
+@patch("codemie.service.settings.settings_tester.GenericJiraIssueTool")
+@patch("codemie.rest_api.models.settings.Settings.get_by_id")
+@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+async def test_test_setting_changed_url_refused_with_fixed_message(mock_auth, mock_get_by_id, mock_jira_tool):
+    mock_auth.return_value = User(id="owner-1", username="owner")
+    stored = _stored(setting_type=SettingType.USER, user_id="owner-1")
+    stored.credential_values = [
+        CredentialValues(key="url", value="https://jira.corp.example"),
+        CredentialValues(key="token", value="stored-token-value"),
+    ]
+    mock_get_by_id.return_value = stored
+    transport = ASGITransport(app=app)
+    with pytest.raises(ExtendedHTTPException) as exc:
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            await ac.post(
+                "/v1/settings/test/",
+                headers={"user-id": "owner-1"},
+                json={
+                    "credential_type": "Jira",
+                    "setting_id": "stored-1",
+                    "credential_values": [
+                        {"key": "url", "value": "https://attacker.example"},
+                        {"key": "token", "value": "**********"},
+                    ],
+                },
+            )
+    assert exc.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert exc.value.details == "The endpoint was changed. Re-enter the credentials to test the new endpoint."
+    for text in (exc.value.message, exc.value.details, exc.value.help):
+        assert "attacker.example" not in text
+    mock_jira_tool.assert_not_called()
 
 
 @pytest.mark.anyio

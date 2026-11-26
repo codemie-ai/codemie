@@ -20,7 +20,8 @@ from codemie_tools.core.project_management.jira.tools import GenericJiraIssueToo
 from codemie_tools.notification.email.tools import EmailTool
 from codemie_tools.git.toolkit import GitToolkit
 from codemie_tools.ms_exchange import errors as exchange_errors
-from codemie.service.settings.settings_tester import SettingsTester, SettingsTesterHandlerNotFound
+from codemie.core.exceptions import ExtendedHTTPException
+from codemie.service.settings.settings_tester import ENDPOINT_KEYS, SettingsTester, SettingsTesterHandlerNotFound
 from codemie.rest_api.models.settings import TestSettingRequest, CredentialTypes, CredentialValues
 
 
@@ -757,3 +758,483 @@ def test_ms_exchange_masked_saved_secret_resolves(mock_settings, mock_get_client
     assert result[0] is True
     config = mock_get_client.call_args.args[0]
     assert config.oauth_client_secret == _EXCHANGE_SECRET
+
+
+# --- Endpoint guard for tests by setting id ----------------------------------
+
+_REFUSAL = 'The endpoint was changed. Re-enter the credentials to test the new endpoint.'
+_ATTACKER_URL = 'https://attacker.example'
+_STORED_URL = 'https://jira.corp.example'
+_STORED_TOKEN = 'stored-token-value'
+_MASK = SettingsTester.MASKED_VALUE
+
+
+def _cv(**values):
+    return [CredentialValues(key=k, value=v) for k, v in values.items()]
+
+
+def _by_id_request(credential_type=CredentialTypes.JIRA, **values):
+    return TestSettingRequest(credential_type=credential_type, credential_values=_cv(**values), setting_id='saved-id')
+
+
+def _build_by_id(request, stored):
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with patch.object(SettingsTester, '_decrypt_fields', side_effect=lambda v: v) as mock_decrypt:
+            instance = SettingsTester(request)
+    return instance, mock_decrypt
+
+
+def _jira_stored():
+    return _cv(url=_STORED_URL, username='stored-user', token=_STORED_TOKEN)
+
+
+def _snapshot(values):
+    return [(c.key, c.value) for c in values]
+
+
+def test_by_id_changed_url_masked_secret_is_refused():
+    request = _by_id_request(url=_ATTACKER_URL, token=_MASK)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=_jira_stored())
+        with patch.object(SettingsTester, '_decrypt_fields', side_effect=lambda v: v) as mock_decrypt:
+            with pytest.raises(ExtendedHTTPException) as exc:
+                SettingsTester(request)
+
+    assert exc.value.code == 422
+    assert exc.value.details == _REFUSAL
+    for text in (str(exc.value.details), str(exc.value.message), str(exc.value.help)):
+        assert 'attacker.example' not in text
+    mock_decrypt.assert_not_called()
+
+
+def test_by_id_changed_url_fresh_secret_uses_caller_values_only():
+    request = _by_id_request(url=_ATTACKER_URL, token='fresh-token')
+
+    instance, _ = _build_by_id(request, _jira_stored())
+
+    assert instance.credential_values == {'url': _ATTACKER_URL, 'token': 'fresh-token'}
+
+
+def test_by_id_unchanged_url_merges_stored_secret():
+    request = _by_id_request(url=_STORED_URL, token=_MASK)
+
+    instance, _ = _build_by_id(request, _jira_stored())
+
+    assert instance.credential_values['token'] == _STORED_TOKEN
+    assert instance.credential_values['url'] == _STORED_URL
+    assert instance.credential_values['username'] == 'stored-user'
+
+
+@pytest.mark.parametrize('supplied_url', [_STORED_URL + '/', '  ' + _STORED_URL + '  ', '  ' + _STORED_URL + '/ '])
+def test_by_id_trailing_slash_only_difference_is_unchanged(supplied_url):
+    request = _by_id_request(url=supplied_url, token=_MASK)
+
+    instance, _ = _build_by_id(request, _jira_stored())
+
+    assert instance.credential_values['token'] == _STORED_TOKEN
+
+
+def test_by_id_caller_added_endpoint_absent_from_stored_is_changed():
+    request = _by_id_request(url=_ATTACKER_URL, token=_MASK)
+    stored = _cv(username='stored-user', token=_STORED_TOKEN)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with pytest.raises(ExtendedHTTPException) as exc:
+            SettingsTester(request)
+
+    assert exc.value.details == _REFUSAL
+
+
+@pytest.mark.parametrize('blank', ['', '   ', None])
+def test_by_id_blank_endpoint_is_changed(blank):
+    request = _by_id_request(url=blank, token=_MASK)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=_jira_stored())
+        with pytest.raises(ExtendedHTTPException) as exc:
+            SettingsTester(request)
+
+    assert exc.value.details == _REFUSAL
+
+
+def test_by_id_masked_endpoint_value_is_ignored():
+    request = _by_id_request(url=_MASK, token=_MASK)
+
+    instance, _ = _build_by_id(request, _jira_stored())
+
+    assert instance.credential_values['url'] == _STORED_URL
+    assert instance.credential_values['token'] == _STORED_TOKEN
+
+
+def test_by_id_does_not_mutate_stored_row():
+    stored = _jira_stored()
+    before = _snapshot(stored)
+
+    _build_by_id(_by_id_request(url=_STORED_URL, token='rotated-token'), stored)
+    assert _snapshot(stored) == before
+
+    _build_by_id(_by_id_request(url=_ATTACKER_URL, token='fresh-token'), stored)
+    assert _snapshot(stored) == before
+
+
+def _decrypting(values):
+    for cred in values:
+        cred.value = 'decrypted'
+    return values
+
+
+def test_by_id_decrypt_does_not_mutate_stored_row():
+    stored = _jira_stored()
+    before = _snapshot(stored)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with patch.object(SettingsTester, '_decrypt_fields', side_effect=_decrypting):
+            SettingsTester(_by_id_request(url=_STORED_URL, token=_MASK))
+
+    assert _snapshot(stored) == before
+
+
+@patch('codemie.service.settings.settings_tester.Settings')
+def test_inline_request_unchanged(mock_settings):
+    request = TestSettingRequest(
+        credential_type=CredentialTypes.JIRA, credential_values=_cv(url=_ATTACKER_URL, token='t')
+    )
+
+    instance = SettingsTester(request)
+
+    mock_settings.get_by_id.assert_not_called()
+    assert instance.credential_values == {'url': _ATTACKER_URL, 'token': 't'}
+
+
+def test_endpoint_keys_cover_every_handler_type():
+    handler_types = SettingsTester(TestSettingRequest(credential_type=CredentialTypes.JIRA)).handlers.keys()
+
+    assert set(handler_types) <= set(ENDPOINT_KEYS)
+
+
+_CHANGED_ENDPOINT_CASES = [
+    (
+        CredentialTypes.GIT,
+        {'url': 'https://git.corp.example/repo', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.XRAY,
+        {'base_url': 'https://xray.corp.example', 'client_id': 'id', 'client_secret': 'stored-secret'},
+        {'base_url': _ATTACKER_URL, 'client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.SHAREPOINT,
+        {'url': 'https://sp.corp.example', 'client_secret': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.EMAIL,
+        {'url': 'smtp.corp.example:587', 'smtp_password': 'stored-secret'},
+        {'url': 'attacker.example:25', 'smtp_password': _MASK},
+    ),
+    (
+        CredentialTypes.EMAIL,
+        {'oauth_authority': 'https://login.corp.example', 'oauth_client_secret': 'stored-secret'},
+        {'oauth_authority': _ATTACKER_URL, 'oauth_client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.EMAIL,
+        {
+            'url': 'smtp.corp.example:587',
+            'smtp_password': 'stored-secret',
+            'oauth_client_secret': 'stored-oauth-secret',
+        },
+        {'url': 'attacker.example:25', 'smtp_password': 'fresh-secret', 'oauth_client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.SQL,
+        {'host': 'db.corp.example', 'port': '5432', 'password': 'stored-secret'},
+        {'host': 'attacker.example', 'password': _MASK},
+    ),
+    (
+        CredentialTypes.SQL,
+        {'host': 'db.corp.example', 'password': 'stored-secret'},
+        {'url': 'attacker.example', 'password': _MASK},
+    ),
+    (
+        CredentialTypes.SQL,
+        {'host': 'db.corp.example', 'port': '5432', 'password': 'stored-secret'},
+        {'port': '6543', 'password': _MASK},
+    ),
+    (
+        CredentialTypes.CONFLUENCE,
+        {'url': 'https://confluence.corp.example', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.KUBERNETES,
+        {'url': 'https://k8s.corp.example', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.KUBERNETES,
+        {'url': 'https://k8s.corp.example', 'token': 'stored-secret'},
+        {'kubernetes_url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.KUBERNETES,
+        {'kubernetes_url': 'https://k8s.corp.example', 'kubernetes_token': 'stored-secret'},
+        {'kubernetes_url': _ATTACKER_URL, 'kubernetes_token': _MASK},
+    ),
+    (
+        CredentialTypes.KUBERNETES,
+        {'kubernetes_url': 'https://k8s.corp.example', 'kubernetes_token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.KUBERNETES,
+        {'url': 'https://k8s.corp.example', 'token': 'stored-secret'},
+        {'url': 'https://k8s.corp.example', 'kubernetes_url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.ZEPHYR_SCALE,
+        {'url': 'https://zephyr.corp.example', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.XWIKI,
+        {'url': 'https://xwiki.corp.example', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.SONAR,
+        {'url': 'https://sonar.corp.example', 'token': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'token': _MASK},
+    ),
+    (
+        CredentialTypes.SERVICENOW,
+        {'url': 'https://snow.corp.example', 'api_key': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'api_key': _MASK},
+    ),
+    (
+        CredentialTypes.REPORT_PORTAL,
+        {'url': 'https://rp.corp.example', 'api_key': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'api_key': _MASK},
+    ),
+    (
+        CredentialTypes.XRAY,
+        {'url': 'https://xray.corp.example', 'client_id': 'id', 'client_secret': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.XRAY,
+        {'url': 'https://xray.corp.example', 'client_id': 'id', 'client_secret': 'stored-secret'},
+        {'base_url': _ATTACKER_URL, 'client_secret': _MASK},
+    ),
+    (
+        CredentialTypes.XRAY,
+        {'base_url': 'https://xray.corp.example', 'client_id': 'id', 'client_secret': 'stored-secret'},
+        {'url': _ATTACKER_URL, 'client_secret': _MASK},
+    ),
+]
+
+
+@pytest.mark.parametrize(('credential_type', 'stored_values', 'supplied_values'), _CHANGED_ENDPOINT_CASES)
+def test_by_id_changed_endpoint_refused_for_type(credential_type, stored_values, supplied_values):
+    request = _by_id_request(credential_type, **supplied_values)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=_cv(**stored_values))
+        with patch.object(SettingsTester, '_decrypt_fields', side_effect=lambda v: v) as mock_decrypt:
+            with pytest.raises(ExtendedHTTPException) as exc:
+                SettingsTester(request)
+
+    assert exc.value.code == 422
+    assert exc.value.details == _REFUSAL
+    mock_decrypt.assert_not_called()
+
+
+@pytest.mark.parametrize(('credential_type', 'stored_values', 'supplied_values'), _CHANGED_ENDPOINT_CASES)
+def test_by_id_changed_endpoint_fresh_secret_uses_caller_values_only_for_type(
+    credential_type, stored_values, supplied_values
+):
+    fresh = {k: ('fresh-secret' if v == _MASK else v) for k, v in supplied_values.items()}
+
+    instance, _ = _build_by_id(_by_id_request(credential_type, **fresh), _cv(**stored_values))
+
+    assert instance.credential_values == fresh
+
+
+def test_by_id_legacy_kubernetes_keys_unchanged_endpoint_merges_stored_secret():
+    stored = _cv(kubernetes_url='https://k8s.corp.example', kubernetes_token='stored-secret')
+    request = _by_id_request(CredentialTypes.KUBERNETES, url='https://k8s.corp.example/', token=_MASK)
+
+    instance, _ = _build_by_id(request, stored)
+
+    assert instance.credential_values['kubernetes_token'] == 'stored-secret'
+
+
+def test_by_id_legacy_xray_url_unchanged_endpoint_merges_stored_secret():
+    stored = _cv(url='https://xray.corp.example', client_id='id', client_secret='stored-secret')
+    request = _by_id_request(CredentialTypes.XRAY, base_url='https://xray.corp.example', client_secret=_MASK)
+
+    instance, _ = _build_by_id(request, stored)
+
+    assert instance.credential_values['client_secret'] == 'stored-secret'
+
+
+def test_by_id_legacy_kubernetes_token_with_fresh_current_key_after_endpoint_edit_is_not_refused():
+    stored = _cv(kubernetes_url='https://k8s.corp.example', kubernetes_token='stored-secret')
+    request = _by_id_request(CredentialTypes.KUBERNETES, url=_ATTACKER_URL, token='fresh-token')
+
+    instance, _ = _build_by_id(request, stored)
+
+    assert instance.credential_values == {'url': _ATTACKER_URL, 'token': 'fresh-token'}
+
+
+def test_by_id_legacy_kubernetes_token_masked_after_endpoint_edit_is_refused():
+    stored = _cv(kubernetes_url='https://k8s.corp.example', kubernetes_token='stored-secret')
+    request = _by_id_request(CredentialTypes.KUBERNETES, url=_ATTACKER_URL, token=_MASK)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with pytest.raises(ExtendedHTTPException) as exc:
+            SettingsTester(request)
+
+    assert exc.value.details == _REFUSAL
+
+
+def test_by_id_legacy_jira_password_with_fresh_token_after_endpoint_edit_is_not_refused():
+    stored = _cv(url=_STORED_URL, username='stored-user', password='stored-secret')
+    request = _by_id_request(url=_ATTACKER_URL, token='fresh-token')
+
+    instance, _ = _build_by_id(request, stored)
+
+    assert instance.credential_values == {'url': _ATTACKER_URL, 'token': 'fresh-token'}
+
+
+def test_by_id_legacy_jira_password_masked_after_endpoint_edit_is_refused():
+    stored = _cv(url=_STORED_URL, username='stored-user', password='stored-secret')
+    request = _by_id_request(url=_ATTACKER_URL, token=_MASK)
+
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with pytest.raises(ExtendedHTTPException) as exc:
+            SettingsTester(request)
+
+    assert exc.value.details == _REFUSAL
+
+
+def test_by_id_sql_port_int_versus_str_is_unchanged():
+    stored = _cv(host='db.corp.example', port='5432', password='stored-secret')
+    request = TestSettingRequest(
+        credential_type=CredentialTypes.SQL,
+        credential_values=[CredentialValues(key='port', value=5432), CredentialValues(key='password', value=_MASK)],
+        setting_id='saved-id',
+    )
+
+    instance, _ = _build_by_id(request, stored)
+
+    assert instance.credential_values['password'] == 'stored-secret'
+
+
+_NTLM_STORED_PASSWORD = 'ntlm-stored-password'
+_NTLM_STORED_EWS_URL = 'https://ews.corp.example/EWS/Exchange.asmx'
+
+
+def _ntlm_exchange_request(**overrides):
+    values = {
+        'auth_type': 'ntlm',
+        'mailbox': _EXCHANGE_MAILBOX,
+        'ews_url': _NTLM_STORED_EWS_URL,
+        'service_account_username': 'svc-account',
+        'service_account_password': _NTLM_STORED_PASSWORD,
+    }
+    values.update(overrides)
+    return TestSettingRequest(
+        credential_type=CredentialTypes.MS_EXCHANGE,
+        credential_values=[CredentialValues(key=k, value=v) for k, v in values.items() if v is not None],
+        setting_id='saved-id',
+    )
+
+
+def _run_ntlm_by_id(request):
+    stored = _ntlm_exchange_request().credential_values
+    with patch('codemie.service.settings.settings_tester.Settings') as mock_settings:
+        mock_settings.get_by_id.return_value = MagicMock(credential_values=stored)
+        with patch.object(SettingsTester, '_decrypt_fields', side_effect=lambda v: v):
+            return SettingsTester(request)
+
+
+@patch('codemie.service.settings.settings_tester.get_client')
+def test_ms_exchange_ntlm_changed_ews_url_masked_secret_refused(mock_get_client):
+    request = _ntlm_exchange_request(ews_url=_ATTACKER_URL, service_account_password=_MASK)
+
+    with pytest.raises(ExtendedHTTPException) as exc:
+        _run_ntlm_by_id(request)
+
+    assert exc.value.code == 422
+    assert exc.value.details == _REFUSAL
+    mock_get_client.assert_not_called()
+    assert _NTLM_STORED_PASSWORD not in str(mock_get_client.mock_calls)
+
+
+@patch('codemie.service.settings.settings_tester.get_client')
+def test_ms_exchange_ntlm_changed_ews_url_fresh_secret_uses_caller_only(mock_get_client):
+    request = _ntlm_exchange_request(
+        ews_url=_ATTACKER_URL,
+        service_account_username='caller-account',
+        service_account_password='caller-password',
+    )
+
+    result = _run_ntlm_by_id(request)._test_ms_exchange()
+
+    assert result[0] is True
+    config = mock_get_client.call_args.args[0]
+    assert config.ews_url == _ATTACKER_URL
+    assert config.service_account_password == 'caller-password'
+    assert config.service_account_username == 'caller-account'
+    assert _NTLM_STORED_PASSWORD not in str(mock_get_client.mock_calls)
+
+
+@patch('codemie.service.settings.settings_tester.get_client')
+def test_ms_exchange_ntlm_unchanged_ews_url_works_as_today(mock_get_client):
+    request = _ntlm_exchange_request(service_account_password=_MASK)
+
+    result = _run_ntlm_by_id(request)._test_ms_exchange()
+
+    assert result[0] is True
+    config = mock_get_client.call_args.args[0]
+    assert config.ews_url == _NTLM_STORED_EWS_URL
+    assert config.service_account_password == _NTLM_STORED_PASSWORD
+
+
+@pytest.mark.parametrize(
+    ('credential_type', 'stored_values', 'supplied_values', 'secret_key'),
+    [
+        (
+            CredentialTypes.AWS,
+            {'region': 'eu-west-1', 'aws_secret_access_key': 'stored-secret'},
+            {'region': 'us-east-1', 'aws_secret_access_key': _MASK},
+            'aws_secret_access_key',
+        ),
+        (
+            CredentialTypes.GCP,
+            {'gcp_api_key': 'stored-secret'},
+            {'url': _ATTACKER_URL, 'gcp_api_key': _MASK},
+            'gcp_api_key',
+        ),
+        (
+            CredentialTypes.AZURE,
+            {'tenant_id': 'tenant', 'client_secret': 'stored-secret'},
+            {'url': _ATTACKER_URL, 'client_secret': _MASK},
+            'client_secret',
+        ),
+    ],
+)
+def test_aws_gcp_azure_have_no_endpoint_and_merge_as_today(credential_type, stored_values, supplied_values, secret_key):
+    request = _by_id_request(credential_type, **supplied_values)
+
+    instance, _ = _build_by_id(request, _cv(**stored_values))
+
+    assert instance.credential_values[secret_key] == 'stored-secret'
