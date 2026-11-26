@@ -293,6 +293,10 @@ class SearchAndRerankKB(SearchAndRerankBase):
             logger.error(f"Error in LLM routing for request {self.request_id}: {e}")
             return []
 
+    def _extra_text_clauses(self) -> list[dict]:
+        """Hook for subclasses to add datasource-specific clauses to the text search."""
+        return []
+
     @observe(name="text_search")
     def _text_search(self, doc_paths: Optional[list[str]] = None) -> list[tuple[Document, Any, Any]]:
         """
@@ -311,6 +315,7 @@ class SearchAndRerankKB(SearchAndRerankBase):
             {"match_phrase": {f"metadata.{self.exact_match_field}": self.query}},
             {"match_phrase": {f"metadata.{self.source_field}": self.query}},
         ]
+        should_clauses.extend(self._extra_text_clauses())
 
         # Add document path filters if provided
         if doc_paths and isinstance(doc_paths, list):
@@ -334,7 +339,11 @@ class SearchAndRerankKB(SearchAndRerankBase):
             )
             return es_response_to_document(search_results)
         except Exception as e:
-            logger.error(f"Elasticsearch text search error for request {self.request_id}: {e}")
+            logger.error(
+                f"Elasticsearch text search error for request {self.request_id}: {e}. "
+                f"should_clauses_count={len(should_clauses)}, "
+                f"clauses={[list(next(iter(c.values())).keys()) for c in should_clauses]}"
+            )
             return []
 
     @observe(name="knn_vector_search")

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Make Confluence data source chunks searchable and routable by title, header and labels via stored tags, a page-level summary and Confluence-only metadata search clauses in the codemie backend (EPMCDME-9553).",
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Confluence datasource processor (labels, summary, metadata propagation) plus the shared SearchAndRerankKB text search and routing used by all datasource types and marketplace; no per-datasource-type seam exists, so a new one is needed (the 'extra-search-fields hook' was not found). Possible extra touch points are the index models, router and IaC exporter if labels become a user-facing flag." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the ADO loaders writing metadata.summary, which covers the summary but not Confluence-only search clauses. Raw ES text score feeds RRF fusion, so new clauses shift ranking, and real-ES ranking is untested. Shared-code regression risk for other datasources and marketplace. Full reindex is required. The 20-chunk routing cap stays in place." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk kept at L: touches shared search code whose scores feed RRF ranking",
+    "Component Scope at L: touches shared KB search utility used by all datasource types"
+  ],
+  "split_recommendation": null
+}

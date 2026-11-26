@@ -33,6 +33,7 @@ from codemie.datasource.loader.models import is_image_document_metadata
 from codemie.rest_api.models.index import IndexInfo, IndexInfoType
 from codemie.service.file_service.file_service import FileService
 from codemie.service.search_and_rerank import SearchAndRerankKB
+from codemie.service.search_and_rerank.confluence import SearchAndRerankConfluence
 from codemie.service.search_and_rerank.marketplace import SearchAndRerankMarketplace
 from codemie.service.constants import FullDatasourceTypes
 from codemie.service.default_tool_names import SEARCH_KB_TOOL_NAME
@@ -50,6 +51,15 @@ _LLM_ROUTING_PROCESSOR_FACTORIES = {
         google_doc=kb.google_doc_link,
     ),
 }
+
+
+def _search_class_for(index_type: str):
+    """Search class per index type; any other type uses the plain SearchAndRerankKB."""
+    return {
+        FullDatasourceTypes.PLATFORM_ASSISTANT.value: SearchAndRerankMarketplace,
+        "knowledge_base_confluence": SearchAndRerankConfluence,
+    }.get(index_type, SearchAndRerankKB)
+
 
 COVERAGE_KEY = "**Coverage:** "
 INCOMPLETE_NOTICE = (
@@ -179,10 +189,7 @@ class SearchKBTool(CodeMieTool, DatasourceHealthMixin):
         else:
             request_id = self.metadata.get(REQUEST_ID)
 
-            if self.index_info.index_type == FullDatasourceTypes.PLATFORM_ASSISTANT.value:
-                search_class = SearchAndRerankMarketplace
-            else:
-                search_class = SearchAndRerankKB
+            search_class = _search_class_for(self.index_info.index_type)
 
             search = search_class(
                 query=query,

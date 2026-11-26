@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "11 files changed (5 source, 5 test, CHANGELOG); 1 new source module (confluence_tags.py) and 1 new search subclass, mostly test files." },
+    { "dimension": "component_scope", "reason": "Datasource processor, new tag helper, KB search base hook, new SearchAndRerankConfluence subclass and search_kb tool wiring; clear pattern, 3 components across 2-3 layers." },
+    { "dimension": "technical_risk", "reason": "Extends the existing KB search with extra ES match clauses and sanitizes label and title input (control chars, angle brackets, length caps); existing pattern covers it." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
 ## [Unreleased] - yyyy-mm-dd
+- [EPMCDME-9553](https://jiraeu.epam.com/browse/EPMCDME-9553) Confluence data sources are now searchable by page title, header and label; existing Confluence data sources need a full reindex to benefit
 - [MDTUGPT-1218](https://jiraeu.epam.com/browse/MDTUGPT-1218) Implement Conversation Logging to Elasticsearch for User-Assistant Interactions
 - [MDTUGPT-1114](https://jiraeu.epam.com/browse/MDTUGPT-1114) Extend Knowledge Base Upload Feature to Handle Multiple Files
 - [MDTUGPT-859](https://jiraeu.epam.com/browse/MDTUGPT-859) Implement batch processing when creating a new index

@@ -34,6 +34,7 @@ from codemie.datasource.exceptions import (
     MissingIntegrationException,
     UnauthorizedException,
 )
+from codemie.datasource.confluence_tags import build_tags_and_summary
 from codemie.datasource.datasources_config import CONFLUENCE_CONFIG
 from codemie.datasource.loader.confluence_loader import ConfluenceDatasourceLoader
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem
@@ -267,8 +268,12 @@ class ConfluenceDatasourceProcessor(BaseDatasourceProcessor):
 
     @classmethod
     def _propagate_metadata(cls, chunks: list[Document], source_doc: Document):
+        tags, summary = build_tags_and_summary(source_doc)
         for chunk in chunks:
             chunk.metadata.update(source_doc.metadata)
+            chunk.metadata["tags"] = list(tags)
+            chunk.metadata["summary"] = summary
+            chunk.metadata.pop("labels", None)
             cls._assign_chunk_title_and_header(chunk, source_doc)
             cls._extract_chunk_instructions(chunk)
         cls._assign_references(chunks)
@@ -416,6 +421,7 @@ class ConfluenceDatasourceProcessor(BaseDatasourceProcessor):
         loader.include_attachments = index_config.include_attachments
         loader.include_restricted_content = index_config.include_restricted_content
         loader.keep_newlines = index_config.keep_newlines
+        loader.include_labels = True
         loader.confluence.timeout = index_config.loader_timeout
 
         # Return the configured loader.

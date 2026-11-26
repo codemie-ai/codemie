@@ -779,3 +779,26 @@ def test_search_kb_tool_declares_datasource_type_and_id_in_metadata():
 
     assert tool.metadata["tool_type"] == "datasource"
     assert tool.metadata["tool_id"] == "idx-1"
+
+
+class TestSearchClassSelection(unittest.TestCase):
+    def test_class_per_index_type(self):
+        from codemie.agents.tools.kb.search_kb import _search_class_for
+        from codemie.service.search_and_rerank import SearchAndRerankKB
+        from codemie.service.search_and_rerank.confluence import SearchAndRerankConfluence
+        from codemie.service.search_and_rerank.marketplace import SearchAndRerankMarketplace
+
+        self.assertIs(_search_class_for("knowledge_base_confluence"), SearchAndRerankConfluence)
+        self.assertIs(_search_class_for(FullDatasourceTypes.PLATFORM_ASSISTANT.value), SearchAndRerankMarketplace)
+        self.assertIs(_search_class_for("knowledge_base_jira"), SearchAndRerankKB)
+        self.assertIs(_search_class_for("kb"), SearchAndRerankKB)
+
+    @patch("codemie.agents.tools.kb.search_kb.SearchAndRerankConfluence")
+    def test_execute_uses_confluence_class(self, mock_conf):
+        mock_instance = MagicMock()
+        mock_instance.execute.return_value = [_make_doc()]
+        mock_conf.return_value = mock_instance
+        tool = _make_tool(index_type="knowledge_base_confluence")
+        with patch.object(tool, "metadata", {"request_id": None}):
+            tool.execute(query="q")
+        mock_conf.assert_called_once()

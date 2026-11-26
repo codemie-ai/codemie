@@ -21,6 +21,7 @@ from langchain_core.documents import Document
 
 from codemie.core.models import KnowledgeBase
 from codemie.datasource.exceptions import MissingIntegrationException, InvalidQueryException
+from codemie.datasource.confluence_tags import build_tags_and_summary
 from codemie.datasource.confluence_datasource_processor import (
     IndexKnowledgeBaseConfluenceConfig,
     ConfluenceDatasourceProcessor,
@@ -206,6 +207,8 @@ class TestConfluenceDatasourceProcessor(unittest.TestCase):
                     "Header 1": "Content",
                     "docid": 123,
                     "title": "",
+                    "tags": [],
+                    "summary": "",
                     "header": "Content",
                     "instructions": "",
                     "reference": "1",
@@ -218,6 +221,8 @@ class TestConfluenceDatasourceProcessor(unittest.TestCase):
                     "Header 2": "More content",
                     "docid": 123,
                     "title": "",
+                    "tags": [],
+                    "summary": "",
                     "header": "More content",
                     "instructions": "",
                     "reference": "1.1",
@@ -250,7 +255,15 @@ class TestConfluenceDatasourceProcessor(unittest.TestCase):
         self.assertEqual(result[1].page_content, "# Content2\nText 2.\n\n# Content3\nText 3.\n\n# Content4\nText 4.")
         self.assertEqual(
             result[0].metadata,
-            {"docid": 123, "title": "", "header": "Content1", "instructions": "", "reference": "1"},
+            {
+                "docid": 123,
+                "title": "",
+                "tags": [],
+                "summary": "",
+                "header": "Content1",
+                "instructions": "",
+                "reference": "1",
+            },
         )
 
     def test_split_documents(self):
@@ -480,3 +493,71 @@ class TestConfluenceDatasourceProcessor(unittest.TestCase):
         cql = "type=page AND space=DEV"
         expected = "(type=page AND space=DEV) ORDER BY type DESC"
         self.assertEqual(ConfluenceDatasourceProcessor._enhance_cql_query(cql), expected)
+
+
+class TestConfluenceTagsAndSummary(unittest.TestCase):
+    @staticmethod
+    def _propagate(metadata):
+        source = Document(page_content="body", metadata=metadata)
+        chunks = [Document(page_content="a", metadata={}), Document(page_content="b", metadata={})]
+        ConfluenceDatasourceProcessor._propagate_metadata(chunks, source)
+        return chunks
+
+    def test_labels_become_tags_and_summary(self):
+        chunks = self._propagate({"title": "Title", "labels": ["release", "howto"]})
+        for chunk in chunks:
+            self.assertEqual(chunk.metadata["tags"], ["release", "howto"])
+            self.assertEqual(chunk.metadata["summary"], "Title. Tags: release, howto")
+            self.assertNotIn("labels", chunk.metadata)
+
+    def test_no_labels_summary_is_title_only(self):
+        for metadata in ({"title": "Title"}, {"title": "Title", "labels": []}, {"title": "Title", "labels": None}):
+            chunks = self._propagate(metadata)
+            self.assertEqual(chunks[0].metadata["tags"], [])
+            self.assertEqual(chunks[0].metadata["summary"], "Title.")
+            self.assertNotIn("labels", chunks[0].metadata)
+
+    def test_bounds_and_sanitizing(self):
+        long_title = "T" * 500
+        labels = [f"tag{i}" for i in range(30)]
+        tags, summary = build_tags_and_summary(
+            Document(page_content="", metadata={"title": long_title, "labels": labels})
+        )
+        self.assertEqual(len(tags), 30)
+        self.assertEqual(summary.count("tag"), 20)
+        self.assertLessEqual(len(summary), 500)
+
+        tags, summary = build_tags_and_summary(
+            Document(page_content="", metadata={"title": "A<b>\nC", "labels": ["x" * 80, "<y>\tz"]})
+        )
+        self.assertEqual(tags[0], "x" * 80)
+        self.assertIn("x" * 50, summary)
+        self.assertNotIn("x" * 51, summary)
+        self.assertEqual(tags[1], "y z")
+        self.assertNotIn("<", summary)
+        self.assertNotIn(">", summary)
+        self.assertNotIn("\n", summary)
+        self.assertNotIn("\t", summary)
+
+    def test_missing_title_gives_no_junk_summary(self):
+        for metadata in ({"title": None}, {"title": ""}, {}):
+            self.assertEqual(build_tags_and_summary(Document(page_content="", metadata=metadata)), ([], ""))
+
+    def test_stored_tags_keep_labels_beyond_summary_bounds(self):
+        labels = [f"label{i}-" + "z" * 60 for i in range(25)]
+        tags, summary = build_tags_and_summary(Document(page_content="", metadata={"title": "T", "labels": labels}))
+        self.assertEqual(tags, labels)
+        self.assertNotIn("label24", summary)
+        self.assertNotIn("z" * 51, summary)
+
+    def test_stored_tags_have_a_safety_cap(self):
+        labels = [f"tag{i}" for i in range(500)]
+        tags, _ = build_tags_and_summary(Document(page_content="", metadata={"title": "T", "labels": labels}))
+        self.assertEqual(len(tags), 200)
+
+    def test_loader_includes_labels(self):
+        config = ConfluenceConfig(url="https://confluence.example.com", token="t", cloud=False)
+        loader = ConfluenceDatasourceProcessor._initialize_confluence_loader(
+            config, IndexKnowledgeBaseConfluenceConfig(cql="type = page")
+        )
+        self.assertTrue(loader.include_labels)

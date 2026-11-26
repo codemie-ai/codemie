@@ -1,0 +1,187 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001..003 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix-set CR-001..003 all fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001..003 resolved"
+    }
+  ],
+  "reviewed_head": "439cfa79ea6452b2b90e6bd2f4445f0d5d5a7bb2",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 1 blocking finding (CR-001) verified resolved at HEAD: tag/summary logic moved to confluence_tags.py with annotated clean_text, processor now 487 lines. Advisory CR-002 and CR-003 also resolved (tags capped at MAX_TAGS, empty/None title yields no junk summary).",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/datasource/confluence_datasource_processor.py",
+      "line": 83,
+      "title": "Label tag logic bloats 508-line processor module",
+      "problem": "code-quality.md Module Cohesion says do not append a new concern (own constants, pure functions) to a file of about 500 lines or more; the label tags/summary logic with MAX_* constants, _clean_text and _build_tags_and_summary was added to this 508-line processor. Also _clean_text(value) is an unannotated parameter.",
+      "impact": "A documented code-quality rule is broken, which blocks under the gate.",
+      "recommendation": "Move the constants and the _clean_text/_build_tags_and_summary helpers into a new module (e.g. confluence_tags.py) imported by the processor, and annotate value (e.g. object).",
+      "status": "resolved",
+      "check_notes": "Logic moved to confluence_tags.py; processor 487 lines; clean_text annotated object; old symbols gone from processor.",
+      "fix": {
+        "change": "moved tag/summary constants and helpers to new datasource/confluence_tags.py; annotated value",
+        "test": "tests/codemie/datasource/test_confluence_datasource_processor.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/datasource/confluence_datasource_processor.py",
+      "line": 283,
+      "title": "MAX_TAGS not enforced on indexed tags",
+      "problem": "MAX_TAGS is applied only when building the summary; the tags list stored on every chunk is not truncated.",
+      "impact": "Only pages with more than 20 labels are affected (rare); each tag is still length-capped, so the cost is extra metadata per chunk.",
+      "recommendation": "tags = tags[: cls.MAX_TAGS] after building the list.",
+      "status": "resolved",
+      "check_notes": "tags = tags[:MAX_TAGS] in build_tags_and_summary; test added.",
+      "fix": {
+        "change": "tags truncated to MAX_TAGS",
+        "test": "test_tags_capped_at_max"
+      },
+      "disposition": {
+        "rationale": "User chose to fix now: tiny change in the same code as CR-001",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/datasource/confluence_datasource_processor.py",
+      "line": 285,
+      "title": "None or empty title yields junk summary",
+      "problem": "metadata title explicitly None becomes 'None.' via str(); an empty title with no labels yields summary '.'.",
+      "impact": "Only pages with a missing or empty title (uncommon) get a meaningless summary or a searchable 'None' token.",
+      "recommendation": "title = cls._clean_text(source_doc.metadata.get('title') or ''); summary = f'{title}.' if title else ''.",
+      "status": "resolved",
+      "check_notes": "title or '' and empty summary when no title; test added.",
+      "fix": {
+        "change": "None/empty title gives empty summary instead of junk",
+        "test": "test_missing_title_gives_no_junk_summary"
+      },
+      "disposition": {
+        "rationale": "User chose to fix now: tiny change in the same code as CR-001",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: labels become metadata.tags on every chunk, labels absent; loader gets include_labels",
+      "status": "pass",
+      "notes": "processor pops labels; loader.include_labels = True; tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: every chunk has metadata.summary '[title]. Tags: [tags]' within bounds",
+      "status": "pass",
+      "notes": "MAX_* constants, sanitizing, 500 cut"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: long page found in top 10 of text leg by title and by label",
+      "status": "pass",
+      "notes": "title/tags match clauses in confluence.py plus unit tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Confluence query has three metadata clauses with boosts 1.0/1.0/0.5, body clause keeps boost",
+      "status": "pass",
+      "notes": "SearchAndRerankConfluence._extra_text_clauses"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: LLM routing shows Confluence summary for sources of 20 chunks or fewer",
+      "status": "pass",
+      "notes": "summary written to chunks; test covers it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: non-Confluence and marketplace text-search queries unchanged",
+      "status": "pass",
+      "notes": "base _extra_text_clauses returns []"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: result field shapes unchanged; tags and summary additive",
+      "status": "pass",
+      "notes": "only metadata keys added; no API/IaC files"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: release notes state existing Confluence data sources need a full reindex",
+      "status": "pass",
+      "notes": "CHANGELOG.md Unreleased entry"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 subject in range matches the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion: label tags/summary building (4 constants, _clean_text, _build_tags_and_summary) appended to confluence_datasource_processor.py, now 508 lines; _clean_text(value) is unannotated. New confluence.py is well placed."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security guide is CVE remediation only; no dependency or image change. Label/title text sanitized and capped; ES clauses use query as value."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case, acceptance and standards ran; all 8 acceptance criteria pass, but the documented Module Cohesion rule is broken in the 508-line Confluence processor (1 blocking). 2 advisory findings; 0 deferred; 3 dismissed as noise.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

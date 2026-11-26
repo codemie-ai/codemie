@@ -1207,3 +1207,66 @@ class TestSearchAndRerankKBSpendOrigin:
 
             assert observed == [TrafficOrigin.SEARCH_EMBEDDING]
             assert current_origin() == TrafficOrigin.CONVERSATION
+
+
+class TestExtraTextClauses:
+    @pytest.fixture
+    def kb_index_mock(self):
+        mock = MagicMock()
+        mock.repo_name = 'r'
+        mock.project_name = 'p'
+        mock.full_name = 'r'
+        mock.embeddings_model = 'e'
+        return mock
+
+    @staticmethod
+    def _should(mocker, instance):
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = {"hits": {"hits": []}}
+        instance._text_search()
+        return es_mock.return_value.search.call_args[1]["query"]["bool"]["should"]
+
+    def test_base_class_query_is_unchanged(self, mocker, kb_index_mock):
+        kb = SearchAndRerankKB(query="q", kb_index=kb_index_mock, llm_model="m", top_k=10, request_id="1")
+        assert kb._extra_text_clauses() == []
+        should = self._should(mocker, kb)
+        assert should == [
+            {"match_phrase": {"text": "q"}},
+            {"match_phrase": {f"metadata.{kb.exact_match_field}": "q"}},
+            {"match_phrase": {f"metadata.{kb.source_field}": "q"}},
+        ]
+
+    def test_subclass_clauses_are_added_before_doc_paths(self, mocker, kb_index_mock):
+        extra = {"match": {"metadata.title": {"query": "q"}}}
+
+        class Sub(SearchAndRerankKB):
+            def _extra_text_clauses(self):
+                return [extra]
+
+        kb = Sub(query="q", kb_index=kb_index_mock, llm_model="m", top_k=10, request_id="1")
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = {"hits": {"hits": []}}
+        kb._text_search(["a.py"])
+        should = es_mock.return_value.search.call_args[1]["query"]["bool"]["should"]
+        assert should[3] == extra
+        assert should[4] == {"match_phrase": {"metadata.source": "a.py"}}
+
+    def test_failure_logs_clause_set(self, mocker, kb_index_mock):
+        class Sub(SearchAndRerankKB):
+            def _extra_text_clauses(self):
+                return [{"match": {"metadata.title": {"query": "q"}}}]
+
+        kb = Sub(query="q", kb_index=kb_index_mock, llm_model="m", top_k=10, request_id="1")
+        logger_mock = mocker.patch('codemie.service.search_and_rerank.kb.logger')
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.side_effect = RuntimeError("boom")
+        assert kb._text_search() == []
+        msg = logger_mock.error.call_args[0][0]
+        assert "should_clauses_count=4" in msg
+        assert "metadata.title" in msg
