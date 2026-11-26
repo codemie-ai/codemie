@@ -579,6 +579,7 @@ def _secure_status(host: str, port: int, certificate: str) -> int | None:
     if name is None:
         return None
     context = ssl.create_default_context(cafile=certificate)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     with (
         socket.create_connection((host, port), timeout=3) as raw,
