@@ -121,6 +121,8 @@ from codemie.workflows.validation.tool_schemas import SaveTimeToolSchemaResolver
 from codemie.workflows.utils.json_utils import UnwrappingJsonPointerEvaluator
 from codemie.configs.pyroscope_config import pyroscope_profile
 
+# Returned by on_workflow_start when a resume must not run the graph (execution ABORTED or missing).
+_SKIP_RUN = object()
 
 _SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
     {
@@ -1056,25 +1058,6 @@ class WorkflowExecutor:
 
         set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
 
-        if self.user:
-            from codemie.configs.logger import set_logging_info
-
-            username = self.user.username or self.user.id
-            set_logging_info(
-                uuid=self.execution_id, user_id=self.user.id, conversation_id=self.execution_id, username=username
-            )
-
-            # # Set LiteLLM context with user's credentials for workflow execution
-            # # This ensures all LLM invocations in workflow nodes use the user's LiteLLM key
-            from codemie.service.llm_service.utils import set_llm_context
-
-            set_llm_context(self.workflow_config, None, self.user)
-
-            logger.debug(
-                f"Set user context for workflow execution: username={username}, "
-                f"execution_id={self.execution_id}, project={self.workflow_config.project}"
-            )
-
         # Every model this run builds is created on this thread, so the origin belongs here too.
         # Unlike set_current_workflow_id above, which overwrites and is cleared to None, the origin
         # is restored from a token: a sub-workflow re-enters this method on the parent's thread, and
@@ -1098,11 +1081,14 @@ class WorkflowExecutor:
                     "codemie.user_id": str(self.user.id) if self.user else "",
                 },
             ):
-                consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
-                graph_config = self._build_graph_config()
+                consumer_future = None
                 chunks_collector = []
                 workflow_succeeded = False
                 try:
+                    # Inside the try so a setup failure ends the run FAILED instead of leaving it IN_PROGRESS.
+                    self._set_user_run_context()
+                    consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
+                    graph_config = self._build_graph_config()
                     self._run_workflow_execution(graph_config, chunks_collector)
                     workflow_succeeded = True
                 except InterruptedException as e:
@@ -1127,6 +1113,28 @@ class WorkflowExecutor:
             set_current_user(None)
             set_current_workflow_id(None)
             reset_origin(origin_token)
+
+    def _set_user_run_context(self) -> None:
+        """Bind the user's logging and LiteLLM context (budget attribution may hit the DB) to this thread."""
+        if not self.user:
+            return
+        from codemie.configs.logger import set_logging_info
+
+        username = self.user.username or self.user.id
+        set_logging_info(
+            uuid=self.execution_id, user_id=self.user.id, conversation_id=self.execution_id, username=username
+        )
+
+        # Set LiteLLM context with user's credentials for workflow execution
+        # This ensures all LLM invocations in workflow nodes use the user's LiteLLM key
+        from codemie.service.llm_service.utils import set_llm_context
+
+        set_llm_context(self.workflow_config, None, self.user)
+
+        logger.debug(
+            f"Set user context for workflow execution: username={username}, "
+            f"execution_id={self.execution_id}, project={self.workflow_config.project}"
+        )
 
     def _start_thought_consumer_if_enabled(self, enable_verbose_consumer: bool):
         """Start ThoughtConsumer for database persistence if enabled."""
@@ -1203,6 +1211,8 @@ class WorkflowExecutor:
     def _run_workflow_execution(self, graph_config: RunnableConfig, chunks_collector: list):
         """Execute the workflow and collect output chunks."""
         inputs = self.on_workflow_start()
+        if inputs is _SKIP_RUN:
+            return
         if self._compiled_graph is not None:
             self._inject_user_context(self._compiled_graph)
             workflow = self._compiled_graph
@@ -1292,8 +1302,12 @@ class WorkflowExecutor:
                 initial_context[PROPAGATED_HEADERS_CONTEXT_KEY] = safe_headers
         if self.resume_execution and self.execution_id:
             inputs = None  # None means langchain will use the last checkpoint
+            # Idempotent and ABORTED-preserving: the resume endpoint may have already set IN_PROGRESS.
+            if self.workflow_execution_service.start_progress() is None:
+                # ABORTED or missing: running the graph would spend tokens with no terminal status recorded.
+                logger.warning(f"Execution {self.execution_id} is aborted or missing; resume does not run the graph")
+                return _SKIP_RUN
             self.workflow_execution_config = WorkflowService.find_workflow_execution_by_id(self.execution_id)
-            self.workflow_execution_config.start_progress()
             self.workflow_execution_service.resume_states()
         elif self.execution_id:
             # If the execution already present (normal flow from the frontend)

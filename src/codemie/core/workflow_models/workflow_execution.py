@@ -278,10 +278,6 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
         # this form is more consistent with the sibling child-delete pattern.
         session.exec(sql_delete(cls).where(cls.execution_id.in_(execution_ids)))
 
-    def start_progress(self):
-        self.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
-        self.save()
-
     def is_owned_by(self, user: User):
         return self.created_by.user_id == user.id
 

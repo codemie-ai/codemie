@@ -284,3 +284,72 @@ class TestWorkflowSpendOrigin:
 
             assert captured.get("origin") is TrafficOrigin.WORKFLOW
             assert current_origin() is TrafficOrigin.CONVERSATION
+
+
+class TestEarlyFailuresEndFailed:
+    """A failure before the graph starts goes through _handle_task_exception, so the run ends FAILED."""
+
+    @pytest.mark.parametrize("failing_step", ["_build_graph_config", "_start_thought_consumer_if_enabled"])
+    @patch('codemie.workflows.workflow.get_observability_provider')
+    @patch.object(WorkflowExecutor, '_auto_delete_execution')
+    @patch.object(WorkflowExecutor, '_handle_task_exception')
+    @patch.object(WorkflowExecutor, '_run_workflow_execution')
+    @patch.object(WorkflowExecutor, '_build_graph_config')
+    @patch.object(WorkflowExecutor, '_start_thought_consumer_if_enabled')
+    def test_setup_failure_is_handled_as_task_exception(
+        self,
+        mock_consumer,
+        mock_config,
+        mock_run,
+        mock_handle_exception,
+        mock_auto_delete,
+        mock_obs,
+        failing_step,
+        basic_workflow_config,
+        mock_user,
+        mock_thought_queue,
+    ):
+        executor = _make_executor(basic_workflow_config, mock_user, mock_thought_queue)
+        error = RuntimeError("setup failed")
+        {"_build_graph_config": mock_config, "_start_thought_consumer_if_enabled": mock_consumer}[
+            failing_step
+        ].side_effect = error
+
+        executor._execute_workflow_stream()
+
+        mock_handle_exception.assert_called_once()
+        assert mock_handle_exception.call_args.args[0] is error
+        mock_run.assert_not_called()
+        executor.workflow_execution_service.finish.assert_not_called()
+
+    @patch('codemie.service.llm_service.utils.set_llm_context')
+    @patch('codemie.workflows.workflow.get_observability_provider')
+    @patch.object(WorkflowExecutor, '_auto_delete_execution')
+    @patch.object(WorkflowExecutor, '_handle_task_exception')
+    @patch.object(WorkflowExecutor, '_run_workflow_execution')
+    @patch.object(WorkflowExecutor, '_build_graph_config')
+    @patch.object(WorkflowExecutor, '_start_thought_consumer_if_enabled')
+    def test_user_context_setup_failure_is_handled_as_task_exception(
+        self,
+        mock_consumer,
+        mock_config,
+        mock_run,
+        mock_handle_exception,
+        mock_auto_delete,
+        mock_obs,
+        mock_set_llm_context,
+        basic_workflow_config,
+        mock_user,
+        mock_thought_queue,
+    ):
+        """A failing LLM-context lookup (DB-backed attribution) must not leave the run IN_PROGRESS."""
+        executor = _make_executor(basic_workflow_config, mock_user, mock_thought_queue)
+        error = RuntimeError("attribution lookup failed")
+        mock_set_llm_context.side_effect = error
+
+        executor._execute_workflow_stream()
+
+        mock_handle_exception.assert_called_once()
+        assert mock_handle_exception.call_args.args[0] is error
+        mock_run.assert_not_called()
+        executor.workflow_execution_service.finish.assert_not_called()

@@ -1,0 +1,193 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up for CR-001, CR-002, CR-003 accepted; CR-004, CR-005 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix recommended: CR-001, CR-002, CR-003 fix-now; CR-004, CR-005 fix-later"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up for CR-001, CR-002, CR-003 accepted; CR-004, CR-005 fix-later"
+    }
+  ],
+  "reviewed_head": "319a15d8d2c121d83ab5e53aa164cdb76bdc2629",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Balanced profile: edge-case lens and standards audit ran, acceptance skipped (no spec) so confidence is low, and CR-003's reachability (setup failure before the inner try) is unconfirmed. 5 findings (3 blocking, 2 advisory); 2 deferred to code-review-deferred.local.md (graph still runs after an abort before background start; concurrent resumes double-run, both pre-existing); 0 dismissed. 2026-11-25: deferred items closed as wont-fix with reasons (no follow-ups).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 466,
+      "title": "Resuming ABORTED execution runs graph silently",
+      "problem": "start_progress now returns None and leaves an ABORTED execution ABORTED, but the router (no status check at lines 409-422) still schedules the run and on_workflow_start (workflow.py:1298) ignores the None, so resume_states and the full graph run. Before this change the removed WorkflowExecution.start_progress overwrote ABORTED with IN_PROGRESS, so the run ended with a real terminal status. Same root cause as DF-002.",
+      "impact": "An API resume of an aborted execution spends tokens and runs tools while the execution reads ABORTED; finish() skips on ABORTED, so no output/terminal status is ever recorded for that run. Trigger: a resume PUT on an ABORTED execution (no router guard prevents it).",
+      "recommendation": "When start_progress returns None (execution ABORTED or missing), do not run the graph: the smallest change is to stop in WorkflowExecutor.on_workflow_start (workflow.py:1298) when the service call returns None, before resume_states and the graph run, which also covers DF-002. Intent is ambiguous (the task forbids a new guard rejecting non-INTERRUPTED resumes): confirm with the owner whether resuming an ABORTED execution should instead be allowed to run with a real IN_PROGRESS/terminal status as before this change.",
+      "status": "fixed",
+      "fix": {
+        "change": "on_workflow_start returns _SKIP_RUN when service start_progress() is None (ABORTED/missing) before resume_states; _run_workflow_execution returns early, so the graph never runs and finish() keeps ABORTED; no new API guard",
+        "test": "tests/codemie/workflows/test_workflow_on_start.py::test_on_workflow_start_resume_skips_run_when_execution_aborted, ::test_run_workflow_execution_does_not_run_graph_when_resume_refused"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 290,
+      "title": "Optional annotations violate code-quality standard",
+      "problem": "code-quality.md (Types And Imports) says to avoid typing.Optional[X] and use X | None; the new start_progress returns Optional[WorkflowExecutionStatusEnum] (line 290) and the new revert_progress takes previous_status: Optional[WorkflowExecutionStatusEnum] (line 320).",
+      "impact": "New code breaks a documented code-quality rule that the standards audit treats as blocking; no automated gate enforces it (ruff select in pyproject.toml has no UP rules), so it would otherwise ship.",
+      "recommendation": "Annotate as WorkflowExecutionStatusEnum | None in both start_progress (return, line 290) and revert_progress (parameter, line 320).",
+      "status": "fixed",
+      "fix": {
+        "change": "start_progress return and revert_progress parameter annotated WorkflowExecutionStatusEnum | None instead of Optional[...]",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1050,
+      "title": "Pre-try setup failure leaves execution IN_PROGRESS",
+      "problem": "_execute_workflow_stream runs set_logging_info, set_llm_context (whose attribution/project lookups at llm_service/utils.py:285-287 sit outside its own try) and the propagated_span entry before the inner try; an exception there skips _handle_task_exception, and the outer try has only a finally that resets context vars. The router now persists IN_PROGRESS before this code runs, whereas before the change status was set later inside on_workflow_start.",
+      "impact": "A setup exception now leaves the execution stuck IN_PROGRESS with no run behind it and no way to resume, where it previously stayed INTERRUPTED and resumable; the task requires failures after the status was set not to leave it stuck. Reachability unconfirmed: whether those setup calls raise in practice was not established.",
+      "recommendation": "Move the pre-try setup (set_logging_info, set_llm_context, propagated_span entry) under exception handling that calls workflow_execution_service.fail(...), or add an outer except around _execute_workflow_stream's setup that fails the execution, so the router-persisted IN_PROGRESS always reaches a terminal status.",
+      "status": "fixed",
+      "fix": {
+        "change": "Reachable: set_llm_context does DB-backed attribution/member_projects lookups outside any try. User logging/LiteLLM setup extracted to _set_user_run_context and called inside the inner try, so a failure goes through _handle_task_exception -> fail()",
+        "test": "tests/codemie/workflows/test_workflow_current_user_context.py::TestEarlyFailuresEndFailed::test_user_context_setup_failure_is_handled_as_task_exception"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 466,
+      "title": "Unstarted stream body would leave IN_PROGRESS",
+      "problem": "With stream=true the router persists IN_PROGRESS, then returns a StreamingResponse whose generator (_serve_workflow_stream, routers/utils.py:236) is what starts the run via run_producer_in_thread_pool; if the body is never iterated, no run starts and nothing reverts the status.",
+      "impact": "Execution would stay IN_PROGRESS with no run. Reachability unconfirmed: no concrete path was found where the response body is never iterated (client disconnect still lets the generator start), so this is advisory.",
+      "recommendation": "Optionally start the producer eagerly or revert_progress(previous_status) in a generator close/finally path when the run never started.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Practically unreachable: Starlette starts reading the body right after sending headers and the run starts on the first read; only API streaming resume uses this path, the UI does not.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 474,
+      "title": "Revert can clobber a concurrent live run",
+      "problem": "revert_progress restores previous_status whenever the execution is still IN_PROGRESS; if request A set IN_PROGRESS and then failed while concurrent request B is running, A flips B's live run back to INTERRUPTED. The RLock is per-service-instance, so it gives no cross-request protection.",
+      "impact": "Narrow trigger: two concurrent resumes plus a failure in A after start_progress (add_task or _handle_streaming_execution raising), which is rare; the live run's status would read INTERRUPTED until it finishes.",
+      "recommendation": "Optionally make the revert conditional on a per-request token or a compare-and-set UPDATE, rather than only on status == IN_PROGRESS.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Pre-existing: two concurrent resumes of one execution already run the graph twice; the revert does not make that worse. Preventing double resume needs a resume guard, which is an API behaviour change outside this ticket.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 309,
+      "title": "Concurrent resumes start duplicate graph runs",
+      "problem": "Two resume requests for one execution both proceed (the second sees IN_PROGRESS and is a no-op status-wise) and both schedule a graph run on the same checkpoint.",
+      "preexisting": "Resume never had per-execution exclusivity; both requests already started runs before this change."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1298,
+      "title": "Graph still runs after abort before background start",
+      "problem": "When abort lands between the resume response and the background start, start_progress returns None but on_workflow_start continues and the graph runs to completion under ABORTED.",
+      "preexisting": "Abort (workflow_executions.py:387) only flips status and never cancelled a run; the run also proceeded before this change."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 4 commit subjects in d17dc4ff..HEAD match the documented EPMCDME-####: Description format from git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md Types And Imports says to avoid typing.Optional[X] and use X | None; the new start_progress and revert_progress in workflow_execution_service.py annotate with Optional[WorkflowExecu..."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent and no ref was passed, so there is no standard to check against. Ad hoc check of the changed router/service/executor code found no concrete s..."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Balanced profile: edge-case lens and standards audit ran, acceptance skipped (no spec) so confidence is low, and CR-003's reachability (setup failure before the inner try) is unconfirmed. 5 findings (3 blocking, 2 advisory); 2 deferred to code-review-deferred.local.md (graph still runs after an abort before background start; concurrent resumes double-run, both pre-existing); 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

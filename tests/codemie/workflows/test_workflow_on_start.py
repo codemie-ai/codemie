@@ -16,7 +16,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from codemie.workflows.constants import CONTEXT_STORE_VARIABLE, PROPAGATED_HEADERS_CONTEXT_KEY
-from codemie.workflows.workflow import WorkflowExecutor, _SENSITIVE_HEADER_NAMES
+from codemie.workflows.workflow import WorkflowExecutor, _SENSITIVE_HEADER_NAMES, _SKIP_RUN
 
 
 def _make_on_start_executor(
@@ -96,6 +96,18 @@ def test_on_workflow_start_resume_returns_none_inputs(mock_ws):
     assert inputs is None
 
 
+@patch("codemie.workflows.workflow.WorkflowService")
+def test_on_workflow_start_resume_marks_in_progress_through_service(mock_ws):
+    executor = _make_on_start_executor(resume_execution=True, execution_id="exec-123")
+    service = executor.workflow_execution_service
+
+    WorkflowExecutor.on_workflow_start(executor)
+
+    assert [c[0] for c in service.mock_calls] == ["start_progress", "resume_states"]
+    mock_ws.find_workflow_execution_by_id.return_value.start_progress.assert_not_called()
+    assert executor.workflow_execution_config is mock_ws.find_workflow_execution_by_id.return_value
+
+
 @pytest.mark.parametrize(
     "raw_value, expected_value",
     [
@@ -116,3 +128,26 @@ def test_on_workflow_start_strips_crlf_from_header_values(mock_ws, raw_value, ex
     assert inputs is not None
     propagated = inputs[CONTEXT_STORE_VARIABLE][PROPAGATED_HEADERS_CONTEXT_KEY]
     assert propagated["X-Custom"] == expected_value
+
+
+@patch("codemie.workflows.workflow.WorkflowService")
+def test_on_workflow_start_resume_skips_run_when_execution_aborted(mock_ws):
+    executor = _make_on_start_executor(resume_execution=True, execution_id="exec-123")
+    service = executor.workflow_execution_service
+    service.start_progress.return_value = None  # ABORTED (or missing): start_progress refused
+
+    inputs = WorkflowExecutor.on_workflow_start(executor)
+
+    assert inputs is _SKIP_RUN
+    service.resume_states.assert_not_called()
+
+
+def test_run_workflow_execution_does_not_run_graph_when_resume_refused():
+    executor = MagicMock(spec=WorkflowExecutor)
+    executor.on_workflow_start.return_value = _SKIP_RUN
+
+    WorkflowExecutor._run_workflow_execution(executor, MagicMock(), [])
+
+    executor._init_workflow.assert_not_called()
+    executor._process_workflow_chunks.assert_not_called()
+    executor._check_for_interruption.assert_not_called()

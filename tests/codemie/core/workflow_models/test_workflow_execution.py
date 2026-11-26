@@ -204,12 +204,6 @@ class TestWorkflowExecution:
         mock_session.delete.assert_not_called()
         mock_session.commit.assert_not_called()
 
-    def test_start_progress(self, mock_workflow_execution):
-        with patch.object(WorkflowExecution, 'save') as mock_save:
-            mock_workflow_execution.start_progress()
-            assert mock_workflow_execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
-            mock_save.assert_called_once()
-
     def test_is_owned_by(self, mock_workflow_execution, mock_user):
         assert mock_workflow_execution.is_owned_by(mock_user) is True
 

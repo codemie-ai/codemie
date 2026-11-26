@@ -250,6 +250,75 @@ class TestResumeStates:
         state_a.save.assert_not_called()
 
 
+class TestStartProgress:
+    def test_interrupted_becomes_in_progress_and_returns_previous(self, service):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.INTERRUPTED
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            previous = service.start_progress()
+
+        assert previous == WorkflowExecutionStatusEnum.INTERRUPTED
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
+        service.workflow_execution.update.assert_called_once_with(refresh=True)
+
+    def test_aborted_is_not_overwritten(self, service):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.ABORTED
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            previous = service.start_progress()
+
+        assert previous is None
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
+        service.workflow_execution.update.assert_not_called()
+
+    def test_already_in_progress_is_noop(self, service):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            previous = service.start_progress()
+
+        assert previous == WorkflowExecutionStatusEnum.IN_PROGRESS
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
+        service.workflow_execution.update.assert_not_called()
+
+    def test_missing_execution_returns_none(self, service):
+        service.workflow_execution = None
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            assert service.start_progress() is None
+
+
+class TestRevertProgress:
+    def test_restores_previous_status_when_still_in_progress(self, service):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            service.revert_progress(WorkflowExecutionStatusEnum.INTERRUPTED)
+
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.INTERRUPTED
+        service.workflow_execution.update.assert_called_once_with(refresh=True)
+
+    def test_keeps_aborted(self, service):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.ABORTED
+
+        with patch.object(service, "_refresh_workflow_execution"):
+            service.revert_progress(WorkflowExecutionStatusEnum.INTERRUPTED)
+
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
+        service.workflow_execution.update.assert_not_called()
+
+    @pytest.mark.parametrize("previous", [None, WorkflowExecutionStatusEnum.IN_PROGRESS])
+    def test_noop_without_a_status_to_restore(self, service, previous):
+        service.workflow_execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+
+        with patch.object(service, "_refresh_workflow_execution") as mock_refresh:
+            service.revert_progress(previous)
+
+        mock_refresh.assert_not_called()
+        assert service.workflow_execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
+        service.workflow_execution.update.assert_not_called()
+
+
 class TestStartState:
     @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState")
     def test_saves_preceding_state_id_when_provided(self, mock_state_cls, service):

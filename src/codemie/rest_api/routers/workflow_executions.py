@@ -389,6 +389,16 @@ def abort_workflow_execution(workflow_id: str, execution_id: str, user: User = D
     return BaseResponse(message="Workflow execution has been aborted")
 
 
+def _revert_resume_progress(workflow, previous_status, execution_id: str) -> None:
+    """Best-effort restore of the status the resume endpoint replaced; never masks the original error."""
+    if workflow is None:
+        return
+    try:
+        workflow.workflow_execution_service.revert_progress(previous_status)
+    except Exception as revert_error:
+        logger.error(f"Failed to revert status of execution {execution_id}: {revert_error}")
+
+
 @router.put(
     "/workflows/{workflow_id}/executions/{execution_id}/resume",
     status_code=status.HTTP_200_OK,
@@ -436,6 +446,8 @@ def resume_workflow_execution(
     # Set cache control flag for this request
     set_disable_prompt_cache(disable_cache)
 
+    workflow = None
+    previous_status = None
     try:
         generator_queue = None
         extra_kwargs = {}
@@ -460,6 +472,8 @@ def resume_workflow_execution(
             disable_cache=disable_cache,
             **extra_kwargs,
         )
+        # Persist IN_PROGRESS before responding, so a client refetch never sees the stale status.
+        previous_status = workflow.workflow_execution_service.start_progress()
 
         if stream:
             return _handle_streaming_execution(workflow, raw_request, generator_queue, execution.execution_id)
@@ -467,6 +481,7 @@ def resume_workflow_execution(
         background_tasks.add_task(getattr(workflow, "stream"))
         return BaseResponse(message="Workflow execution has been resumed")
     except Exception as e:
+        _revert_resume_progress(workflow, previous_status, execution.execution_id)
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             message="Workflow Error",

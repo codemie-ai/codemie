@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components touched across API, service and persistence-model layers: the resume router endpoint (persists IN_PROGRESS and reverts on failure), WorkflowExecutionService (new lock-guarded, ABORTED-preserving start_progress/revert_progress), the WorkflowExecutor (skip-run sentinel for aborted resumes, setup moved inside try so early failures end FAILED), and the workflow execution model." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 9 files (4 source modified, 5 test files, some likely new), 385 insertions over src/ and tests/ - maps to L (7-10 files)." },
+    { "dimension": "technical_risk", "reason": "Status-transition race handling under an existing execution lock, following the established _is_aborted guard pattern in the service; no schema, auth or external change, rollback is trivial. Error-path assertions are covered by the added router/service/workflow tests, so no auto-bump." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

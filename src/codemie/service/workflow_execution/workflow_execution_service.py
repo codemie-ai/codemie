@@ -287,6 +287,55 @@ class WorkflowExecutionService:
 
             self._send_interrupted_event(interrupted_state, predecessor_execution_id)
 
+    def start_progress(self) -> WorkflowExecutionStatusEnum | None:
+        """Mark the execution IN_PROGRESS unless it is ABORTED; return the status it replaced.
+
+        Idempotent: an execution already IN_PROGRESS is left as is and IN_PROGRESS is returned.
+        Returns None when the execution is missing or ABORTED, so there is nothing to revert.
+        """
+        with self.workflow_execution_lock:
+            self._refresh_workflow_execution()
+            if not self.workflow_execution:
+                logger.error(
+                    f"Workflow execution not found for execution_id: {self.workflow_execution_id}. "
+                    "Cannot mark workflow as in progress."
+                )
+                return None
+
+            if self._is_aborted("start_progress"):
+                return None
+
+            previous_status = self.workflow_execution.overall_status
+            if previous_status == WorkflowExecutionStatusEnum.IN_PROGRESS:
+                return previous_status
+
+            self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+            self.workflow_execution.update(refresh=True)
+            logger.info(
+                f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
+                f"set to {WorkflowExecutionStatusEnum.IN_PROGRESS}"
+            )
+            return previous_status
+
+    def revert_progress(self, previous_status: WorkflowExecutionStatusEnum | None) -> None:
+        """Restore the status start_progress replaced, only while the execution is still IN_PROGRESS."""
+        if previous_status is None or previous_status == WorkflowExecutionStatusEnum.IN_PROGRESS:
+            return
+
+        with self.workflow_execution_lock:
+            self._refresh_workflow_execution()
+            if not self.workflow_execution:
+                return
+            if self.workflow_execution.overall_status != WorkflowExecutionStatusEnum.IN_PROGRESS:
+                return
+
+            self.workflow_execution.overall_status = previous_status
+            self.workflow_execution.update(refresh=True)
+            logger.warning(
+                f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
+                f"reverted to {previous_status}"
+            )
+
     def resume_states(self):
         states = WorkflowExecutionState.get_all_by_fields(fields={EXECUTION_ID_KEYWORD: self.workflow_execution_id})
         for state in states:
