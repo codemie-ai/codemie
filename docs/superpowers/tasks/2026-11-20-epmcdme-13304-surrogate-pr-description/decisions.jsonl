@@ -1,0 +1,2 @@
+{"ts":"2026-11-20T12:02:14Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved with correction: Task 2 RED step classifies cases that already pass (json valid pair, version-dependent ast valid pair) as controls","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-11-20T12:52:23Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"No blocking findings; CR-001/CR-002 fix-later accepted","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

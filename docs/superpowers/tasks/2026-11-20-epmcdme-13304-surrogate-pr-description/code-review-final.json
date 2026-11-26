@@ -1,0 +1,98 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "No blocking findings; CR-001/CR-002 fix-later accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "No blocking findings; CR-001/CR-002 fix-later accepted"
+    }
+  ],
+  "reviewed_head": "b86525f8fbd37c8c69c349f50e94091222f37d83",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Only edge-case lens ran (compact profile, no spec, so confidence is low). Both edge findings were reachable only on narrow inputs and graded minor/advisory; 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/unicode_utils.py",
+      "line": 18,
+      "title": "Dict keys with lone surrogates not sanitized",
+      "problem": "sanitize_surrogates leaves dict keys unchanged, so a JSON key like \"\\ud83d\" stays non-UTF-8-encodable. The docstring states this is intentional.",
+      "impact": "Narrow trigger: only a surrogate in a JSON object key, not a value such as pr_description. Workaround: none needed for the reported bug path. Reachability was not fully confirmed downstream.",
+      "recommendation": "return {sanitize_surrogates(key): sanitize_surrogates(item) for key, item in value.items()}",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/unicode_utils.py",
+      "line": 19,
+      "title": "Set and frozenset members not sanitized",
+      "problem": "ast.literal_eval can return a set or frozenset, and sanitize_surrogates skips it, so surrogate strings inside survive.",
+      "impact": "Narrow trigger: user input written as a Python set literal containing a surrogate. Workflow input is normally JSON.",
+      "recommendation": "if isinstance(value, (set, frozenset)): return type(value)(sanitize_surrogates(i) for i in value)",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards not expected for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards not expected for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards not expected for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Only edge-case lens ran (compact profile, no spec, so confidence is low). Both edge findings were reachable only on narrow inputs and graded minor/advisory; 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 11,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 5,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "5 files changed (3 source, 2 test; 2 new files: unicode_utils.py and its tests likely) across src/codemie/core, repository, workflows." },
+    { "dimension": "component_scope", "reason": "One small shared pure helper (unicode_utils) reused by workflow utils and otlp.clean; self-contained." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

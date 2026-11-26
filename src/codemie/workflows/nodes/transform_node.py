@@ -21,6 +21,7 @@ from jinja2 import TemplateSyntaxError
 from codemie.configs import logger
 from codemie.core.template_security import TemplateSecurityError, render_secure_template
 from codemie.core.thought_queue import ThoughtQueue
+from codemie.core.unicode_utils import sanitize_surrogates
 from codemie.core.workflow_models import CustomWorkflowNode, WorkflowState
 from codemie.service.workflow_execution import WorkflowExecutionService
 from codemie.workflows.callbacks.base_callback import BaseCallback
@@ -254,7 +255,7 @@ class TransformNode(BaseNode[AgentMessages]):
         user_input = state_schema.get(STATE_KEY_USER_INPUT, '')
         if user_input:
             try:
-                parsed = json.loads(user_input)
+                parsed = sanitize_surrogates(json.loads(user_input))
                 if isinstance(parsed, dict):
                     source_data.update(parsed)
             except json.JSONDecodeError:

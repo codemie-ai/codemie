@@ -27,6 +27,7 @@ from codemie.configs.config import config, retrieval_disabled_reason
 from codemie.core.constants import METADATA_CHUNK_NUM, METADATA_FILE_PATH, METADATA_SOURCE, METADATA_TITLE
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.core.utils import calculate_tokens
+from codemie.core.unicode_utils import sanitize_surrogates
 from codemie.core.workflow_models import (
     CustomWorkflowNode,
     WorkflowAssistant,
@@ -102,11 +103,11 @@ def extract_json_content(response: str) -> Optional[Any]:
 def _is_valid_json(json_str: str) -> Tuple[bool, Optional[Any]]:
     try:
         py_obj = ast.literal_eval(json_str)
-        return True, py_obj
+        return True, sanitize_surrogates(py_obj)
     except (ValueError, SyntaxError):
         try:
             parsed_json = json.loads(json_str)
-            return True, parsed_json
+            return True, sanitize_surrogates(parsed_json)
         except json.JSONDecodeError:
             return False, None
 
@@ -161,7 +162,7 @@ def convert_value(value: Any) -> Any:
         elif value.lower() == 'false':
             return False
         try:
-            return ast.literal_eval(value)
+            return sanitize_surrogates(ast.literal_eval(value))
         except (ValueError, SyntaxError):
             pass
     return value

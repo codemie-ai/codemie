@@ -55,6 +55,7 @@ from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsSer
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
+from codemie.core.unicode_utils import replace_lone_surrogates
 from codemie.repository.cli_analytics.hook_events import safe_str, timestamp_to_ns
 from codemie.repository.cli_analytics.ports import (
     InvalidTelemetryPayloadError,
@@ -422,12 +423,8 @@ def clean(text: str | None) -> str | None:
         return None
     if "\x00" in text:
         text = text.replace("\x00", "")
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        # Re-pairs escaped surrogate pairs and replaces the unpaired ones, as Go's decoder does.
-        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-    return text
+    # Re-pairs escaped surrogate pairs and replaces the unpaired ones, as Go's decoder does.
+    return replace_lone_surrogates(text)
 
 
 def clean_json(value: Any) -> Any:

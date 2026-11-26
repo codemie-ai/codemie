@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-13304",
+  "head": "b86525f8fbd37c8c69c349f50e94091222f37d83",
+  "runner": "poetry",
+  "started_at": "2026-11-20T15:11:44Z",
+  "completed_at": "2026-11-20T15:13:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "python -m ruff check && ruff format --check (changed files)",
+      "exit_code": 0,
+      "notes": "Translated from poetry; non-mutating on changed files only"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make build",
+      "exit_code": null,
+      "notes": "poetry env broken per caller; poetry build not run"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3000,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Initially failed (3 missing headers); auto-fix license-fix added headers to unicode_utils.py and two test files; re-check passed. Files now modified, uncommitted."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make gitleaks",
+      "exit_code": null,
+      "notes": "Docker not exercised; run make gitleaks locally. Hook codemie-gitleaks also unrun."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 22000,
+      "command": "python -m pytest tests/codemie/core/test_unicode_utils.py tests/codemie/workflows/utils tests/codemie/repository/cli_analytics/postgres/ -k 'not live' -n0",
+      "exit_code": 0,
+      "notes": "1818 passed, 398 deselected (live-DB tests)"
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "pre-push hook; needs Sonar credentials/network"
+    },
+    {
+      "id": "ci-guards",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml pre-ci-guard",
+      "exit_code": null,
+      "notes": "GitLab-hosted templates, unreachable locally"
+    }
+  ],
+  "failures": {}
+}
