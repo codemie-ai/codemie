@@ -843,7 +843,7 @@ class SchedulerSettingsService(BaseSettingsService):
     def patch_is_enabled(scheduler_id: str, is_enabled: bool, user):
         from codemie.rest_api.routers.utils import raise_not_found
 
-        setting = Settings.get_by_id(scheduler_id)
+        setting = Settings.find_by_id(scheduler_id)
         if setting is None:
             raise_not_found(scheduler_id, "Scheduler")
 

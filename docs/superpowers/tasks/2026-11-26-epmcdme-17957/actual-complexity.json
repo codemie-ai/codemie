@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 8,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Single service method (SchedulerSettingsService.patch_is_enabled) changed, reusing the existing raise_not_found helper; the router test file only gained a regression test." },
+    { "dimension": "file_change_estimate", "reason": "2 files changed (1 service, 1 test), 17 insertions and 5 deletions, per diffstat." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

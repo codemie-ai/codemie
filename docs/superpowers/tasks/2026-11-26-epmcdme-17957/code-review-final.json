@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved; 0 findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved; 0 findings"
+    }
+  ],
+  "reviewed_head": "8af02b15210b6136576c290e920efa0b93100b6f",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran clean (0 candidates, 0 dismissed, 0 deferred); acceptance did not run (no story/spec artifact), so confidence is low. Spot-check confirmed Settings.find_by_id wraps get_by_id and returns None on KeyError, so patch_is_enabled's not-found branch is now reachable; standards audit was intentionally omitted by the compact profile.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran clean (0 candidates, 0 dismissed, 0 deferred); acceptance did not run (no story/spec artifact), so confidence is low. Spot-check confirmed Settings.find_by_id wraps get_by_id and returns None on KeyError, so patch_is_enabled's not-found branch is now reachable; standards audit was intentionally omitted by the compact profile.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

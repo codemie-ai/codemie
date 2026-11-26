@@ -251,7 +251,8 @@ def _patch_enabled(row, caller, is_enabled: bool = False):
         patch("codemie.service.settings.scheduler_settings_service.flag_modified") as mock_flag,
         patch.object(SchedulerSettingsService, "_build_scheduler_item", return_value="item"),
     ):
-        mock_settings.get_by_id.return_value = row
+        mock_settings.find_by_id.return_value = row
+        mock_settings.get_by_id.side_effect = KeyError("No settings found with id sched-1")
         try:
             return SchedulerSettingsService.patch_is_enabled("sched-1", is_enabled, caller), mock_flag
         except Exception:
@@ -276,9 +277,12 @@ def test_patch_is_enabled_raises_not_found():
     from codemie.core.exceptions import ExtendedHTTPException
 
     with patch("codemie.service.settings.scheduler_settings_service.Settings") as mock_settings:
-        mock_settings.get_by_id.return_value = None
-        with pytest.raises(ExtendedHTTPException):
+        mock_settings.find_by_id.return_value = None
+        mock_settings.get_by_id.side_effect = KeyError("No settings found with id missing")
+        with pytest.raises(ExtendedHTTPException) as exc_info:
             SchedulerSettingsService.patch_is_enabled("missing", True, _caller())
+
+    assert exc_info.value.code == 404
 
 
 def test_patch_is_enabled_denies_non_owner_of_user_row():
@@ -591,7 +595,8 @@ def _patch_through_service(row, caller):
         patch("codemie.service.settings.scheduler_settings_service.flag_modified"),
         patch.object(SchedulerSettingsService, "_build_scheduler_item", return_value=_SCHEDULER_ITEM),
     ):
-        mock_settings.get_by_id.return_value = row
+        mock_settings.find_by_id.return_value = row
+        mock_settings.get_by_id.side_effect = KeyError("No settings found with id sched-1")
         return client.patch("/v1/schedulers/sched-1", json={"isEnabled": False})
 
 
@@ -637,6 +642,13 @@ def test_patch_scheduler_returns_404_for_non_scheduler_row_and_leaves_row_untouc
     assert response.status_code == 404
     row.update.assert_not_called()
     assert row.credential_values[0].value is True
+
+
+def test_patch_scheduler_returns_404_for_unknown_id():
+    response = _patch_through_service(None, _caller("u1"))
+
+    assert response.status_code == 404
+    assert response.json() == {"error": "Scheduler not found"}
 
 
 def test_patch_scheduler_returns_200_for_owner():
