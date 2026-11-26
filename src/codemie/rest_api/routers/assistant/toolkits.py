@@ -17,7 +17,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 from codemie_tools.base.models import ToolKit
-from fastapi import APIRouter, status, Request, Depends
+from fastapi import APIRouter, status, Request, Depends, Query
 
 from codemie.configs import logger
 from codemie.core.exceptions import ExtendedHTTPException, MCPAuthenticationRequiredException
@@ -204,9 +204,14 @@ def get_mcp_tools(
     status_code=status.HTTP_200_OK,
     response_model=list[dict],
 )
-def get_assistants_context(project_name: str, user: User = Depends(authenticate)):
+def get_assistants_context(
+    project_name: str,
+    completed_only: bool = Query(default=False, description="Return only datasources that have completed indexing"),
+    user: User = Depends(authenticate),
+):
     """
-    Returns all available assistants context (index info - repo or kb)
+    Returns all available assistants context (index info - repo or kb); with completed_only=true, only the ones
+    that have completed indexing
     """
     result = IndexInfo.get_all_for_user(user=user, project_name=project_name)
 
@@ -217,6 +222,7 @@ def get_assistants_context(project_name: str, user: User = Depends(authenticate)
             "id": item.id,
         }
         for item in result
+        if item.completed or not completed_only
     ]
 
     return response

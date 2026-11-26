@@ -134,14 +134,23 @@ class AssistantFactory:
         """
         try:
             # Import here to avoid circular imports
+            from codemie.service.assistant.assistant_engine_builder import LangGraphAssistantBuilder
             from codemie.service.assistant_service import AssistantService
+
+            # A builtin clone is the same assistant as its parent, so it keeps the parent's datasource override.
+            # A custom sub-assistant has its own datasources and must not receive the orchestrator's override.
+            is_builtin_clone = (
+                LangGraphAssistantBuilder._safe_get_runtime_attr(self.assistant, "_runtime_builtin_subagent")
+                is not None
+            )
+            request = self.request if is_builtin_clone else self.request.model_copy(update={"context_override": None})
 
             # Pre-build the agent. Its billing context must not leak: the orchestrator builds its own
             # model after its sub-assistants and would otherwise be charged by the last one (EPMCDME-16625).
             with scoped_llm_context():
                 handle = AssistantService.build_agent_handle(
                     assistant=self.assistant,
-                    request=self.request.model_copy(),
+                    request=request,
                     user=self.user,
                     request_uuid=self.request_uuid,
                     thread_generator=self.thread_generator,

@@ -77,6 +77,7 @@ class TestToolkitService:
         request.top_k = 5
         request.tools_config = []
         request.conversation_id = "test-conversation-id"
+        request.history_index = None
         request.mcp_server_single_usage = False
         request.enable_web_search = None
         request.enable_code_interpreter = None

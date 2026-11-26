@@ -211,6 +211,8 @@ def restore_request(chat_request: AssistantChatRequest, payload: dict[str, Any])
     chat_request.version = payload.get("root_version")
     chat_request.sub_assistants_versions = payload.get("sub_assistants_versions")
     chat_request.skill_ids = payload.get("skill_ids")
+    # Absent in payloads stored before the field existed: the turn then uses the assistant's own datasources.
+    chat_request.context_override = payload.get("context_override")
     if payload.get("llm_model") is not None:
         chat_request.llm_model = payload["llm_model"]
     if payload.get("request_tool_call_policy") is not None:

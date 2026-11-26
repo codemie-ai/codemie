@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Add an optional context_override datasource-id list to AssistantChatRequest so ToolkitService searches only chosen, Ability-checked datasources (EPMCDME-17508, backend only).",
+  "generated": "2026-11-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Request model plus ToolkitService.add_context_tools and four name-based builders (KB, provider, code, git) that all derive project from assistant.project; shared by chat and workflow paths." },
+    { "dimension": "technical_risk", "reason": "Ability READ check on user-supplied ids is security-sensitive and existing patterns do not cover cross-project resolution by id; hot path on every assistant request; enumerated AC edge cases (unknown, not-allowed, empty list, dedupe) have no existing override test template." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: access-control check on user-supplied datasource ids with no exact precedent for cross-project lookup",
+    "Technical Risk reflects enumerated edge/error cases in AC without an existing test template"
+  ],
+  "split_recommendation": null
+}

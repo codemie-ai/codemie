@@ -36,4 +36,11 @@ def build_resume_payload(root: Any, carried_ids: Sequence[str] = ()) -> dict[str
         "llm_model": getattr(request, "llm_model", None),
         "request_tool_call_policy": getattr(policy_override, "value", policy_override),
         "file_names": list(getattr(request, "file_names", None) or []),
+        "context_override": _override_ids(request),
     }
+
+
+def _override_ids(request: Any) -> list[str] | None:
+    """The request's datasource selection as a list, or ``None`` when the turn did not select any."""
+    ids = getattr(request, "context_override", None)
+    return list(ids) if ids else None

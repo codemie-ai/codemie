@@ -130,6 +130,7 @@ def _payload(**overrides) -> dict:
         "llm_model": None,
         "request_tool_call_policy": None,
         "file_names": [],
+        "context_override": None,
     }
     payload.update(overrides)
     return payload
@@ -592,6 +593,17 @@ def test_the_resume_restores_the_turns_file_names(master, file_names, expected):
     assert _restored(master, row)["request"].file_names == expected
 
 
+@pytest.mark.parametrize(
+    ("stored", "expected"), [(["ds_1", "ds_2"], ["ds_1", "ds_2"]), (None, None)], ids=["selected", "absent"]
+)
+def test_the_resume_restores_the_turns_datasource_selection(master, stored, expected):
+    row = _row(context_override=stored)
+    if stored is None:
+        row.payload.pop("context_override")  # a payload stored before the field existed
+
+    assert _restored(master, row)["request"].context_override == expected
+
+
 def test_resume_merges_the_stored_skill_ids_as_the_ask_path_does(master):
     with patch(f"{_ASK}.Assistant") as assistant_cls:
         copy = _assistant("gpt-4.1")
@@ -615,6 +627,7 @@ def test_payload_is_exactly_the_restore_fields_and_the_interrupt_and_carried_ids
         tool_call_policy=None,
         text="please write",
         file_names=[],
+        context_override=["ds_1"],
     )
     s_assistant = SimpleNamespace(hide_tool_outputs=False, _runtime_looked_up_toolkits={"git": ["create_branch"]})
     s = _s_agent()
@@ -638,5 +651,6 @@ def test_payload_is_exactly_the_restore_fields_and_the_interrupt_and_carried_ids
         "llm_model": None,
         "request_tool_call_policy": None,
         "file_names": [],
+        "context_override": ["ds_1"],
         "carried_ids": [],
     }

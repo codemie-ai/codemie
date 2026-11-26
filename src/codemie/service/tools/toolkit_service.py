@@ -78,6 +78,7 @@ from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.auth_warnings import get_mcp_auth_warnings
 from codemie.service.mcp.server_instructions import MCPServerInstructions, instructions_for_tools
 from codemie.service.tools.agent_tools_result import AgentToolsResult
+from codemie.service.tools.context_override import resolve_context_override
 from codemie.service.mcp.toolkit_service import MCPToolkitService
 from codemie.service.provider import ProviderToolkitsFactory
 from codemie.service.script_tool_calls.binding import bind_script_registries
@@ -201,6 +202,8 @@ class ToolkitService:
             ToolSet.PLATFORM_TOOLS: lambda assistant, user, llm_model, request_uuid, request: PlatformToolkit(
                 user=user
             ).get_tools(),
+            # Decision (AR-1): the file-system toolkit deliberately keeps the assistant's own CODE
+            # datasource and ignores request.context_override; following it is a follow-up for the owners.
             ToolSet.FILE_SYSTEM: lambda assistant, user, llm_model, request_uuid, request: (
                 ToolkitSettingService.get_file_system_toolkit(
                     assistant,
@@ -1280,6 +1283,23 @@ class ToolkitService:
         if context.context_type.is_retrieval_dependent and not ElasticSearchClient.is_configured():
             raise ToolException("Knowledge base / code context is unavailable: retrieval backend is disabled.")
 
+    @staticmethod
+    def _resolve_context_override(ids: list[str], user: User) -> list[IndexInfo]:
+        return resolve_context_override(ids, user)
+
+    @classmethod
+    def _context_entries(
+        cls, assistant: Assistant, override_ids: list[str] | None, user: User
+    ) -> list[tuple[Context, IndexInfo | None]]:
+        """The (context, index row) pairs a turn searches: the request's datasources when it selects some, else the
+        assistant's own."""
+        if override_ids:
+            return [
+                (Context(context_type=Context.index_info_type(index), name=index.repo_name), index)
+                for index in cls._resolve_context_override(override_ids, user)
+            ]
+        return [(context, None) for context in assistant.context]
+
     @classmethod
     def add_context_tools(
         cls,
@@ -1310,11 +1330,17 @@ class ToolkitService:
         tools = []
         has_code_context = False
 
-        for context in assistant.context:
+        # Resolve before building anything so an invalid override leaves no partial tools.
+        override_ids = getattr(request, "context_override", None) if request else None
+        entries = cls._context_entries(assistant, override_ids, user)
+        conversation_id = request.conversation_id if request else None
+        history_index = request.history_index if request else None
+
+        for context, index in entries:
             cls._ensure_context_retrieval_available(context)
 
             if context.context_type == ContextType.KNOWLEDGE_BASE:
-                cls._add_kb_tools(tools, context, assistant, llm_model)
+                cls._add_kb_tools(tools, context, assistant, llm_model, index=index)
             elif context.context_type == ContextType.PROVIDER:
                 cls._add_provider_context_tools(
                     tools,
@@ -1322,14 +1348,17 @@ class ToolkitService:
                     context,
                     user,
                     request_uuid,
+                    index=index,
                     request_headers=request_headers,
-                    conversation_id=request.conversation_id if request else None,
+                    conversation_id=conversation_id,
                     llm_model=llm_model,
-                    history_index=request.history_index if request else None,
+                    history_index=history_index,
                 )
             elif context.context_type == ContextType.CODE:
                 has_code_context = True
-                cls._add_code_tools(tools, context, assistant, request, is_react, exclude_extra_context_tools)
+                cls._add_code_tools(
+                    tools, context, assistant, request, is_react, exclude_extra_context_tools, index=index
+                )
 
                 cls._add_git_related_tools(
                     tools=tools,
@@ -1339,6 +1368,7 @@ class ToolkitService:
                     llm_model=llm_model,
                     is_react=is_react,
                     request_uuid=request_uuid,
+                    index=index,
                 )
 
         if not has_code_context and any(tk.toolkit == ToolSet.GIT and tk.tools for tk in assistant.toolkits):
@@ -1545,7 +1575,14 @@ class ToolkitService:
         return filtered_tools
 
     @classmethod
-    def _add_kb_tools(cls, tools: list[BaseTool], context: Context, assistant: Assistant, llm_model: str):
+    def _add_kb_tools(
+        cls,
+        tools: list[BaseTool],
+        context: Context,
+        assistant: Assistant,
+        llm_model: str,
+        index: IndexInfo | None = None,
+    ):
         """Adds Knowledge Base tools to the list of tools.
 
         Args:
@@ -1553,8 +1590,9 @@ class ToolkitService:
             context: The context configuration
             assistant: The assistant configuration
             llm_model: The LLM model being used
+            index: Resolved datasource row (context override); skips the project/repo lookup
         """
-        kb_index = cls._find_index(
+        kb_index = index or cls._find_index(
             klass=KnowledgeBaseIndexInfo,
             project_name=assistant.project,
             repo_name=context.name,
@@ -1569,7 +1607,7 @@ class ToolkitService:
         tools.extend(KBToolkit.get_tools(kb_index=kb_index, llm_model=llm_model))
 
     @classmethod
-    def _add_provider_context_tools(
+    def _add_provider_context_tools(  # noqa: PLR0913 - tool builder: each parameter is a distinct input to the provider tool
         cls,
         tools: list[BaseTool],
         assistant: Assistant,
@@ -1580,6 +1618,7 @@ class ToolkitService:
         conversation_id: str | None = None,
         llm_model: str | None = None,
         history_index: int | None = None,
+        index: IndexInfo | None = None,
     ):
         """Add provider context tools.
 
@@ -1593,8 +1632,9 @@ class ToolkitService:
             conversation_id: Conversation ID for context propagation
             llm_model: LLM model name for context propagation
             history_index: Conversation turn index
+            index: Resolved datasource row (context override); skips the lookup and supplies project_id
         """
-        index_info = cls._find_index(
+        index_info = index or cls._find_index(
             klass=ProviderIndexInfo,
             project_name=assistant.project,
             repo_name=context.name,
@@ -1623,7 +1663,7 @@ class ToolkitService:
             tools.extend(
                 [
                     tool(
-                        project_id=assistant.project,
+                        project_id=index.project_name if index else assistant.project,
                         user=user,
                         request_uuid=request_uuid,
                         datasource=index_info,
@@ -1643,6 +1683,7 @@ class ToolkitService:
         request: AssistantChatRequest,
         is_react: bool = True,
         exclude_extra_context_tools: bool = False,
+        index: IndexInfo | None = None,
     ):
         """Adds Code tools to the list of tools.
 
@@ -1653,12 +1694,13 @@ class ToolkitService:
             request: The assistant chat request
             is_react: Whether the agent uses ReAct pattern
             exclude_extra_context_tools: Whether to exclude extra context tools
+            index: Resolved datasource row (context override)
         """
 
         def tool_exists(tool_name: str) -> bool:
             return any(tool_name == tool.name for toolkit in assistant.toolkits for tool in toolkit.tools)
 
-        code_fields = cls._get_code_fields(assistant, context)
+        code_fields = cls._get_code_fields(assistant, context, index=index)
         repo_tree_with_filtering = tool_exists(REPO_TREE_TOOL_V2.name)
         code_search_with_filtering = tool_exists(CODE_SEARCH_TOOL_V2.name)
 
@@ -1720,7 +1762,7 @@ class ToolkitService:
         )
 
     @classmethod
-    def _add_git_related_tools(
+    def _add_git_related_tools(  # noqa: PLR0913 - tool builder: each parameter is a distinct input to the git tools
         cls,
         tools: list[BaseTool],
         context: Context,
@@ -1729,6 +1771,7 @@ class ToolkitService:
         request_uuid: str,
         llm_model: str,
         is_react: bool = True,
+        index: IndexInfo | None = None,
     ):
         """Adds Git tools to the list of tools using repo context.
 
@@ -1740,11 +1783,12 @@ class ToolkitService:
             request_uuid: Unique request identifier
             llm_model: The LLM model being used
             is_react: Whether the agent uses ReAct pattern
+            index: Resolved datasource row (context override); its project is used for credentials
         """
         if context.context_type != ContextType.CODE:
             return
 
-        code_fields = cls._get_code_fields(assistant, context)
+        code_fields = cls._get_code_fields(assistant, context, index=index)
         assistant_toolkits = [toolkit.toolkit for toolkit in assistant.toolkits]
 
         if ToolSet.GIT in assistant_toolkits:
@@ -1754,7 +1798,7 @@ class ToolkitService:
                     ToolSet.GIT,
                     ToolkitSettingService.get_git_tools_with_creds(
                         code_fields=code_fields,
-                        project_name=assistant.project,
+                        project_name=index.project_name if index else assistant.project,
                         user_id=user_id,
                         llm_model=llm_model,
                         assistant_id=assistant.id,
@@ -1784,12 +1828,15 @@ class ToolkitService:
         return index_search_result[0]
 
     @classmethod
-    def _get_code_fields(cls, assistant: Assistant, context: Context) -> Optional[CodeFields]:
+    def _get_code_fields(
+        cls, assistant: Assistant, context: Context, index: IndexInfo | None = None
+    ) -> Optional[CodeFields]:
         """Returns CodeFields object based on the assistant and context.
 
         Args:
             assistant: The assistant configuration
             context: The context configuration
+            index: Resolved datasource row (context override); used instead of the project/repo lookup
 
         Returns:
             CodeFields object
@@ -1797,6 +1844,20 @@ class ToolkitService:
         Raises:
             ToolException: If code index is not found
         """
+        if index is not None:
+            try:
+                override_index_type = CodeIndexType(index.index_type)
+            except ValueError:
+                raise ToolException(
+                    f"Datasource '{index.repo_name}' has unsupported code index type '{index.index_type}'."
+                ) from None
+            return CodeFields(
+                app_name=index.project_name,
+                repo_name=index.repo_name,
+                index_type=override_index_type,
+                repo_type=index.repo_type,
+            )
+
         code_index = cls._find_code_index(project_name=assistant.project, repo_name=context.name)
 
         if code_index is None:

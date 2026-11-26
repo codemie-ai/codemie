@@ -203,6 +203,7 @@ def make_request() -> Mock:
     request.version = None
     request.sub_assistants_versions = None
     request.skill_ids = None
+    request.context_override = None
     request.llm_model = None
     request.tool_call_policy = None
     return request

@@ -1,0 +1,459 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "All 8 blocking findings verified resolved; CR-004 decision (b) by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted all recommended: fix-now CR-001..008, fix-later CR-009..012"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "All 8 blocking findings verified resolved; CR-004 decision (b) by user"
+    }
+  ],
+  "reviewed_head": "7ac8b2f819ec0fd8a472692af11a16d429561ed2",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 8 prior blocking findings verified resolved against current source (CR-004 via recorded human decision). Advisory findings CR-009..012 were not in the fix set and were not re-checked. Minor note: AC8 test rejects the unreadable id with a project-a user rather than project-b.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api",
+    "auth"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/models.py",
+      "line": 763,
+      "title": "New field uses Optional instead of X | None",
+      "problem": "context_override is declared Optional[list[str]]; code-quality.md prefers X | None unions for new code.",
+      "impact": "Violates a documented standard the workflow treats as blocking for new code.",
+      "recommendation": "Declare as list[str] | None.",
+      "status": "resolved",
+      "check_notes": "models.py:763 now list[str] | None",
+      "fix": {
+        "change": "context_override typed list[str] | None",
+        "test": "test_assistant_chat_request_context_override.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 1255,
+      "title": "Override resolution added inline to 1800-line module",
+      "problem": "_resolve_context_override and override entry building add a new concern to toolkit_service.py, against code-quality.md Module Cohesion.",
+      "impact": "Documented rule says extract the new concern into its own module; blocks the workflow.",
+      "recommendation": "Move override resolution into a small dedicated module and import it from ToolkitService.",
+      "status": "resolved",
+      "check_notes": "resolution moved to context_override.py; toolkit_service delegates",
+      "fix": {
+        "change": "resolver moved to service/tools/context_override.py; ToolkitService delegates",
+        "test": "TestResolveContextOverride"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 1821,
+      "title": "CodeIndexType(index.index_type) can raise ValueError",
+      "problem": "Context.index_info_type classifies by prefix (CODE includes \"svn\"), but _get_code_fields builds CodeIndexType(index.index_type), whose enum only has code/summary/chunk-summary. A readable datasource with index_type \"svn\" raises a raw ValueError.",
+      "impact": "Override of such a datasource yields a 500 instead of a controlled error. Reachability of an svn-typed row was not confirmed.",
+      "recommendation": "Guard the conversion and raise a controlled error (422/ToolException) for unsupported code index types.",
+      "status": "resolved",
+      "check_notes": "CodeIndexType conversion guarded, raises ToolException; test added",
+      "fix": {
+        "change": "unsupported code index type raises ToolException in _get_code_fields",
+        "test": "test_unsupported_code_index_type_raises_tool_exception"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "title": "File-system toolkit ignores override (AR-1 unresolved)",
+      "problem": "get_file_system_toolkit still receives code_fields from the assistant's own CODE context while all other context tools follow the override. Spec risk AR-1 requires checking and reporting this; only a characterization test exists.",
+      "impact": "Override requests may expose file access to the assistant's own repo rather than the chosen datasource; needs owner intent.",
+      "recommendation": "Decide whether the file-system toolkit should follow the override or stay on the assistant's datasource, and record the decision.",
+      "status": "decided",
+      "check_notes": "decision recorded: file-system toolkit stays on own CODE datasource; comment at ToolSet.FILE_SYSTEM",
+      "fix": {
+        "change": "comment at ToolSet.FILE_SYSTEM recording decision (b)",
+        "test": "TestFileSystemToolkitIgnoresOverride"
+      },
+      "decision": {
+        "outcome": "(b) file-system toolkit stays on the assistant's own CODE datasource",
+        "rationale": "Keeps the change inside the spec scope; recorded as a follow-up for the owners. Code comment added at ToolSet.FILE_SYSTEM; characterization test pins it."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/core/test_assistant_chat_request_context_override.py",
+      "line": 1,
+      "title": "New test file missing license header",
+      "problem": "File starts directly with an import; code-quality.md requires the Apache 2.0 header on new files.",
+      "impact": "make license-check will flag it.",
+      "recommendation": "Add the standard header (make license-fix).",
+      "status": "resolved",
+      "check_notes": "Apache header present on test file",
+      "fix": {
+        "change": "Apache license header added",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/tools/test_toolkit_service_context_override.py",
+      "line": 633,
+      "title": "READ authorization never tested with real Ability",
+      "problem": "All override tests patch Ability with a Mock and set can() directly; the real Ability(user).can(READ, IndexInfo) decision is never exercised.",
+      "impact": "Dropping or breaking the READ check would pass every test, allowing access to other users' datasources.",
+      "recommendation": "Add a test with a real User and IndexInfo (not owned/shared, other project) asserting 422, plus a shared/owned case that resolves.",
+      "status": "resolved",
+      "check_notes": "TestRealAbilityResolution uses real Ability, User and IndexInfo",
+      "fix": {
+        "change": "real Ability/User/IndexInfo tests",
+        "test": "TestRealAbilityResolution"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/service/tools/test_toolkit_service_context_override.py",
+      "line": 764,
+      "title": "AC6 not evidenced for KB override",
+      "problem": "Story AC6 requires project-B override on a project-A assistant to yield tools scoped to B per kind. The KB test only asserts the row passed to KBToolkit.get_tools, using a bare Mock row.",
+      "impact": "Required criterion only partially met.",
+      "recommendation": "Use a real KB IndexInfo for project B and assert the built tool/app scope is project B.",
+      "status": "resolved",
+      "check_notes": "KB override test asserts row/project-b scope with real IndexInfo",
+      "fix": {
+        "change": "KB override test with real project-b row asserts tool index_info",
+        "test": "test_kb_override_builds_tool_scoped_to_project_b"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/service/tools/test_toolkit_service_context_override.py",
+      "line": 897,
+      "title": "AC8 (mandatory) same-name index scenario untested",
+      "problem": "Only asserts the given row is used and filter_by_project_and_repo is not called. No test has two indexes with the same project/repo, one unreadable and newer, resolved through find_by_id and Ability.",
+      "impact": "Mandatory criterion only partially met.",
+      "recommendation": "Add the two-index scenario and assert only the requested readable id's index is searched.",
+      "status": "resolved",
+      "check_notes": "same-named index test through real Ability; only requested id used",
+      "fix": {
+        "change": "two same-named indexes via real find_by_id and Ability",
+        "test": "test_same_named_indexes_only_requested_readable_id_is_searched"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/models.py",
+      "line": 763,
+      "title": "No API-level test that contextOverride reaches toolkit",
+      "problem": "Tests use Mock(spec=AssistantChatRequest) or direct model construction; none posts contextOverride through the chat route.",
+      "impact": "A router/service copy dropping the field would pass unit tests; realistic only if the request is rebuilt on that path.",
+      "recommendation": "Add one route-level test asserting the override reaches collect_agent_tools.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 1633,
+      "title": "Provider override tools vanish silently if not declared",
+      "problem": "tool_exists/disabled_context_tools filtering and the provider toolkit's declared check still use the assistant's own configuration.",
+      "impact": "Provider override datasource may yield no tools with no error or log; only when the assistant does not declare them.",
+      "recommendation": "Log or document the behavior.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/tools/test_tool_execution_multikind_baseline.py",
+      "title": "Strict xfail documents a main defect in this change",
+      "problem": "The CODE baseline test is xfail(strict=True) asserting an AttributeError known on main.",
+      "impact": "It flips to a hard failure once that path is fixed; spec AC5 asked for the failure to be recorded.",
+      "recommendation": "Keep, but reference a tracking ticket in the reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/tools/test_toolkit_service_context_override.py",
+      "title": "Invalid-id test does not assert nothing was built",
+      "problem": "test_invalid_id_raises_422_before_any_context_tool_is_built unpacks the KB mock but never asserts it was not called.",
+      "impact": "The before-any-tool-is-built guarantee is only asserted by the resolver ordering; weak assertion.",
+      "recommendation": "Assert the KB/provider/code builders were not called.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "context_override field on AssistantChatRequest",
+      "status": "pass",
+      "notes": "models.py field added, alias test present"
+    },
+    {
+      "kind": "spec",
+      "item": "Absent/None/[] uses assistant.context unchanged",
+      "status": "pass",
+      "notes": "test_empty_override_uses_assistant_context"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-empty list replaces context; dedupe keeps order",
+      "status": "pass",
+      "notes": "dict.fromkeys in _resolve_context_override"
+    },
+    {
+      "kind": "spec",
+      "item": "find_by_id + READ check; identical 422 for unknown/unreadable",
+      "status": "pass",
+      "notes": "resolver tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Validation before any context tool is built",
+      "status": "pass",
+      "notes": "resolution precedes build loop"
+    },
+    {
+      "kind": "spec",
+      "item": "Override entries pass resolved IndexInfo to builders without second lookup",
+      "status": "pass",
+      "notes": "index param on builders"
+    },
+    {
+      "kind": "spec",
+      "item": "Own entries keep name-based lookup",
+      "status": "pass",
+      "notes": "index or _find_index"
+    },
+    {
+      "kind": "spec",
+      "item": "Git credentials for CODE override follow index.project_name",
+      "status": "pass",
+      "notes": "test_git_builder_uses_row_project_for_credentials"
+    },
+    {
+      "kind": "spec",
+      "item": "Sub-assistants ignore the override",
+      "status": "pass",
+      "notes": "assistant_factory model_copy clears field"
+    },
+    {
+      "kind": "spec",
+      "item": "Retrieval-availability check and Git warning retained",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "Response schema unchanged; workflow path not changed",
+      "status": "pass",
+      "notes": "no changes to response models"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: override list gives context tools only for those",
+      "status": "pass",
+      "notes": "override tools tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: unknown/unreadable/mixed gives 422, nothing searched",
+      "status": "pass",
+      "notes": "resolver and e2e tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: no field gives same tools as before (KB+CODE+PROVIDER)",
+      "status": "pass",
+      "notes": "baseline tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: [] treated like absent",
+      "status": "pass",
+      "notes": "test_empty_override_uses_assistant_context"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: tool-invoke baselines; ToolExecutionService untouched",
+      "status": "pass",
+      "notes": "CODE case strict xfail recorded"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: per kind project-B override yields tools scoped to B",
+      "status": "partial",
+      "notes": "KB asserts only row identity, no project-B assertion"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: duplicate ids collapsed, order kept",
+      "status": "pass",
+      "notes": "dedupe test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 (mandatory): same-named indexes, unreadable newer one; only requested id searched",
+      "status": "partial",
+      "notes": "no test with two same-named indexes through real find_by_id/Ability"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: orchestrator override, sub-assistants keep own datasources",
+      "status": "pass",
+      "notes": "test_assistant_factory_context_override.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Risk AR-1: file-system toolkit vs override checked and reported",
+      "status": "partial",
+      "notes": "pinned by characterization test; no report or decision"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "7 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new test file lacks Apache license header; toolkit_service.py gains override resolution inline instead of a new module; Optional[list[str]] used where guide prefers X | None"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no security-practices guide in repo; absent guide is not a gap"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Spec criteria AC6 (KB) and AC8 (mandatory) are only partially evidenced, a standards-blocking set (license header, module cohesion, Optional typing) is open, and the file-system toolkit divergence (AR-1) needs a human decision. 4 advisory (inside the 12 findings), 0 deferred, 8 dismissed (cross-project credentials are intended per spec); 1 reachability check on svn index_type is unconfirmed.",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api",
+      "auth"
+    ]
+  }
+}

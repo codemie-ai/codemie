@@ -2632,6 +2632,21 @@
             "default": "",
             "title": "Contentraw"
           },
+          "contextOverride": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional list of datasource IDs that replace the assistant's own datasources for this request. Any datasource the user can read is accepted, including those of other projects. Empty or absent means the assistant's own datasources are used.",
+            "title": "Contextoverride"
+          },
           "conversationId": {
             "title": "Conversationid",
             "type": "string"
@@ -12874,6 +12889,21 @@
             ],
             "default": "",
             "title": "Contentraw"
+          },
+          "contextOverride": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional list of datasource IDs that replace the assistant's own datasources for this request. Any datasource the user can read is accepted, including those of other projects. Empty or absent means the assistant's own datasources are used.",
+            "title": "Contextoverride"
           },
           "conversationId": {
             "title": "Conversationid",
@@ -36167,6 +36197,21 @@
             ],
             "default": "",
             "title": "Contentraw"
+          },
+          "contextOverride": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional list of datasource IDs that replace the assistant's own datasources for this request. Any datasource the user can read is accepted, including those of other projects. Empty or absent means the assistant's own datasources are used.",
+            "title": "Contextoverride"
           },
           "conversationId": {
             "title": "Conversationid",
@@ -64078,7 +64123,7 @@
     },
     "/v1/assistants/context": {
       "get": {
-        "description": "Returns all available assistants context (index info - repo or kb)",
+        "description": "Returns all available assistants context (index info - repo or kb); with completed_only=true, only the ones\nthat have completed indexing",
         "operationId": "get_assistants_context_v1_assistants_context_get",
         "parameters": [
           {
@@ -64088,6 +64133,18 @@
             "schema": {
               "title": "Project Name",
               "type": "string"
+            }
+          },
+          {
+            "description": "Return only datasources that have completed indexing",
+            "in": "query",
+            "name": "completed_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return only datasources that have completed indexing",
+              "title": "Completed Only",
+              "type": "boolean"
             }
           }
         ],

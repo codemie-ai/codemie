@@ -765,6 +765,14 @@ class AssistantChatRequest(FileNamesCountValidatorMixin, RunAttributesValidatorM
             "These are merged with the assistant's existing skill_ids."
         ),
     )
+    context_override: list[str] | None = Field(
+        default=None,
+        description=(
+            "Optional list of datasource IDs that replace the assistant's own datasources for this request. "
+            "Any datasource the user can read is accepted, including those of other projects. "
+            "Empty or absent means the assistant's own datasources are used."
+        ),
+    )
     enable_web_search: Optional[bool] = Field(
         default=None,
         description=(
