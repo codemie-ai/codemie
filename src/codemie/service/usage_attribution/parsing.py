@@ -18,7 +18,7 @@ Each Elasticsearch response is parsed as soon as it arrives and then dropped, so
 responses at once. The compact inputs are plain JSON (they are cached gzipped between computations):
 
 - ``persons``: ``{uid: {name, spend, cb, sh, nc, pairs: {value: [spend, cb, sh, nc]}, projects: {p: [spend, cb, sh]}}}``
-- ``values``: ``{value: {spend, people, sessions, personal, branches, clients, models, projects, projects_cb}}``
+- ``values``: ``{value: {spend, personal, branches, clients, models, projects, projects_cb}}``
 - ``tool``: ``[[uid, value, sessions, edit, work, mr, lines_added, lines_removed, prompts, days, last]]``
 - ``sess``: ``[[uid, value, sessions, mcp_any, mcp_work, framework]]``
 - ``web_proj`` / ``web_fb``: ``{project: {spend, people, types: {metric: spend}}}``
@@ -113,7 +113,7 @@ def parse_persons(buckets: list[dict], into: dict[str, dict] | None = None) -> d
 
 
 def parse_values(buckets: list[dict], into: dict[str, dict] | None = None) -> dict[str, dict]:
-    """A3, repository values: people, sessions, personal-project spend, shared projects, branches, clients, models."""
+    """A3, repository values: personal-project spend, shared projects, branches, clients, and models."""
     out = into if into is not None else {}
     for b in buckets:
         projects = spend_map(b, "projects", "t")  # shared projects, records without fallback
@@ -121,8 +121,6 @@ def parse_values(buckets: list[dict], into: dict[str, dict] | None = None) -> di
             projects[project] = projects.get(project, 0.0) + amount
         out[str(b["key"])] = {
             "spend": num(b, "spend"),
-            "people": num(b, "people"),
-            "sessions": num(b, "sessions"),
             "personal": num(b, "personal", "s"),
             "branches": spend_map(b, "branches"),
             "clients": spend_map(b, "clients"),
@@ -224,15 +222,12 @@ def _accumulate_shared_cli_bucket(into: dict[str, dict], b: dict, fallback_recor
             "people_n": 0.0,
             "repos": {},
             "people": {},
-            "clients": {},
-            "models": {},
+            "has_direct_cli": not fallback_records,
         },
     )
     _shared_cli_spend(d, b, fallback_records)
     _shared_cli_repos(d, b, fallback_records)
     _shared_cli_people(d, b)
-    _shared_cli_clients(d, b)
-    _shared_cli_models(d, b)
 
 
 def parse_shared_cli(buckets: list[dict], fallback_records: bool, into: dict[str, dict]) -> dict[str, dict]:
@@ -240,6 +235,16 @@ def parse_shared_cli(buckets: list[dict], fallback_records: bool, into: dict[str
     for b in buckets:
         _accumulate_shared_cli_bucket(into, b, fallback_records)
     return into
+
+
+def parse_project_cli_detail(aggs: dict) -> dict:
+    """Merge the top CLI clients and models from direct and fallback spend."""
+    detail: dict = {"clients": {}, "models": {}}
+    for side in ("p", "f"):
+        bucket = aggs.get(side) or {}
+        _shared_cli_clients(detail, bucket)
+        _shared_cli_models(detail, bucket)
+    return detail
 
 
 # ---------------------------------------------------------------------------------------------------------------------

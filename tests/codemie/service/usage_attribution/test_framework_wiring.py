@@ -34,9 +34,8 @@ from codemie.service.usage_attribution.analysis import (
     _gunzip_json,
     resolve_range,
 )
-from codemie.service.usage_attribution.constants import INPUTS_VERSION, PG_DEGRADED_TTL_S
+from codemie.service.usage_attribution.constants import PG_DEGRADED_TTL_S
 from codemie.service.usage_attribution.fetch import Fetcher
-from codemie.service.usage_attribution.settings import build_defaults, build_effective
 from tests.codemie.service.usage_attribution.builders import app_db as app_db_facts
 from tests.codemie.service.usage_attribution.builders import inputs, person, run, settings_with, tool
 from tests.codemie.service.usage_attribution.test_analysis_service import FakeRunner, NoRedis, _gz, counted, eff, rng
@@ -460,11 +459,23 @@ def test_a_merged_row_makes_the_pair_a_framework_pair():
     assert "how.framework" not in {x["id"] for x in run(data, settings_with()).K["acme/core"]["signals"]}
 
 
-def test_the_inputs_version_changes_the_fetch_hash(monkeypatch):
-    assert INPUTS_VERSION == "5"
-    current = build_effective(build_defaults({}), {}).fetch_hash
-    monkeypatch.setattr("codemie.service.usage_attribution.constants.INPUTS_VERSION", "4")
-    assert build_effective(build_defaults({}), {}).fetch_hash != current
+@pytest.mark.parametrize(
+    ("version", "changed_keys"),
+    [
+        ("INPUTS_VERSION", {"inputs_key", "analysis_prefix"}),
+        ("EVIDENCE_VERSION", {"evidence_key", "evidence_quarter_key"}),
+    ],
+)
+def test_cache_version_changes_only_its_keys(monkeypatch, version, changed_keys):
+    svc = service(FakeRunner())
+    period = rng()
+    before = eff()
+    monkeypatch.setattr(f"codemie.service.usage_attribution.constants.{version}", "test-version")
+    after = eff()
+    keys = ("inputs_key", "analysis_prefix", "evidence_key", "evidence_quarter_key")
+    assert {
+        key for key in keys if getattr(svc, key)(period, before) != getattr(svc, key)(period, after)
+    } == changed_keys
 
 
 @pytest.mark.asyncio

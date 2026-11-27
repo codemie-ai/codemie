@@ -17,10 +17,11 @@
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from datetime import datetime
 from typing import Any, ClassVar
 
-from codemie.clients.postgres import get_ledger_async_session
+from codemie.clients.postgres import get_ledger_async_session, ledger_stream_slot
 from codemie.repository.spend_logs_repository import spend_logs_repository
 from codemie.service.analytics.handlers.ledger_group_spend import project_report_filters, user_report_filters
 from codemie.service.spend.coverage import TimeRange
@@ -123,12 +124,14 @@ class WhoPaysSpend(SpendWidget[WhoPaysFigures]):
         if card is None:
             return WhoPaysSplit(), True
         money = dict.fromkeys(self._BUCKETS.values(), 0.0)
-        async for ledger in spend_logs_repository.request_spend_batches(
+        batches = spend_logs_repository.request_spend_batches(
             get_ledger_async_session, window, cli=channel == CHANNEL_CLI, access=self._context.scope, batch_size=4096
-        ):
-            classification = await self._classify(window, channel, list(ledger))
-            for request_id, (_, category) in classification.items():
-                money[self._BUCKETS[category]] += float(ledger[request_id])
+        )
+        async with ledger_stream_slot(), aclosing(batches):
+            async for ledger in batches:
+                classification = await self._classify(window, channel, list(ledger))
+                for request_id, (_, category) in classification.items():
+                    money[self._BUCKETS[category]] += float(ledger[request_id])
         paid = {key: helpers.round_cents(money[key]) for key in (CHARGED, SHARED, PERSONAL)}
         unclassified = helpers.round_cents(card - sum(paid.values()))
         split = WhoPaysSplit(
@@ -283,8 +286,6 @@ class CliUsageSpend(SpendWidget[CliUsageFigures]):
                 value,
                 {
                     "spend": 0.0,
-                    "people": 0,
-                    "sessions": 0,
                     "personal": 0.0,
                     "branches": {},
                     "clients": {},

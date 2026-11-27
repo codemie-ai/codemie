@@ -18,7 +18,6 @@ import asyncio
 import functools
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -34,40 +33,27 @@ LEDGER_TTL_S = 15 * 60
 KEY_VERSION = "v4"
 _LOCK_TTL_S = 30
 _LOCK_POLL_S = 0.5
-_MAX_WAIT_S = _LOCK_TTL_S * 2
-_MAX_HOLD_S = _LOCK_TTL_S * 4
+_active_reads: set[asyncio.Task[Any]] = set()
 
 
 async def _renew_lock(cache: LockingWidgetCache, key: str, token: str) -> None:
-    deadline = time.monotonic() + _MAX_HOLD_S
     try:
-        while time.monotonic() < deadline:
+        while True:
             await asyncio.sleep(_LOCK_TTL_S / 3)
             if not await cache.extend(key, token, _LOCK_TTL_S):
                 logger.warning("Spend cache lock lost while the read was running: %s", key)
                 return
-        logger.warning("Spend cache lock no longer renewed after %ss: %s", _MAX_HOLD_S, key)
     except Exception:
         logger.warning("Spend cache lock renewal failed: %s", key, exc_info=True)
 
 
-async def _read_under_lock(
+async def _compute_under_lock(
     cache: LockingWidgetCache,
-    key: str,
+    lock_key: str,
+    token: str,
     lookup: Callable[[], Awaitable[Any | None]],
     compute: Callable[[], Awaitable[Any]],
 ) -> Any:
-    """Wait for the key's lock (or for another caller to fill the cache), then compute while holding it."""
-    lock_key = f"{key}:lock"
-    deadline = time.monotonic() + _MAX_WAIT_S
-    while (token := await cache.acquire(lock_key, _LOCK_TTL_S)) is None:
-        if time.monotonic() >= deadline:
-            logger.warning("Spend cache lock wait timed out, reading without it: %s", key)
-            return await compute()
-        await asyncio.sleep(_LOCK_POLL_S)
-        if (hit := await lookup()) is not None:
-            return hit
-
     renew = asyncio.create_task(_renew_lock(cache, lock_key, token))
     try:
         # The previous holder may have populated the cache while we acquired the lock.
@@ -79,13 +65,40 @@ async def _read_under_lock(
         await cache.release(lock_key, token)
 
 
+def _read_finished(task: asyncio.Task[Any]) -> None:
+    _active_reads.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+async def _read_under_lock(
+    cache: LockingWidgetCache,
+    key: str,
+    lookup: Callable[[], Awaitable[Any | None]],
+    compute: Callable[[], Awaitable[Any]],
+) -> Any:
+    """Wait for the key's lock (or for another caller to fill the cache), then compute while holding it."""
+    lock_key = f"{key}:lock"
+    while (token := await cache.acquire(lock_key, _LOCK_TTL_S)) is None:
+        await asyncio.sleep(_LOCK_POLL_S)
+        if (hit := await lookup()) is not None:
+            return hit
+
+    # Refreshing the browser can cancel the request while the same result is still needed by other callers.
+    task = asyncio.create_task(_compute_under_lock(cache, lock_key, token, lookup, compute))
+    _active_reads.add(task)
+    task.add_done_callback(_read_finished)
+    return await asyncio.shield(task)
+
+
 def cached_read(read: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """Cache a widget's ``read(start, end[, keys])`` per view, clipped window, access boundary and keys.
 
     The shared cache lock lets one caller populate a cold key while other callers wait for the result.
     Below the floor, or with the ledger not activated, nothing is read from or written to the cache. An answer that
     is not ``complete`` - the port could not give a figure - is returned but not cached, so the figures come
-    back the moment the ledger does. A waiter stops waiting for the lock after ``_MAX_WAIT_S`` and reads without it.
+    back the moment the ledger does. A caller disconnecting does not cancel the shared read. Waiting callers reuse
+    the completed result or acquire the lock if it is released without a result.
     """
 
     @functools.wraps(read)

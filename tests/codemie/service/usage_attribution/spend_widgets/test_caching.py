@@ -46,17 +46,22 @@ class CountingWidget(SpendWidget[SpendTable]):
 
 @pytest.mark.asyncio
 class TestCachedRead:
-    async def test_concurrent_cold_reads_share_one_computation(self, monkeypatch):
+    @pytest.mark.parametrize("cancel_owner", [False, True])
+    async def test_concurrent_cold_reads_share_one_computation(self, monkeypatch, cancel_owner):
         from codemie.service.usage_attribution.spend_widgets import caching
 
         cache = SharedCache(redis_factory=lambda: None)
         computing, waiting, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
         acquire = cache.acquire
+        wait_polls = 0
 
         async def observe_acquire(key, ttl):
+            nonlocal wait_polls
             token = await acquire(key, ttl)
             if token is None:
-                waiting.set()
+                wait_polls += 1
+                if wait_polls == 3:
+                    waiting.set()
             return token
 
         monkeypatch.setattr(cache, "acquire", observe_acquire)
@@ -78,9 +83,18 @@ class TestCachedRead:
                 await computing.wait()
                 two = tasks.create_task(second.read(START, END, ["a"]))
                 await waiting.wait()
+                assert second.reads == 0
+                assert not two.done()
+                if cancel_owner:
+                    one.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await one
                 finish.set()
 
-        assert one.result() == two.result() == first.answer
+            assert await second.read(START, END, ["a"]) == first.answer
+        assert two.result() == first.answer
+        if not cancel_owner:
+            assert one.result() == first.answer
         assert (first.reads, second.reads) == (1, 0)
 
     async def test_below_the_floor_nothing_is_read_from_or_written_to_the_cache(self):

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import atexit
 import hashlib
 import json
@@ -92,6 +93,7 @@ class PostgresClient:
     _engines = {}
     _async_engines = {}
     _ledger_async_engines = {}
+    _ledger_stream_slots: dict[int, asyncio.BoundedSemaphore] = {}
     initial_pid = os.getpid()
 
     @classmethod
@@ -211,9 +213,18 @@ class PostgresClient:
     @classmethod
     def cleanup_async_engine(cls):
         pid = os.getpid()
+        cls._ledger_stream_slots.pop(pid, None)
         engine = cls._async_engines.pop(pid, None)
         if engine is not None:
             engine.sync_engine.dispose()
+
+    @classmethod
+    def get_shared_ledger_stream_slots(cls) -> asyncio.BoundedSemaphore:
+        pid = os.getpid()
+        if pid not in cls._ledger_stream_slots:
+            pool_size = cls.get_async_engine().pool.size()
+            cls._ledger_stream_slots[pid] = asyncio.BoundedSemaphore(max(1, pool_size // 2))
+        return cls._ledger_stream_slots[pid]
 
     @classmethod
     def get_ledger_async_engine(cls):
@@ -434,3 +445,13 @@ async def get_ledger_async_session():
     """
     async with AsyncSession(PostgresClient.get_ledger_async_engine()) as session:
         yield session
+
+
+@asynccontextmanager
+async def ledger_stream_slot():
+    """Leave room in the application pool while ledger cursors wait for classification."""
+    if config.SPEND_LEDGER_POOL_SIZE > 0:
+        yield
+    else:
+        async with PostgresClient.get_shared_ledger_stream_slots():
+            yield

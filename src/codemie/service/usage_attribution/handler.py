@@ -956,17 +956,27 @@ class UsageAttributionHandler:
     async def shared_project(self, rng: RangeInfo, eff: EffectiveSettings, project: str) -> dict[str, Any]:
         item, handle = await self._detail(rng, eff, SECTION_SHARED_DETAIL, project)
         threshold = self.display(eff, rng)["shared_project_threshold"]
-        figures = (await spend_widgets.ProjectSpend(self._widget_context()).read(rng.start, rng.end, [project])).of(
-            project
-        )
+        detail = dict(item["detail"])
+        has_direct_cli = detail.pop("has_direct_cli", False)
+        reads = [
+            spend_widgets.ProjectSpend(self._widget_context()).read(rng.start, rng.end, [project]),
+            self._project_web(rng, project),
+        ]
+        if "models" not in detail:
+            # The shared row may use a previous analysis while the requested range is being recomputed.
+            window = handle.meta.get("window") or rng.window()
+            reads.append(self._project_cli(window, project, set(eff.get("sessionlessClients") or []), has_direct_cli))
+        figures, web_detail, *cli_detail = await _gather(*reads)
+        project_figures = figures.of(project)
         row = dict(
             item["row"],
-            platform=figures.platform,
-            cli=figures.cli,
+            platform=project_figures.platform,
+            cli=project_figures.cli,
             candidate=item["row"]["ncb"] >= threshold,
         )
-        detail = dict(item["detail"])
-        detail.update(await self._project_web(rng, project))
+        detail.update(web_detail)
+        if cli_detail:
+            detail.update(cli_detail[0])
         models: Counter = Counter()
         for m in detail.get("models") or []:
             models[m["model"]] += m["spend"]
@@ -1027,6 +1037,28 @@ class UsageAttributionHandler:
             "assets": sorted(({**a, "spend": r2(a["spend"])} for a in assets.values()), key=lambda a: -a["spend"])[:25],
             "web_models": [{"model": m, "spend": r2(a)} for m, a in models.most_common(6)],
             "web_types": {k: r2(types.get(k, 0.0)) for k in ("assistant", "workflow", "datasource")},
+        }
+
+    @staticmethod
+    async def _project_cli(
+        window: dict[str, Any], project: str, sessionless: set[str], has_direct_cli: bool
+    ) -> dict[str, Any]:
+        from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
+
+        start = datetime.fromisoformat(window["from"])
+        end = datetime.fromisoformat(window["to"])
+        body = queries.project_cli_detail_body(start, end, project, include_direct=has_direct_cli)
+        response = await _query(MetricsElasticRepository(), body)
+        detail = parsing.parse_project_cli_detail(response.get("aggregations") or {})
+        clients = sorted(detail["clients"].items(), key=lambda item: -item[1][0])[:6]
+        return {
+            "agents": [
+                {"client": client, "sessions": None if client in sessionless else int(sessions), "spend": r2(spend)}
+                for client, (spend, sessions) in clients
+            ],
+            "models": [
+                {"model": model, "spend": r2(spend)} for model, spend in Counter(detail["models"]).most_common(6)
+            ],
         }
 
     @staticmethod

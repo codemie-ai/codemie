@@ -551,7 +551,6 @@ def build_shared(an: Analysis, labels: Labels) -> tuple[list[dict], dict[int, di
 
 
 def _project_detail(an: Analysis, labels: Labels, cli: dict[str, Any]) -> dict[str, Any]:
-    sessionless = set(an.S.get("sessionlessClients") or [])
     repos = []
     for value, (spend, sh) in sorted((cli.get("repos") or {}).items(), key=lambda kv: -kv[1][0])[
         :_PROJECT_REPOS_IN_DETAIL
@@ -573,16 +572,10 @@ def _project_detail(an: Analysis, labels: Labels, cli: dict[str, Any]) -> dict[s
         {"uid": uid, "name": labels.person_name(uid), "location": labels.person_location(uid), "cli": r2(d[0])}
         for uid, d in sorted((cli.get("people") or {}).items(), key=lambda kv: -kv[1][0])
     ]
-    agents = [
-        {"client": c, "sessions": None if c in sessionless else int(v[1]), "spend": r2(v[0])}
-        for c, v in sorted((cli.get("clients") or {}).items(), key=lambda kv: -kv[1][0])[:6]
-    ]
-    models = [{"model": m, "spend": r2(a)} for m, a in Counter(cli.get("models") or {}).most_common(6)]
     return {
         "repos": repos,
         "cli_people": people,
-        "agents": agents,
-        "models": models,
+        "has_direct_cli": bool(cli.get("has_direct_cli")),
         "cli_people_total": int(cli.get("people_n", 0)),
         "cli_fallback": r2(cli.get("fb", 0.0)),
         "cli_charged_back": r2(cli.get("cb", 0.0)),

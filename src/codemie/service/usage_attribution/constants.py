@@ -26,8 +26,11 @@ USAGE_ATTRIBUTION_COMPONENT_ID = f"features:{FEATURE_KEY}"
 CLASSIFIER_VERSION = "3"
 # Bump when the shape or the meaning of the cached Elasticsearch/app DB inputs changes (2: records without a
 # repository field join the empty value; 3: Web Platform funding, A9; 4: A5 framework sessions are also counted in
-# the CLI analytics Postgres; 5: invalidate inputs for the CLI ledger widget rollout).
-INPUTS_VERSION = "5"
+# the CLI analytics Postgres; 5: invalidate inputs for the CLI ledger widget rollout;
+# 6: shared-project client and model breakdowns move to the popup).
+INPUTS_VERSION = "6"
+# Repository classification evidence keeps its own format and cache key across changes to range spend inputs.
+EVIDENCE_VERSION = "5"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Elasticsearch (codemie_metrics_logs*). Field paths follow service/analytics/handlers/cli/constants.py.

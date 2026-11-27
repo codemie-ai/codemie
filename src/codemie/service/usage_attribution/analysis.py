@@ -400,13 +400,15 @@ class AnalysisService:
         """The evidence part of the inputs, reused for the rest of the hour by every period of a day or more whose
         evidence starts in the same hour. The first computation of the hour reads it up to its own end."""
         start = int(_floor_to(rng.evidence_start, SLOW_READ_REUSE_S).timestamp())
-        return f"{CACHE_NAMESPACE}:ev:{start}:{int(rng.slow_slot.timestamp())}:{eff.fetch_hash}"
+        return f"{CACHE_NAMESPACE}:ev:{start}:{int(rng.slow_slot.timestamp())}:{eff.evidence_hash}"
 
     def evidence_quarter_key(self, rng: RangeInfo, eff: EffectiveSettings) -> str:
         """The evidence read up to this range end, kept as long as the analysis. Rolling periods shorter than a day
         reuse only this one: the hour's evidence may end 45 minutes before them, most of a short period. They still
         share the evidence read by any period in the same quarter-hour."""
-        return f"{CACHE_NAMESPACE}:ev:{int(rng.evidence_start.timestamp())}:{int(rng.end.timestamp())}:{eff.fetch_hash}"
+        return (
+            f"{CACHE_NAMESPACE}:ev:{int(rng.evidence_start.timestamp())}:{int(rng.end.timestamp())}:{eff.evidence_hash}"
+        )
 
     def analysis_prefix(self, rng: RangeInfo, eff: EffectiveSettings) -> str:
         return f"{CACHE_NAMESPACE}:an:{self._window_part(rng)}:{eff.fetch_hash}:{eff.analysis_hash}"

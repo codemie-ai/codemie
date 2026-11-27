@@ -1124,6 +1124,7 @@ class EffectiveSettings:
     overrides: dict[str, Any]
     defaults_hash: str
     fetch_hash: str
+    evidence_hash: str
     analysis_hash: str
     settings_hash: str
     tier: str | None
@@ -1167,14 +1168,16 @@ def build_effective(
     extra_fetch: dict[str, Any] | None = None,
 ) -> EffectiveSettings:
     """Defaults with the (validated) overrides applied, and the hashes that key the caches."""
-    from codemie.service.usage_attribution.constants import CLASSIFIER_VERSION, INPUTS_VERSION
+    from codemie.service.usage_attribution.constants import CLASSIFIER_VERSION, EVIDENCE_VERSION, INPUTS_VERSION
 
     values = copy.deepcopy(defaults.values)
     for key, value in overrides.items():
         set_path(values, key, copy.deepcopy(value))
     extra_fetch = dict(extra_fetch or {})
     fetch_part = {key: get_path(values, key) for key in FETCH_KEYS}
-    fetch_hash = stable_hash({"v": INPUTS_VERSION, "fetch": fetch_part, "extra": extra_fetch})
+    fetch_settings = {"fetch": fetch_part, "extra": extra_fetch}
+    fetch_hash = stable_hash({"v": INPUTS_VERSION, **fetch_settings})
+    evidence_hash = stable_hash({"v": EVIDENCE_VERSION, **fetch_settings})
     analysis_hash = stable_hash({"v": CLASSIFIER_VERSION, "analysis": _analysis_part(values)})
     tier = None
     for key in overrides:
@@ -1187,6 +1190,7 @@ def build_effective(
         overrides=dict(overrides),
         defaults_hash=defaults.defaults_hash,
         fetch_hash=fetch_hash,
+        evidence_hash=evidence_hash,
         analysis_hash=analysis_hash,
         settings_hash=settings_hash,
         tier=tier,

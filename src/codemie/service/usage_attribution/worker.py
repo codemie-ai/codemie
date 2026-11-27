@@ -40,6 +40,7 @@ from codemie.service.usage_attribution.constants import (
     DETAIL_SHARDS,
     SECTION_CLI_EVIDENCE,
     ES_REQUEST_TIMEOUT_S,
+    EVIDENCE_VERSION,
     INPUTS_VERSION,
     MAX_BUCKETS_DEFAULT,
     SHARDED_SECTIONS,
@@ -310,7 +311,7 @@ def _build_evidence(
     if evidence is not None:
         return evidence, None
     evidence = {
-        "v": INPUTS_VERSION,
+        "v": EVIDENCE_VERSION,
         "evidence_window": ev_window,
         "cards": dict(est),
         "values": by_key["values"].result or {},
@@ -478,12 +479,6 @@ def _merge_shared_rows(target: dict, d: dict) -> None:
     for uid, (spend, name) in d["people"].items():
         pp = target["people"].setdefault(uid, [0.0, name])
         pp[0] += spend
-    for client, (spend, sessions) in d["clients"].items():
-        cc = target["clients"].setdefault(client, [0.0, 0.0])
-        cc[0] += spend
-        cc[1] += sessions
-    for model, spend in d["models"].items():
-        target["models"][model] = target["models"].get(model, 0.0) + spend
 
 
 def _start_memory_watchdog(limit_mb: float) -> None:

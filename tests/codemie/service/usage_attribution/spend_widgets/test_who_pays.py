@@ -14,6 +14,7 @@
 
 """Who Pays: ledger money per request, in the bucket the classification gives it, footing on the cards."""
 
+from asyncio import CancelledError
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -67,16 +68,22 @@ def classifier():
 
 @pytest.mark.asyncio
 class TestWhoPaysSpend:
-    async def test_request_pages_release_each_session_before_classifying(self, monkeypatch):
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_request_batches_stream_once_and_release_session(self, monkeypatch, cancel):
         opened = 0
-        pages = iter([[('c-cb', Decimal('1')), ('c-pr', Decimal('2'))], [('c-sh', Decimal('3'))]])
         statements = []
+        result = MagicMock()
+        result.close = AsyncMock()
 
-        async def execute(statement):
+        async def partitions(size):
+            assert size > 2
+            yield [("c-cb", Decimal("1")), ("c-pr", Decimal("2")), ("c-sh", Decimal("3"))]
+
+        result.tuples.return_value.partitions.side_effect = partitions
+
+        async def stream(statement):
             assert opened == 1
-            statements.append(statement.compile().params)
-            result = MagicMock()
-            result.tuples.return_value = next(pages)
+            statements.append(statement)
             return result
 
         @asynccontextmanager
@@ -84,7 +91,7 @@ class TestWhoPaysSpend:
             nonlocal opened
             opened += 1
             try:
-                yield MagicMock(execute=execute)
+                yield MagicMock(connection=AsyncMock(return_value=MagicMock(stream=stream)))
             finally:
                 opened -= 1
 
@@ -94,16 +101,27 @@ class TestWhoPaysSpend:
         )
         monkeypatch.setattr(widgets.spend_logs_repository, "request_spend_batches", lambda *args, **kwargs: batches)
 
+        batch_sizes = []
+
         async def classify(_window, channel, request_ids):
-            assert opened == 0
+            assert opened == 1
+            batch_sizes.append(len(request_ids))
+            if cancel:
+                raise CancelledError
             return {key: CLASSIFICATION[channel][key] for key in request_ids}
 
-        result, foots = await WhoPaysSpend(context(), classify=classify)._split(window, "cli", 6.0)
-
-        assert foots
-        assert result == WhoPaysSplit(charged=1.0, shared=3.0, personal=2.0, unclassified=0.0, no_customer=0.0)
-        assert len(statements) == 2
-        assert "c-pr" in statements[1].values()
+        widget = WhoPaysSpend(context(), classify=classify)
+        if cancel:
+            with pytest.raises(CancelledError):
+                await widget._split(window, "cli", 6.0)
+        else:
+            split, foots = await widget._split(window, "cli", 6.0)
+            assert foots
+            assert split == WhoPaysSplit(charged=1.0, shared=3.0, personal=2.0, unclassified=0.0, no_customer=0.0)
+        assert batch_sizes == ([2] if cancel else [2, 1])
+        assert len(statements) == 1
+        assert opened == 0
+        result.close.assert_awaited_once()
 
     async def test_spend_beyond_the_card_is_clamped_and_not_kept_as_a_complete_answer(self, monkeypatch):
         async def batches(*args, **kwargs):

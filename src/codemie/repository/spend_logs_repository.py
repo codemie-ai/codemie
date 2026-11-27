@@ -48,10 +48,11 @@ floors and readiness do that, above it.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from decimal import Decimal
+from itertools import batched
 
 from sqlalchemy import (
     ColumnElement,
@@ -843,6 +844,8 @@ class SpendLogsRepository:
     grouping even for raw reads. The PostgreSQL ledger selects both at its composition root.
     """
 
+    _REQUEST_SPEND_FETCH_SIZE = 65_536
+
     def __init__(self, projection: bool = False, *, postgres_grouped_reads: bool = False) -> None:
         self._projection = projection
         self._postgres_grouped_reads = postgres_grouped_reads
@@ -1369,30 +1372,25 @@ class SpendLogsRepository:
         cli: bool,
         access: AccessScope | None,
         batch_size: int,
-    ) -> AsyncIterator[dict[str, Decimal]]:
-        """Group retries by request ID and close each page's session before yielding to the caller.
+    ) -> AsyncGenerator[dict[str, Decimal], None]:
+        """Stream the grouped spend for one channel, in batches for classification.
 
-        Each page reads the committed ledger at the time of that query. The cursor skips earlier
-        request IDs, including any rows written for those IDs while the caller classifies a page.
+        The cursor holds one session until the iterator is exhausted or closed. Fetch larger chunks from
+        PostgreSQL and yield smaller batches to the classifier to keep both operations bounded.
         """
-        request_id = Row.codemie_request_id
-        statement = (
-            self._sum_by_request_id_statement(period, cli=cli, access=access)
-            .where(request_id.is_not(None))
-            .order_by(request_id)
-            .limit(batch_size)
+        fetch_size = max(batch_size, self._REQUEST_SPEND_FETCH_SIZE)
+        statement = self._sum_by_request_id_statement(period, cli=cli, access=access).where(
+            Row.codemie_request_id.is_not(None)
         )
-        page = statement
-        while True:
-            async with session_factory() as session:
-                result = await session.execute(page)
-                batch = {key: Decimal(total) for key, total in result.tuples()}
-            if not batch:
-                return
-            yield batch
-            if len(batch) < batch_size:
-                return
-            page = statement.where(request_id > next(reversed(batch)))
+        async with session_factory() as session:
+            connection = await session.connection()
+            result = await connection.stream(statement.execution_options(yield_per=fetch_size))
+            try:
+                async for rows in result.tuples().partitions(fetch_size):
+                    for batch in batched(rows, batch_size):
+                        yield {key: Decimal(total) for key, total in batch}
+            finally:
+                await result.close()
 
     async def count_requests(self, session: AsyncSession, period: TimeRange) -> int:
         """How many requests a period saw - **distinct calls, not rows**.

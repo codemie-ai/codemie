@@ -456,8 +456,6 @@ def values_body(start: datetime, end: datetime, shared: list[str], part: Part, s
     projects would otherwise always be personal ones, hiding the shared (and budgeted) projects it is used in."""
     sub: dict[str, Any] = {
         "spend": sum_money(),
-        "people": card(F_USER_ID),
-        "sessions": card(F_SESSION),
         "personal": {
             "filter": {"bool": {"filter": [personal_clause(shared)], "must_not": [has_fb()]}},
             "aggs": {"s": sum_money()},
@@ -582,8 +580,6 @@ def _shared_subs(shared: list[str], fallback_records: bool, repos: int) -> dict:
         "people_n": card(F_USER_ID),
         "repos": {"terms": terms(F_REPOSITORY, repos), "aggs": repo_sub},
         "people": {"terms": terms(F_USER_ID, 10), "aggs": dict(money(), **name_agg())},
-        "clients": {"terms": terms(F_CLIENT, 6), "aggs": dict(money(), sessions=card(F_SESSION))},
-        "models": {"terms": terms(F_MODEL, 6), "aggs": money()},
     }
     if not fallback_records:
         sub.update(wp_aggs(shared, ("cb", "sh")))
@@ -607,7 +603,35 @@ def shared_cli_fb_body(start: datetime, end: datetime, shared: list[str], part: 
     return {
         "size": 0,
         "query": cli_query(start, end, has_fb()),
-        "aggs": {"projects": {"terms": terms(F_FALLBACK, size, part), "aggs": _shared_subs(shared, True, repos)}},
+        "aggs": {
+            "projects": {
+                "terms": terms(F_FALLBACK, size, part, collect_mode="breadth_first"),
+                "aggs": _shared_subs(shared, True, repos),
+            }
+        },
+    }
+
+
+def project_cli_detail_body(start: datetime, end: datetime, project: str, *, include_direct: bool = True) -> dict:
+    """CLI client and model breakdowns for one project, with the two payment paths ranked separately."""
+    sides = {
+        "f": {"bool": {"filter": [has_fb(), {"term": {F_FALLBACK: project}}]}},
+    }
+    if include_direct:
+        sides["p"] = {"bool": {"filter": [no_fb(), {"term": {F_PROJECT: project}}]}}
+    return {
+        "size": 0,
+        "query": cli_query(start, end, {"bool": {"should": list(sides.values()), "minimum_should_match": 1}}),
+        "aggs": {
+            side: {
+                "filter": clause,
+                "aggs": {
+                    "clients": {"terms": terms(F_CLIENT, 6), "aggs": dict(money(), sessions=card(F_SESSION))},
+                    "models": {"terms": terms(F_MODEL, 6), "aggs": money()},
+                },
+            }
+            for side, clause in sides.items()
+        },
     }
 
 
