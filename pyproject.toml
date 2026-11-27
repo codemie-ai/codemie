@@ -121,7 +121,7 @@ langchain-core = "1.4.6"  # Security (EPMCDME-15620): langgraph 1.2.x requires l
 langchain-experimental = "0.4.1"
 langchain-google-community = "3.0.5"
 langchain-openai = "^1.2.1"
-litellm = "1.99.2"
+litellm = "1.101.6"  # Security (EPMCDME-16451): >=1.101.3 fixes CVE-2026-114612 (GHSA-7hp6-4w63-5g45)
 # Optional (extra `headroom-sdk`): only needed when HEADROOM_MODE=sdk; the sidecar runs in its own image.
 headroom-ai = {version = "0.40.0", optional = true}
 # Kompress (balanced/aggressive prose compression) in SDK mode: extra `headroom-sdk-ml`.
