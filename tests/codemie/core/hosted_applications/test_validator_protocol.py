@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 
 import pytest
@@ -91,3 +91,55 @@ def test_runtime_neutralized_capability_crosses_the_boundary_as_information(tmp_
     assert [item["code"] for item in value["warnings"]] == ["RESTRICTED_CAPABILITY"]
     _, candidate, _ = candidate_response(value, digest)
     assert candidate.warnings[0].message == "Dynamic evaluation and workers are blocked by the runtime policy"
+
+
+def stale_result(tmp_path, reported_upstream):
+    value, digest = result(tmp_path)
+    value["scanner"]["signature_updated_at"] = (datetime.now(timezone.utc) - timedelta(hours=55)).isoformat()
+    value["scanner"]["upstream_signature_version"] = reported_upstream
+    return value, digest
+
+
+def test_stale_signatures_cross_the_boundary_against_the_apis_own_upstream_version(tmp_path):
+    value, digest = stale_result(tmp_path, "28143")
+    _, _, scanner = candidate_response(value, digest, upstream_version=28143)
+    assert scanner["upstream_signature_version"] == "28143"
+
+
+@pytest.mark.parametrize("own_upstream", [None, 28144])
+def test_the_validators_reported_upstream_version_is_never_trusted(tmp_path, own_upstream, monkeypatch):
+    from codemie.service.hosted_applications import validator_client
+
+    logged = []
+    monkeypatch.setattr(validator_client.logger, "error", lambda message, *args: logged.append(message % args))
+    value, digest = stale_result(tmp_path, "28143")
+    with pytest.raises(HostedApplicationError):
+        candidate_response(value, digest, upstream_version=own_upstream)
+    assert len(logged) == 1 and "older than" in logged[0], "The refusal names its reason"
+
+
+@pytest.mark.parametrize("reported", [28143, "latest", "1" * 13])
+def test_malformed_reported_upstream_version_fails_closed(tmp_path, reported):
+    value, digest = stale_result(tmp_path, reported)
+    with pytest.raises(HostedApplicationError):
+        candidate_response(value, digest, upstream_version=28143)
+
+
+def test_the_recorded_upstream_version_is_the_apis_own(tmp_path):
+    value, digest = stale_result(tmp_path, "99999")
+    value["scanner"]["signature_version"] = "28143"
+    _, _, scanner = candidate_response(value, digest, upstream_version=28143)
+    assert scanner["upstream_signature_version"] == "28143", "The validator's number never reaches the job record"
+
+
+def test_signatures_that_aged_past_the_policy_during_the_job_pass_against_the_apis_upstream(tmp_path):
+    value, digest = stale_result(tmp_path, "28143")
+    del value["scanner"]["upstream_signature_version"]
+    _, _, scanner = candidate_response(value, digest, upstream_version=28143)
+    assert scanner["upstream_signature_version"] == "28143"
+
+
+def test_fresh_signatures_record_no_upstream_version(tmp_path):
+    value, digest = result(tmp_path)
+    _, _, scanner = candidate_response(value, digest, upstream_version=28143)
+    assert "upstream_signature_version" not in scanner

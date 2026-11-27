@@ -1648,3 +1648,53 @@ def test_sweep_does_nothing_without_proc(monkeypatch):
     monkeypatch.setattr(child_process, "container_init", lambda: True)
     monkeypatch.setattr(child_process.os, "listdir", no_proc)
     assert child_process.sweep_strays() == 0
+
+
+def test_scanner_identity_ignores_only_the_upstream_version():
+    base = {"version": "1.5.4", "signature_version": "28194", "signature_updated_at": "2026-11-25T06:26:59+00:00"}
+    assert server.scanner_identity(base | {"upstream_signature_version": "28194"}) == base
+    assert server.scanner_identity(base | {"signature_version": "28195"}) != base
+
+
+def test_upstream_version_appearing_mid_validation_does_not_fail_it(tmp_path):
+    import hashlib
+
+    from codemie.core.hosted_applications.validation import inspect_bundle
+
+    base = {"version": "1.5.4", "signature_version": "28194", "signature_updated_at": "2026-11-25T06:26:59+00:00"}
+    health = AsyncMock(side_effect=[base, base | {"upstream_signature_version": "28194"}])
+    inspector = server.Inspector(tmp_path, SimpleNamespace(health=health, scan=AsyncMock()), "k" * 32)
+
+    async def parser(self, source, output, kind):
+        return inspect_bundle(source, kind, output).to_dict()
+
+    content = b"<html>Stale but current</html>"
+    headers = {
+        "x-validator-key": "k" * 32,
+        "x-artifact-kind": "html",
+        "content-type": "application/octet-stream",
+        "x-artifact-size": str(len(content)),
+        "x-artifact-sha256": hashlib.sha256(content).hexdigest(),
+    }
+    with patch.object(server.Inspector, "parser", parser):
+        response = TestClient(server.create_app(inspector)).post("/validate", content=content, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["scanner"]["upstream_signature_version"] == "28194"
+
+
+def test_rejected_keys_are_logged_at_most_once_per_interval(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    client = TestClient(server.create_app(scanned_inspector(tmp_path)))
+    # The validator's logger does not propagate to the root logger, so caplog cannot see it.
+    with patch.object(server, "logger") as logger:
+        for _ in range(5):
+            assert client.post("/reservations", headers={"x-validator-key": "wrong" * 8}).status_code == 503
+        assert logger.warning.call_count == 1
+        clock[0] += server.AUTH_LOG_SECONDS + 1
+        client.post("/reservations")
+        assert logger.warning.call_count == 2
+    messages = [call.args[0] % call.args[1:] for call in logger.warning.call_args_list]
+    assert all("wrong" not in message for message in messages), "The presented key is never logged"
+    assert messages[0].endswith("does not match VALIDATOR_SERVICE_KEY (0 more not logged since)")
+    assert messages[1].endswith("x-validator-key missing (4 more not logged since)")

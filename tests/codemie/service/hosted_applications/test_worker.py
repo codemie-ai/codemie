@@ -1001,3 +1001,41 @@ def test_a_blocked_version_is_not_eligible():
     version.security_state = "blocked"
 
     assert not ValidationWorker(None, storage, None)._eligible(app, version, job, output, source)
+
+
+async def passed_job(repo, version):
+    from sqlalchemy import select
+
+    async with repo.sessions() as session:
+        return (
+            await session.execute(
+                select(HostedApplicationJobs).where(
+                    HostedApplicationJobs.version_id == UUID(str(version["version_id"])),
+                    HostedApplicationJobs.state == "passed",
+                )
+            )
+        ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_a_validation_passed_with_stale_signatures_is_recorded_on_its_job(processing, identity):
+    service, repo, _, worker, validator = processing
+    validator.scanner = validator.scanner | {"upstream_signature_version": "28143"}
+    context = identity()
+    _, version = await queued(service, context)
+    assert await worker.run_one()
+    job = await passed_job(repo, version)
+    assert job.safe_details["stale_signature_fallback"] == {
+        "signature_version": "28143",
+        "signature_updated_at": validator.scanner["signature_updated_at"],
+        "upstream_signature_version": "28143",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_validation_with_fresh_signatures_records_no_fallback(processing, identity):
+    service, repo, _, worker, _ = processing
+    context = identity()
+    _, version = await queued(service, context)
+    assert await worker.run_one()
+    assert "stale_signature_fallback" not in (await passed_job(repo, version)).safe_details

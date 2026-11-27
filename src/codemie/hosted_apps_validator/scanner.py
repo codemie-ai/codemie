@@ -17,13 +17,23 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import struct
+import time
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
+from codemie.hosted_apps_validator.logging_config import LOGGER_NAME
+
+logger = logging.getLogger(LOGGER_NAME)
+
+MAXIMUM_SIGNATURE_AGE_SECONDS = 48 * 3600
+# Signatures older than the policy age are still accepted while upstream has published nothing newer,
+# but never beyond this ceiling: a stalled or spoofed upstream record cannot keep old signatures alive forever.
+MAXIMUM_FALLBACK_AGE_SECONDS = 7 * 24 * 3600
 
 
 def unavailable():
@@ -57,7 +67,30 @@ def validate_clamd_configuration(path: Path):
         raise unavailable() from exc
 
 
-def parse_scanner_version(value: str, *, now=None, maximum_age_seconds=48 * 3600):
+class StaleSignatures(ValueError):
+    """The signature database is older than the policy allows and upstream does not excuse it."""
+
+
+def _unexcused(signature: int, age: timedelta, upstream_version: int | None) -> str | None:
+    """Why upstream does not excuse signatures past the policy age, or None when it does."""
+    if upstream_version is None:
+        return "upstream version unknown"
+    if signature < upstream_version:
+        return f"upstream publishes {upstream_version}"
+    if age > timedelta(seconds=MAXIMUM_FALLBACK_AGE_SECONDS):
+        return f"upstream publishes nothing newer, but they exceed {MAXIMUM_FALLBACK_AGE_SECONDS}s"
+    return None
+
+
+def parse_scanner_version(
+    value: str, *, now=None, maximum_age_seconds=MAXIMUM_SIGNATURE_AGE_SECONDS, upstream_version=None
+):
+    """Engine and signature provenance from a clamd ``VERSION`` answer; anything unhealthy fails closed.
+
+    Signatures older than ``maximum_age_seconds`` pass only when ``upstream_version`` (the newest daily
+    version upstream publishes) is given, the local daily version is not older than it, and the database is
+    younger than ``MAXIMUM_FALLBACK_AGE_SECONDS``. The result then also names the upstream version.
+    """
     now = now or datetime.now(timezone.utc)
     try:
         match = re.fullmatch(r"ClamAV (\d+[.]\d+[.]\d+(?:-[a-zA-Z\d.]+)?)/(\d{1,12})/(.{20,40})", value, flags=re.ASCII)
@@ -68,11 +101,77 @@ def parse_scanner_version(value: str, *, now=None, maximum_age_seconds=48 * 3600
             raise ValueError("Unapproved scanner engine")
         # clamd formats this date in its own local time: the deployments pin TZ=UTC on the clamd container.
         updated = datetime.strptime(stamp, "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-        if updated > now + timedelta(minutes=5) or now - updated > timedelta(seconds=maximum_age_seconds):
-            raise ValueError("Stale scanner signatures")
-        return {"version": version, "signature_version": signature, "signature_updated_at": updated.isoformat()}
+        if updated > now + timedelta(minutes=5):
+            raise ValueError(f"Scanner signatures {signature} are dated in the future ({updated.isoformat()})")
+        result = {"version": version, "signature_version": signature, "signature_updated_at": updated.isoformat()}
+        age = now - updated
+        if age <= timedelta(seconds=maximum_age_seconds):
+            return result
+        if reason := _unexcused(int(signature), age, upstream_version):
+            raise StaleSignatures(
+                f"Scanner signatures {signature} from {updated.isoformat()} are older than "
+                f"{maximum_age_seconds}s; {reason}"
+            )
+        return result | {"upstream_signature_version": str(upstream_version)}
     except (ValueError, TypeError) as exc:
         raise unavailable() from exc
+
+
+# Position of the daily signature version in the upstream TXT record.
+DAILY_FIELD = 2
+
+
+def parse_upstream_record(values) -> int:
+    """The daily signature version from the upstream TXT record (``CLAMAV_UPSTREAM_RECORD``).
+
+    The record reads ``engine:main:daily:timestamp:...``, for example ``1.4.7:63:28194:1795777200:1:90:49192:339``.
+    """
+    for value in values:
+        fields = value.split(":")
+        if len(fields) > DAILY_FIELD and re.fullmatch(r"\d{1,12}", fields[DAILY_FIELD], flags=re.ASCII):
+            return int(fields[DAILY_FIELD])
+    raise ValueError(f"Unrecognized upstream signature record: {list(values)!r:.200}")
+
+
+async def resolve_txt(record: str) -> list[str]:
+    import dns.asyncresolver
+
+    answer = await dns.asyncresolver.resolve(record, "TXT", lifetime=3)
+    return [b"".join(item.strings).decode("ascii", errors="replace") for item in answer]
+
+
+class UpstreamSignatures:
+    """The newest daily signature version upstream publishes, looked up in DNS and cached."""
+
+    def __init__(self, record: str, *, ttl=900.0, failure_ttl=60.0, resolve=resolve_txt):
+        self.record, self.ttl, self.failure_ttl, self.resolve = record, ttl, failure_ttl, resolve
+        self._cached: tuple[float, int | str] | None = None
+        # Concurrent callers of an expired cache wait for one lookup instead of each resolving the record.
+        self._lock = asyncio.Lock()
+
+    def _expired(self) -> bool:
+        return self._cached is None or time.monotonic() >= self._cached[0]
+
+    async def daily_version(self) -> int:
+        """The upstream daily version; a failed lookup raises ``ValueError`` and is not retried for a minute."""
+        if self._expired():
+            async with self._lock:
+                if self._expired():
+                    await self._refresh()
+        value = self._cached[1]
+        if isinstance(value, str):
+            raise ValueError(value)
+        return value
+
+    async def _refresh(self) -> None:
+        try:
+            version = parse_upstream_record(await self.resolve(self.record))
+            self._cached = (time.monotonic() + self.ttl, version)
+            logger.info("Upstream ClamAV daily signature version from %s: %d", self.record, version)
+        except Exception as exc:  # noqa: BLE001 - any resolver failure only blocks the stale fallback
+            failure = f"Upstream signature lookup of {self.record} failed: {type(exc).__name__}: {exc}"
+            self._cached = (time.monotonic() + self.failure_ttl, failure)
+            logger.warning(failure)
 
 
 def scan_verdict(value: bytes) -> None:
@@ -92,10 +191,26 @@ def scan_verdict(value: bytes) -> None:
     raise ValueError("Non-clean scanner result")
 
 
+def failure_reason(exc: BaseException) -> str:
+    cause = exc.__cause__ or exc
+    return f"{type(cause).__name__}: {cause}" if str(cause) else type(cause).__name__
+
+
 class ClamAvScanner:
-    def __init__(self, host: str, port: int, *, maximum_age_seconds=48 * 3600, configuration=None):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        maximum_age_seconds=MAXIMUM_SIGNATURE_AGE_SECONDS,
+        configuration=None,
+        upstream=None,
+    ):
         self.configuration = configuration
         self.host, self.port, self.maximum_age_seconds = host, port, maximum_age_seconds
+        self.upstream = upstream
+        # The last health state logged: health runs every few seconds, so only a change is written.
+        self._reported = None
 
     async def _command(self, command):
         writer = None
@@ -116,12 +231,56 @@ class ClamAvScanner:
                 with suppress(OSError):
                     await writer.wait_closed()
 
+    def _report(self, level, state, message, *args):
+        if state != self._reported:
+            self._reported = state
+            logger.log(level, message, *args)
+
+    async def _provenance(self, value):
+        try:
+            return parse_scanner_version(value, maximum_age_seconds=self.maximum_age_seconds)
+        except HostedApplicationError as exc:
+            if self.upstream is None or not isinstance(exc.__cause__, StaleSignatures):
+                raise
+            stale = exc
+        try:
+            upstream = await self.upstream.daily_version()
+        except ValueError as lookup:
+            raise unavailable() from StaleSignatures(f"{stale.__cause__}; {lookup}")
+        return parse_scanner_version(value, maximum_age_seconds=self.maximum_age_seconds, upstream_version=upstream)
+
     async def health(self):
-        if self.configuration is not None:
-            validate_clamd_configuration(self.configuration)
-        if await self._command(b"zPING\x00") != "PONG":
-            raise unavailable()
-        return parse_scanner_version(await self._command(b"zVERSION\x00"), maximum_age_seconds=self.maximum_age_seconds)
+        try:
+            if self.configuration is not None:
+                validate_clamd_configuration(self.configuration)
+            answer = await self._command(b"zPING\x00")
+            if answer != "PONG":
+                raise unavailable() from ValueError(f"clamd answered PING with {answer!r:.100}")
+            provenance = await self._provenance(await self._command(b"zVERSION\x00"))
+        except HostedApplicationError as exc:
+            reason = failure_reason(exc)
+            self._report(logging.ERROR, ("unhealthy", reason), "ClamAV scanner is unhealthy: %s", reason)
+            raise
+        if "upstream_signature_version" in provenance:
+            self._report(
+                logging.WARNING,
+                ("upstream", provenance["signature_version"], provenance["upstream_signature_version"]),
+                "ClamAV signatures %s from %s are older than %ss, accepted: upstream publishes daily version %s",
+                provenance["signature_version"],
+                provenance["signature_updated_at"],
+                self.maximum_age_seconds,
+                provenance["upstream_signature_version"],
+            )
+        else:
+            self._report(
+                logging.INFO,
+                ("healthy", provenance["version"], provenance["signature_version"]),
+                "ClamAV scanner is healthy: engine %s, signatures %s from %s",
+                provenance["version"],
+                provenance["signature_version"],
+                provenance["signature_updated_at"],
+            )
+        return provenance
 
     async def scan(self, path: Path):
         from codemie.core.hosted_applications.policy import POLICY_DEFINITION

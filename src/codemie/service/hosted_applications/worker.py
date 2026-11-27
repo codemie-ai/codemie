@@ -151,6 +151,20 @@ def security_clear(version):
     return version.security_state == "clear"
 
 
+def stale_signature_details(scanner) -> dict:
+    """Marks a validation that passed with signatures past the policy age because upstream had nothing newer."""
+    upstream = scanner.get("upstream_signature_version")
+    if upstream is None:
+        return {}
+    return {
+        "stale_signature_fallback": {
+            "signature_version": scanner["signature_version"],
+            "signature_updated_at": scanner["signature_updated_at"],
+            "upstream_signature_version": upstream,
+        }
+    }
+
+
 class ValidationWorker:
     def __init__(self, repository, storage, validator, monotonic=time.monotonic):
         self.repository, self.storage, self.validator = repository, storage, validator
@@ -560,6 +574,7 @@ class ValidationWorker:
             job.report_key, job.report_digest = output.prefix + "/report.json", hashlib.sha256(report).digest()
             job.safe_details = {
                 **job.safe_details,
+                **stale_signature_details(scanner),
                 "candidate_digest": digest.hex(),
                 "root_count": len(candidate.roots),
                 "entry_count": len(candidate.entries),
@@ -592,6 +607,7 @@ class ValidationWorker:
             job.report_key, job.report_digest = output.prefix + "/report.json", hashlib.sha256(report).digest()
             job.safe_details = {
                 **job.safe_details,
+                **stale_signature_details(scanner),
                 "candidate_digest": candidate_digest.hex(),
                 "file_count": len(candidate.files),
                 "expanded_bytes": candidate.total_bytes,

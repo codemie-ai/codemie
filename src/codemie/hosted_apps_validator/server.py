@@ -57,7 +57,7 @@ from codemie.hosted_apps_validator.preview_capture import (
     preview_request,
 )
 from codemie.core.hosted_applications.preview import PREVIEW_NAME
-from codemie.hosted_apps_validator.scanner import ClamAvScanner
+from codemie.hosted_apps_validator.scanner import ClamAvScanner, UpstreamSignatures
 from codemie.core.hosted_applications.policy import POLICY_VERSION, POLICY_DIGEST
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -70,6 +70,15 @@ RESERVATION_SECONDS = 60
 WILDCARD_HOSTS = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
 PARSER_CODES = ARTIFACT_REJECTION_CODES | LIMIT_REJECTION_CODES | {"VALIDATION_UNAVAILABLE"}
 INSPECTION_FAILED = "Artifact inspection failed safely"
+
+
+# A rejected x-validator-key is logged at most once per interval; the rest are counted into the next entry.
+AUTH_LOG_SECONDS = 60.0
+
+
+def scanner_identity(provenance: dict) -> dict:
+    """The scanner fields one validation must not see change: engine and signature database."""
+    return {key: value for key, value in provenance.items() if key != "upstream_signature_version"}
 
 
 def busy():
@@ -195,6 +204,8 @@ class Inspector:
         self.capture = False  # decided once at startup by configure_capture
         self.landlock_abi = None  # the node's Landlock ABI from the renderer self-test, when it ran
         self.capture_lock = asyncio.Lock()  # one renderer at a time, separate from the validation slots
+        self.auth_log_after = 0.0  # monotonic time before which rejected keys are only counted
+        self.auth_suppressed = 0
 
     def occupied(self):
         return len(self.reservations.keys() | self.validating | self.workspaces.keys())
@@ -202,7 +213,29 @@ class Inspector:
     def authorize(self, request):
         values = request.headers.getlist("x-validator-key")
         if len(values) != 1 or not hmac.compare_digest(values[0], self.secret):
+            if not values:
+                reason = "missing"
+            elif len(values) > 1:
+                reason = "repeated"
+            else:
+                reason = "does not match VALIDATOR_SERVICE_KEY"
+            self._log_rejected_key(request, reason)
             raise HostedApplicationError("VALIDATION_UNAVAILABLE", "Validator authentication failed", 503)
+
+    def _log_rejected_key(self, request, reason):
+        now = time.monotonic()
+        if now < self.auth_log_after:
+            self.auth_suppressed += 1
+            return
+        suppressed, self.auth_suppressed, self.auth_log_after = self.auth_suppressed, 0, now + AUTH_LOG_SECONDS
+        logger.warning(
+            "Validator authentication failed for %s %s from %s: x-validator-key %s (%d more not logged since)",
+            request.method,
+            request.url.path,
+            request.client.host if request.client else "unknown",
+            reason,
+            suppressed,
+        )
 
     async def _reclaim(self, now):
         for key in [key for key, expiry in self.reservations.items() if expiry <= now]:
@@ -364,7 +397,8 @@ class Inspector:
                 for file in files:
                     await self.scanner.scan(file)
                 scanner_after = await self.scanner.health()
-                if scanner_before != scanner_after:
+                # Engine and signatures only: the upstream version may appear or refresh while a job runs.
+                if scanner_identity(scanner_before) != scanner_identity(scanner_after):
                     raise HostedApplicationError(
                         "VALIDATION_UNAVAILABLE", "Scanner changed during inspection; retry", 503
                     )
@@ -519,6 +553,16 @@ def create_app(inspector):
     )
 
 
+def upstream_signatures(environ=os.environ) -> UpstreamSignatures | None:
+    """The upstream lookup that excuses stale signatures; an empty ``CLAMAV_UPSTREAM_RECORD`` switches it off."""
+    record = environ.get("CLAMAV_UPSTREAM_RECORD", "current.cvd.clamav.net").strip()
+    if not record:
+        logger.info("Upstream signature lookup is off: stale ClamAV signatures always block validation")
+        return None
+    logger.info("Stale ClamAV signatures are accepted while %s names no newer daily version", record)
+    return UpstreamSignatures(record)
+
+
 def configured_inspector():
     return Inspector(
         Path(os.environ.get("VALIDATOR_WORKSPACE", "/work")),
@@ -526,6 +570,7 @@ def configured_inspector():
             os.environ["CLAMD_HOST"],
             int(os.environ.get("CLAMD_PORT", "3310")),
             configuration=Path(os.environ["CLAMD_CONFIGURATION"]),
+            upstream=upstream_signatures(),
         ),
         os.environ["VALIDATOR_SERVICE_KEY"],
     )

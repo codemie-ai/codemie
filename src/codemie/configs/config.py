@@ -117,6 +117,9 @@ class Config(BaseSettings):
     # The private validator service (loopback in local development) and its key (at least 32 characters).
     HOSTED_APPS_VALIDATOR_URL: str = "http://127.0.0.1:8091"
     HOSTED_APPS_VALIDATOR_KEY: str = ""
+    # DNS TXT record with the newest ClamAV daily signature version. The API checks it itself before it accepts a
+    # validation done with signatures past the policy age; empty accepts no such validation.
+    HOSTED_APPS_CLAMAV_UPSTREAM_RECORD: str = "current.cvd.clamav.net"
     # Storage per owner: every retained version, covers and uploads in progress.
     HOSTED_APPS_QUOTA_BYTES: int = Field(default=2147483648, ge=1048576)
 

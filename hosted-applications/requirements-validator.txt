@@ -1,7 +1,7 @@
 # Complete dependency set of the hosted validator image (pure-Python wheels), pinned with the same
 # versions and SHA-256 hashes as poetry.lock. Install with:
 #   pip install --require-hashes --only-binary=:all: --no-deps -r requirements-validator.txt
-# Regenerate from poetry.lock whenever starlette or uvicorn change in the main project.
+# Regenerate from poetry.lock whenever starlette, uvicorn or dnspython change in the main project.
 starlette==1.3.1 \
     --hash=sha256:c7372aae11c3c3f26a42df7bd626cec2f47d03483d261d369516a615a53714c6
 anyio==4.15.1 \
@@ -16,3 +16,5 @@ click==8.5.0 \
     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
 h11==0.16.0 \
     --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+dnspython==2.9.2 \
+    --hash=sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8

@@ -13280,4 +13280,4 @@ pdf-svg = ["cairosvg"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "90a362ce1e5d9eb9ea322133829693924f68671f1e63dee34b202f0f3282ac91"
+content-hash = "dd36bddbcf64afe8ad8f2441b3789cc3f99588d9f76134b6a7ab1cceda4691c4"

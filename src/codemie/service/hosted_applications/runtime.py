@@ -130,7 +130,14 @@ class HostedApplicationsRuntime:
 
         self.administration = HostedApplicationAdministration(self.catalog)
         self.launch = HostedApplicationLaunchService(self.catalog, self.settings)
-        self.validator = ValidatorClient(config.HOSTED_APPS_VALIDATOR_URL, config.HOSTED_APPS_VALIDATOR_KEY)
+        from codemie.hosted_apps_validator.scanner import UpstreamSignatures
+
+        record = config.HOSTED_APPS_CLAMAV_UPSTREAM_RECORD.strip()
+        self.validator = ValidatorClient(
+            config.HOSTED_APPS_VALIDATOR_URL,
+            config.HOSTED_APPS_VALIDATOR_KEY,
+            upstream=UpstreamSignatures(record) if record else None,
+        )
         from codemie.service.hosted_applications.retention import RetentionWorker
 
         self.retention = RetentionWorker(self.repository)

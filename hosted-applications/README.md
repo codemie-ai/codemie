@@ -144,6 +144,7 @@ source control or plain values.
 | `HOSTED_APPS_STORAGE_SWEEP_BUDGET_SECONDS` | `20` (default) | Time budget of one sweep run. |
 | `HOSTED_APPS_VALIDATOR_URL` | `http://codemie-hosted-apps-validator.codemie-hosted-apps.svc:8091` | The validator Service of the chart or `kubernetes.yaml`, namespace-qualified because it runs in the hosted applications namespace, not the API's. Default `http://127.0.0.1:8091`, which suits local development only. No path, query or credentials. Plain HTTP stays inside the cluster, like the platform's other internal services; the NetworkPolicy admits only API pods and the key below authenticates the API. Use `https://` when the validator serves TLS. |
 | `HOSTED_APPS_VALIDATOR_KEY` | secret, at least 32 characters | Required. Shared with the validator as `VALIDATOR_SERVICE_KEY`. |
+| `HOSTED_APPS_CLAMAV_UPSTREAM_RECORD` | `current.cvd.clamav.net` | DNS TXT record the API resolves itself before it accepts a validation done with signatures older than 48 hours; it never trusts the upstream version the validator reports. Empty accepts no such validation. Keep it equal to the validator's `CLAMAV_UPSTREAM_RECORD`. |
 | `HOSTED_APPS_QUOTA_BYTES` | `2147483648` (default) | Storage per creator: every retained version, covers and uploads in progress of the applications a user created, whoever uploads them. At least 1 MiB. |
 
 The rest comes from settings the platform already has:
@@ -182,6 +183,7 @@ every other CodeMie route (section 4).
 | `VALIDATOR_TLS_CERT_FILE`, `VALIDATOR_TLS_KEY_FILE` | unset | Set both to serve HTTPS; the API then needs a certificate it trusts. Setting one without the other refuses to start. |
 | `VALIDATOR_WORKSPACE` | `/work` | Scratch volume. The validator works in a private `jobs` directory inside it, recreated empty at every start and checked for owner and mode `0700`. |
 | `CLAMD_HOST`, `CLAMD_PORT` | required, `3310` | `codemie-hosted-apps-clamd` and `3310`: the clamd Service in the same namespace. |
+| `CLAMAV_UPSTREAM_RECORD` | `current.cvd.clamav.net` | DNS TXT record naming the newest ClamAV daily signature version. Signatures older than 48 hours stay accepted while their daily version is not older than this record's, up to 7 days; the lookup is cached for 15 minutes (1 minute after a failure). A failed lookup or a newer upstream version blocks validation as before. Empty switches the lookup off (air-gapped installations with a private mirror). Needs DNS egress, which the validator NetworkPolicy allows. |
 | `VALIDATOR_PREVIEW_CAPTURE` | `true` | Exactly `true` or `false`. `false` switches the preview capture off without a code change. Any other value stops the validator at start. |
 | `VALIDATOR_PREVIEW_CAPTURE_UNSCOPED` | `false` | Exactly `true` or `false`. `true` keeps the capture on a node with Landlock ABI below 6 (before Linux 6.12), where a renderer escape can signal the validator and the parsers (section 13). Set it only to accept that risk on purpose. Any other value stops the validator at start. |
 | `CLAMD_CONFIGURATION` | required | Path of the same read-only `clamd.conf` mounted into clamd. The validator refuses to scan when the policy limits in it do not match. |
@@ -483,7 +485,16 @@ expiry of the sign-in it came from, or at sign-out.
   `HOSTED_APPS_VALIDATOR_URL=http://127.0.0.1:18091`.
 - Signatures are refreshed by freshclam in the clamd container (or by a controlled private mirror); the
   parser never has network access. Monitor signature age. freshclam checks for new signatures roughly
-  every 6 hours (`FRESHCLAM_CHECKS=4`). Separately, the clamd container's liveness probe restarts the
+  every 6 hours (`FRESHCLAM_CHECKS=4`). When upstream publishes no new daily database for more than 48
+  hours, the validator compares the local daily version with `CLAMAV_UPSTREAM_RECORD` and keeps validating
+  while the local one is current, logging `ClamAV signatures ... accepted: upstream publishes daily version`.
+  The API repeats that check with its own `HOSTED_APPS_CLAMAV_UPSTREAM_RECORD` lookup before claiming a job:
+  if it cannot confirm the version, jobs wait and the API logs `Hosted apps validator at ... is unavailable,
+  validation jobs wait: the validator accepts signatures ... past the policy age, ...`. A job that passes
+  this way records `stale_signature_fallback` (signature version, signature date, upstream version) in its
+  safe details.
+  Each change of scanner health is logged by the validator (`ClamAV scanner is unhealthy: <reason>`), and
+  each rejected `x-validator-key` as `Validator authentication failed for <method> <path> from <client>`. Separately, the clamd container's liveness probe restarts the
   container if freshclam is not running (a dead or zombie process), not only if clamd itself stops
   responding to `--ping`.
 - Test clean, EICAR, timeout, oversized and stale-signature cases after every image change.
