@@ -13,24 +13,36 @@
 # limitations under the License.
 
 import logging
+from http import HTTPStatus
 import re
+import threading
 import traceback
 from enum import Enum
 from typing import Optional, Tuple, Dict, Any
+from urllib.parse import urlparse
 
+import requests
 from atlassian.bitbucket.cloud.repositories import Repository
 from pydantic import BaseModel, Field
 
 from codemie_tools.base.errors import InvalidCredentialsError
 from codemie_tools.git.azure_devops.tools import AzureDevOpsClient
+from codemie_tools.git.bitbucket.bitbucket_errors import build_api_error, derive_bitbucket_cloud_target
 from codemie_tools.git.bitbucket.custom_bitbucket_wrapper import (
     CustomBitbucketApiWrapper,
+    bitbucket_auth_style,
 )
 from codemie_tools.git.github.custom_github_api_wrapper import CustomGitHubAPIWrapper
 from codemie_tools.git.gitlab.custom_gitlab_api_wrapper import CustomGitLabAPIWrapper
 
 logger = logging.getLogger(__name__)
 
+BITBUCKET_AUTH_HINT = (
+    "set Token Name to your Bitbucket username and Token to an API token or app password, "
+    "or leave Token Name empty and put an access token in Token"
+)
+_BITBUCKET_INIT_LOCK = threading.Lock()
+BITBUCKET_PLACEHOLDER_USERNAMES = frozenset({"x-token-auth", "x-bitbucket-api-token-auth", "oauth2"})
 NO_GIT_CREDS_FOUND_LOG = "No Git credentials found for this repository"
 CLIENT_ERROR_MESSAGE = "Client is not initialized"
 NO_GIT_CREDS_FOUND_MESSAGE = "No Git credentials found for repository. Provide Git credentials in 'Integrations'"
@@ -63,6 +75,9 @@ class GitCredentials(BaseModel):
     )
     token_name: Optional[str] = Field(
         default=None, description="Token name or identifier for reference", example="my-project-token"
+    )
+    bitbucket_wrapper: Optional[Any] = Field(
+        default=None, exclude=True, repr=False, description="Bitbucket API client shared by the tools of one toolkit"
     )
 
     # GitHub App Authentication (GitHub only)
@@ -196,22 +211,51 @@ def init_github_api_wrapper(git_creds: GitCredentials):
         return None
 
 
-def init_bitbucket_api_wrapper(git_creds: GitCredentials):
-    try:
-        if not git_creds.token:
-            return None
-        base_url, project_and_repo_str = split_git_url(git_creds.repo_link)
-        project_and_repo = project_and_repo_str.replace("/", "", 1).split("/")
-        project_key = project_and_repo[0]
-        repo_name = project_and_repo[1].replace(".git", "").replace("/", "", 1)
+def build_bitbucket_api_wrapper(git_creds: GitCredentials) -> CustomBitbucketApiWrapper:
+    """Build the Cloud wrapper or raise a typed InvalidCredentialsError (no secrets in the message)."""
+    api_url, project_key, repo_name = derive_bitbucket_cloud_target(git_creds.repo_link)
+    api_host = urlparse(api_url).hostname
+    logger.info(
+        f"Bitbucket API init: clone_host={urlparse(git_creds.repo_link).hostname} api_host={api_host} "
+        f"auth={bitbucket_auth_style(git_creds.token)} token_present={bool(git_creds.token)}"
+    )
+
+    def open_wrapper(username: str | None = None) -> CustomBitbucketApiWrapper:
         return CustomBitbucketApiWrapper(
-            url=base_url,
+            url=api_url,
             token=git_creds.token,
             project_key=project_key,
             repository_slug=repo_name,
             base_branch=git_creds.base_branch,
             active_branch=git_creds.base_branch,
+            username=username,
         )
+
+    try:
+        try:
+            return open_wrapper()
+        except requests.HTTPError as e:
+            # Same Token Name + Token that clone uses: legacy app passwords are not valid bearer tokens
+            username = git_creds.token_name
+            rejected = e.response is not None and e.response.status_code == HTTPStatus.UNAUTHORIZED
+            if not (rejected and username and username not in BITBUCKET_PLACEHOLDER_USERNAMES):
+                raise
+            logger.info("Bitbucket API init: retrying with Token Name and Token as basic auth")
+            return open_wrapper(username)
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else 0
+        raise build_api_error(status, api_host, "Bitbucket Cloud", BITBUCKET_AUTH_HINT) from e
+    except requests.Timeout as e:
+        raise build_api_error("timeout", api_host, "Bitbucket Cloud") from e
+    except requests.ConnectionError as e:
+        raise build_api_error("connection", api_host, "Bitbucket Cloud") from e
+
+
+def init_bitbucket_api_wrapper(git_creds: GitCredentials):
+    try:
+        if not git_creds.token:
+            return None
+        return build_bitbucket_api_wrapper(git_creds)
     except Exception:
         stacktrace = traceback.format_exc()
         logger.error(
@@ -260,16 +304,27 @@ def validate_gitlab_wrapper(api_wrapper: [CustomGitLabAPIWrapper], git_creds: Gi
 
 def validate_bitbucket(bitbucket: Optional[Repository], git_creds: GitCredentials):
     if bitbucket is not None:
-        return
+        return bitbucket
+    if git_creds.bitbucket_wrapper is not None:
+        return git_creds.bitbucket_wrapper
+    # ponytail: one global lock, only taken while no wrapper exists yet; per-toolkit lock if contention shows up
+    with _BITBUCKET_INIT_LOCK:
+        return _validate_bitbucket_locked(git_creds)
+
+
+def _validate_bitbucket_locked(git_creds: GitCredentials):
+    if git_creds.bitbucket_wrapper is not None:
+        return git_creds.bitbucket_wrapper
 
     if git_creds.token is None or git_creds.token == "":
         logger.error(NO_GIT_CREDS_FOUND_LOG)
         raise InvalidCredentialsError(NO_GIT_CREDS_FOUND_MESSAGE)
     try:
-        bitbucket = init_bitbucket_api_wrapper(git_creds)
-        if bitbucket is None:
-            raise InvalidCredentialsError(CLIENT_ERROR_MESSAGE)
-        return bitbucket
+        # one wrapper per toolkit, so the tools share active_branch after a lazy recovery
+        git_creds.bitbucket_wrapper = build_bitbucket_api_wrapper(git_creds)
+        return git_creds.bitbucket_wrapper
+    except InvalidCredentialsError:
+        raise
     except Exception:
         stacktrace = traceback.format_exc()
         logger.error(
@@ -282,7 +337,7 @@ def validate_bitbucket(bitbucket: Optional[Repository], git_creds: GitCredential
         )
 
 
-def validate_github_wrapper(api_wrapper: Optional[CustomGitHubAPIWrapper], git_creds: GitCredentials):
+def validate_github_wrapper(api_wrapper: CustomGitHubAPIWrapper | None, git_creds: GitCredentials):
     if api_wrapper is not None:
         return
 

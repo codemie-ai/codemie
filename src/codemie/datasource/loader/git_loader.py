@@ -258,6 +258,13 @@ class GitBatchLoader(GitLoader, BaseDatasourceLoader):
         if creds and getattr(creds, 'use_header_auth', False):
             auth_header = _build_auth_header(creds)
 
+        logger.info(
+            f"Git clone init: clone_host={urlparse(repo.link).hostname} "
+            f"auth={'header' if auth_header else 'url'} "
+            f"token_name_set={bool(getattr(creds, 'token_name', None))} "
+            f"token_present={bool(getattr(creds, 'token', None))}"
+        )
+
         return cls(
             clone_url=clone_url,
             repo_path=repo_local_path,

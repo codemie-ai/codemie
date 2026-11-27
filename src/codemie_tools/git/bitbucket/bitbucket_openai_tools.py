@@ -64,7 +64,7 @@ class CreateBitbucketBranchTool(CodeMieTool):
     args_schema: Type[BaseModel] = BranchInput
 
     def execute(self, branch_name: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         created_branch = self.repo_wrapper.branches.create(name=branch_name, commit=self.repo_wrapper.base_branch)
         self.repo_wrapper.active_branch = created_branch.name
         return f"Branch '{created_branch.name}' created successfully, and set as current active branch."
@@ -84,7 +84,7 @@ class SetActiveBranchTool(CodeMieTool):
     args_schema: Type[BaseModel] = BranchInput
 
     def execute(self, branch_name: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         try:
             self.repo_wrapper.active_branch = self.repo_wrapper.branches.get(branch_name).name
             return f"Switched to branch '{branch_name}'."
@@ -109,7 +109,7 @@ class ListBranchesTool(CodeMieTool):
     args_schema: Optional[Type[BaseModel]] = ListBranchesToolInput
 
     def execute(self, query: str = "", **kwargs):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         branches = [branch.name for branch in self.repo_wrapper.branches.each()]
         if branches:
             branches_str = "\n".join(branches)
@@ -141,7 +141,7 @@ class CreatePRTool(CodeMieTool):
     args_schema: Type[BaseModel] = CreatePRInput
 
     def execute(self, pr_title: str, pr_body: str, source_branch: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         created_pr = self.repo_wrapper.pullrequests.create(
             pr_title, source_branch, self.repo_wrapper.base_branch, pr_body
         )
@@ -173,7 +173,7 @@ class DeleteFileTool(CodeMieTool):
     args_schema: Type[BaseModel] = DeleteFileInput
 
     def execute(self, file_path: str, commit_message: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
 
         self.repo_wrapper.sources.create(self.repo_wrapper.active_branch, commit_message, file_path)
         return f"Successfully deleted file {file_path}"
@@ -211,7 +211,7 @@ class CreateFileTool(CodeMieTool):
     args_schema: Type[BaseModel] = CreateFileInput
 
     def execute(self, file_path: str, file_contents: str, commit_message: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         self.repo_wrapper.sources.create(
             self.repo_wrapper.active_branch,
             commit_message,
@@ -246,11 +246,11 @@ class UpdateFileBitbucketTool(UpdateFileGitTool):
     args_schema: Type[BaseModel] = UpdateFileInput
 
     def read_file(self, file_path):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         return self.repo_wrapper.sources.read_file_or_directory_contents(self.repo_wrapper.active_branch, file_path)
 
     def update_file(self, file_path, new_content, commit_message):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         self.repo_wrapper.sources.create(
             self.repo_wrapper.active_branch,
             commit_message,
@@ -329,7 +329,7 @@ class GetPullRequestChanges(CodeMieTool):
     handle_tool_error: bool = True
 
     def execute(self, pr_number: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         try:
             mr = self.repo_wrapper.pullrequests.get(pr_number)
 
@@ -361,7 +361,7 @@ class CreatePullRequestChangeComment(CodeMieTool):
     handle_tool_error: bool = True
 
     def execute(self, pr_number: str, file_path: str, line_number: int, comment: str, *args):
-        validate_bitbucket(self.repo_wrapper, self.credentials)
+        self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         try:
             mr = self.repo_wrapper.pullrequests.get(pr_number)
 

@@ -15,6 +15,7 @@
 import base64
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch, mock_open, MagicMock, Mock
 
 import pytest
@@ -734,3 +735,30 @@ def test_build_auth_header_bare_ghe_url_passes_base_url(mock_get_token):
     )
     _build_auth_header(creds)
     assert mock_get_token.call_args.kwargs.get("base_url") == "https://ghe.company.com"
+
+
+def test_bitbucket_one_integration_drives_clone_and_agent_api():
+    """EPMCDME-13306: the stored name/token that clone the repo for indexing also start the agent API client."""
+    from codemie_tools.git.bitbucket.bitbucket_errors import derive_bitbucket_cloud_target
+    from codemie_tools.git.bitbucket.custom_bitbucket_wrapper import bitbucket_auth_style
+
+    link = "https://bitbucket.org/ws/repo.git"
+    creds = Credentials(token_name="bb-user", token="API-TOKEN", url=link)
+    repo = GitRepo(
+        name="repo", branch="main", indexType=CodeIndexType.CODE, appId="app", link=link, description="bitbucket"
+    )
+
+    assert _build_clone_url(creds, repo) == "https://bb-user:API-TOKEN@bitbucket.org/ws/repo.git"
+    assert derive_bitbucket_cloud_target(link) == ("https://api.bitbucket.org", "ws", "repo")
+    assert bitbucket_auth_style(creds.token) == "bearer"
+
+
+def test_clone_init_logs_host_and_auth_mode_without_secrets():
+    creds = SimpleNamespace(token="S3CRET", token_name="bb-user", use_header_auth=False)
+    repo = MagicMock(link="https://bitbucket.org/ws/repo.git", branch="main", files_filter=None)
+    repo.get_repo_local_file_path.return_value = "/tmp/x"
+    with patch("codemie.datasource.loader.git_loader.logger") as log:
+        GitBatchLoader.create_loader(repo, creds)
+    line = log.info.call_args.args[0]
+    assert "clone_host=bitbucket.org auth=url token_name_set=True token_present=True" in line
+    assert "S3CRET" not in line

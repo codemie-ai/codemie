@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Fix EPMCDME-13306: Bitbucket agent tools fail though datasource indexing works, because API URL/credentials are derived only from the clone integration URL/token; add correct derivation/validation, clear errors and logging.",
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Target instance type (Cloud vs Server/DC), integration URL form and token type are unknown; whether separate API fields are wanted (UI change) is an open design decision; live repro is impossible locally." },
+    { "dimension": "technical_risk", "reason": "No exact precedent: closest pattern is init_bitbucket_api_wrapper/validate_bitbucket, which swallows exceptions and does not cover surfacing root cause safely or secret-free logging. Shared GitCredentials/validate_* contracts serve four providers (regression risk). A Server/DC path would need a new client." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: secret-safe logging/credential handling gap in the closest existing pattern",
+    "Requirements Clarity at L: ambiguous expected behavior and open design decisions"
+  ],
+  "split_recommendation": null
+}

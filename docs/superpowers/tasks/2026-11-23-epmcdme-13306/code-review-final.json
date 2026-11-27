@@ -1,0 +1,232 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved; CR-001..004 resolved, CR-005/006 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted recommended dispositions: fix-now CR-001..004, fix-later CR-005/006"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved; CR-001..004 resolved, CR-005/006 fix-later"
+    }
+  ],
+  "reviewed_head": "2a03738d74f018d08414ceff1dc2acba1bd345cf",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001 to CR-003 resolved in source at HEAD and CR-004 resolved by a mapped accept decision with rationale. CR-005 and CR-006 were outside the fix set and not re-checked.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/git/bitbucket/bitbucket_errors.py",
+      "line": 1,
+      "title": "New module lacks future annotations import",
+      "problem": "code-quality.md says to add 'from __future__ import annotations' in new modules; bitbucket_errors.py omits it.",
+      "impact": "Documented code-quality guidance for new modules not met; blocks the workflow.",
+      "recommendation": "Add 'from __future__ import annotations' after the license header.",
+      "status": "resolved",
+      "check_notes": "bitbucket_errors.py:15 now has 'from __future__ import annotations'.",
+      "fix": {
+        "change": "added from __future__ import annotations to bitbucket_errors.py",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/git/bitbucket/custom_bitbucket_wrapper.py",
+      "line": 34,
+      "title": "Bare dict return annotation",
+      "problem": "bitbucket_auth_kwargs returns bare 'dict'; code-quality.md prefers parameterized generics.",
+      "impact": "Documented code-quality rule broken in new code; blocks the workflow.",
+      "recommendation": "Annotate as dict[str, str].",
+      "status": "resolved",
+      "check_notes": "custom_bitbucket_wrapper.py:34 now returns dict[str, str].",
+      "fix": {
+        "change": "bitbucket_auth_kwargs returns dict[str, str]",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_tools/git/bitbucket/test_bitbucket_tools.py",
+      "title": "AC6: six adopted tool sites have no re-init test",
+      "problem": "Tests cover only ListBranches, CreateFile, DeleteFile and CreatePR. UpdateFileBitbucketTool (read_file/update_file), CreateBitbucketBranchTool, SetActiveBranchTool, GetPullRequestChanges and CreatePullRequestChangeComment are untested. AC6 requires write ops incl. file update, so it is partial.",
+      "impact": "If the self.repo_wrapper assignment is dropped at one of these sites (the original bug), a tool built with repo_wrapper=None raises AttributeError and no test fails.",
+      "recommendation": "For each untested tool build it with repo_wrapper=None, patch codemie_tools.git.utils.build_bitbucket_api_wrapper to return a MagicMock, call execute/read_file/update_file, assert the mock's method was called and tool.repo_wrapper is the mock.",
+      "status": "resolved",
+      "check_notes": "Re-init tests now cover update-file/read_file, create-branch, set-active-branch, get-pr-changes and pr-comment, each asserting the wrapper call and tool.repo_wrapper.",
+      "fix": {
+        "change": "added re-init tests for update-file, create-branch, set-active-branch, get-pr-changes, pr-comment tools",
+        "test": "tests/codemie_tools/git/bitbucket/test_bitbucket_tools.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "unknown",
+      "title": "AC10: reporter environment not confirmed",
+      "problem": "AC10 requires confirming the reporter's host, instance type and token type before closing, and opening a Server/DC follow-up if the host is not bitbucket.org. No artifact evidences this.",
+      "impact": "If the reporter uses Server/DC, this Cloud-only fix does not resolve the ticket and those links are now refused.",
+      "recommendation": "Confirm host, instance and token type with the reporter; record the outcome, and open a Server/DC follow-up if not bitbucket.org.",
+      "status": "decided",
+      "check_notes": "fix_evidence maps decision outcome 'accept' with non-empty rationale; AC10 stays open for the human follow-up.",
+      "fix": {
+        "change": "accepted: reporter host/instance/token type undetermined; AC10 stays open pending confirmation with reporter",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "accept",
+        "rationale": "Instance type to be confirmed with the reporter before closing the ticket; AC10 stays open; if the host is not bitbucket.org a Server/DC follow-up is needed."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/git/bitbucket/custom_bitbucket_wrapper.py",
+      "line": 29,
+      "title": "Colon-count auth style heuristic is brittle",
+      "problem": "bitbucket_auth_style treats exactly one ':' as basic. Tokens with 2+ colons go bearer; ':pw' or 'user:' yield an empty half sent as basic.",
+      "impact": "Narrow trigger: only unusual tokens; the result is a typed 401 error, with no silent success. Reachability not exhaustively confirmed.",
+      "recommendation": "Use partition and require non-empty user and password, with no ':' in the password, for basic; otherwise bearer.",
+      "status": "wont-fix",
+      "check_notes": "Not graded: advisory outside the fix set.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/git/utils.py",
+      "line": 221,
+      "title": "Typed mapping misses odd request errors",
+      "problem": "HTTPError with no response gives 'HTTP 0 ... unexpected response'; other RequestExceptions (InvalidURL, TooManyRedirects) are not mapped and fall to the generic message.",
+      "impact": "Rare triggers; the user still gets an InvalidCredentialsError, only with less specific text.",
+      "recommendation": "Map no-response HTTPError to 'connection' and catch requests.RequestException as 'connection'.",
+      "status": "wont-fix",
+      "check_notes": "Not graded: advisory outside the fix set.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC6: mocked tests for ListBranchesTool and write ops through same wrapper; first init None then re-init",
+      "status": "partial",
+      "notes": "UpdateFileBitbucketTool and 4 other tools have no re-init test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: GitHub and GitLab init tests still pass unchanged",
+      "status": "pending-stage-7",
+      "notes": "no GitHub/GitLab edits; full-suite run remains"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: confirm reporter's host, instance and token type before closing; open Server/DC follow-up if not bitbucket.org",
+      "status": "partial",
+      "notes": "process step with no artifact in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 1-8 and AC1-AC5, AC7, AC8",
+      "status": "pass",
+      "notes": "met per acceptance lens"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects all match EPMCDME-####: Description"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "bitbucket_errors.py lacks 'from __future__ import annotations'; bitbucket_auth_kwargs uses bare '-> dict'."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide absent from repo; no concrete security issue seen independently"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "AC6 is partial (6 of 9 adopted tool sites untested, incl. update-file), AC10 needs a human decision, and two blocking code-quality standards findings remain. 2 advisory findings, 0 deferred, 10 dismissed as noise; all lenses ran, confidence low because a decision_needed remains.",
+    "confidence": "low",
+    "risk_flags": [
+      "auth",
+      "security"
+    ]
+  }
+}

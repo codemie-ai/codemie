@@ -23,10 +23,32 @@ from requests import HTTPError
 logger = logging.getLogger(__name__)
 
 
+BITBUCKET_API_TIMEOUT = 15  # seconds; atlassian default is 75
+
+
+def bitbucket_auth_style(token: str) -> str:
+    """`user:app_password` means basic auth, anything else is a bearer access token."""
+    return "basic" if token.count(":") == 1 else "bearer"
+
+
+def bitbucket_auth_kwargs(token: str, username: str | None = None) -> dict[str, str]:
+    """`username` is the integration's Token Name: it makes `token` the basic-auth password."""
+    if username:
+        return {"username": username, "password": token}
+    if bitbucket_auth_style(token) == "basic":
+        username, password = token.split(":")
+        return {"username": username, "password": password}
+    return {"token": token}
+
+
 class Sources(BitbucketCloudBase):
     def __init__(self, url, *args, **kwargs):
         """See BitbucketCloudBase."""
         super(Sources, self).__init__(url, *args, **kwargs)
+
+    def log_curl_debug(self, method, url, data=None, headers=None, level=logging.DEBUG):  # noqa: ARG002  # base-class signature
+        """Log method and url only: headers may carry Authorization and data may carry file contents."""
+        logger.log(level, "curl --silent -X %s '%s'", method, url)
 
     def request(
         self,
@@ -79,7 +101,6 @@ class Sources(BitbucketCloudBase):
         response.encoding = "utf-8"
 
         logger.debug("HTTP: %s %s -> %s %s", method, path, response.status_code, response.reason)
-        logger.debug("HTTP: Response text -> %s", response.text)
         if advanced_mode:
             return response
 
@@ -175,13 +196,17 @@ class CustomPullRequests(PullRequests):
 
 
 class CustomBitbucketApiWrapper(Repository):
-    def __init__(
-        self, url: str, token: str, project_key: str, repository_slug: str, base_branch: str, active_branch: str
+    def __init__(  # noqa: PLR0913  # mirrors the Bitbucket client arguments
+        self,
+        url: str,
+        token: str,
+        project_key: str,
+        repository_slug: str,
+        base_branch: str,
+        active_branch: str,
+        username: str | None = None,
     ):
-        if "https://bitbucket.org" in url:
-            url = url.replace("bitbucket.org", "api.bitbucket.org")
-
-        cloud = Cloud(url=url, token=token)
+        cloud = Cloud(url=url, timeout=BITBUCKET_API_TIMEOUT, **bitbucket_auth_kwargs(token, username))
         repository = cloud.repositories.get(project_key, repository_slug)
 
         super(CustomBitbucketApiWrapper, self).__init__(repository.data, **cloud._new_session_args)

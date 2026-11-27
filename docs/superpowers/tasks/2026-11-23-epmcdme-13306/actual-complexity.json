@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Auth-style selection by token type, typed API errors without secrets, and log redaction are security-sensitive; no exact precedent, with edge-case test tables added." },
+    { "dimension": "file_change_estimate", "reason": "9 files (4 source incl. new bitbucket_errors.py and shared git/utils.py, 5 test files), 482 insertions, 28 deletions, mostly in one package." }
+  ],
+  "red_flags_applied": ["Technical Risk: security/secret-handling and authentication behaviour affected"],
+  "split_recommendation": null
+}
