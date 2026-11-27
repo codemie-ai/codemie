@@ -1,0 +1,62 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-12760_code-executor-session-not-open",
+ "head": "a8b255b25094a05461c61938dd4cb10429d8860d",
+ "runner": "poetry",
+ "started_at": "2026-11-26T00:00:00Z",
+ "completed_at": "2026-11-26T00:00:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "ruff-check",
+   "source": "guide",
+   "status": "PASS",
+   "command": "ruff check (linux docker, ruff 0.5.x pip-installed)"
+  },
+  {
+   "id": "ruff-format",
+   "source": "guide",
+   "status": "PASS",
+   "command": "ruff format --check"
+  },
+  {
+   "id": "ruff-changed",
+   "source": "guide",
+   "status": "PASS",
+   "command": "python scripts/check_ruff_changed.py"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "PASS",
+   "command": "pytest tests/codemie_tools/data_management/code_executor (linux docker)",
+   "notes": "820 passed, 1 failed (baseline test_tool_call_channel::test_a_failing_listener_never_breaks_the_channel, identical on origin/main). test_k3s_manifest not collected in this path. Image lacked ruff/xdist/env/mock; pip-installed ephemerally."
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "N/A",
+   "command": "make build",
+   "notes": "out of requested scope"
+  },
+  {
+   "id": "ci",
+   "source": "ci",
+   "status": "N/A",
+   "command": ".gitlab-ci.yml",
+   "notes": "only wait-ci-init guard; no runnable checks"
+  },
+  {
+   "id": "gitleaks-hook",
+   "source": "hook",
+   "status": "N/A",
+   "command": "codemie-gitleaks",
+   "notes": "out of requested scope; owed to commit time/CI"
+  }
+ ],
+ "failures": {},
+ "baseline_failures": [
+  "tests/codemie_tools/data_management/code_executor/test_tool_call_channel.py::TestParallelCalls::test_a_failing_listener_never_breaks_the_channel"
+ ]
+}

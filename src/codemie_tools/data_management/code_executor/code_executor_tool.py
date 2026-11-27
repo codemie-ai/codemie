@@ -17,14 +17,14 @@ import os
 import re
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Type, Optional, Any, List, Tuple
 
 from codemie.repository.base_file_repository import FileRepository
 from langchain_core.tools import ToolException
 from llm_sandbox import SandboxSession
-from llm_sandbox.exceptions import SandboxTimeoutError
+from llm_sandbox.exceptions import NotOpenSessionError, SandboxTimeoutError
 from llm_sandbox.security import SecurityPolicy
 from pydantic import BaseModel, Field
 
@@ -53,6 +53,12 @@ from codemie_tools.data_management.code_executor.security_policies import (
     get_restricted_module_names,
 )
 from codemie_tools.data_management.code_executor.session_manager import SandboxSessionManager
+from codemie_tools.data_management.code_executor.session_retry import (
+    SESSION_UNAVAILABLE_MESSAGE,
+    SessionNotUsable,
+    environment_unavailable,
+    run_with_session_retry,
+)
 from codemie_tools.data_management.code_executor.tools_vars import (
     CODE_EXECUTOR_TOOL,
     COMMON_SANDBOX_LIBRARIES,
@@ -61,6 +67,9 @@ from codemie_tools.data_management.code_executor.tools_vars import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A caller waits for the pod lock this long beyond one execution timeout: the holder's step plus its file transfer.
+_POD_LOCK_WAIT_MARGIN_SECONDS = 30.0
 
 NOT_CONFIGURED_MESSAGE = (
     "Code Executor is not configured on this deployment (it needs CODE_EXECUTOR_ENABLED=true and a "
@@ -74,10 +83,6 @@ def is_standalone() -> bool:
 
 def is_code_executor_enabled() -> bool:
     return os.getenv("CODE_EXECUTOR_ENABLED", "false").lower() == "true"
-
-
-def _environment_unavailable(detail: str) -> str:
-    return f"The code execution environment is unavailable (this is not a problem with your code): {detail}"
 
 
 _DENIAL_EVENT_FIELD_LIMITS: dict[str, int] = {
@@ -518,28 +523,7 @@ class CodeExecutorTool(CodeMieTool):
                     sandbox_run,
                 )
 
-            with self._sandbox_session(user_workdir, sandbox_run) as session:
-                if self.input_files:
-                    self._upload_files_to_sandbox(session, self.input_files, user_workdir)
-
-                self._validate_code_security(session, code, user_id=self.user_id, creator_env=self.config.creator_env)
-
-                result, exec_time = self._execute_code_sandbox(session, guarded_code)
-                if sandbox_run is not None:
-                    sandbox_run.set_exit_code(getattr(result, "exit_code", None))
-                self._log_execution_timing(0.0, exec_time)
-                self._log_guard_denials(result.stdout or "", result.stderr or "", workdir=user_workdir)
-
-                result_text = self._format_execution_result(result)
-                exported_files = self._export_files_from_execution(session, export_files, user_workdir)
-                if exported_files:
-                    logger.info(
-                        f"files_exported: user_id={self.user_id}, paths={exported_files}, "
-                        f"created_by_env={self.config.creator_env}, domain=code_executor"
-                    )
-                    result_text += ", ".join(exported_files)
-
-                return result_text
+            return self._run_in_sandbox_with_retry(code, guarded_code, export_files, user_workdir, sandbox_run)
 
         except ImportError as e:
             raise ToolException(
@@ -547,10 +531,13 @@ class CodeExecutorTool(CodeMieTool):
             ) from e
         except SandboxFailure as e:
             if e.outcome == RunOutcome.SANDBOX_ERROR:
-                raise SandboxFailure(_environment_unavailable(str(e)), e.outcome) from e
+                raise SandboxFailure(environment_unavailable(str(e)), e.outcome) from e
             raise
         except ToolException:
             raise
+        except NotOpenSessionError as e:
+            logger.error(f"code_executor_session_not_open: error={type(e).__name__}, domain=code_executor")
+            raise ToolException(SESSION_UNAVAILABLE_MESSAGE) from e
         except Exception as e:
             # Enhanced error logging with exception type and details
             error_type = type(e).__name__
@@ -565,7 +552,82 @@ class CodeExecutorTool(CodeMieTool):
             # Reaching here means the execution environment failed, not the user's code (code errors come
             # back as a non-zero exit code and are reported by _format_execution_result).
             detailed_error = f"{error_type}: {error_msg}" if error_msg else f"{error_type}: {error_repr}"
-            raise ToolException(_environment_unavailable(detailed_error)) from e
+            raise ToolException(environment_unavailable(detailed_error)) from e
+
+    def _run_in_sandbox_with_retry(
+        self,
+        code: str,
+        guarded_code: str,
+        export_files: list[str] | None,
+        user_workdir: str,
+        sandbox_run: SandboxRunObserver | None,
+    ) -> str:
+        return run_with_session_retry(
+            lambda replacement: self._run_in_sandbox(
+                code, guarded_code, export_files, user_workdir, sandbox_run, replacement=replacement
+            ),
+            SandboxSessionManager(config=self.config).evict,
+            self.user_id,
+        )
+
+    def _run_in_sandbox(  # noqa: PLR0913  # one pass of the sandbox block; all inputs are needed
+        self,
+        code: str,
+        guarded_code: str,
+        export_files: list[str] | None,
+        user_workdir: str,
+        sandbox_run: SandboxRunObserver | None,
+        replacement: bool = False,
+    ) -> str:
+        """One pass of acquire, upload, validate, run and export in a pooled sandbox session."""
+        with ExitStack() as stack:
+            try:
+                session = stack.enter_context(
+                    # The observer already saw the first acquire; do not count the request twice.
+                    self._sandbox_session(user_workdir, None if replacement else sandbox_run)
+                )
+            except ToolException as e:
+                if not replacement:
+                    raise
+                raise SessionNotUsable from e
+            # Hold the pod lock from upload to export so no other caller can replace or evict this session mid-step.
+            session_manager = SandboxSessionManager(config=self.config)
+            pod_lock = session_manager._get_or_create_lock(getattr(session, "_codemie_pod_name", None) or "unknown_pod")
+            wait = self.config.execution_timeout + _POD_LOCK_WAIT_MARGIN_SECONDS
+            if not pod_lock.acquire(timeout=wait):
+                logger.error(f"code_executor_pod_lock_timeout: waited={wait:g}s, domain=code_executor")
+                raise ToolException(SESSION_UNAVAILABLE_MESSAGE)
+            stack.callback(pod_lock.release)
+            if not getattr(session, "is_open", True):
+                raise SessionNotUsable(session)
+            # The library timer must not close the session under this step, and a queue behind it keeps it alive.
+            session_manager.refresh_session_timer(session)
+            stack.callback(session_manager.refresh_session_timer, session)
+
+            try:
+                if self.input_files:
+                    self._upload_files_to_sandbox(session, self.input_files, user_workdir)
+                self._validate_code_security(session, code, user_id=self.user_id, creator_env=self.config.creator_env)
+            except NotOpenSessionError as e:
+                # Closed before the user's code was submitted, so a replacement session is safe.
+                raise SessionNotUsable(session) from e
+
+            result, exec_time = self._execute_code_in_locked_session(session, guarded_code)
+            if sandbox_run is not None:
+                sandbox_run.set_exit_code(getattr(result, "exit_code", None))
+            self._log_execution_timing(0.0, exec_time)
+            self._log_guard_denials(result.stdout or "", result.stderr or "", workdir=user_workdir)
+
+            result_text = self._format_execution_result(result)
+            exported_files = self._export_files_from_execution(session, export_files, user_workdir)
+            if exported_files:
+                logger.info(
+                    f"files_exported: user_id={self.user_id}, paths={exported_files}, "
+                    f"created_by_env={self.config.creator_env}, domain=code_executor"
+                )
+                result_text += ", ".join(exported_files)
+
+            return result_text
 
     @staticmethod
     def _ensure_executor_configured() -> None:
@@ -740,6 +802,19 @@ class CodeExecutorTool(CodeMieTool):
         Raises:
             ToolException: If execution times out
         """
+        # Get per-pod lock for thread-safe execution
+        # Multiple threads can use the same session, but only one can execute at a time
+        from codemie_tools.data_management.code_executor.session_manager import (
+            SandboxSessionManager,
+        )
+
+        pod_name = getattr(session, "_codemie_pod_name", None)
+        lock = SandboxSessionManager(config=self.config)._get_or_create_lock(pod_name or "unknown_pod")
+        with lock:
+            return self._execute_code_in_locked_session(session, code)
+
+    def _execute_code_in_locked_session(self, session, code: str) -> tuple[Any, float]:
+        """Run code in a session whose pod lock the caller already holds (see `_execute_code_sandbox`)."""
         start_time = time.time()
         timeout = self.config.execution_timeout
 
@@ -748,21 +823,11 @@ class CodeExecutorTool(CodeMieTool):
         code_summary = f"{len(code_lines)} lines, {len(code)} chars"
         first_line = code_lines[0][:60] + "..." if len(code_lines[0]) > 60 else code_lines[0]
 
-        # Get pod name from session attribute (set by session manager)
-        pod_name = getattr(session, "_codemie_pod_name", None)
-
-        # Get per-pod lock for thread-safe execution
-        # Multiple threads can use the same session, but only one can execute at a time
-        from codemie_tools.data_management.code_executor.session_manager import (
-            SandboxSessionManager,
-        )
-
-        session_manager = SandboxSessionManager(config=self.config)
-        lock = session_manager._get_or_create_lock(pod_name or "unknown_pod")
-
         try:
-            with lock:
-                result = session.run(code, timeout=timeout)
+            # Closed between acquisition and now: nothing has been submitted yet, so the caller may retry.
+            if not getattr(session, "is_open", True):
+                raise SessionNotUsable(session)
+            result = session.run(code, timeout=timeout)
         except SandboxTimeoutError as e:
             error_msg = (
                 f"Code execution timed out after {timeout:g} seconds. "

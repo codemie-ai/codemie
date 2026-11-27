@@ -1,0 +1,57 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-12760_code-executor-session-not-open",
+ "head": "9dbff0b5525726d810884960b7e1b41daa6f7af4",
+ "runner": "poetry",
+ "started_at": "2026-11-20T15:38:00Z",
+ "completed_at": "2026-11-20T15:43:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 5000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 23000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 4000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 1000,
+   "command": "make gitleaks",
+   "exit_code": 2,
+   "notes": "Docker mount fails on Windows/Git Bash: 'open C:/Program Files/Git/workspace/.gitleaks.toml: no such file'. Gitleaks not run; run on Linux/CI."
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 38000,
+   "command": "poetry run pytest tests/codemie_tools/data_management/code_executor -q",
+   "exit_code": 1,
+   "notes": "Scoped per caller. 7 failed, 743 passed, 1 error; all Windows-environmental."
+  }
+ ],
+ "failures": {
+  "unit": "7 failed, 743 passed, 1 error (code_executor scope)\nERROR test_filesystem_policy.py: ModuleNotFoundError: No module named 'resource'\nFAILED test_reserved_paths.py::test_there_is_one_definition_of_the_runtime_constants: UnicodeDecodeError 'charmap' codec (cp1252)\nFAILED test_sandbox_guard.py x6 (workspace_wrapper_* / build_guarded_workspace_script_runs_workspace_script): FileNotFoundError WinError 206 filename too long"
+ }
+}

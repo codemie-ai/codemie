@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Fix intermittent NotOpenSessionError in code_executor shared session pool and give a clear error when a session cannot be opened, with tests.",
+  "generated": "2026-11-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "SandboxSessionManager, SessionFactory, llm_sandbox patch and code_executor_tool all take part in the session lifecycle. The fix likely needs a lease or ref-count across them." },
+    { "dimension": "technical_risk", "reason": "No precedent for a shared-session lease. Races (close-while-in-use, two 300s clocks) are hard to reproduce. llm-sandbox internals are unverified. The existing singleton and lock pattern does not cover close-while-in-use. No tests exist yet for session_factory or the llm_sandbox patch." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: concurrency and lifecycle race with no exact precedent, and the library timeout behaviour is unverified."
+  ],
+  "split_recommendation": null
+}

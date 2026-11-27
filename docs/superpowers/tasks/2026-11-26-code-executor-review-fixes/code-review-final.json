@@ -1,0 +1,193 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fixed in a8b255b250; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now; others fix-later/accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fixed in a8b255b250; user approved"
+    }
+  ],
+  "reviewed_head": "a8b255b25094a05461c61938dd4cb10429d8860d",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Blocked by one standards finding: the code-quality Module Cohesion row is partial, because the 1018-line code_executor_tool.py gained retry logic. No spec ran, so confidence is low. 6 advisory findings are in the total; 0 deferred; 9 dismissed as noise (see code-review-dismissed.local.md).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 1,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "title": "Closed-session retry logic bloats code_executor_tool.py",
+      "problem": "code-quality.md Module Cohesion: a new concern was added to a file of about 500+ lines when it is not that file's core responsibility. This file is 1018 lines and gained closed-session retry and error-reporting logic.",
+      "impact": "A documented code-quality rule may be broken; a partial standards row blocks like fail.",
+      "recommendation": "Extract the retry-on-closed-session logic into its own module (for example next to session_manager.py) and import it from the tool, or confirm it is core to the tool.",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "line": 580,
+      "title": "Retry ignores evict result and masks real error",
+      "problem": "The return value of evict() is ignored. When the closed session's pod lock is held by another caller, it stays pooled (_is_session_healthy reports an in-use closed session as healthy), so the retry can get the same closed session. Any ToolException from the second acquire is also replaced by the generic SESSION_UNAVAILABLE_MESSAGE, keeping the original only as __cause__.",
+      "impact": "Needs a closed session whose pod lock is held by another caller at retry time, which is narrow. Users and admins lose the specific reason (capacity, policy, pod error). Reachability of the lock-held case was not confirmed by test.",
+      "recommendation": "Check the evict() result and log or propagate the original ToolException detail in the retry-failed message.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "line": 614,
+      "title": "Pod lock spans whole step with unbounded wait",
+      "problem": "The pod lock is now held from upload through export and is acquired with no timeout, so callers queue behind a long export or a hung holder.",
+      "impact": "Needs a slow or hung holder on the same pod; each step is otherwise bounded by execution_timeout, and a queued waiter can then run close to the library session timeout.",
+      "recommendation": "Acquire with a timeout (for example execution_timeout) and raise a ToolException when it expires.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "line": 619,
+      "title": "Session closing during upload is not retried",
+      "problem": "NotOpenSessionError raised during upload or is_safe validation, after the is_open check and before run, is not turned into _SessionNotUsable, so it reaches the generic admin-unavailable error even though nothing was submitted.",
+      "impact": "The window is narrow (the library timer must fire between the check and run); the user sees an error and a manual re-run works.",
+      "recommendation": "Wrap upload and validation in except NotOpenSessionError and raise _SessionNotUsable(session) from the error.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie_tools/data_management/code_executor/session_manager.py",
+      "line": 466,
+      "title": "Is dropping the liveness probe intended?",
+      "problem": "_is_session_healthy now reads only the is_open attribute (defaulting to True when it is missing) and the age. The previous run() probe is gone, so a session whose pod died while the local object still reports open is considered healthy. An expired session whose pod lock is held is also reused beyond the pool TTL.",
+      "impact": "Reachability unconfirmed. A dead pod's first step fails with the generic error instead of being recreated; the TTL margin covers only one step for a waiter queued on the lock.",
+      "recommendation": "Question for the author: is relying on is_open and the TTL alone intended? If not, restore a cheap liveness check.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/session_manager.py",
+      "title": "Pool eviction races with session selection",
+      "problem": "evict() runs from the tool thread and deletes from _sessions under the pod lock only, not _pod_management_lock. _try_reuse_session checks `pod_name in self._sessions` and then _is_session_healthy indexes self._sessions[pod_name], which can raise KeyError if the entry is evicted in between.",
+      "impact": "Needs a retry-path evict on a pod at the same moment another caller selects it; the KeyError surfaces as the generic environment-unavailable error.",
+      "recommendation": "Use self._sessions.get(pod_name) with a None guard in _is_session_healthy, or take _pod_management_lock in evict().",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/session_manager.py",
+      "title": "TTL warning logged on every health check",
+      "problem": "When session_timeout <= execution_timeout + 30, _pool_ttl_seconds is <= 0, so the warning is logged on every health check and no session is ever reused.",
+      "impact": "Only with that configuration; log noise and a new session per run.",
+      "recommendation": "Validate the config once at manager init and warn once.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All non-merge subjects use the EPMCDME-12760: Description format; the merge commits carry git-generated subjects"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "No Optional/List/Dict typing, license header present on new test_session_retry.py. Module Cohesion rule: code_executor_tool.py is 1018 lines and gained about 110 net lines of session-retry logic; not verified that retry is the file's core responsibility rather than a separable concern"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Guide .ai-run/guides/security/security-practices.md is absent from the repo; no concrete security issue seen in a grep of the changed src lines (no credential logging, subprocess, eval)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Blocked by one standards finding: the code-quality Module Cohesion row is partial, because the 1018-line code_executor_tool.py gained retry logic. No spec ran, so confidence is low. 6 advisory findings are in the total; 0 deferred; 9 dismissed as noise (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": []
+  },
+  "advisory_status": []
+}

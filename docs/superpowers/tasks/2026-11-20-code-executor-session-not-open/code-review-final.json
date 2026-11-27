@@ -1,0 +1,153 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "check round approved, CR-001 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now chosen by user"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "check round approved, CR-001 resolved"
+    }
+  ],
+  "reviewed_head": "9dbff0b5525726d810884960b7e1b41daa6f7af4",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Prior verdict had no blocking findings; the one fix-set advisory (CR-001) is resolved: the retry now receives sandbox_run and only the acquire count is skipped.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "line": 583,
+      "title": "Retried run not reported to observer",
+      "problem": "The retry pass runs with sandbox_run=None, so set_exit_code is skipped for the run that actually executed user code.",
+      "impact": "Only affects sandbox run analytics on the rare retry path; no behavior consequence. Reachability confirmed by reading _run_in_sandbox_with_retry.",
+      "recommendation": "Pass sandbox_run into the retry and skip only the acquire count (e.g. a flag on the observer).",
+      "status": "resolved",
+      "check_notes": "code_executor_tool.py:582 passes sandbox_run to the retry; _run_in_sandbox:604 suppresses only the acquire observer when replacement; set_exit_code at 619-620 now runs on retry; test added.",
+      "fix": {
+        "change": "Retry pass now gets the observer; only the acquire marks are skipped",
+        "test": "test_retried_run_reports_its_exit_code_to_observer"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "1. Closed/expired session no longer fails the step: block retried once",
+      "status": "pass",
+      "notes": "retry helper and pre-run is_open checks; tests cover"
+    },
+    {
+      "kind": "story-ac",
+      "item": "2. Retried run keeps input files and exports output files",
+      "status": "pass",
+      "notes": "whole block re-executed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "3. Eviction never closes a replaced session nor one whose pod lock is held",
+      "status": "pass",
+      "notes": "acceptance lens flagged _store_session as partial; verified caller holds pod_lock and close checks identity"
+    },
+    {
+      "kind": "story-ac",
+      "item": "4. No lock-order deadlock",
+      "status": "pass",
+      "notes": "recursion moved outside pod lock, probe removed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "5. User code never executed twice",
+      "status": "pass",
+      "notes": "only _SessionNotUsable retried"
+    },
+    {
+      "kind": "story-ac",
+      "item": "6. Unusable after one retry fails with actionable ToolException",
+      "status": "pass",
+      "notes": "SESSION_UNAVAILABLE_MESSAGE, details logged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "7. At most one retry per run",
+      "status": "pass",
+      "notes": "single second pass"
+    },
+    {
+      "kind": "story-ac",
+      "item": "8. Factory-opened session closed if validation fails",
+      "status": "pass",
+      "notes": "_close_quietly"
+    },
+    {
+      "kind": "story-ac",
+      "item": "9. Existing tests pass; new tests cover scenarios",
+      "status": "pass",
+      "notes": "three probe-run health tests replaced because probe run was removed per spec"
+    },
+    {
+      "kind": "spec",
+      "item": "Approaches 1-7 and non-goals",
+      "status": "pass",
+      "notes": "all implemented; no changes outside code_executor package"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "typed signatures, X | None unions; retry logic in owning tool, eviction in session manager"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide .ai-run/guides/security/security-practices.md absent; no concrete security issue found in the diff"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses plus standards ran cleanly; no blocking findings. 1 advisory (retry run not reported to the observer); 0 deferred; 5 dismissed as handled, spec-intended or below floor.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

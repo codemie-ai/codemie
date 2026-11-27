@@ -89,9 +89,13 @@ class SessionFactory:
         session = ArtifactSandboxSession(**session_config)
         session.open()
 
-        actual_pod_name = getattr(session._session, "container_name", None)
-        if not actual_pod_name:
-            raise ToolException("Failed to retrieve pod name from cluster after creation")
+        try:
+            actual_pod_name = getattr(session._session, "container_name", None)
+            if not actual_pod_name:
+                raise ToolException("Failed to retrieve pod name from cluster after creation")
+        except Exception:
+            self._close_quietly(session)
+            raise
 
         logger.debug(f"New pod created successfully: {actual_pod_name}")
         return session, actual_pod_name
@@ -124,7 +128,11 @@ class SessionFactory:
         try:
             logger.debug(f"Connecting to pod: {pod_name}")
             session = self._create_pod_connection(pod_name, workdir, security_policy)
-            self._validate_session(session, pod_name)
+            try:
+                self._validate_session(session, pod_name)
+            except Exception:
+                self._close_quietly(session)
+                raise
             logger.debug(f"Successfully connected to pod: {pod_name}")
             return session
 
@@ -176,6 +184,14 @@ class SessionFactory:
                 exc_info=True,
             )
             raise ToolException(f"Connection to pod {pod_name} failed: {error_type}: {e}") from e
+
+    @staticmethod
+    def _close_quietly(session: SandboxSession) -> None:
+        """Close a session opened by this factory that will not be handed out; never raises."""
+        try:
+            session.close()
+        except Exception as e:
+            logger.warning(f"Error closing unvalidated session: {type(e).__name__}: {e}")
 
     def _validate_session(self, session: SandboxSession, pod_name: str) -> None:
         """

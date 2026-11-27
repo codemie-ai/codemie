@@ -367,42 +367,263 @@ class TestSandboxSessionManager(unittest.TestCase):
         mock_session.open.assert_called_once()
         mock_session_class.assert_called_once()
 
-    def test_session_healthy(self):
-        """Test session health check with healthy session."""
+    def _pooled(self, manager, pod="test-pod", **attrs):
+        session = MagicMock()
+        session._codemie_pod_name = pod
+        for key, value in attrs.items():
+            setattr(session, key, value)
+        manager._sessions[pod] = session
+        manager._session_timestamps[pod] = time.time()
+        return session
+
+    def test_session_healthy_without_running_code(self):
         manager = SandboxSessionManager(config=self.config)
-        mock_session = MagicMock()
-        manager._sessions["test-pod"] = mock_session
+        mock_session = self._pooled(manager)
 
-        result = manager._is_session_healthy("test-pod")
+        assert manager._is_session_healthy("test-pod") is True
+        mock_session.run.assert_not_called()
 
-        assert result is True
-        mock_session.run.assert_called_once_with("print('health_check')")
+    def test_closed_session_is_evicted_and_unhealthy(self):
+        manager = SandboxSessionManager(config=self.config)
+        mock_session = self._pooled(manager, is_open=False)
 
-    def test_session_unhealthy_timeout(self):
-        """Test session health check with timeout."""
-        from llm_sandbox.exceptions import SandboxTimeoutError
+        assert manager._is_session_healthy("test-pod") is False
+        mock_session.close.assert_called_once()
+        assert "test-pod" not in manager._sessions
+
+    def test_closed_session_in_use_is_left_alone(self):
+        manager = SandboxSessionManager(config=self.config)
+        mock_session = self._pooled(manager, is_open=False)
+
+        with manager._get_or_create_lock("test-pod"):
+            assert manager._is_session_healthy("test-pod") is True
+
+        mock_session.close.assert_not_called()
+        assert manager._sessions["test-pod"] is mock_session
+
+    def test_expired_session_is_evicted(self):
+        manager = SandboxSessionManager(config=self.config)
+        mock_session = self._pooled(manager)
+        manager._session_timestamps["test-pod"] = time.time() - 10_000
+
+        assert manager._is_session_healthy("test-pod") is False
+        mock_session.close.assert_called_once()
+
+    def test_default_ttl_is_session_timeout_minus_execution_timeout_and_margin(self):
+        manager = SandboxSessionManager(config=self.config)
+        self._pooled(manager)
+
+        manager._session_timestamps["test-pod"] = time.time() - 239
+        assert manager._is_session_healthy("test-pod") is True
+
+        manager._session_timestamps["test-pod"] = time.time() - 241
+        assert manager._is_session_healthy("test-pod") is False
+
+    def test_ttl_follows_config(self):
+        manager = SandboxSessionManager(
+            config=CodeExecutorConfig(namespace="n", session_timeout=100, execution_timeout=30)
+        )
+        self._pooled(manager)
+        manager._session_timestamps["test-pod"] = time.time() - 50
+
+        assert manager._is_session_healthy("test-pod") is False
+
+    def test_misconfigured_ttl_is_unhealthy_with_warning_and_no_exception(self):
+        manager = SandboxSessionManager(
+            config=CodeExecutorConfig(namespace="n", session_timeout=30, execution_timeout=30)
+        )
+        self._pooled(manager)
+
+        with patch("codemie_tools.data_management.code_executor.session_manager.logger.warning") as warning:
+            assert manager._is_session_healthy("test-pod") is False
+
+        warning.assert_called_once()
+
+    def test_creating_a_session_stamps_the_time_before_open(self):
+        manager = SandboxSessionManager(config=self.config)
+        session = MagicMock()
+        now = [1000.0]
+
+        def create(*_args):
+            now[0] += 100  # open() takes time
+            return session, "pod-new"
+
+        with patch.object(manager._session_factory, "create_new_pod_session", side_effect=create):
+            with patch(
+                "codemie_tools.data_management.code_executor.session_manager.time.time",
+                side_effect=lambda: now[0],
+            ):
+                manager._create_new_pod_session("/w", {}, MagicMock())
+
+        assert manager._session_timestamps["pod-new"] == 1000.0
+
+    def test_connecting_to_a_pod_stamps_the_time_before_open(self):
+        manager = SandboxSessionManager(config=self.config)
+        session = MagicMock()
+        now = [2000.0]
+
+        def connect(*_args):
+            now[0] += 100  # open() takes time
+            return session
+
+        with patch.object(manager._pod_discovery, "check_pod_exists_and_ready", return_value=True):
+            with patch.object(manager._session_factory, "connect_to_existing_pod", side_effect=connect):
+                with patch(
+                    "codemie_tools.data_management.code_executor.session_manager.time.time",
+                    side_effect=lambda: now[0],
+                ):
+                    manager._connect_to_pod_session(
+                        "pod-1", "/w", {}, MagicMock(), manager._get_or_create_lock("pod-1")
+                    )
+
+        assert manager._session_timestamps["pod-1"] == 2000.0
+
+    def test_store_session_without_opened_at_stamps_now(self):
+        manager = SandboxSessionManager(config=self.config)
+        before = time.time()
+
+        manager._store_session(MagicMock(), "pod-1", "/w")
+
+        assert before <= manager._session_timestamps["pod-1"] <= time.time()
+
+    def test_closed_pooled_session_is_not_reused(self):
+        manager = SandboxSessionManager(config=self.config)
+        self._pooled(manager, pod="pod-1", is_open=False, _codemie_workdir="/w")
+
+        assert manager._try_reuse_session("pod-1", "/w") is None
+
+    def test_evict_leaves_replacement_in_pool(self):
+        manager = SandboxSessionManager(config=self.config)
+        stale = self._pooled(manager, pod="pod-1")
+        replacement = self._pooled(manager, pod="pod-1")
+
+        manager.evict(stale)
+
+        replacement.close.assert_not_called()
+        stale.close.assert_not_called()
+        assert manager._sessions["pod-1"] is replacement
+
+    def test_evict_closes_the_pooled_session(self):
+        manager = SandboxSessionManager(config=self.config)
+        session = self._pooled(manager, pod="pod-1")
+
+        assert manager.evict(session) is True
+
+        session.close.assert_called_once()
+        assert "pod-1" not in manager._sessions
+
+    def test_evict_skips_a_session_whose_pod_lock_is_held(self):
+        manager = SandboxSessionManager(config=self.config)
+        session = self._pooled(manager, pod="pod-1")
+
+        with manager._get_or_create_lock("pod-1"):
+            assert manager.evict(session) is False
+
+        session.close.assert_not_called()
+        assert manager._sessions["pod-1"] is session
+
+    def test_evict_waits_for_the_pool_lock(self):
+        import threading
 
         manager = SandboxSessionManager(config=self.config)
-        mock_session = MagicMock()
-        mock_session.run.side_effect = SandboxTimeoutError("Timeout")
-        manager._sessions["test-pod"] = mock_session
+        session = self._pooled(manager, pod="pod-1")
+        done = threading.Event()
 
-        with patch.object(manager, '_close_session'):
-            result = manager._is_session_healthy("test-pod")
+        def evict():
+            manager.evict(session)
+            done.set()
 
-            assert result is False
+        with manager._pod_management_lock:
+            thread = threading.Thread(target=evict)
+            thread.start()
+            assert not done.wait(0.2), "evict mutated the pool without the global lock"
+            assert manager._sessions["pod-1"] is session
+        thread.join(timeout=5)
+        assert done.is_set() and "pod-1" not in manager._sessions
 
-    def test_session_unhealthy_exception(self):
-        """Test session health check with exception."""
+    def test_health_check_of_an_unpooled_pod_is_unhealthy_not_a_key_error(self):
         manager = SandboxSessionManager(config=self.config)
-        mock_session = MagicMock()
-        mock_session.run.side_effect = Exception("Connection error")
-        manager._sessions["test-pod"] = mock_session
 
-        with patch.object(manager, '_close_session'):
-            result = manager._is_session_healthy("test-pod")
+        assert manager._is_session_healthy("gone") is False
 
-            assert result is False
+    def test_session_without_timestamp_is_unhealthy(self):
+        manager = SandboxSessionManager(config=self.config)
+        self._pooled(manager)
+        del manager._session_timestamps["test-pod"]
+
+        assert manager._is_session_healthy("test-pod") is False
+
+    def test_misconfigured_ttl_warns_once_not_on_every_check(self):
+        manager = SandboxSessionManager(
+            config=CodeExecutorConfig(namespace="n", session_timeout=30, execution_timeout=30)
+        )
+
+        with patch("codemie_tools.data_management.code_executor.session_manager.logger.warning") as warning:
+            for _ in range(3):
+                self._pooled(manager)
+                manager._is_session_healthy("test-pod")
+
+        warning.assert_called_once()
+
+    def test_store_session_does_not_close_the_session_it_replaces(self):
+        manager = SandboxSessionManager(config=self.config)
+        old = self._pooled(manager, pod="pod-1")
+        new = MagicMock()
+
+        with patch.object(manager._client_manager, "get_client") as get_client:
+            manager._store_session(new, "pod-1", "/w")
+
+        old.close.assert_not_called()
+        get_client.return_value.delete_namespaced_pod.assert_not_called()
+        assert manager._sessions["pod-1"] is new
+
+    def test_fallback_acquire_runs_with_pod_lock_released(self):
+        manager = SandboxSessionManager(config=self.config)
+        pod_lock = manager._get_or_create_lock("pod-1")
+        observer = SandboxRunObserver()
+        seen = {}
+
+        def fake_get_session(**kwargs):
+            seen["locked"] = pod_lock.locked()
+            seen["observer"] = kwargs["sandbox_run"]
+            return "fallback"
+
+        with patch.object(manager._pod_discovery, "check_pod_exists_and_ready", return_value=False):
+            with patch.object(manager, "get_session", side_effect=fake_get_session):
+                result = manager._connect_to_pod_session("pod-1", "/w", {}, MagicMock(), pod_lock, observer)
+
+        assert result == "fallback"
+        assert seen == {"locked": False, "observer": observer}
+
+    def test_concurrent_get_session_and_evict_do_not_deadlock(self):
+        import threading
+
+        manager = SandboxSessionManager(config=self.config)
+        busy = self._pooled(manager, pod="pod-1", _codemie_workdir="/w")
+        errors = []
+
+        def reader():
+            try:
+                for _ in range(50):
+                    manager.get_session("pod-1", "/w", {}, MagicMock())
+            except Exception as e:  # pragma: no cover
+                errors.append(e)
+
+        def evictor():
+            for _ in range(50):
+                manager.evict(busy)
+
+        with manager._get_or_create_lock("pod-1"):
+            threads = [threading.Thread(target=reader) for _ in range(4)] + [threading.Thread(target=evictor)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+            assert not any(t.is_alive() for t in threads), "deadlock"
+
+        assert errors == []
+        busy.close.assert_not_called()
+        assert manager._sessions["pod-1"] is busy
 
     def test_close_session(self):
         """Test closing a session."""
