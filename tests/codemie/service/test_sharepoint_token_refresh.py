@@ -161,6 +161,27 @@ class TestWhenRefreshHappens:
         assert get_valid_access_token(_setting(auth_type=auth_type)) == "new-token"
 
 
+@pytest.mark.parametrize(
+    "owner,scope,expected",
+    [("requester", "user", True), ("requester", "project", False), ("other-user", "user", False)],
+)
+def test_only_personal_settings_bind_the_delegated_token_to_the_requester(owner, scope, expected):
+    from codemie.rest_api.models.settings import SettingType
+    from codemie.service.settings.settings import SettingsService
+    from codemie_tools.base.models import CredentialTypes
+    from codemie_tools.sharepoint.models import SharePointConfig
+
+    setting = _setting(expires_at=str(_FRESH))
+    setting.user_id = owner
+    setting.setting_type = SettingType(scope)
+    setting.credential_type = CredentialTypes.SHAREPOINT
+    with patch.object(SettingsService, "_lookup_setting", return_value=setting):
+        config = SettingsService.get_config(SharePointConfig, user_id="requester")
+
+    assert config.access_token == "old-token"
+    assert config.has_delegated_user("requester") is expected
+
+
 class TestRefreshRequest:
     @patch.object(sharepoint_pkce_service, "requests")
     def test_uses_the_platform_app_registration_and_sends_no_secret(self, mock_requests, store):

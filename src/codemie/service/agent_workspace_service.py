@@ -120,13 +120,15 @@ class AgentWorkspaceService:
         file_path: str,
         content: bytes,
         user: User,
+        *,
+        mime_type: str | None = None,
     ) -> WorkspaceFileItemResponse:
         self._refuse_artifact(file_path)
         workspace = self.get_workspace(workspace_id, user)
         resolved_workspace_id = workspace.id
         if resolved_workspace_id is None:
             raise ValidationException(f"Workspace '{workspace_id}' not found")
-        saved_file = self._upsert_workspace_file_content(resolved_workspace_id, file_path, content)
+        saved_file = self._upsert_workspace_file_content(resolved_workspace_id, file_path, content, mime_type=mime_type)
         return WorkspaceFileItemResponse.from_model(saved_file)
 
     def get_file_sandbox_url(self, workspace_id: str, file_path: str, user: User) -> str:

@@ -602,6 +602,9 @@ class ToolkitService:
                 conversation_id=request.conversation_id if request else None,
             )
         )
+        cls._bind_sharepoint_file_operations(
+            tools, user, request.conversation_id if request else None, llm_model, request_uuid, assistant.project
+        )
         logger.debug(f"Initialized core tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
 
         # Context tools
@@ -900,6 +903,62 @@ class ToolkitService:
                 logger.debug(f"Failed to inject chat_model into '{assistant_tool.name}': {e}")
 
         return tool_definition.tool_class(config=stored_config, **extra)
+
+    @classmethod
+    def _bind_sharepoint_file_operations(  # noqa: PLR0913  # Request-scoped user, workspace, and model context.
+        cls,
+        tools: list[BaseTool],
+        user: User,
+        conversation_id: str | None,
+        llm_model: str,
+        request_uuid: str,
+        project_name: str,
+    ) -> None:
+        from uuid import uuid4
+
+        from codemie.service.agent_workspace_service import AgentWorkspaceService
+        from codemie_tools.sharepoint.tools import SharePointTool
+
+        def vision_model():
+            return cls._build_sharepoint_vision_model(llm_model, request_uuid, project_name, user.id)
+
+        def save_to_workspace(name: str, content: bytes) -> str:
+            if not conversation_id or name in {".", ".."} or "/" in name or "\\" in name:
+                raise ValueError("Missing workspace context or invalid SharePoint filename")
+            workspace_service = AgentWorkspaceService()
+            workspace = workspace_service.get_workspace_by_conversation(conversation_id, user)
+            path = f"sharepoint/{uuid4().hex}/{name}"
+            return workspace_service.upsert_binary_file(
+                workspace.id, path, content, user, mime_type=cls._download_mime_type(content)
+            ).path
+
+        for tool in tools:
+            if isinstance(tool, SharePointTool):
+                tool.bind_file_operations(user.id, vision_model, save_to_workspace if conversation_id else None)
+
+    @classmethod
+    def _build_sharepoint_vision_model(cls, llm_model: str, request_uuid: str, project_name: str, user_id: str):
+        from langchain_core.tools import ToolException
+
+        allowed_names = llm_service.get_multimodal_llm_names()
+        for name in dict.fromkeys([llm_model, *sorted(allowed_names)]):
+            if name not in allowed_names:
+                continue
+            try:
+                return cls._build_ocr_model(name, request_uuid, project_name, user_id)
+            except ModelNotWhitelistedException:
+                continue
+        raise ToolException("No permitted multimodal model is available for SharePoint image analysis.")
+
+    @staticmethod
+    def _download_mime_type(content: bytes) -> str:
+        """Octet-stream stops storage backends decoding text on read; only byte-validated images get an
+        image MIME so the workspace preview can render them."""
+        if content.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if content.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        return "application/octet-stream"
 
     @staticmethod
     def _generated_files_dependency(tool_fields: dict, conversation_id: str | None, user_id: str) -> dict[str, Any]:
@@ -1675,7 +1734,7 @@ class ToolkitService:
             )
 
     @classmethod
-    def _add_code_tools(
+    def _add_code_tools(  # noqa: PLR0913  # Preserve the existing toolkit assembly signature.
         cls,
         tools: list[BaseTool],
         context: Context,

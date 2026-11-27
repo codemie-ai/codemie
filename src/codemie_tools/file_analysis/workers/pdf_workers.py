@@ -63,8 +63,8 @@ def extract_pdf_markdown(pdf_file: bytes | pdfplumber.PDF, pages: list[int] | No
     Extract PDF as markdown with tables.
 
     Args:
-        pdf_bytes: PDF file content as bytes
-        zero_based_pages: List of 0-based page indices
+        pdf_file: PDF content as bytes or an open pdfplumber PDF
+        pages: List of 1-based page numbers, or None to process all pages
         page_chunks: Include page headers in output
 
     Returns:

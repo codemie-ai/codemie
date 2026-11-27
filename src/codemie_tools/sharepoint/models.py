@@ -14,7 +14,7 @@
 
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from codemie_tools.base.models import (
     CodeMieToolConfig,
@@ -27,6 +27,13 @@ from codemie_tools.base.models import (
 
 class SharePointConfig(CodeMieToolConfig, FileConfigMixin):
     TOOL_NAME: ClassVar[str] = "sharepoint"
+    _delegated_user_id: str | None = PrivateAttr(default=None)
+
+    def bind_delegated_user(self, user_id: str) -> None:
+        self._delegated_user_id = user_id
+
+    def has_delegated_user(self, user_id: str) -> bool:
+        return self._delegated_user_id == user_id
 
     credential_type: CredentialTypes = Field(default=CredentialTypes.SHAREPOINT, exclude=True, frozen=True)
     url: str = RequiredField(

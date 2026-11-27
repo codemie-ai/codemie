@@ -114,6 +114,20 @@ def _file_row(path: str) -> AgentWorkspaceFile:
     )
 
 
+def test_binary_import_round_trips_original_bytes_for_a_text_filename(service, monkeypatch, tmp_path):
+    from codemie.configs import config
+    from codemie.repository.file_system_repository import FileSystemRepository
+
+    monkeypatch.setattr(config, "FILES_STORAGE_DIR", str(tmp_path))
+    service.file_repository = FileSystemRepository()
+    path = "sharepoint/import/report.txt"
+    raw = "Original text\r\n".encode("utf-16")
+
+    saved = service.upsert_binary_file(WORKSPACE_ID, path, raw, _user(), mime_type="application/octet-stream")
+
+    assert service.download_file(WORKSPACE_ID, saved.path, _user()).content == raw
+
+
 class TestSingleFileWritesAreRefused:
     @pytest.mark.parametrize("path", RESERVED_PATHS)
     def test_upsert_text_file_refuses_reserved_path(self, service, path):

@@ -1624,6 +1624,51 @@ class TestToolkitService:
         mock_lookup_service.build_search_query_with_history.assert_called_once_with(mock_request)
         mock_lookup_service.get_tools_by_query.assert_called_once_with(query="test query")
 
+    def test_get_tools_binds_sharepoint_download_to_the_request_workspace(
+        self, mock_assistant, mock_request, mock_user
+    ):
+        import json
+
+        from codemie_tools.sharepoint.file_retrieval import DriveFile
+        from codemie_tools.sharepoint.models import SharePointConfig
+        from codemie_tools.sharepoint.tools import SharePointTool
+
+        data = b"\x89PNG\r\n\x1a\n\x00\xff"
+        config = SharePointConfig(auth_type="oauth", access_token="delegated-token")
+        config.bind_delegated_user(mock_user.id)
+        tool = SharePointTool(config=config)
+        item = DriveFile("/drives/drive/items/item", "report.png", len(data), None)
+
+        with (
+            patch.object(ToolkitService, "get_core_tools", return_value=[tool]),
+            patch.object(ToolkitService, "add_context_tools", return_value=[]),
+            patch.object(ToolkitService, "_get_tools", return_value=([], [])),
+            patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
+            patch("codemie_tools.sharepoint.tools.fetch_file", return_value=data),
+            patch("codemie.service.agent_workspace_service.AgentWorkspaceService") as service_class,
+        ):
+            workspace = service_class.return_value
+            workspace.get_workspace_by_conversation.return_value.id = "active-workspace"
+            workspace.upsert_binary_file.side_effect = lambda _workspace_id, path, *_args, **_kwargs: Mock(path=path)
+            (result_tool,) = ToolkitService.get_tools(
+                assistant=mock_assistant,
+                request=mock_request,
+                user=mock_user,
+                llm_model="gpt-4",
+                request_uuid="test-uuid",
+            )
+            service_class.assert_not_called()
+            output = json.loads(
+                result_tool.invoke({"method": "GET", "relative_url": item.path, "operation": "download_to_workspace"})
+            )
+
+        path = output["workspace_path"]
+        assert path.startswith("sharepoint/") and path.endswith("/report.png")
+        workspace.get_workspace_by_conversation.assert_called_once_with(mock_request.conversation_id, mock_user)
+        workspace.upsert_binary_file.assert_called_once_with(
+            "active-workspace", path, data, mock_user, mime_type="image/png"
+        )
+
     @patch("codemie.service.tools.toolkit_service.ToolkitSettingService.get_workspace_image_generation_tool")
     def test_get_tools_adds_workspace_image_tool_when_enabled(
         self, mock_get_workspace_image_tool, mock_assistant, mock_request, mock_user

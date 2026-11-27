@@ -1002,17 +1002,26 @@ class SettingsService(BaseSettingsService):
                 return None
 
         config = config_class(**cls._inject_oauth_config_values(setting, user_id=user_id))
-        # A delegated SharePoint token is refreshed here, before any tool sees it: the tool can
-        # reach neither the app registration nor this record to renew it. (Preserved from main;
-        # _inject_oauth_config_values is a no-op passthrough for SHAREPOINT, so this matches the
-        # prior _build_config behaviour.)
-        if setting.credential_type == CredentialTypes.SHAREPOINT:
-            from codemie.service.sharepoint_pkce_service import get_valid_access_token
-
-            access_token = get_valid_access_token(setting)
-            if access_token:
-                config.access_token = access_token
+        cls._refresh_sharepoint_config(setting, config, user_id)
         return config
+
+    @classmethod
+    def _refresh_sharepoint_config(cls, setting: Settings, config: Any, user_id: str | None) -> None:
+        if setting.credential_type != CredentialTypes.SHAREPOINT:
+            return
+
+        from codemie.service.sharepoint_pkce_service import get_valid_access_token
+
+        access_token = get_valid_access_token(setting)
+        if not access_token:
+            return
+        config.access_token = access_token
+        if isinstance(config, SharePointConfig) and cls._is_personal_setting(setting, user_id):
+            config.bind_delegated_user(user_id)
+
+    @staticmethod
+    def _is_personal_setting(setting: Settings, user_id: str | None) -> bool:
+        return bool(user_id) and setting.user_id == user_id and setting.setting_type == SettingType.USER
 
     @classmethod
     def get_credentials(

@@ -15,7 +15,8 @@
 import json
 import logging
 import time
-from typing import Any, Dict, Optional, Tuple, Type, Union
+from collections.abc import Callable
+from typing import Any, Dict, Literal, Optional, Tuple, Type, Union
 from urllib.parse import urlparse
 
 import requests
@@ -24,6 +25,9 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from codemie_tools.base.codemie_tool import CodeMieTool
 from codemie_tools.base.file_tool_mixin import FileToolMixin
+from codemie_tools.base.utils import get_encoding
+from codemie_tools.sharepoint.file_analysis import analysis_format, analyze_content
+from codemie_tools.sharepoint.file_retrieval import fetch_file, resolve_file
 from codemie_tools.sharepoint.models import SharePointConfig
 from codemie_tools.sharepoint.tools_vars import SHAREPOINT_TOOL
 
@@ -33,6 +37,8 @@ logger = logging.getLogger(__name__)
 # SHAREPOINT_CONFIG timeouts are not reachable here.
 _GRAPH_TIMEOUT = 60
 _MAX_RETRY_AFTER_SECONDS = 60
+_WORKSPACE_DOWNLOAD_LIMIT = 25 * 1024 * 1024
+FileOperation = Literal["analyze_file", "download_to_workspace"]
 
 _APP_AUTH = "app"
 # Values stored by the delegated sign-in flows (integration, PKCE and device code).
@@ -52,6 +58,14 @@ _NOT_SIGNED_IN_MESSAGE = (
 
 
 class SharePointInput(BaseModel):
+    operation: FileOperation | None = Field(
+        default=None,
+        description=(
+            "Optional file action: analyze_file extracts image descriptions and text; download_to_workspace saves "
+            "the original bytes in the active workspace. For either, use GET and a Graph drive-item path. "
+            "Omit for a regular Graph request."
+        ),
+    )
     method: str = Field(..., description="HTTP method: GET, POST, PATCH, PUT, DELETE")
     relative_url: str = Field(
         ...,
@@ -98,9 +112,31 @@ class SharePointTool(CodeMieTool, FileToolMixin):
     GRAPH_BASE: str = "https://graph.microsoft.com/v1.0"
 
     _token: Optional[str] = PrivateAttr(default=None)
+    _request_user_id: str | None = PrivateAttr(default=None)
+    _vision_model: Callable[[], Any] | None = PrivateAttr(default=None)
+    _workspace_writer: Callable[[str, bytes], str] | None = PrivateAttr(default=None)
+
+    def bind_file_operations(
+        self,
+        user_id: str,
+        vision_model: Callable[[], Any],
+        workspace_writer: Callable[[str, bytes], str] | None,
+    ) -> None:
+        self._request_user_id = user_id
+        self._vision_model = vision_model
+        self._workspace_writer = workspace_writer
 
     def is_safe(self, args: dict) -> bool:
-        return self._http_method_is_safe(args)
+        return args.get("operation") != "download_to_workspace" and self._http_method_is_safe(args)
+
+    def written_refs(self, args: dict, output: str) -> tuple[str, ...] | None:
+        if args.get("operation") != "download_to_workspace":
+            return super().written_refs(args, output)
+        try:
+            path = json.loads(output)["workspace_path"]
+        except (TypeError, ValueError, KeyError):
+            return None
+        return (path,) if isinstance(path, str) and path else None
 
     @property
     def _is_delegated(self) -> bool:
@@ -236,6 +272,8 @@ class SharePointTool(CodeMieTool, FileToolMixin):
             # A delegated token cannot be re-minted here, so retrying it is pointless.
             logger.info("SharePoint: access token rejected, re-acquiring and retrying once")
             self._token = None
+            if request_kwargs.get("stream"):
+                response.close()
             response = _do_request()
         if response.status_code == 429:
             try:
@@ -245,11 +283,53 @@ class SharePointTool(CodeMieTool, FileToolMixin):
                 retry_after = 5
             retry_after = max(0, min(retry_after, _MAX_RETRY_AFTER_SECONDS))
             logger.warning(f"SharePoint: rate limited, retrying after {retry_after} seconds")
+            if request_kwargs.get("stream"):
+                response.close()
             time.sleep(retry_after)
             response = _do_request()
         return response
 
-    def execute(
+    def _execute_file_operation(self, operation: FileOperation, path: str) -> str:
+        if not self._request_user_id:
+            raise ToolException(
+                "SharePoint file analysis and workspace downloads are available only in assistant runs."
+            )
+        if not self._is_delegated or not self.config.has_delegated_user(self._request_user_id):
+            raise ToolException(
+                "SharePoint file analysis and workspace downloads require your own personal SharePoint integration "
+                "using Sign in with Microsoft. Project/shared integrations and app registrations support only "
+                "ordinary Graph requests."
+            )
+        writer = self._workspace_writer
+        if operation == "download_to_workspace" and writer is None:
+            raise ToolException("An active workspace is required to download a SharePoint file.")
+
+        file = resolve_file(self._send_request, path)
+        result: dict[str, str | int] = {"operation": operation, "file_name": file.name, "size": file.size}
+        if file.web_url:
+            result["webUrl"] = file.web_url
+        if writer is not None and operation == "download_to_workspace":
+            content = fetch_file(self._send_request, file, _WORKSPACE_DOWNLOAD_LIMIT)
+            try:
+                result["workspace_path"] = writer(file.name, content)
+            except Exception:
+                raise ToolException(
+                    "SharePoint file could not be saved to the active workspace. Check that the workspace is available."
+                ) from None
+        else:
+            extension, limit = analysis_format(file.name)
+            content = fetch_file(self._send_request, file, limit)
+            result.update(analyze_content(extension, content, self._vision_model))
+
+        output = json.dumps(result, ensure_ascii=False).replace("<", "\\u003c")
+        if (
+            operation == "analyze_file"
+            and len(get_encoding(self.base_llm_model_name).encode(output)) > self.tokens_size_limit
+        ):
+            raise ToolException("SharePoint file exceeds the analysis output limit. Download it instead.")
+        return output
+
+    def execute(  # noqa: PLR0913  # Preserve the existing Graph tool argument schema.
         self,
         method: str,
         relative_url: str,
@@ -257,9 +337,16 @@ class SharePointTool(CodeMieTool, FileToolMixin):
         raw_content: Optional[str] = None,
         file_name: Optional[str] = None,
         *args,
+        operation: FileOperation | None = None,
     ) -> str:
         method = method.upper()
         relative_url = self._validate_relative_url(relative_url)
+        if operation is not None:
+            if operation not in ("analyze_file", "download_to_workspace"):
+                raise ToolException("Unsupported SharePoint file operation.")
+            if method != "GET" or any(value is not None for value in (params, raw_content, file_name)):
+                raise ToolException("SharePoint file operations require GET without query or upload arguments.")
+            return self._execute_file_operation(operation, relative_url)
         attachment = self._resolve_attachment(file_name) if file_name else None
         request_kwargs = self._build_request_kwargs(method, self._parse_params(params), raw_content, attachment)
 
