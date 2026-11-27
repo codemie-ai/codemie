@@ -231,6 +231,62 @@ class TestGitHubWebhookIntegration:
             assert exc_info.value.status_code == 401
             assert "Invalid" in exc_info.value.detail
 
+    def test_github_secret_configured_without_github_headers_rejected(self, github_webhook_setting):
+        """Bypass regression: github_webhook_secret configured but the request
+        has no GitHub-identifying headers at all must still be rejected (401)."""
+        request = MagicMock(spec=Request)
+        request.headers = {"User-Agent": "curl/8.0"}
+        with pytest.raises(HTTPException) as exc_info:
+            WebhookService.verify_security_header(request, github_webhook_setting, b"{}")
+        assert exc_info.value.status_code == 401
+
+    def test_github_secret_configured_with_legacy_header_workaround_dispatches(self, github_webhook_secret):
+        """Documented workaround: github_webhook_secret + legacy header both
+        configured, GitHub headers absent, legacy header valid -> still
+        dispatches."""
+        setting = MagicMock()
+        setting.credential.side_effect = lambda key: {
+            "webhook_id": "github-pr-webhook-123",
+            WebhookService.GITHUB_WEBHOOK_SECRET: github_webhook_secret,
+            WebhookService.SECURE_HEADER_NAME: "X-Secure",
+            WebhookService.SECURE_HEADER_VALUE: "expected",
+        }.get(key)
+        setting.project_name = "test-project"
+        setting.user_id = "user-123"
+        setting.alias = "Test Webhook"
+
+        request = MagicMock(spec=Request)
+        request.headers = {"User-Agent": "curl/8.0", "X-Secure": "expected"}
+        assert WebhookService.verify_security_header(request, setting, b"{}") is True
+
+    def test_dual_secret_configured_without_headers_reports_both_methods(self, github_webhook_secret):
+        """Bug regression: when both github_webhook_secret and gitlab_token are
+        configured and the request matches neither provider shape, the emitted
+        verification_method must not mislabel the failure as github-only —
+        it must reflect that both methods were attempted."""
+        setting = MagicMock()
+        setting.credential.side_effect = lambda key: {
+            "webhook_id": "dual-secret-webhook-123",
+            WebhookService.GITHUB_WEBHOOK_SECRET: github_webhook_secret,
+            WebhookService.GITLAB_WEBHOOK_TOKEN: "test-gitlab-token",
+        }.get(key)
+        setting.project_name = "test-project"
+        setting.user_id = "user-123"
+        setting.alias = "Dual Secret Webhook"
+
+        request = MagicMock(spec=Request)
+        request.headers = {"User-Agent": "curl/8.0"}
+
+        with patch.object(WebhookService, '_send_verification_metric') as mock_metric:
+            with pytest.raises(HTTPException) as exc_info:
+                WebhookService.verify_security_header(request, setting, b"{}")
+            assert exc_info.value.status_code == 401
+
+        assert mock_metric.call_count == 1
+        reported_method = mock_metric.call_args.kwargs["verification_method"]
+        assert "github_signature" in reported_method
+        assert "gitlab_token" in reported_method
+
 
 class TestBackwardCompatibility:
     """Test that legacy webhooks continue to work."""

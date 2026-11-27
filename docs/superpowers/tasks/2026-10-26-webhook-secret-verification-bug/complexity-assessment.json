@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Fix webhook secret verification bypass so a configured GitLab token or GitHub signature is required regardless of which provider headers the caller sent, with unit tests covering the bypass cases.",
+  "generated": "2026-10-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "This is a live-tested auth-bypass fix on the only gate protecting an otherwise unauthenticated webhook route. The closest existing pattern (HMAC/token verification in GitHubWebhookSecurity/GitLabWebhookSecurity) already covers the crypto correctly — the gap is purely in webhook.py's combination logic (secret_configured AND header-detected provider). No exact precedent exists for the shared guard itself, and getting it wrong either reintroduces the bypass or breaks the documented legacy-header workaround, so a rollback/verification plan is warranted." },
+    { "dimension": "component_scope", "reason": "Confined to one component, WebhookService.verify_security_header and its branch helpers in src/codemie/triggers/bindings/webhook.py; the security-detection helpers (is_github_webhook/is_gitlab_webhook) and the router/Settings layers are read-only in this flow." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria and root cause are precisely stated, but the exact mechanism for the shared guard (reorder vs. explicit any-secret-configured check vs. making _handle_no_security secret-aware) is an open implementation decision per the technical analysis." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped (M to L): fix touches webhook authentication/authorization — closing an auth-bypass vulnerability on the only security gate for an otherwise unauthenticated route."
+  ],
+  "split_recommendation": null
+}

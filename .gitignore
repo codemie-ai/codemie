@@ -1,4 +1,5 @@
 .idea/
+.serena/
 **/__pycache__/*
 .DS_Store
 src/codemie-repos

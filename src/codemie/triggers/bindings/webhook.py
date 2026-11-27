@@ -87,6 +87,7 @@ class WebhookService:
     WEBHOOK_EVENT_FILTERED = "Webhook received, event filtered out"
     WEBHOOK_NOT_FOUND_OR_NOT_ENABLED = "Webhook with ID '{}' not found or not enabled"
     INVALID_SECURITY_HEADER = "Invalid security header"
+    UNVERIFIED_REQUEST_DETAIL = "Webhook secret configured but request could not be verified"
     ASSISTANT_NOT_FOUND = "Assistant with id '{}' not found"
     WORKFLOW_NOT_FOUND = "Workflow with id '{}' not found"
     DATASOURCE_NOT_FOUND = "Datasource with id '{}' not found"
@@ -303,7 +304,11 @@ class WebhookService:
         if security_header_name and security_header_value:
             return cls._verify_legacy_header(request, setting, webhook_id, security_header_name, security_header_value)
 
-        # Priority 3: No security configured (fallback for backward compatibility)
+        # Priority 3: reject when a secret is configured but unmatched; only
+        # fall through to "no security" when nothing at all is configured.
+        if github_secret or gitlab_token:
+            cls._reject_unmatched_secret(webhook_id, setting, github_secret, gitlab_token)
+
         return cls._handle_no_security(webhook_id, setting)
 
     @classmethod
@@ -491,6 +496,36 @@ class WebhookService:
         )
         cls._send_verification_metric(webhook_id, setting, success=True, verification_method="legacy_header")
         return True
+
+    @classmethod
+    def _reject_unmatched_secret(
+        cls, webhook_id: str, setting, github_secret: str | None, gitlab_token: str | None
+    ) -> None:
+        """Reject when a provider secret is configured but neither the
+        provider check nor the legacy header matched.
+
+        Raises:
+            HTTPException: Always — 401. Closes the bypass where omitting
+            provider-identifying headers fell through to `_handle_no_security`.
+        """
+        if github_secret and gitlab_token:
+            # Both providers configured and the request matched neither shape:
+            # genuinely ambiguous which method the request was attempting.
+            verification_method = "github_signature,gitlab_token"
+        else:
+            verification_method = "github_signature" if github_secret else "gitlab_token"
+        logger.error(
+            f"Webhook '{webhook_id}' has a configured secret but the request did not "
+            f"match it. Project: '{setting.project_name}', UserID: '{setting.user_id}'"
+        )
+        cls._send_verification_metric(
+            webhook_id,
+            setting,
+            success=False,
+            verification_method=verification_method,
+            additional_attributes={"error_cause": "secret_configured_header_mismatch"},
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=cls.UNVERIFIED_REQUEST_DETAIL)
 
     @classmethod
     def _handle_no_security(cls, webhook_id: str, setting) -> bool:

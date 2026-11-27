@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16407-Webhook-secret-verification-bug",
+  "head": "40d4e9d573c79998a28d0c32b91997c46daa872a",
+  "runner": "poetry",
+  "started_at": "2026-10-26T14:34:31Z",
+  "completed_at": "2026-10-26T14:53:46Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 33578,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 36782,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 14226,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 2694 files, 0 missing license headers."
+    },
+    {
+      "id": "secret-scan-ci",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 559,
+      "command": "make gitleaks",
+      "exit_code": 127,
+      "notes": "Skip if: Docker is unavailable (guide). Only podman is installed on this host; Makefile hardcodes `docker run`, which fails with 'docker: command not found'. Enable by installing Docker, or run `gitleaks dir --no-banner --config=.gitleaks.toml .` locally per the security README fallback."
+    },
+    {
+      "id": "secret-scan-precommit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 5481,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 125,
+      "notes": "Podman daemon is live (engine IS available, so the guide's only documented Skip-if does not apply) but the scan itself failed to run: 'Error: invalid option type \"\\Users\\RatiGigauri\\source\\codemie-dev\\codemie\\.git\\worktrees\\codemie-main\"'. Script's own output: 'codemie-gitleaks: scan failed to run (exit 125) - this is NOT a secret finding.' Root cause: the script mounts the resolved git-worktree --git-dir path verbatim into podman's -v flag, and on Windows that path is backslash-form, which podman's CLI option parser rejects. This is a Windows + git-worktree + podman environment defect, not a secret detection and not something the webhook change caused, but per the script's own exit branching it is recorded as FAIL, not SKIPPED."
+    },
+    {
+      "id": "unit-tests",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 764965,
+      "command": "make test",
+      "exit_code": 1,
+      "notes": "233 failed, 22468 passed, 295 skipped, 35 errors in 741.31s. Failures cluster in tests/scripts/test_commit_msg_hook.py, test_pre_push_hook.py, test_ruff_staged_hook.py, test_pre_commit_fast_hook.py (git-hook shell-script tests), tests/enterprise/mcp_auth/* bridge tests, tests/codemie_tools/git/test_custom_git_api_wrapper.py, and a UnicodeDecodeError in tests/codemie/migrations/test_credentialtypes_enum_migrations.py — none touch the webhook secret-verification code under review. A focused re-run of the two files this branch actually changed tests for (`tests/codemie/triggers/bindings/test_webhook_github_integration.py`, `tests/codemie/triggers/bindings/test_webhook_gitlab_integration.py`) passed cleanly: 29 passed in 86.84s. The broad failures look like pre-existing Windows/git-bash environment breakage (shell-hook invocation assumptions, encoding) rather than a regression from this change, but `make test` as a whole still exits non-zero, so the gate is recorded FAIL per its own Pass/Fail criteria."
+    },
+    {
+      "id": "cli-analytics-live",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-cli-analytics-live",
+      "exit_code": null,
+      "notes": "Skip if: change does not touch CLI Analytics SQL (src/codemie/repository/cli_analytics/postgres/). Diff vs origin/main touches only .gitignore, src/codemie/triggers/bindings/webhook.py, and two webhook test files — 0 matches."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage. Not requested in this task's scope."
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 676,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable locally by setting SONAR_TOKEN (and SONAR_HOST_URL if not already in .sonarlint/connectedMode.json) via env or .env.local. This check is still owed; only a real run with a token settles it."
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Skip if: environment prerequisites are missing / task scope does not call for it. `verify` is the aggregate of ruff+license+gitleaks+test, each of which was already run individually above for granular pass/fail status; re-running the aggregate would only duplicate the already-failing gitleaks and test gates."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Skip if: not opening a merge request (local iteration only). This run is a gate check, not an MR open."
+    },
+    {
+      "id": "pre-push-hook",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 453,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: '[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.' Hook is opt-in and disabled by default; it would chain pytest + sonar-local, both of which were run directly above as the 'unit-tests' and 'static-analysis' guide gates instead. Enable by exporting CODEMIE_PREPUSH_ENABLED=true. Mismatch note: .ai-run/guides/security/README.md states the pre-commit hook itself runs 'ruff, the license check, the full test suite and make sonar-local' at commit time, but the actual scripts/git-hooks/pre_commit.sh only runs ruff + license checks; pytest and sonar-local moved to this separate, disabled-by-default pre-push hook. The repository scripts are the source of truth here, not that guide sentence."
+    },
+    {
+      "id": "commit-msg-hook",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "exit_code": null,
+      "notes": "Requires an actual commit-message file argument from a live `git commit`; not invoked outside a commit action, and no commit was requested for this gate run."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "gitlab-ci.yml pre-ci-guard stage (no-op / wait-ci-init)",
+      "exit_code": null,
+      "notes": "Needs infrastructure this run cannot reach: GitLab CI/MR runtime context (CI_MERGE_REQUEST_TARGET_BRANCH_NAME) and external status contexts (ci-pipeline, compliance-report) that only exist once an MR pipeline is running."
+    }
+  ],
+  "failures": {
+    "secret-scan-precommit": "codemie-gitleaks: scanning staged changes with podman (ghcr.io/gitleaks/gitleaks:v8.30.1)\nError: invalid option type \"\\Users\\RatiGigauri\\source\\codemie-dev\\codemie\\.git\\worktrees\\codemie-main\"\n\ncodemie-gitleaks: scan failed to run (exit 125) - this is NOT a secret finding.\nCommon causes: image pull failed (offline), container OOM, or git 'dubious ownership' inside the container.\nFix the environment and retry; do not bypass the secrets gate for scan-run failures.",
+    "unit-tests": "FAILED tests/scripts/test_pre_push_hook.py::test_passes_when_pytest_and_sonar_pass\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_receives_enterprise_ignore\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_failure_blocks_and_skips_sonar\nFAILED tests/scripts/test_pre_push_hook.py::test_skipped_when_not_enabled - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_numeric_one_enabled_runs - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_on_enabled_runs - AssertionE...\nFAILED tests/scripts/test_pre_push_hook.py::test_legacy_precommit_enabled_runs_and_warns\nFAILED tests/scripts/test_ruff_staged_hook.py::test_no_staged_py_files_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_clean_staged_plus_unstaged_garbage_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_ruff_reformats_staged_file_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_missing_trailing_newline_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_syntax_error_in_staged_file_reports_clearly\nFAILED tests/scripts/test_ruff_staged_hook.py::test_partial_staging_clean_hunk_dirty_unstaged_exits_zero\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - UnicodeDecodeError\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - UnicodeDecodeError\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - UnicodeDecodeError\nERROR tests/codemie/service/usage_attribution/test_worker.py\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_route_is_in_the_guarded_openapi[index]\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_route_is_in_the_guarded_openapi[budget]\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_route_is_in_the_guarded_openapi[users]\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_route_is_in_the_guarded_openapi[local-auth]\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_route_is_in_the_guarded_openapi[workflow-generation]\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_conditional_routes_are_registered_on_the_app\nERROR tests/codemie/rest_api/router_guards/test_guarded_app_profile.py::test_building_the_app_attempts_no_network_connection\nERROR tests/codemie/service/security/test_logout_token_cleanup_mock_tms.py::test_logout_removes_only_the_users_rows_and_pod_fallback\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_create_branch_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_create_branch_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_set_active_branch_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_set_active_branch_failur\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_list_branches_in_repo_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_list_branches_in_repo_exception\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_replace_file_content_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_replace_file_content_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_create_file_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_create_file_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_delete_file_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitLabApiWrapper::test_delete_file_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_create_issue_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_create_issue_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_update_issue_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_update_issue_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_find_issue_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_comment_on_issue_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_comment_on_issue_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_create_file_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_create_file_failure\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_delete_file_success\nERROR tests/codemie_tools/git/test_custom_git_api_wrapper.py::TestGitHubApiWrapper::test_delete_file_failure\n= 233 failed, 22468 passed, 295 skipped, 313 warnings, 35 errors in 741.31s (0:12:21) =\nmake: *** [test] Error 1\n\nFocused re-run of the branch's own changed-behavior tests passed cleanly:\ntests/codemie/triggers/bindings/test_webhook_github_integration.py + test_webhook_gitlab_integration.py -> 29 passed in 86.84s."
+  }
+}

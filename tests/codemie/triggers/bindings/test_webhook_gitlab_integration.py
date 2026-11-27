@@ -131,6 +131,35 @@ def test_gitlab_without_configured_token_falls_through_to_legacy():
     WebhookService.verify_security_header(request, setting, b"{}")
 
 
+def test_gitlab_token_configured_without_gitlab_headers_rejected():
+    """Bypass regression: gitlab_webhook_token configured but the request has
+    no GitLab-identifying headers at all must still be rejected (401), not
+    fall through to no-security dispatch."""
+    setting = _FakeSetting({"webhook_id": "w1", "gitlab_webhook_token": "tok"})
+    request = Mock()
+    request.headers = {"User-Agent": "curl/8.0"}
+    with pytest.raises(HTTPException) as exc:
+        WebhookService.verify_security_header(request, setting, b"{}")
+    assert exc.value.status_code == 401
+
+
+def test_gitlab_token_configured_with_legacy_header_workaround_dispatches():
+    """Documented workaround: gitlab_webhook_token + legacy header both
+    configured, GitLab headers absent, legacy header valid -> still
+    dispatches."""
+    setting = _FakeSetting(
+        {
+            "webhook_id": "w1",
+            "gitlab_webhook_token": "tok",
+            "secure_header_name": "X-Secure",
+            "secure_header_value": "expected",
+        }
+    )
+    request = Mock()
+    request.headers = {"User-Agent": "curl/8.0", "X-Secure": "expected"}
+    assert WebhookService.verify_security_header(request, setting, b"{}") is True
+
+
 @pytest.mark.parametrize(
     "fixture_name, expected_action",
     [
