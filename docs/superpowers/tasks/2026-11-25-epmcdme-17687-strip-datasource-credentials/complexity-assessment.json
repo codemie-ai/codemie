@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Strip sharepoint.access_token/expires_at and provider_fields.otp from the four data-source read responses at the response boundary, and make the provider callback fail closed on a missing header or empty stored OTP with a constant-time compare, covered by mock-based regression tests.",
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across API, service and model layers: the index query router (three handlers), the callbacks router, IndexStatusService (get_index_info_list, enrich_index_with_schedule) and the shared index response models (IndexInfo, IndexListItem, SharePointIndexInfo, IndexInfoProviderFields). The three read endpoints use three different serialization shapes: a plain dict, a per-row Pydantic wrapper and response_model=list[IndexInfo]. Scored L, one band above the bundled M example (epmcdme-10203: router, service, repository = M). The difference is the second, unrelated concern (callback auth) and the shared response models consumed by several paths." },
+    { "dimension": "technical_risk", "reason": "Closest patterns: GitlabWebhookSecurity.verify_token covers the fail-closed constant-time compare, and mask_sensitive_prompt_variables covers in-place response masking. Neither covers the output path's main hazard: response_model and IndexInfo/IndexListItem re-wrapping put the defaulted fields back (access_token='', expires_at=0, otp=None), so a dict key-delete does not survive. Mutating loaded rows also risks persisting the blanked credentials and breaking SharePoint resume. Base M, then bumped for credential exposure (security) and the unauthenticated callback (auth)." },
+    { "dimension": "requirements_clarity", "reason": "Scope and non-goals are explicit (no Field(exclude=True), no OTP hashing, leave base_params/create_params 'otp' alone). Open points: whether a key present with an empty default meets 'contains no field'; the claim that the default GET /v1/index list carries otp is partly contradicted; whether codemie-ui or the providers depend on these fields is unverified." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (stripping credential state from API responses)",
+    "Technical Risk bumped from L to XL: affects authentication/authorization (unauthenticated provider callback OTP check)"
+  ],
+  "split_recommendation": null
+}

@@ -15,7 +15,13 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from codemie.rest_api.models.index import IndexListItem, IndexInfo
+from codemie.rest_api.models.index import (
+    RESPONSE_WITHHELD_FIELDS,
+    IndexInfo,
+    IndexInfoProviderFields,
+    IndexListItem,
+    SharePointIndexInfo,
+)
 from codemie.service.index.index_service import IndexStatusService
 from codemie.service.filter.filter_models import IndexInfoStatus
 
@@ -276,3 +282,43 @@ def test_processing_summary_names_sections_skipped_without_access(denied, line):
     summary = IndexStatusService.get_processing_summary_markdown(datasource)
 
     assert (line in summary) if line else ("Skipped Without Access" not in summary)
+
+
+@patch(
+    "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.get_scheduler_settings_for_datasources"
+)
+def test_enrich_index_with_schedule_strips_credentials(mock_get):
+    mock_get.return_value = {}
+    index = IndexInfo(
+        id="62028826-c9e5-4f9b-85df-fffccc271ee7",
+        project_name="demo",
+        repo_name="ddddd",
+        index_type="knowledge_base_sharepoint",
+        full_name="62028826-c9e5-4f9b-85df-fffccc271ee7-demo-ddddd",
+        created_by={"id": "dev-codemie-user", "username": "", "name": ""},
+        sharepoint=SharePointIndexInfo(
+            site_url="https://t.sharepoint.com/sites/s",
+            auth_type="oauth_codemie",
+            access_token="tok",
+            expires_at=123,
+        ),
+        provider_fields=IndexInfoProviderFields(
+            provider_id="cabe4c4b-5dfd-4dc1-a3b9-b92fcebda12e",
+            toolkit_id="9d24ddda-c1e1-43b2-88b1-f5b342a42d39",
+            base_params={"otp": "param", "datasource_id": "d"},
+            otp="secret",
+        ),
+    )
+
+    result = IndexStatusService.enrich_index_with_schedule(index)
+
+    for key in RESPONSE_WITHHELD_FIELDS["sharepoint"]:
+        assert key not in result["sharepoint"]
+    for key in RESPONSE_WITHHELD_FIELDS["provider_fields"]:
+        assert key not in result["provider_fields"]
+    assert result["sharepoint"]["site_url"] == "https://t.sharepoint.com/sites/s"
+    assert result["sharepoint"]["auth_type"] == "oauth_codemie"
+    assert result["provider_fields"]["base_params"] == {"otp": "param", "datasource_id": "d"}
+    assert index.sharepoint.access_token == "tok"
+    assert index.sharepoint.expires_at == 123
+    assert index.provider_fields.otp == "secret"

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The closest pattern is jsonable_encoder/model_dump exclude, which is well established, so the base score is S. The change is security-sensitive, though. It keeps credentials (the SharePoint access token and expiry, and the provider OTP) out of four read responses, and it hardens the callback OTP check: a missing header or an empty stored OTP is now rejected, and the comparison uses secrets.compare_digest. The security red flag and the authentication red flag each add one level, taking the score from S to L." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 9 files, which maps to L (7-10). The source change is only 4 files: the index model (RESPONSE_WITHHELD_FIELDS and otp_matches), the callbacks router, the index queries router and the index service. The other 5 are 4 test modules and the regenerated OpenAPI baseline snapshot, which accounts for most of the 938 deleted lines. So the L overstates the implementation effort." },
+    { "dimension": "component_scope", "reason": "4 components across 2 layers: the IndexInfo model, the callbacks router, the index query router (list, knowledge-base list) and IndexService (single-index read). They all share one withheld-field map, and the pattern is clear." },
+    { "dimension": "requirements_clarity", "reason": "The description names the exact fields, endpoints and rejection cases (missing header, empty stored OTP, mismatch), so there were no open design decisions." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from S to M: security requirement (keeping credentials out of API responses)",
+    "Technical Risk bumped from M to L: affects authentication of the provider callback (OTP validation)"
+  ],
+  "split_recommendation": null
+}

@@ -12,17 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import secrets
+
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from fastapi import UploadFile
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from codemie.configs import config
 from codemie.rest_api.models.index import (
+    RESPONSE_WITHHELD_FIELDS,
+    IndexInfoProviderFields,
     IndexKnowledgeBaseFileTypes,
     IndexKnowledgeBaseFileRequest,
     IndexKnowledgeBaseRequest,
+    IndexListItem,
+    SharePointIndexInfo,
     UpdateKnowledgeBaseFileRequest,
 )
 
@@ -276,3 +282,65 @@ class TestIndexKnowledgeBaseRequest:
             IndexKnowledgeBaseRequest(
                 name="test-kb", project_name="project1", description=invalid_description, project_space_visible=False
             )
+
+
+def _sharepoint_info() -> SharePointIndexInfo:
+    return SharePointIndexInfo(
+        site_url="https://t.sharepoint.com/sites/s",
+        auth_type="oauth_codemie",
+        oauth_client_id="c",
+        access_token="tok",
+        expires_at=123,
+    )
+
+
+class TestResponseWithheldFields:
+    def test_withheld_map_strips_only_credential_keys(self):
+        item = IndexListItem(
+            id="1",
+            project_name="p",
+            repo_name="r",
+            index_type="knowledge_base_sharepoint",
+            sharepoint=_sharepoint_info(),
+        )
+
+        dumped = item.model_dump(exclude=RESPONSE_WITHHELD_FIELDS)
+
+        for key in RESPONSE_WITHHELD_FIELDS["sharepoint"]:
+            assert key not in dumped["sharepoint"]
+        assert dumped["sharepoint"]["site_url"] == "https://t.sharepoint.com/sites/s"
+        assert dumped["sharepoint"]["auth_type"] == "oauth_codemie"
+        assert dumped["sharepoint"]["oauth_client_id"] == "c"
+        assert "provider_fields" not in dumped
+
+    def test_storage_dump_keeps_credential_fields(self):
+        sharepoint = _sharepoint_info().model_dump()
+        provider_fields = IndexInfoProviderFields(provider_id="p", toolkit_id="t", otp="x").model_dump()
+
+        assert sharepoint["access_token"] == "tok"
+        assert sharepoint["expires_at"] == 123
+        assert provider_fields["otp"] == "x"
+
+
+class TestOtpMatches:
+    @pytest.mark.parametrize(
+        ("stored", "received", "expected"),
+        [
+            (None, None, False),
+            ("", None, False),
+            ("", "", False),
+            ("a", None, False),
+            ("a", "", False),
+            ("a", "b", False),
+            ("a", "é", False),
+            ("a", "a", True),
+        ],
+    )
+    def test_otp_matches(self, stored, received, expected):
+        assert IndexInfoProviderFields.otp_matches(stored, received) is expected
+
+    def test_otp_matches_uses_constant_time_compare(self):
+        with patch("codemie.rest_api.models.index.secrets.compare_digest", wraps=secrets.compare_digest) as compare:
+            assert IndexInfoProviderFields.otp_matches("a", "a") is True
+
+        compare.assert_called_once_with(b"a", b"a")

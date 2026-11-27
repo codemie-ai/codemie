@@ -18,6 +18,8 @@ from typing import List, Optional
 
 from elasticsearch.exceptions import NotFoundError
 from fastapi import APIRouter, status, Depends
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
@@ -39,6 +41,7 @@ from codemie.service.provider.datasource import (
 from codemie.datasource.jira.jira_datasource_processor import JiraDatasourceProcessor
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse
 from codemie.rest_api.models.index import (
+    RESPONSE_WITHHELD_FIELDS,
     DatasourceHealthCheckRequest,
     IndexInfo,
     JiraFieldInfo,
@@ -104,7 +107,7 @@ def index_indexes_progress(
             details="Filters must be a valid encoded JSON object.",
             help="Please check the filters and ensure they are in the correct format. ",
         )
-    return IndexStatusService.get_index_info_list(
+    result = IndexStatusService.get_index_info_list(
         user=user,
         filters=parsed_filters,
         per_page=per_page,
@@ -113,6 +116,8 @@ def index_indexes_progress(
         sort_order=sort_order,
         full_response=full_response,
     )
+    result["data"] = [jsonable_encoder(item, exclude=RESPONSE_WITHHELD_FIELDS) for item in result["data"]]
+    return result
 
 
 @router.get(
@@ -237,18 +242,19 @@ def get_shared_encrypted_sessings(index_id: str, x_request_id: str, user: User =
 @router.get(
     "/knowledge_bases",
     status_code=status.HTTP_200_OK,
-    response_model=list[IndexInfo],
 )
 def index_knowledge_bases(request: Request):
     """
     Get all knowledge bases
     """
     if request.state.user.is_admin_or_maintainer:
-        return KnowledgeBaseIndexInfo.get_all()
+        rows = KnowledgeBaseIndexInfo.get_all()
+    else:
+        rows = KnowledgeBaseIndexInfo.filter_by_names_or_user(
+            project_names=request.state.user.project_names, user=request.state.user
+        )
 
-    return KnowledgeBaseIndexInfo.filter_by_names_or_user(
-        project_names=request.state.user.project_names, user=request.state.user
-    )
+    return JSONResponse(jsonable_encoder(rows, exclude=RESPONSE_WITHHELD_FIELDS))
 
 
 @router.get(

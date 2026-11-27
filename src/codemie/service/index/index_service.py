@@ -22,7 +22,7 @@ from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.core.ability import Ability
 from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoader
 from codemie.datasource.loader.git_loader import GitBatchLoader
-from codemie.rest_api.models.index import IndexInfo, IndexListItem, SortKey, SortOrder
+from codemie.rest_api.models.index import RESPONSE_WITHHELD_FIELDS, IndexInfo, IndexListItem, SortKey, SortOrder
 from codemie.rest_api.models.provider import Provider, ProviderAiceDatasource
 from codemie.rest_api.security.user import User
 from codemie.service.constants import FullDatasourceTypes
@@ -346,7 +346,7 @@ class IndexStatusService:
         timezone = (schedule_entry["timezone"] if schedule_entry else None) or config.TIMEZONE
 
         # Convert to dict and add schedule fields
-        index_dict = index.model_dump()
+        index_dict = index.model_dump(exclude=RESPONSE_WITHHELD_FIELDS)
         index_dict["cron_expression"] = cron_expression
         index_dict["timezone"] = timezone
 

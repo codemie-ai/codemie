@@ -14,6 +14,7 @@
 
 """Unit tests for the callbacks router."""
 
+import secrets
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -467,3 +468,66 @@ class TestDatasourceCallbackIntegration:
         assert response1.status_code == 200
         assert response2.status_code == 403
         assert "Invalid or expired OTP" in response2.json()["detail"]
+
+
+CALLBACK_PATH = "/v1/callbacks/index/test-index-123"
+COMPLETED_PAYLOAD = {"status": "Completed"}
+
+
+class TestDatasourceCallbackFailClosed:
+    """The callback rejects every empty, missing or mismatched OTP."""
+
+    @pytest.mark.parametrize(
+        ("stored_otp", "headers"),
+        [
+            pytest.param(None, {}, id="stored-none-header-missing"),
+            pytest.param("", {}, id="stored-empty-header-missing"),
+            pytest.param("test-otp-token", {}, id="stored-set-header-missing"),
+            pytest.param("test-otp-token", {"X-Callback-OTP": ""}, id="stored-set-header-empty"),
+            pytest.param("test-otp-token", {"X-Callback-OTP": "wrong"}, id="wrong-header"),
+            pytest.param("test-otp-token", {"X-Callback-OTP": "otp-é".encode("latin-1")}, id="non-ascii-header"),
+        ],
+    )
+    @patch('codemie.rest_api.routers.callbacks.IndexInfo.find_by_id')
+    def test_callback_rejects_unmatched_otp(
+        self, mock_find_by_id, client, mock_index_with_provider_fields, stored_otp, headers
+    ):
+        mock_index_with_provider_fields.provider_fields.otp = stored_otp
+        mock_find_by_id.return_value = mock_index_with_provider_fields
+
+        response = client.post(CALLBACK_PATH, json=COMPLETED_PAYLOAD, headers=headers)
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Invalid or expired OTP"
+        mock_index_with_provider_fields.set_error.assert_not_called()
+        mock_index_with_provider_fields.complete_progress.assert_not_called()
+        mock_index_with_provider_fields.reset_otp.assert_not_called()
+
+    @patch('codemie.rest_api.routers.callbacks.IndexInfo.find_by_id')
+    def test_callback_replay_after_reset_is_rejected(self, mock_find_by_id, client, mock_index_with_provider_fields):
+        mock_find_by_id.return_value = mock_index_with_provider_fields
+
+        def clear_otp():
+            mock_index_with_provider_fields.provider_fields.otp = None
+
+        mock_index_with_provider_fields.reset_otp.side_effect = clear_otp
+        headers = {"X-Callback-OTP": "test-otp-token"}
+
+        first = client.post(CALLBACK_PATH, json=COMPLETED_PAYLOAD, headers=headers)
+        replay = client.post(CALLBACK_PATH, json=COMPLETED_PAYLOAD, headers=headers)
+
+        assert first.status_code == 200
+        assert replay.status_code == 403
+        assert replay.json()["detail"] == "Invalid or expired OTP"
+        mock_index_with_provider_fields.complete_progress.assert_called_once()
+        mock_index_with_provider_fields.reset_otp.assert_called_once()
+
+    @patch('codemie.rest_api.routers.callbacks.IndexInfo.find_by_id')
+    def test_callback_compares_otp_in_constant_time(self, mock_find_by_id, client, mock_index_with_provider_fields):
+        mock_find_by_id.return_value = mock_index_with_provider_fields
+
+        with patch("codemie.rest_api.models.index.secrets.compare_digest", wraps=secrets.compare_digest) as compare:
+            response = client.post(CALLBACK_PATH, json=COMPLETED_PAYLOAD, headers={"X-Callback-OTP": "test-otp-token"})
+
+        assert response.status_code == 200
+        compare.assert_called_once_with(b"test-otp-token", b"test-otp-token")

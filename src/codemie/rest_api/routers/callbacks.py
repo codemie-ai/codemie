@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Body
 from fastapi.security import APIKeyHeader
 
 from codemie.configs import logger
-from codemie.rest_api.models.index import IndexInfo
+from codemie.rest_api.models.index import IndexInfo, IndexInfoProviderFields
 
 router = APIRouter(
     tags=["Callbacks"],
@@ -44,7 +44,7 @@ def datasource_callback(index_id: str, payload: dict = Body(), otp_value: str = 
     if not index or not index.provider_fields:
         raise HTTPException(status_code=404, detail=f"External provider data source with id {index_id} not found")
 
-    if otp_value != index.provider_fields.otp:
+    if not IndexInfoProviderFields.otp_matches(index.provider_fields.otp, otp_value):
         raise HTTPException(status_code=403, detail="Invalid or expired OTP")
 
     status = payload.get("status")

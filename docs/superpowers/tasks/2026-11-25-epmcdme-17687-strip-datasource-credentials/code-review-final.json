@@ -1,0 +1,336 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved with 0 unresolved; user kept the CR-004 fix-up (untyped OpenAPI schema for /v1/knowledge_bases) after explanation."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: fix CR-001, CR-003, CR-004 now; CR-002 wont-fix (map belongs beside the models in index.py)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved with 0 unresolved; user kept the CR-004 fix-up (untyped OpenAPI schema for /v1/knowledge_bases) after explanation."
+    }
+  ],
+  "reviewed_head": "40a3a0509f6f18faca9336cb4bd3947a8c148392",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of fix set CR-001, CR-003, CR-004 at HEAD 93e413dc: both blocking fix-set findings are resolved on current source (otp_matches now uses str | None; a role-parametrized knowledge_bases test covers admin, maintainer and user branches and asserts which query ran). Advisory CR-004 is resolved (response_model dropped, OpenAPI baseline regenerated, schema test added). CR-002 is outside the fix set (waived by user) and was not re-graded; doctor.json and codemie-cli.config.json changes are unrelated local edits; test execution is left to Stage 7.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/models/index.py",
+      "line": 253,
+      "title": "otp_matches uses typing.Optional annotations",
+      "problem": "code-quality.md Types And Imports says to avoid typing.Optional[X] in favour of X | None; the new IndexInfoProviderFields.otp_matches(stored: Optional[str], received: Optional[str]) -> bool uses Optional. Ruff does not select the UP rules, so no automated gate catches it.",
+      "impact": "code-quality is a blocking standard in this project and this is new code that does not follow the documented annotation rule; no runtime consequence.",
+      "recommendation": "Annotate as `def otp_matches(stored: str | None, received: str | None) -> bool:`; leave the body and the existing `otp: Optional[str]` field untouched.",
+      "status": "resolved",
+      "check_notes": "index.py:253 now `otp_matches(stored: str | None, received: str | None) -> bool`; body and otp field unchanged",
+      "fix": {
+        "change": "otp_matches annotated as stored: str | None, received: str | None; body and otp field unchanged",
+        "test": "existing otp_matches tests in tests/codemie/rest_api/models/test_index_models.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/models/index.py",
+      "line": 259,
+      "title": "Withheld-field map placed in oversized models module",
+      "problem": "code-quality.md Module Cohesion says not to add a new concern to a file of about 500+ lines when it is not that file's core responsibility; RESPONSE_WITHHELD_FIELDS, an API response-serialization policy imported by queries.py and index_service.py, was appended to the 1965-line models module.",
+      "impact": "code-quality is a blocking standard and the guide names this placement pattern explicitly; the response policy grows inside an unrelated large module, making it harder to find and extend.",
+      "recommendation": "Move RESPONSE_WITHHELD_FIELDS into a small dedicated module next to its users (e.g. under src/codemie/rest_api/models/ or the index router package) and import it from queries.py and index_service.py; keep the map's contents unchanged.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The map names fields of the models defined in index.py, so it belongs beside them rather than in a new four-key module.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_index.py",
+      "line": 1828,
+      "title": "Knowledge-bases admin branch stripping untested",
+      "problem": "test_knowledge_bases_strips_credentials patches both KnowledgeBaseIndexInfo.get_all and filter_by_names_or_user to return the same rows, but the authenticated_user fixture (test_index.py:67-86) is a plain non-admin User, so only the filter_by_names_or_user branch runs and the test never checks which mock was called. The admin/maintainer branch, which used to return get_all() directly and now falls through to the shared JSONResponse strip (queries.py:251-258), has no stripping assertion.",
+      "impact": "Admins and maintainers list every knowledge base in every project; if that branch reverts to an early return (e.g. on a merge resolution), they receive SharePoint access tokens and provider callback OTPs again via response_model=list[IndexInfo] and the suite stays green. Consumer: GET /v1/knowledge_bases for admin/maintainer, live path confirmed.",
+      "recommendation": "Add cases to test_knowledge_bases_strips_credentials that authenticate as User(..., is_admin=True) and as a maintainer, assert mock_get_all was called and mock_filter was not (and the reverse for the plain user), and assert each returned item lacks sharepoint.access_token, sharepoint.expires_at and provider_fields.otp.",
+      "status": "resolved",
+      "check_notes": "test_knowledge_bases_strips_credentials_for_every_role parametrizes admin/maintainer/user, asserts get_all vs filter_by_names_or_user called and each item stripped",
+      "fix": {
+        "change": "added role-parametrized GET /v1/knowledge_bases test (admin, maintainer, user) pinning non-local ENV, asserting which branch ran and that each item is stripped",
+        "test": "tests/codemie/rest_api/routers/test_index.py::test_knowledge_bases_strips_credentials_for_every_role"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/index/queries.py",
+      "line": 245,
+      "title": "Knowledge-bases OpenAPI still advertises withheld fields",
+      "problem": "index_knowledge_bases still declares response_model=list[IndexInfo] but now returns a raw JSONResponse with sharepoint.access_token/expires_at and provider_fields.otp excluded, so the generated OpenAPI schema documents keys the endpoint never sends.",
+      "impact": "Documentation/contract drift only: the fields have defaults so they are optional in the schema, and runtime responses are correct; a generated client would merely expect optional keys that never arrive. Trigger: consumers that rely on the OpenAPI schema.",
+      "recommendation": "Declare a response model without the withheld fields (or drop response_model) so the schema matches the payload; update the OpenAPI baseline if one covers this route.",
+      "status": "resolved",
+      "check_notes": "queries.py: response_model=list[IndexInfo] removed; baseline schema for /v1/knowledge_bases now {}; schema test asserts IndexInfo absent",
+      "fix": {
+        "change": "dropped response_model=list[IndexInfo] from /knowledge_bases (matches GET /index/{id}); regenerated OpenAPI baseline, only that path and its now-unreferenced IndexInfo schemas changed",
+        "test": "tests/codemie/rest_api/routers/test_index.py::test_knowledge_bases_schema_does_not_advertise_withheld_fields and router_guards/test_openapi_snapshot.py"
+      },
+      "disposition": {
+        "rationale": "User chose to fix the OpenAPI schema now instead of later.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/rest_api/routers/index/queries.py",
+      "title": "Other routes may serialize credential fields",
+      "problem": "Stripping covers only the four named GET variants; other routes or payloads embedding IndexInfo (create/update, assistant detail, admin/export) were not audited and may still serialize the three credential keys. Reachability unconfirmed.",
+      "preexisting": "Those routes serialized the same fields before this change; the original task scopes the fix to the four named endpoint variants."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/rest_api/models/index.py",
+      "title": "Credential fields on other datasource types unaudited",
+      "problem": "The withheld map covers only SharePoint tokens and the provider OTP; whether other datasource types store credential-like fields on the index row was not checked. Reachability unconfirmed.",
+      "preexisting": "Any such fields were exposed before this change; the original task names only the three SharePoint/provider keys."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "GET /v1/index/{id}, GET /v1/index (default, full_response=true), GET /v1/knowledge_bases omit sharepoint.access_token/expires_at and provider_fields.otp",
+      "status": "pass",
+      "notes": "index_service.py:347 model_dump(exclude); queries.py:119 per-item jsonable_encoder(exclude); queries.py:258 JSONResponse(exclude); no role condition"
+    },
+    {
+      "kind": "spec",
+      "item": "Keys are absent from the JSON, not present with empty/default values",
+      "status": "pass",
+      "notes": "exclude drops keys; knowledge_bases JSONResponse bypasses response_model defaults; list route has no response_model"
+    },
+    {
+      "kind": "spec",
+      "item": "All other fields keep their current shape and values",
+      "status": "pass",
+      "notes": "only the three nested keys excluded; tests assert site_url/auth_type/oauth_client_id/provider_id/base_params unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Default list (IndexListItem) must not gain provider_fields",
+      "status": "pass",
+      "notes": "IndexListItem unchanged; test_index_list_strips_credentials asserts provider_fields absent"
+    },
+    {
+      "kind": "spec",
+      "item": "Storage unchanged: stored models, JSONB model_dump persistence and non-response readers still see all three fields",
+      "status": "pass",
+      "notes": "no Field(exclude) or model change; base.py untouched; test_storage_dump_keeps_credential_fields"
+    },
+    {
+      "kind": "spec",
+      "item": "Loaded row objects are never modified to blank these fields",
+      "status": "pass",
+      "notes": "strip only at dump/encode time; _assert_source_untouched in test_index.py and test_index_service.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Callback returns 403 'Invalid or expired OTP' after the 404 check when stored OTP is None/empty, header missing/empty, or mismatched",
+      "status": "pass",
+      "notes": "callbacks.py:47 otp_matches returns False when either value is falsy; 404 check still first"
+    },
+    {
+      "kind": "spec",
+      "item": "Comparison uses secrets.compare_digest on UTF-8 bytes so a non-ASCII header gives 403 not 500",
+      "status": "pass",
+      "notes": "otp_matches compares UTF-8 encoded bytes via secrets.compare_digest; secrets imported at index.py:15"
+    },
+    {
+      "kind": "spec",
+      "item": "Valid OTP behaves as today: status applied and reset_otp() runs",
+      "status": "pass",
+      "notes": "callbacks.py:50-66 unchanged after the guard"
+    },
+    {
+      "kind": "spec",
+      "item": "Neither OTP value is logged",
+      "status": "pass",
+      "notes": "no new logging; existing logger.info logs payload only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: owner read of a SharePoint data source via all four endpoint variants has no sharepoint.access_token/expires_at",
+      "status": "pass",
+      "notes": "four *_strips_credentials router tests, owner case"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: project member (non-owner) read via the same endpoints has no such keys",
+      "status": "pass",
+      "notes": "strip is role-independent; same tests parametrized with project_member id"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: provider data source via GET /v1/index/{id} and full_response=true has no provider_fields.otp; base_params otp unchanged",
+      "status": "pass",
+      "notes": "_assert_provider_fields_stripped in two router tests; test_enrich_index_with_schedule_strips_credentials"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: after a read response is built, the loaded IndexInfo still holds original access_token, expires_at and otp",
+      "status": "pass",
+      "notes": "_assert_source_untouched(row) in all four read tests; service test asserts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: callback returns 403 and calls no set_error/complete_progress/reset_otp for the five unmatched-OTP cases",
+      "status": "pass",
+      "notes": "test_callback_rejects_unmatched_otp parametrized over all five cases plus empty header"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: correct OTP returns 200, applies status, resets OTP; replay returns 403",
+      "status": "pass",
+      "notes": "test_callback_replay_after_reset_is_rejected"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: mock-based regression tests in the named files covering 1-6 and passing in CI",
+      "status": "pending-stage-7",
+      "notes": "mock-based tests in test_index.py, test_index_service.py, test_callbacks.py, test_index_models.py; CI pass is Stage 7 execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no Field(exclude=True) or other change dropping fields from storage",
+      "status": "pass",
+      "notes": "no model field changes in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no hashing or encryption of stored OTP",
+      "status": "pass",
+      "notes": "plaintext compare retained"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to otp keys inside provider_fields.base_params/create_params",
+      "status": "pass",
+      "notes": "exclude map targets provider_fields.otp only; tests assert base_params otp preserved"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to knowledge base visibility (filter_by_names_or_user breadth)",
+      "status": "pass",
+      "notes": "same branches and arguments; filter_by_names_or_user not modified"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to data-source responses outside the four endpoint variants or IaC export",
+      "status": "pass",
+      "notes": "enrich_index_with_schedule and get_index_info_list have single callers (queries.py:110,179); export untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to 404-before-403 order or the callback request contract",
+      "status": "pass",
+      "notes": "order preserved; header and payload contract unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no explanatory code comments and no new docs/<feature>.md page",
+      "status": "pass",
+      "notes": "no comments added in src; no docs page in changed files"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: one shared definition of withheld nested keys applied on all four paths",
+      "status": "pass",
+      "notes": "RESPONSE_WITHHELD_FIELDS used by index_service.py:347, queries.py:119 and queries.py:258"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: one uniform 403 detail for every OTP failure",
+      "status": "pass",
+      "notes": "single raise at callbacks.py:48"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 4 commit subjects in efcd0ff3..HEAD follow the git-workflow.md 'EPMCDME-####: Description' format with the EPMCDME-17687 ticket prefix"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new otp_matches uses typing.Optional[str] (Types And Imports prefers str | None); RESPONSE_WITHHELD_FIELDS added to the 1965-line index models module (Module Cohesion)"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md absent and no security ref passed; no concrete security defect found in otp_matches or the three stripped routes"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; every spec/story criterion passes (AC7 CI pass pending Stage 7), but 3 major blocking findings remain: the GET /v1/knowledge_bases admin/maintainer branch has no stripping test, and two code-quality standard violations (Optional annotations on otp_matches; RESPONSE_WITHHELD_FIELDS placed in the 1965-line models module). 4 findings total incl. 1 advisory (knowledge_bases OpenAPI still advertises withheld fields); 2 deferred to code-review-deferred.local.md (unaudited other routes embedding IndexInfo; unaudited credential fields on other datasource types, both pre-existing); 9 dismissed as noise.",
+    "confidence": "high",
+    "risk_flags": [
+      "security",
+      "public-api"
+    ]
+  }
+}

@@ -23,7 +23,14 @@ from typing import Callable, Generator
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.main import app
 from codemie.datasource.exceptions import ConnectionException, InvalidCustomFieldException
-from codemie.rest_api.models.index import IndexInfo, IndexKnowledgeBaseJIRARequest
+from codemie.rest_api.models.index import (
+    RESPONSE_WITHHELD_FIELDS,
+    IndexInfo,
+    IndexInfoProviderFields,
+    IndexKnowledgeBaseJIRARequest,
+    IndexListItem,
+    SharePointIndexInfo,
+)
 from codemie.core.models import BaseResponse, CreatedByUser
 from codemie.rest_api.routers.index import router
 from codemie.rest_api.routers.index.queries import health_check_datasource
@@ -1795,3 +1802,206 @@ async def test_get_jira_fields_unreachable_instance_returns_422(mock_fields, moc
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert "VPN" in response.text
+
+
+CREDENTIAL_OWNERS = pytest.param("test_user", id="owner"), pytest.param("other_user", id="project_member")
+
+
+def _credential_row(owner_id: str) -> IndexInfo:
+    return IndexInfo(
+        id="cred-1",
+        project_name="demo",
+        repo_name="sp",
+        index_type="knowledge_base_sharepoint",
+        full_name="cred-1-demo-sp",
+        created_by={"id": owner_id, "username": owner_id, "name": owner_id},
+        processed_files=[],
+        sharepoint=SharePointIndexInfo(
+            site_url="https://t.sharepoint.com/sites/s",
+            auth_type="oauth_codemie",
+            oauth_client_id="c",
+            access_token="tok",
+            expires_at=123,
+        ),
+        provider_fields=IndexInfoProviderFields(
+            provider_id="prov",
+            toolkit_id="tk",
+            base_params={"otp": "param", "datasource_id": "d"},
+            otp="secret",
+        ),
+    )
+
+
+def _plain_row(owner_id: str) -> IndexInfo:
+    return IndexInfo(
+        id="plain-1",
+        project_name="demo",
+        repo_name="plain",
+        index_type="code",
+        full_name="plain-1-demo-plain",
+        created_by={"id": owner_id, "username": owner_id, "name": owner_id},
+        processed_files=[],
+        sharepoint=None,
+        provider_fields=None,
+    )
+
+
+def _assert_sharepoint_stripped(item: dict) -> None:
+    for key in RESPONSE_WITHHELD_FIELDS["sharepoint"]:
+        assert key not in item["sharepoint"]
+    assert item["sharepoint"]["site_url"] == "https://t.sharepoint.com/sites/s"
+    assert item["sharepoint"]["auth_type"] == "oauth_codemie"
+    assert item["sharepoint"]["oauth_client_id"] == "c"
+
+
+def _assert_provider_fields_stripped(item: dict) -> None:
+    for key in RESPONSE_WITHHELD_FIELDS["provider_fields"]:
+        assert key not in item["provider_fields"]
+    assert item["provider_fields"]["provider_id"] == "prov"
+    assert item["provider_fields"]["base_params"] == {"otp": "param", "datasource_id": "d"}
+
+
+def _assert_source_untouched(row: IndexInfo) -> None:
+    assert row.sharepoint.access_token == "tok"
+    assert row.sharepoint.expires_at == 123
+    assert row.provider_fields.otp == "secret"
+
+
+@pytest.mark.parametrize("owner_id", CREDENTIAL_OWNERS)
+@patch(
+    "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.get_scheduler_settings_for_datasources",
+    return_value={},
+)
+@patch("codemie.rest_api.routers.index.queries.GuardrailService.get_entity_guardrail_assignments", return_value=[])
+@patch("codemie.rest_api.routers.index.queries.Ability")
+@patch("codemie.rest_api.routers.index.queries._validate_remote_entities_and_raise")
+@patch("codemie.rest_api.routers.index.queries._get_index_by_id_or_raise")
+def test_get_index_info_strips_credentials(
+    mock_get_index, _mock_validate, mock_ability, _mock_guardrails, _mock_scheduler, owner_id, auth_headers
+):
+    row = _credential_row(owner_id)
+    mock_get_index.return_value = row
+    mock_ability.return_value.can.return_value = True
+    mock_ability.return_value.list.return_value = []
+
+    response = client.get("/v1/index/cred-1", headers=auth_headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    _assert_sharepoint_stripped(body)
+    _assert_provider_fields_stripped(body)
+    _assert_source_untouched(row)
+
+
+LIST_PAGINATION = {"page": 0, "per_page": 10, "total": 2, "pages": 1}
+
+
+@pytest.mark.parametrize("owner_id", CREDENTIAL_OWNERS)
+@patch("codemie.rest_api.routers.index.queries.IndexStatusService.get_index_info_list")
+def test_index_list_strips_credentials(mock_list, owner_id, auth_headers):
+    row = _credential_row(owner_id)
+    mock_list.return_value = {
+        "data": [IndexListItem(**row.model_dump()), IndexListItem(**_plain_row(owner_id).model_dump())],
+        "pagination": LIST_PAGINATION,
+    }
+
+    response = client.get("/v1/index", headers=auth_headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pagination"] == LIST_PAGINATION
+    item, plain = body["data"]
+    _assert_sharepoint_stripped(item)
+    assert "provider_fields" not in item
+    assert plain["sharepoint"] is None
+    assert "provider_fields" not in plain
+    _assert_source_untouched(row)
+
+
+@pytest.mark.parametrize("owner_id", CREDENTIAL_OWNERS)
+@patch("codemie.rest_api.routers.index.queries.IndexStatusService.get_index_info_list")
+def test_index_list_full_response_strips_credentials(mock_list, owner_id, auth_headers):
+    row = _credential_row(owner_id)
+    mock_list.return_value = {"data": [row, _plain_row(owner_id)], "pagination": LIST_PAGINATION}
+
+    response = client.get("/v1/index?full_response=true", headers=auth_headers)
+
+    assert response.status_code == 200
+    item, plain = response.json()["data"]
+    _assert_sharepoint_stripped(item)
+    _assert_provider_fields_stripped(item)
+    assert plain["sharepoint"] is None
+    assert plain["provider_fields"] is None
+    _assert_source_untouched(row)
+
+
+@pytest.mark.parametrize("owner_id", CREDENTIAL_OWNERS)
+@patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.get_all")
+@patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.filter_by_names_or_user")
+def test_knowledge_bases_strips_credentials(mock_filter, mock_get_all, owner_id, auth_headers):
+    sharepoint_row = _credential_row(owner_id)
+    sharepoint_row.provider_fields = None
+    provider_row = _credential_row(owner_id)
+    provider_row.id = "prov-1"
+    provider_row.sharepoint = None
+    rows = [sharepoint_row, provider_row, _plain_row(owner_id)]
+    mock_get_all.return_value = rows
+    mock_filter.return_value = rows
+
+    response = client.get("/v1/knowledge_bases", headers=auth_headers)
+
+    assert response.status_code == 200
+    sharepoint_item, provider_item, plain = response.json()
+    _assert_sharepoint_stripped(sharepoint_item)
+    assert sharepoint_item["provider_fields"] is None
+    _assert_provider_fields_stripped(provider_item)
+    assert provider_item["sharepoint"] is None
+    assert plain["sharepoint"] is None
+    assert plain["provider_fields"] is None
+    assert sharepoint_row.sharepoint.access_token == "tok"
+    assert sharepoint_row.sharepoint.expires_at == 123
+    assert provider_row.provider_fields.otp == "secret"
+
+
+KNOWLEDGE_BASE_ROLES = (
+    pytest.param({"is_admin": True}, True, id="admin"),
+    pytest.param({"is_maintainer": True}, True, id="maintainer"),
+    pytest.param({}, False, id="user"),
+)
+
+
+@pytest.mark.parametrize(("role", "lists_all"), KNOWLEDGE_BASE_ROLES)
+@patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True)
+@patch("codemie.rest_api.security.user.config.ENV", "production")
+@patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.get_all")
+@patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.filter_by_names_or_user")
+def test_knowledge_bases_strips_credentials_for_every_role(mock_filter, mock_get_all, role, lists_all):
+    user = User(id="test_user", username="test_user", name="test_user", **role)
+
+    def mock_authenticate(request: Request = None):
+        if request:
+            request.state.user = user
+        return user
+
+    row = _credential_row("other_user")
+    mock_get_all.return_value = [row]
+    mock_filter.return_value = [row]
+    client.app.dependency_overrides[authenticate] = mock_authenticate
+    try:
+        response = client.get("/v1/knowledge_bases", headers={"user-id": user.id})
+    finally:
+        client.app.dependency_overrides = {}
+
+    assert response.status_code == 200
+    (item,) = response.json()
+    _assert_sharepoint_stripped(item)
+    _assert_provider_fields_stripped(item)
+    _assert_source_untouched(row)
+    assert mock_get_all.called is lists_all
+    assert mock_filter.called is not lists_all
+
+
+def test_knowledge_bases_schema_does_not_advertise_withheld_fields():
+    response_schema = app_for_client.openapi()["paths"]["/v1/knowledge_bases"]["get"]["responses"]["200"]
+
+    assert "IndexInfo" not in str(response_schema)

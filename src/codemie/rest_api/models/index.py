@@ -258,6 +258,18 @@ class IndexInfoProviderFields(BaseModel):
 
     otp: Optional[str] = None
 
+    @staticmethod
+    def otp_matches(stored: str | None, received: str | None) -> bool:
+        if not stored or not received:
+            return False
+        return secrets.compare_digest(stored.encode("utf-8"), received.encode("utf-8"))
+
+
+RESPONSE_WITHHELD_FIELDS: dict[str, set[str]] = {
+    "sharepoint": {"access_token", "expires_at"},
+    "provider_fields": {"otp"},
+}
+
 
 class BedrockKnowledgeBaseData(BaseModel):
     bedrock_knowledge_base_id: str
