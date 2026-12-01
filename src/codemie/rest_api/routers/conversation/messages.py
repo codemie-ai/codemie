@@ -40,6 +40,7 @@ from codemie.utils.datetime_utils import get_timestamp_bounds
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.routers.conversation._common import _with_stripped_history
 from codemie.rest_api.security.user import User
+from codemie.service.assistant.mcp_secrets import mask_mcp_server_payloads
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
 from codemie.service.conversation import MessageExporter, ExportFormat
 from codemie.service.conversation_service import ConversationService
@@ -188,6 +189,8 @@ def _get_streaming_response(
             "very_last_msg_at": very_last_msg_at,
         }
         json_result = jsonable_encoder(result)
+        for exported_assistant in json_result["assistants"]:
+            exported_assistant["mcp_servers"] = mask_mcp_server_payloads(exported_assistant.get("mcp_servers"))
         json_result = remove_nulls(json_result)
         json_bytes = io.BytesIO(json.dumps(json_result).encode("utf-8"))
 

@@ -24,7 +24,6 @@ from codemie.service.assistant.sensitive_prompt_variables import (
     encrypt_prompt_variables_in_request,
     encrypt_sensitive_prompt_variables,
     get_masked_prompt_variables,
-    mask_sensitive_prompt_variables,
     restore_existing_encrypted_values,
 )
 
@@ -263,31 +262,3 @@ def test_get_masked_mutates_a_plain_dict_input_in_place_pinned_quirk():
 
     assert masked is source
     assert source["default_value"] == MASK
-
-
-def test_mask_in_place_changes_only_the_default_of_sensitive_non_empty_variables():
-    variables = [
-        _variable("api_key", "s3cret"),
-        _variable("empty_secret", ""),
-        _variable("plain", "visible", is_sensitive=False),
-    ]
-    assistant = _assistant(variables)
-
-    result = mask_sensitive_prompt_variables(assistant)
-
-    assert result is None
-    assert assistant.prompt_variables == [
-        _variable("api_key", MASK),
-        _variable("empty_secret", ""),
-        _variable("plain", "visible", is_sensitive=False),
-    ]
-    assert all(masked is original for masked, original in zip(assistant.prompt_variables, variables))
-
-
-@pytest.mark.parametrize("no_variables", [[], None], ids=["empty_list", "none"])
-def test_mask_in_place_returns_when_no_variables(no_variables):
-    assistant = _assistant(no_variables)
-
-    mask_sensitive_prompt_variables(assistant)
-
-    assert assistant.prompt_variables == no_variables

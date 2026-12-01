@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Mask inline MCP server secrets in every assistant read response (detail, slug, list, nested, version history/version/compare) and add destination-guarded mask-back on update, sub-assistant publish, MCP test and MCP tools-list, with create/clone rejecting masked values.",
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Spans several assistant subsystems: catalog detail/slug/list and nested sub-assistants, the versions router plus the version and compare services (DeepDiff differences), management create/update, sub-assistant publish (_sub_assistants and marketplace), the MCP test and tools-list endpoints with a new WRITE check, and a new shared MCP masking/mask-back helper modelled on sensitive_prompt_variables." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is sensitive_prompt_variables: masking on read, plus restore by key on PUT. It does not cover the security-critical new parts: the destination guard (url/command/args/mcp_connect_url must be unchanged, otherwise 400) that stops stored secrets being exfiltrated, the new authorization check on MCP test/tools-list, masking of nested dicts and of DeepDiff values in compare, or the order of the 409 check in sub-assistant publish, which today runs before settings are applied. It also has to replace in-place mutation of the loaded Assistant with masking on a copy, without breaking execution consumers." },
+    { "dimension": "file_change_estimate", "reason": "About 11 modified files across rest_api/routers/assistant (catalog, versions, management, _sub_assistants, marketplace, generation and the tools-list router), rest_api/models/assistant.py, and service (version compare, version service, repository list wrapper, mcp_tester). Around 4-6 new files: the masking helper module plus wiring and unit test files for read, write, publish and MCP test paths." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (secret masking and anti-exfiltration destination guard; closest pattern lacks the security-sensitive guard, counted as divergence)",
+    "Technical Risk bumped from L to XL: affects authorization (new optional assistant_id with WRITE permission check on MCP test and tools-list endpoints)"
+  ],
+  "split_recommendation": null
+}

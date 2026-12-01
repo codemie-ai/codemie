@@ -53,6 +53,7 @@ from codemie.repository.assistants.assistant_clone_event_repository import Assis
 from codemie.service.assistant.assistant_icon_service import AssistantIconService
 from codemie.service.assistant.assistant_repository import AssistantRepository
 from codemie.service.assistant.category_service import category_service
+from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
 from codemie.service.assistant.sensitive_prompt_variables import (
     encrypt_prompt_variables_in_request,
     encrypt_sensitive_prompt_variables,
@@ -312,6 +313,9 @@ def create_assistant(request: AssistantRequest, user: User = Depends(authenticat
 
     project_access_check(user, request.project)
 
+    if masked_fields := find_masked_fields(request.mcp_servers):
+        raise masked_secrets_error(masked_fields)
+
     # Stage 1: Validate model is whitelisted for project
     if request.llm_model_type:
         try:
@@ -516,6 +520,8 @@ def update_assistant(
         return validation_response
 
     request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers)
+    if request.mcp_servers:
+        request.mcp_servers = restore_masked_secrets(request.mcp_servers, assistant.mcp_servers)
 
     # Before any mutation: a rejected icon (400) leaves the assistant untouched.
     # Only when the request names an icon: assigning the field would mark it as set and clear the stored one.

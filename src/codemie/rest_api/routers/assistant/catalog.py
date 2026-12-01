@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from pydantic import BaseModel
 
@@ -44,7 +44,8 @@ from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_repository import AssistantScope, AssistantRepository
 from codemie.service.assistant.category_service import category_service
-from codemie.service.assistant.sensitive_prompt_variables import mask_sensitive_prompt_variables
+from codemie.service.assistant.mcp_secrets import mask_mcp_server_payloads
+from codemie.service.assistant.sensitive_prompt_variables import get_masked_prompt_variables
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.tools import ToolsInfoService
@@ -141,7 +142,9 @@ def index_assistants(
 
     # Usage stats are added in the repository
 
-    return JSONResponse(content=jsonable_encoder(result), status_code=status.HTTP_200_OK)
+    response_data = jsonable_encoder(result)
+    _mask_list_mcp_secrets(response_data)
+    return JSONResponse(content=response_data, status_code=status.HTTP_200_OK)
 
 
 @router.get(
@@ -231,6 +234,25 @@ def _resolve_effective_llm_model(assistant: Assistant, response_data: dict, user
     return picked, "project_default"
 
 
+def _mask_list_mcp_secrets(response_data: dict[str, Any]) -> None:
+    """Mask MCP server secrets on every entry of a serialized assistants list."""
+    entries = response_data.get("data") if isinstance(response_data, dict) else None
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("mcp_servers"):
+            entry["mcp_servers"] = mask_mcp_server_payloads(entry["mcp_servers"])
+
+
+def _mask_response_secrets(response_data: dict[str, Any]) -> None:
+    """Mask MCP secrets on the serialized parent and nested entries, and the parent's sensitive prompt variables."""
+    for entry in (response_data, *(response_data.get("nested_assistants") or [])):
+        if entry.get("mcp_servers"):
+            entry["mcp_servers"] = mask_mcp_server_payloads(entry["mcp_servers"])
+    if response_data.get("prompt_variables"):
+        response_data["prompt_variables"] = get_masked_prompt_variables(response_data["prompt_variables"])
+
+
 def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONResponse:
     """
     Enrich a single assistant record and build its detail JSON response.
@@ -256,9 +278,6 @@ def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONRe
 
     _get_categories_data(assistant)
 
-    # Mask sensitive prompt variable default values
-    mask_sensitive_prompt_variables(assistant)
-
     # Enrich system_prompt_history from version configurations
     repository = AssistantRepository()
     repository.enrich_system_prompt_history(assistant)
@@ -272,6 +291,7 @@ def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONRe
 
     # Convert to dict and add skills
     response_data = jsonable_encoder(assistant)
+    _mask_response_secrets(response_data)
     response_data["skills"] = skills_data
 
     # Add the effective model and explain any user override, project or platform fallback.

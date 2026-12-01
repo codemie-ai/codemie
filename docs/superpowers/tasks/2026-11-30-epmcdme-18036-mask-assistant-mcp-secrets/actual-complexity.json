@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 20,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New service module (mcp_secrets) with slot iteration, masking, destination-guarded restore and error contract, wired into assistant models and seven assistant routers (catalog, management, versions, execution, toolkits, generation, sub-assistants) plus routers/utils: multiple subsystems (read responses, update, rollback/versions, marketplace sub-assistant publish, MCP test, MCP tools list) and a new abstraction." },
+    { "dimension": "technical_risk", "reason": "Secret handling and security-sensitive: masking on every read path, mask-back restoration guarded by unchanged destination (URL, command, integration, auth config, env) to prevent secret exfiltration, create/clone rejection of masked values. No exact precedent in the repo; the closest masking util did not cover credential_values, client_secret in auth_config, stdio servers or legacy mask lengths, so the gap is a divergence. Enumerated edge cases (duplicate server names, referenced credential sections, rollback) required dedicated parameterized test coverage." },
+    { "dimension": "file_change_estimate", "reason": "20 files changed (10 source/baseline, 10 test files), 2396 insertions across src/codemie/rest_api, src/codemie/service and tests; diffstat maps to XXL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security and secret-handling requirements (masking, destination-guarded restore)",
+    "Component Scope bumped: affects multiple workflows (update, rollback, sub-assistant publish, MCP test, MCP tools list)"
+  ],
+  "split_recommendation": null
+}

@@ -19,7 +19,7 @@ from fastapi import status
 from codemie.configs import logger
 from codemie.core.ability import Action
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.assistant import Assistant, SubAssistantPublishSettings
+from codemie.rest_api.models.assistant import Assistant, MCPServerDetails, SubAssistantPublishSettings
 from codemie.rest_api.routers.assistant._shared import (
     _track_assistant_management_metric,
     _validate_remote_entities_and_raise,
@@ -27,6 +27,7 @@ from codemie.rest_api.routers.assistant._shared import (
 from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.category_service import category_service
+from codemie.service.assistant.mcp_secrets import restore_masked_secrets
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.rest_api.routers.assistant._publish_support import (
     _DEFAULT_ADMIN_SKIP_QUEUE_NOTICE,
@@ -275,6 +276,20 @@ def _publish_single_sub_assistant(
         ) from e
 
 
+def _restore_sub_assistant_masked_secrets(
+    sub_id: str, sub_assistant: Assistant, servers: list[MCPServerDetails]
+) -> list[MCPServerDetails]:
+    try:
+        return restore_masked_secrets(servers, sub_assistant.mcp_servers)
+    except ExtendedHTTPException as e:
+        raise ExtendedHTTPException(
+            code=e.code,
+            message=f"Sub-assistant '{sub_assistant.name}' ({sub_id}): {e.message}",
+            details=e.details,
+            help=e.help,
+        ) from e
+
+
 def _publish_sub_assistants(
     assistant: Assistant,
     sub_assistants_settings: List[SubAssistantPublishSettings],
@@ -314,9 +329,10 @@ def _publish_sub_assistants(
     sub_assistants_to_publish = [_validate_sub_assistant(sub_id, assistant, user) for sub_id in assistant.assistant_ids]
 
     # Reject an unavailable MCP link before any sub-assistant is saved
-    for sub_id, _ in sub_assistants_to_publish:
+    for sub_id, sub_assistant in sub_assistants_to_publish:
         settings = settings_map.get(sub_id)
         if settings is not None and settings.mcp_servers is not None:
+            settings.mcp_servers = _restore_sub_assistant_masked_secrets(sub_id, sub_assistant, settings.mcp_servers)
             MCPAccessControlService.validate_on_save(settings.mcp_servers)
 
     # Reviewed sub-assistants cannot be reconfigured through the parent's publish

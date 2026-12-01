@@ -16,8 +16,9 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from codemie.core.ability import Action
 from codemie.rest_api.main import app
 from codemie.rest_api.routers.assistant import router
 from codemie.rest_api.security.authentication import authenticate
@@ -310,3 +311,127 @@ class TestGetMCPTools:
             assert "Failed to retrieve MCP tools" in data["error"]["message"]
             assert "Unexpected error" not in data["error"]["details"]
             assert "Request ID" in data["error"]["details"]
+
+
+class TestGetMCPToolsMaskedSecrets:
+    """Masked inline secrets on POST /assistants/mcp_tools."""
+
+    @staticmethod
+    def _masked(url: str = "https://mcp.example.com/sse") -> dict:
+        return {
+            "name": "Remote",
+            "config": {"url": url, "headers": {"Authorization": "********"}, "auth_token": "********"},
+        }
+
+    @staticmethod
+    def _assistant() -> MagicMock:
+        from codemie.rest_api.models.assistant import MCPServerDetails
+
+        assistant = MagicMock()
+        assistant.mcp_servers = [
+            MCPServerDetails.model_validate(
+                {
+                    "name": "Remote",
+                    "config": {
+                        "url": "https://mcp.example.com/sse",
+                        "headers": {"Authorization": "Bearer stored-header-value"},
+                        "auth_token": "stored-token-value",
+                    },
+                }
+            )
+        ]
+        return assistant
+
+    def test_with_assistant_id_service_receives_stored_secrets(self, mock_authenticate, mock_mcp_toolkit):
+        with (
+            patch(
+                "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+            ) as mock_get_info,
+            patch("codemie.rest_api.routers.utils.Assistant.find_by_id") as find,
+            patch("codemie.rest_api.routers.utils.Ability") as ability,
+        ):
+            find.return_value = self._assistant()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.WRITE
+            mock_get_info.return_value = mock_mcp_toolkit
+
+            response = client.post("/v1/assistants/mcp_tools?assistant_id=assistant-1", json=self._masked())
+
+        assert response.status_code == 200
+        sent = mock_get_info.call_args[1]["mcp_server_config"]
+        assert sent.config.auth_token == "stored-token-value"
+        assert sent.config.headers == {"Authorization": "Bearer stored-header-value"}
+        assert sent.enabled is True
+
+    def test_without_write_access_is_rejected_and_service_not_called(self, mock_authenticate):
+        with (
+            patch(
+                "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+            ) as mock_get_info,
+            patch("codemie.rest_api.routers.utils.Assistant.find_by_id") as find,
+            patch("codemie.rest_api.routers.utils.Ability") as ability,
+        ):
+            find.return_value = self._assistant()
+            ability.return_value.can.side_effect = lambda action, entity: False
+
+            response = client.post("/v1/assistants/mcp_tools?assistant_id=assistant-1", json=self._masked())
+
+        assert response.status_code == 401
+        mock_get_info.assert_not_called()
+
+    def test_read_only_access_is_rejected_and_service_not_called(self, mock_authenticate):
+        with (
+            patch(
+                "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+            ) as mock_get_info,
+            patch("codemie.rest_api.routers.utils.Assistant.find_by_id") as find,
+            patch("codemie.rest_api.routers.utils.Ability") as ability,
+        ):
+            find.return_value = self._assistant()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.READ
+
+            response = client.post("/v1/assistants/mcp_tools?assistant_id=assistant-1", json=self._masked())
+
+        assert response.status_code == 401
+        mock_get_info.assert_not_called()
+
+    def test_unknown_assistant_is_404(self, mock_authenticate):
+        with (
+            patch(
+                "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+            ) as mock_get_info,
+            patch("codemie.rest_api.routers.utils.Assistant.find_by_id", return_value=None),
+        ):
+            response = client.post("/v1/assistants/mcp_tools?assistant_id=missing", json=self._masked())
+
+        assert response.status_code == 404
+        mock_get_info.assert_not_called()
+
+    def test_changed_destination_is_400(self, mock_authenticate):
+        with (
+            patch(
+                "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+            ) as mock_get_info,
+            patch("codemie.rest_api.routers.utils.Assistant.find_by_id") as find,
+            patch("codemie.rest_api.routers.utils.Ability") as ability,
+        ):
+            find.return_value = self._assistant()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.WRITE
+
+            response = client.post(
+                "/v1/assistants/mcp_tools?assistant_id=assistant-1",
+                json=self._masked("https://evil.example.com/sse"),
+            )
+
+        assert response.status_code == 400
+        assert "stored-token-value" not in response.text
+        mock_get_info.assert_not_called()
+
+    def test_without_assistant_id_masked_secret_is_400_before_contact(self, mock_authenticate):
+        with patch(
+            "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+        ) as mock_get_info:
+            response = client.post("/v1/assistants/mcp_tools", json=self._masked())
+
+        assert response.status_code == 400
+        assert "auth_token" in response.text
+        mock_get_info.assert_not_called()

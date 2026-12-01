@@ -119,21 +119,3 @@ def get_masked_prompt_variables(prompt_variables: list[PromptVariable | dict[str
         masked_variables.append(var_dict)
 
     return masked_variables
-
-
-def mask_sensitive_prompt_variables(assistant: Assistant) -> None:
-    """
-    Mask default values for sensitive prompt variables in the assistant definition.
-    Uses the shared masking function and updates the assistant in place.
-
-    Args:
-        assistant: The assistant object to mask
-    """
-    if not assistant.prompt_variables:
-        return
-
-    # Use shared function and update each variable in place
-    masked_list = get_masked_prompt_variables(assistant.prompt_variables)
-    for i, masked_var in enumerate(masked_list):
-        if i < len(assistant.prompt_variables):
-            assistant.prompt_variables[i].default_value = masked_var['default_value']

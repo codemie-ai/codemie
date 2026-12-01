@@ -24,8 +24,9 @@ from starlette.responses import StreamingResponse
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.models.assistant import Assistant, MCPServerDetails
 from codemie.rest_api.models.conversation import Conversation
+from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
 
 if TYPE_CHECKING:
     from codemie.core.models import AssistantChatRequest
@@ -124,6 +125,22 @@ def check_user_can_access_assistant(user: User, assistant: Assistant, action_nam
     # A named grant (READ only) is read by Ability itself when no other role admits the user.
     if not Ability(user).can(action_type, assistant):
         raise_access_denied(action_name)
+
+
+def resolve_mcp_server_for_call(mcp_server: MCPServerDetails, assistant_id: str | None, user: User) -> MCPServerDetails:
+    """
+    Returns the MCP server to contact for a test or tools-list call, with masked secrets restored from the
+    assistant's stored server. The result is a copy for the call only; nothing is persisted.
+    """
+    if not assistant_id:
+        offenders = find_masked_fields([mcp_server])
+        if offenders:
+            raise masked_secrets_error(offenders)
+        return mcp_server
+
+    assistant = get_assistant_by_id_or_raise(assistant_id)
+    check_user_can_access_assistant(user, assistant, "update", Action.WRITE)
+    return restore_masked_secrets([mcp_server], assistant.mcp_servers)[0]
 
 
 def validate_run_attributes_and_raise(request: AssistantChatRequest, user: User) -> None:

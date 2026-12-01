@@ -1,0 +1,355 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved: CR-001..CR-004 resolved; CR-005 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User disposed: fix CR-001, CR-002, CR-003, CR-004 (WRITE required to update MCP server settings); CR-005 fix-later"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved: CR-001..CR-004 resolved; CR-005 fix-later"
+    }
+  ],
+  "reviewed_head": "7a2907980a6d9a62f6091d251a87f7a60e0cd252",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four fix-set ids verified against current source: CR-001 and CR-002 resolved, CR-003 and CR-004 advisory resolved (CR-004 already required WRITE regardless of masks). CR-005 is fix-later and outside this round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "auth",
+    "public-api",
+    "data-contract",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/assistant/mcp_secrets.py",
+      "line": 119,
+      "title": "Masking stdio MCP servers raises ValidationError",
+      "problem": "_rebuild_server sets config.command to None before model_validate to skip the command allow-list. MCPServerConfig._ensure_command_xor_url (service/mcp/models.py:342) then rejects a config with neither command nor url, so every stdio server (command set, url None) fails to rebuild. Reached by mask_mcp_servers (version history, single version, compare) and by _restore_server's rebuild on update, publish, MCP test and tools-list whenever a secret was restored. The only existing test uses a server with both url and command, so it passes. Confirmed by running mask_mcp_servers on a stdio server.",
+      "impact": "Version history, single-version and compare return 500 for any assistant with a stdio MCP server; masked-secret saves, publishes, tests and tools-list also 500 for such servers. AC1, AC5 and AC13 are broken for stdio servers and users cannot read version history of those assistants.",
+      "recommendation": "Stop rebuilding through model_validate with config.command nulled. Rebuild with model_copy(update=...) on the original server (copying config and settings sections from the masked or restored payload) or MCPServerConfig.model_construct, so command and url stay intact and the command allow-list is still skipped. Add a stdio test (config.command set, no url) for mask_mcp_servers and for restore_masked_secrets with a restored env secret.",
+      "status": "resolved",
+      "check_notes": "mcp_secrets.py _rebuild_server substitutes a placeholder url for stdio configs before validation, then restores real command and url via model_copy; stdio mask and restore tests added.",
+      "fix": {
+        "change": "_rebuild_server validates stdio configs with a placeholder url, then restores real command and url",
+        "test": "tests/codemie/service/assistant/test_mcp_secrets.py::test_mask_servers_masks_stdio_server_and_keeps_command, test_restore_puts_back_stdio_server_env_secret"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_assistant_mcp_check.py",
+      "line": 74,
+      "title": "Ability mock does not pin WRITE on test and tools paths",
+      "problem": "test_assistant_mcp_check.py and test_assistant_mcp_tools.py mock Ability with a flat can() return value for every action, and denial tests assert only status in (401, 403, 404). Nothing asserts the action checked, so resolve_mcp_server_for_call (routers/utils.py:139) could change Action.WRITE to Action.READ with every test still passing. Same gap as the broad status assertion. Same root cause as none other.",
+      "impact": "A regression to READ would let any reader of a shared or global assistant trigger authenticated MCP calls with the stored secrets (AC14, AC15b). The tests would not catch it.",
+      "recommendation": "Make the Ability mock action-sensitive (for example can.side_effect = lambda action, entity: action == Action.WRITE) in both files and add a READ-only case expecting 403 with no tester or toolkit-service call. Tighten the denied cases to the exact status the route returns.",
+      "status": "resolved",
+      "check_notes": "Ability mocks are now action-sensitive (WRITE only); READ-only cases assert 401 and no tester/toolkit call; denial assertions tightened to 401, matching raise_access_denied.",
+      "fix": {
+        "change": "Ability mocks made action-sensitive (WRITE only); denied cases assert exact 401; added READ-only rejection tests for mcp/test and mcp_tools",
+        "test": "test_assistant_mcp_check.py::test_read_only_access_is_rejected_and_tester_not_constructed, test_assistant_mcp_tools.py::test_read_only_access_is_rejected_and_service_not_called"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/assistant.py",
+      "line": 475,
+      "title": "New annotations use Optional and bare generics",
+      "problem": "code-quality.md Types And Imports prefers X | None and parameterized generics. New code declares assistant_id as Optional[str] (models/assistant.py:475, routers/assistant/toolkits.py:139) and uses bare list/dict in _sub_assistants.py:279 (_restore_sub_assistant_masked_secrets) and catalog.py:237,246 (_mask_list_mcp_secrets, _mask_response_secrets).",
+      "impact": "Style guidance only; no behavior consequence, and neighbouring code in the same files uses Optional. No Ruff rule in the project enforces it.",
+      "recommendation": "Declare assistant_id as str | None, and annotate as list[MCPServerDetails] and dict[str, Any] in the listed functions.",
+      "status": "resolved",
+      "check_notes": "assistant_id is str | None in models/assistant.py and toolkits.py; list[MCPServerDetails] and dict[str, Any] annotations applied in _sub_assistants.py and catalog.py.",
+      "fix": {
+        "change": "assistant_id typed str | None; list[MCPServerDetails] and dict[str, Any] annotations in the listed functions",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/rest_api/routers/utils.py",
+      "line": 139,
+      "title": "WRITE required even when nothing is masked",
+      "problem": "resolve_mcp_server_for_call loads the assistant and checks WRITE whenever assistant_id is supplied, even if the server carries no masked values. Story AC13/AC14 specify WRITE only for the masked-secret restore case. Unknown ids return 404 and inaccessible ones 403.",
+      "impact": "A user without WRITE who types all real values and passes assistant_id is refused. Workaround: omit assistant_id. Unknown versus inaccessible ids differ, as on other assistant routes.",
+      "recommendation": "Question: is requiring WRITE for a fully clear-text server intended? If not, return the server unchanged when find_masked_fields reports nothing, before loading the assistant.",
+      "status": "resolved",
+      "check_notes": "routers/utils.py resolve_mcp_server_for_call checks Action.WRITE for any non-empty assistant_id before restoring, independent of masked values; no code change needed, matches the user's answer.",
+      "fix": {
+        "change": "no code change: user decided WRITE is required to update MCP server settings, current behavior kept",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user decision: WRITE is required to update MCP server settings",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/rest_api/routers/test_assistant_mcp_secrets_wiring.py",
+      "line": 571,
+      "title": "Masked-route registry blind to untyped responses",
+      "problem": "_routes_reaching_mcp_server_details detects only routes whose OpenAPI 2xx schema reaches MCPServerDetails. Handlers returning a bare JSONResponse (index_assistants, _build_assistant_detail_response) carry no schema, so a new untyped route that returns mcp_servers is never flagged. Masking is also a per-route allow-list; other readers or writers of mcp_servers (marketplace listings, nested fetches, parent publish) were not confirmed by this review.",
+      "impact": "Reachability unconfirmed. The guard gives less assurance than it appears for untyped routes; the in-scope routes are covered by explicit tests today.",
+      "recommendation": "Note the limitation in the registry test or add an explicit check for untyped routes; confirm that no other in-scope route returns stored mcp_servers.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: every MCP secret masked on detail, list, versions, single version, compare; names/keys unchanged",
+      "status": "pass",
+      "notes": "catalog.py and versions.py mask on copies; see CR-001 for stdio servers on version routes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: nested_assistants MCP secrets and sensitive prompt variables masked for a non-owner reader",
+      "status": "pass",
+      "notes": "catalog.py _mask_response_secrets covers nested entries"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: compare output carries no MCP secret",
+      "status": "pass",
+      "notes": "both configs masked before compare"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: masking never changes stored assistant; chat, rollback, publish use real values",
+      "status": "pass",
+      "notes": "masking on serialized dicts and model copies"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: PUT with all secrets masked and destination unchanged keeps stored secrets, no new version",
+      "status": "pass",
+      "notes": "restore_masked_secrets before version checks; stdio servers hit CR-001"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: masked secret plus changed destination gives 400 naming server and field",
+      "status": "pass",
+      "notes": "_destination/_env_changed; parametrized tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6a: changed destination with real values for all secrets is saved",
+      "status": "pass",
+      "notes": "covered by test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: mask with no stored value gives 400 naming server and field",
+      "status": "pass",
+      "notes": "unresolved path in _restore_server"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: new key/changed real value stored, omitted stored key removed",
+      "status": "pass",
+      "notes": "request stored as sent apart from restored masks"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: id-referenced integrations with masked copy save without 400",
+      "status": "pass",
+      "notes": "D14 behavior"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: create/clone with masked MCP secret gives 400, nothing saved",
+      "status": "pass",
+      "notes": "management.py find_masked_fields"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: publish with masked unchanged-destination secrets keeps stored secrets",
+      "status": "pass",
+      "notes": "_sub_assistants.py restore before validation"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: publish with changed destination or no stored value gives 400 naming sub-assistant",
+      "status": "pass",
+      "notes": "_restore_sub_assistant_masked_secrets"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: MCP test with assistant_id and WRITE uses stored secrets",
+      "status": "pass",
+      "notes": "resolve_mcp_server_for_call"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: MCP test without WRITE gives 403/404; changed destination gives 400",
+      "status": "pass",
+      "notes": "WRITE level not pinned by tests, see CR-002"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: MCP test without assistant_id and a mask gives 400 naming the field",
+      "status": "pass",
+      "notes": "find_masked_fields before tester construction"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15a: mcp_tools with assistant_id, WRITE, masks loads tools with stored secrets",
+      "status": "pass",
+      "notes": "toolkits.py Query param"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15b: mcp_tools without WRITE gives 403/404; changed destination or missing assistant_id gives 400",
+      "status": "pass",
+      "notes": "TestGetMCPToolsMaskedSecrets"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: mask never stored in assistant or version rows on any write path",
+      "status": "pass",
+      "notes": "update restores or 400s before persistence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: rollback restores real stored values",
+      "status": "pass",
+      "notes": "rollback unchanged and pinned by test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: mock-based tests cover AC1-AC17 incl. non-owner reader, seam per call site, nested shape",
+      "status": "pass",
+      "notes": "no stdio-server case in mcp_secrets tests, see CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "Helper module mcp_secrets.py with mask_mcp_servers, find_masked_fields, restore_masked_secrets",
+      "status": "pass",
+      "notes": "one 400 lists every offending server and field"
+    },
+    {
+      "kind": "spec",
+      "item": "Reads mask on a copy; compare masking for HTTP response only",
+      "status": "pass",
+      "notes": "compare service untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Same-named servers matched by occurrence order; destination per D19",
+      "status": "pass",
+      "notes": "Counter-based matching in restore_masked_secrets"
+    },
+    {
+      "kind": "spec",
+      "item": "mcp_tools takes assistant_id as query parameter; restored copy used for the call only",
+      "status": "pass",
+      "notes": "no persistence"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-regression: loaded Assistant still holds real values after reads",
+      "status": "pass",
+      "notes": "pinned by tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals respected; ask_virtual_assistant now also rejects masked secrets (unlisted)",
+      "status": "pass",
+      "notes": "execution.py find_masked_fields, consistent with AC10/AC16"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "10 commit subjects in the range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md Types And Imports prefers X | None and parameterized generics over typing.Optional and bare list/dict in new code; new lines use Optional[str] and bare list/dict annotations. mcp_secrets.py and new tests comply."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no security-practices.md exists; adjudicated against security-patterns.md. No secret logging added; masked secrets restored only for unchanged destination with a stored value; assistant_id paths require WRITE."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; one critical defect confirmed: _rebuild_server raises ValidationError for stdio MCP servers (500 on version reads and masked saves), plus a WRITE-permission test gap. 3 advisory findings (in the total), 0 deferred, 16 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "security",
+      "auth",
+      "public-api",
+      "data-contract",
+      "breaking-change"
+    ]
+  }
+}

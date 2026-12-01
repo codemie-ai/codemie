@@ -239,7 +239,7 @@ def test_detail_does_not_leak_prompts_or_credentials(admin_client: TestClient, l
 def test_detail_masks_sensitive_prompt_variables(admin_client: TestClient, leaky_detail) -> None:
     """Masking must match the canonical assistant route, value for value (F-19).
 
-    `/v1/assistants/id/{id}` runs `_mask_sensitive_prompt_variables`, which
+    `/v1/assistants/id/{id}` runs `get_masked_prompt_variables`, which
     replaces the default of any `is_sensitive` variable with
     `SENSITIVE_VALUE_MASK` and leaves the rest alone. The moderation route
     reads the same rows for a wider audience and skipped it entirely.

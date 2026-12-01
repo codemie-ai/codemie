@@ -19499,6 +19499,17 @@
       },
       "MCPServerCheckRequest": {
         "properties": {
+          "assistant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistant Id"
+          },
           "mcp_server": {
             "$ref": "#/components/schemas/MCPServerDetails-Input"
           }
@@ -63456,8 +63467,28 @@
     },
     "/v1/assistants/mcp_tools": {
       "post": {
-        "description": "Returns MCP tools from MCP server configuration.\n\nAccepts an MCP server configuration and returns the list of available tools\nfrom that MCP server. This allows users to preview tools before adding\nan MCP server to an assistant.\n\nArgs:\n    request: MCP server configuration including command, args, and environment variables\n\nReturns:\n    List containing the MCP toolkit with actual tools from the server.\n    Returns empty toolkit (with empty tools array) if no tools are available.\n\nExample:\n    POST /v1/assistants/mcp_tools\n    {\n        \"name\": \"GitHub MCP\",\n        \"description\": \"GitHub API tools\",\n        \"config\": {\n            \"command\": \"npx\",\n            \"args\": [\"-y\", \"@modelcontextprotocol/server-github\"],\n            \"env\": {\"GITHUB_TOKEN\": \"ghp_xxx\"}\n        }\n    }",
+        "description": "Returns MCP tools from MCP server configuration.\n\nAccepts an MCP server configuration and returns the list of available tools\nfrom that MCP server. This allows users to preview tools before adding\nan MCP server to an assistant.\n\nArgs:\n    request: MCP server configuration including command, args, and environment variables\n    assistant_id: Optional assistant whose stored server supplies masked secrets\n\nReturns:\n    List containing the MCP toolkit with actual tools from the server.\n    Returns empty toolkit (with empty tools array) if no tools are available.\n\nExample:\n    POST /v1/assistants/mcp_tools\n    {\n        \"name\": \"GitHub MCP\",\n        \"description\": \"GitHub API tools\",\n        \"config\": {\n            \"command\": \"npx\",\n            \"args\": [\"-y\", \"@modelcontextprotocol/server-github\"],\n            \"env\": {\"GITHUB_TOKEN\": \"ghp_xxx\"}\n        }\n    }",
         "operationId": "get_mcp_tools_v1_assistants_mcp_tools_post",
+        "parameters": [
+          {
+            "description": "Assistant whose stored MCP server supplies masked secrets; requires write access to it",
+            "in": "query",
+            "name": "assistant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Assistant whose stored MCP server supplies masked secrets; requires write access to it",
+              "title": "Assistant Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

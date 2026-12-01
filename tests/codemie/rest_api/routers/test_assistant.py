@@ -1107,7 +1107,6 @@ class TestAssistantDetailEnrichment:
             patch("codemie.rest_api.routers.assistant.catalog.ToolsInfoService.get_tools_info", return_value=[]),
             patch("codemie.rest_api.routers.assistant.catalog.Assistant.get_by_ids", return_value=[]),
             patch("codemie.rest_api.routers.assistant.catalog._get_categories_data"),
-            patch("codemie.rest_api.routers.assistant.catalog.mask_sensitive_prompt_variables"),
             patch("codemie.rest_api.routers.assistant.catalog.AssistantRepository"),
             patch(
                 "codemie.rest_api.routers.assistant.catalog.GuardrailService.get_entity_guardrail_assignments",

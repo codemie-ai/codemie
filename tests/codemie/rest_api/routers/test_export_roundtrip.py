@@ -703,17 +703,6 @@ def _assistant_with_server(**server_fields: Any) -> Any:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "LIMITATION (assistant): inline MCP config secrets (env / headers / auth_token) are exported as env references. "
-        "With the real engine the secret is preserved when the operator's environment variable holds the same value "
-        "(apply resolves the env: reference and sends the real value); an unset variable fails preflight with no "
-        "write. The backend update itself still has no mask path for env: references, which is what this test pins: "
-        "the reference text overwrites the stored secrets."
-    ),
-)
 def test_assistant_round_trip_with_inline_mcp_secrets():
     from codemie.service.mcp.models import MCPServerConfig
 

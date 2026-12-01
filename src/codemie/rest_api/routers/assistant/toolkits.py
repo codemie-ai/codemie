@@ -26,6 +26,7 @@ from codemie.rest_api.models.assistant import (
     MCPServerDetails,
 )
 from codemie.rest_api.models.index import IndexInfo
+from codemie.rest_api.routers.utils import resolve_mcp_server_for_call
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.security.token_providers.base_provider import BrokerAuthRequiredException
@@ -135,6 +136,10 @@ def get_plugin_tools(request: Request, user: User = Depends(authenticate), plugi
 )
 def get_mcp_tools(
     request: MCPServerDetails,
+    assistant_id: str | None = Query(
+        default=None,
+        description="Assistant whose stored MCP server supplies masked secrets; requires write access to it",
+    ),
     user: User = Depends(authenticate),
 ):
     """
@@ -146,6 +151,7 @@ def get_mcp_tools(
 
     Args:
         request: MCP server configuration including command, args, and environment variables
+        assistant_id: Optional assistant whose stored server supplies masked secrets
 
     Returns:
         List containing the MCP toolkit with actual tools from the server.
@@ -165,8 +171,9 @@ def get_mcp_tools(
     """
     from codemie.service.tools.mcp_tools_info_service import MCPToolsInfoService, MCPToolsInfoServiceError
 
+    resolved_server = resolve_mcp_server_for_call(request, assistant_id, user)
     try:
-        mcp_server = request.model_copy(update={"enabled": True})
+        mcp_server = resolved_server.model_copy(update={"enabled": True})
 
         toolkit_info = MCPToolsInfoService.get_mcp_toolkit_info(
             mcp_server_config=mcp_server, user=user, project_name=None

@@ -34,6 +34,7 @@ from codemie.rest_api.models.assistant_generator import (
     RefineRequestBody,
 )
 from codemie.rest_api.routers.assistant._model_selection import validate_model_selection
+from codemie.rest_api.routers.utils import resolve_mcp_server_for_call
 from codemie.service.assistant_generator_service import AssistantGeneratorService, AssistantToolkit, RefinePromptDetails
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
@@ -204,8 +205,9 @@ def check_mcp_server(request: MCPServerCheckRequest, user: User = Depends(authen
     """
     Test if MCP server config is valid
     """
+    resolved_server = resolve_mcp_server_for_call(request.mcp_server, request.assistant_id, user)
     try:
-        success, message = MCPServerTester(request, user).test()
+        success, message = MCPServerTester(request.model_copy(update={"mcp_server": resolved_server}), user).test()
 
         return JSONResponse(status_code=status.HTTP_200_OK, content={"success": success, "message": message})
     except BrokerAuthRequiredException:

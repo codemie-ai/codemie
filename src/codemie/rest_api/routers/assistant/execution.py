@@ -59,6 +59,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.assistant_service import AssistantService
 from codemie.service.conversation_service import ConversationService
 from codemie.service.assistant.tool_output_visibility import strip_response
+from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.spend.origin_context import spend_origin
@@ -96,6 +97,8 @@ async def ask_virtual_assistant(
     asyncio.create_task(raw_request.state.wait_for_disconnect())
 
     mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers)
+    if masked_fields := find_masked_fields(mcp_servers):
+        raise masked_secrets_error(masked_fields)
     validate_model_selection(request.llm_model_type)
     llm_model_type = request.llm_model_type or llm_service.default_llm_model
 

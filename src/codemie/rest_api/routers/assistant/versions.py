@@ -16,6 +16,7 @@
 from fastapi import APIRouter, status, Depends
 
 from codemie.core.ability import Action
+from codemie.rest_api.models.assistant import AssistantConfiguration
 from codemie.rest_api.models.mcp_restore import DisabledMcpResponse, message_with_disabled
 from codemie.rest_api.routers.assistant._shared import (
     _track_assistant_management_metric,
@@ -24,10 +25,15 @@ from codemie.rest_api.routers.assistant._shared import (
 from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie.service.assistant.mcp_secrets import mask_mcp_servers
 from codemie.service.mcp.access_control import CatalogLookupError, catalog_unavailable_error
 
 
 router = APIRouter()
+
+
+def _mask_version_secrets(config: AssistantConfiguration) -> AssistantConfiguration:
+    return config.model_copy(update={"mcp_servers": mask_mcp_servers(config.mcp_servers)})
 
 
 # ============================================================================
@@ -61,7 +67,8 @@ def get_assistant_versions(assistant_id: str, user: User = Depends(authenticate)
     assistant = get_assistant_by_id_or_raise(assistant_id)
     check_user_can_access_assistant(user, assistant, "view", Action.READ)
 
-    return AssistantVersionService.get_version_history(assistant=assistant, page=page, per_page=per_page)
+    history = AssistantVersionService.get_version_history(assistant=assistant, page=page, per_page=per_page)
+    return history.model_copy(update={"versions": [_mask_version_secrets(config) for config in history.versions]})
 
 
 @router.get(
@@ -85,7 +92,8 @@ def get_assistant_version(assistant_id: str, version_number: int, user: User = D
     assistant = get_assistant_by_id_or_raise(assistant_id)
     check_user_can_access_assistant(user, assistant, "view", Action.READ)
 
-    return AssistantVersionService.get_version(assistant_id=assistant_id, version_number=version_number)
+    config = AssistantVersionService.get_version(assistant_id=assistant_id, version_number=version_number)
+    return _mask_version_secrets(config)
 
 
 @router.get(
@@ -117,8 +125,8 @@ def compare_assistant_versions(assistant_id: str, version1: int, version2: int, 
     check_user_can_access_assistant(user, assistant, "view", Action.READ)
 
     # Get both versions
-    config1 = AssistantVersionService.get_version(assistant_id, version1)
-    config2 = AssistantVersionService.get_version(assistant_id, version2)
+    config1 = _mask_version_secrets(AssistantVersionService.get_version(assistant_id, version1))
+    config2 = _mask_version_secrets(AssistantVersionService.get_version(assistant_id, version2))
 
     # Compare
     return AssistantVersionCompareService.compare_versions(
