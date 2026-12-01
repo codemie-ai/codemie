@@ -26,6 +26,7 @@ from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.assistant import Assistant, MCPServerDetails
 from codemie.rest_api.models.conversation import Conversation
+from codemie.rest_api.models.skill import Skill
 from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
 
 if TYPE_CHECKING:
@@ -127,20 +128,64 @@ def check_user_can_access_assistant(user: User, assistant: Assistant, action_nam
         raise_access_denied(action_name)
 
 
-def resolve_mcp_server_for_call(mcp_server: MCPServerDetails, assistant_id: str | None, user: User) -> MCPServerDetails:
+def get_skill_by_id_or_raise(skill_id: str) -> Skill:
+    """
+    Retrieves a skill by ID or raises a standardized exception if not found
+    """
+    skill = Skill.find_by_id(skill_id)
+    if not skill:
+        raise ExtendedHTTPException(
+            code=status.HTTP_404_NOT_FOUND,
+            message="Skill not found",
+            details=f"No skill found with the id '{skill_id}'.",
+            help="Please check the skill id and ensure it is correct. ",
+        )
+    return skill
+
+
+def check_user_can_access_skill(user: User, skill: Skill, action_type: Action) -> None:
+    """
+    Checks if a user has permission to perform an action on a skill
+    """
+    if not Ability(user).can(action_type, skill):
+        raise_forbidden(action_type.value)
+
+
+def _mcp_owner_with_write_access(assistant_id: str | None, skill_id: str | None, user: User) -> Assistant | Skill:
+    if skill_id:
+        skill = get_skill_by_id_or_raise(skill_id)
+        check_user_can_access_skill(user, skill, Action.WRITE)
+        return skill
+
+    assistant = get_assistant_by_id_or_raise(assistant_id)
+    check_user_can_access_assistant(user, assistant, "update", Action.WRITE)
+    return assistant
+
+
+def resolve_mcp_server_for_call(
+    mcp_server: MCPServerDetails, assistant_id: str | None, user: User, skill_id: str | None = None
+) -> MCPServerDetails:
     """
     Returns the MCP server to contact for a test or tools-list call, with masked secrets restored from the
-    assistant's stored server. The result is a copy for the call only; nothing is persisted.
+    stored server of the assistant or skill that owns it. The result is a copy for the call only; nothing is
+    persisted.
     """
-    if not assistant_id:
+    if assistant_id and skill_id:
+        raise ExtendedHTTPException(
+            code=status.HTTP_400_BAD_REQUEST,
+            message="Specify either assistant_id or skill_id, not both",
+            details="The MCP server can be resolved against one stored assistant or one stored skill.",
+            help="Send only the id of the entity that owns the MCP server.",
+        )
+
+    if not assistant_id and not skill_id:
         offenders = find_masked_fields([mcp_server])
         if offenders:
             raise masked_secrets_error(offenders)
         return mcp_server
 
-    assistant = get_assistant_by_id_or_raise(assistant_id)
-    check_user_can_access_assistant(user, assistant, "update", Action.WRITE)
-    return restore_masked_secrets([mcp_server], assistant.mcp_servers)[0]
+    owner = _mcp_owner_with_write_access(assistant_id, skill_id, user)
+    return restore_masked_secrets([mcp_server], owner.mcp_servers)[0]
 
 
 def validate_run_attributes_and_raise(request: AssistantChatRequest, user: User) -> None:

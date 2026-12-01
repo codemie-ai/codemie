@@ -19613,6 +19613,17 @@
           },
           "mcp_server": {
             "$ref": "#/components/schemas/MCPServerDetails-Input"
+          },
+          "skill_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Id"
           }
         },
         "required": [
@@ -63632,6 +63643,24 @@
               ],
               "description": "Assistant whose stored MCP server supplies masked secrets; requires write access to it",
               "title": "Assistant Id"
+            }
+          },
+          {
+            "description": "Skill whose stored MCP server supplies masked secrets; requires write access to it",
+            "in": "query",
+            "name": "skill_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Skill whose stored MCP server supplies masked secrets; requires write access to it",
+              "title": "Skill Id"
             }
           }
         ],

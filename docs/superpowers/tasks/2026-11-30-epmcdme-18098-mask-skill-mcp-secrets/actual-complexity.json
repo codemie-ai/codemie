@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 13,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Skill and assistant response models, SkillService create/update paths, the shared MCP-server resolution helper in routers/utils.py, and the assistant generation and toolkits routers all changed. Existing assistant mcp_secrets helpers (find_masked_fields, restore_masked_secrets) were reused for skills." },
+    { "dimension": "file_change_estimate", "reason": "13 files changed (6 source, 6 test, 1 OpenAPI baseline). The count is inflated by tests and the generated baseline. Only about 6 are production files and the diff is small (671 insertions, 10 deletions)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

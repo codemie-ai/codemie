@@ -546,6 +546,10 @@ _MASKED_ROUTES = frozenset(
         ("GET", "/v1/assistants/{assistant_id}/versions"),
         ("GET", "/v1/assistants/{assistant_id}/versions/{version_number}"),
         ("GET", "/v1/assistants/{assistant_id}/versions/{version1}/compare/{version2}"),
+        ("GET", "/v1/skills/{skill_id}"),
+        ("POST", "/v1/skills"),
+        ("PUT", "/v1/skills/{skill_id}"),
+        ("POST", "/v1/skills/import"),
     }
 )
 _STATIC_TEMPLATE_ROUTES = frozenset(
@@ -554,7 +558,7 @@ _STATIC_TEMPLATE_ROUTES = frozenset(
         ("GET", "/v1/assistants/prebuilt/{slug}"),
     }
 )
-_OUT_OF_SCOPE_PREFIXES = ("/v1/workflows", "/v1/skills")
+_OUT_OF_SCOPE_PREFIXES = ("/v1/workflows",)
 _MCP_SERVER_SCHEMAS = ("MCPServerDetails", "MCPServerDetails-Input", "MCPServerDetails-Output")
 
 

@@ -1,0 +1,67 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: 0 findings, full profile, 10 blind concerns dismissed"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: 0 findings, full profile, 10 blind concerns dismissed"
+    }
+  ],
+  "reviewed_head": "cbf72c9ae2eb1d84be3ee3f436accf8eaced9161",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and verification-gap lenses returned nothing; all 10 blind-lens concerns were checked against source and dismissed (2 already handled, 1 false positive, 1 pre-existing-minor, 6 below floor). Acceptance did not run (no spec), so confidence is low; no deferred or advisory findings.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 commit subjects in 5d7eba101a..HEAD all match the documented EPMCDME-####: Description format in git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed src files checked against code-quality.md: typed X | None unions, logic wired through existing mcp_secrets helpers; no documented rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Adjudicated against security-patterns.md. Skill MCP secrets masked in detail responses, rejected on create, restored on update; test/tools-list with skill_id require WRITE access; no logged secrets found"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and verification-gap lenses returned nothing; all 10 blind-lens concerns were checked against source and dismissed (2 already handled, 1 false positive, 1 pre-existing-minor, 6 below floor). Acceptance did not run (no spec), so confidence is low; no deferred or advisory findings.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "public-api"
+    ]
+  }
+}

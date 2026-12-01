@@ -472,6 +472,7 @@ class AssistantRequest(BaseModel):
 class MCPServerCheckRequest(BaseModel):
     mcp_server: MCPServerDetails
     assistant_id: str | None = None
+    skill_id: str | None = None
 
 
 class InlineCredential(BaseModel):

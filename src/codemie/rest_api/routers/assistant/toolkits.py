@@ -140,6 +140,10 @@ def get_mcp_tools(
         default=None,
         description="Assistant whose stored MCP server supplies masked secrets; requires write access to it",
     ),
+    skill_id: str | None = Query(
+        default=None,
+        description="Skill whose stored MCP server supplies masked secrets; requires write access to it",
+    ),
     user: User = Depends(authenticate),
 ):
     """
@@ -171,7 +175,7 @@ def get_mcp_tools(
     """
     from codemie.service.tools.mcp_tools_info_service import MCPToolsInfoService, MCPToolsInfoServiceError
 
-    resolved_server = resolve_mcp_server_for_call(request, assistant_id, user)
+    resolved_server = resolve_mcp_server_for_call(request, assistant_id, user, skill_id)
     try:
         mcp_server = resolved_server.model_copy(update={"enabled": True})
 

@@ -435,3 +435,86 @@ class TestGetMCPToolsMaskedSecrets:
         assert response.status_code == 400
         assert "auth_token" in response.text
         mock_get_info.assert_not_called()
+
+
+class TestGetMCPToolsSkillMaskedSecrets:
+    INFO = "codemie.service.tools.mcp_tools_info_service.MCPToolsInfoService.get_mcp_toolkit_info"
+    SKILL_FIND = "codemie.rest_api.routers.utils.Skill.find_by_id"
+    ABILITY = "codemie.rest_api.routers.utils.Ability"
+
+    @staticmethod
+    def _skill() -> MagicMock:
+        skill = MagicMock()
+        skill.mcp_servers = TestGetMCPToolsMaskedSecrets._assistant().mcp_servers
+        return skill
+
+    def test_with_skill_id_service_receives_stored_secrets(self, mock_authenticate, mock_mcp_toolkit):
+        with patch(self.INFO) as mock_get_info, patch(self.SKILL_FIND) as find, patch(self.ABILITY) as ability:
+            find.return_value = self._skill()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.WRITE
+            mock_get_info.return_value = mock_mcp_toolkit
+
+            response = client.post(
+                "/v1/assistants/mcp_tools?skill_id=skill-1", json=TestGetMCPToolsMaskedSecrets._masked()
+            )
+
+        assert response.status_code == 200
+        sent = mock_get_info.call_args[1]["mcp_server_config"]
+        assert sent.config.auth_token == "stored-token-value"
+        assert sent.config.headers == {"Authorization": "Bearer stored-header-value"}
+        assert sent.enabled is True
+
+    def test_with_skill_id_stored_skill_is_not_modified(self, mock_authenticate, mock_mcp_toolkit):
+        skill = self._skill()
+        with patch(self.INFO) as mock_get_info, patch(self.SKILL_FIND, return_value=skill), patch(self.ABILITY) as ab:
+            ab.return_value.can.side_effect = lambda action, entity: action == Action.WRITE
+            mock_get_info.return_value = mock_mcp_toolkit
+
+            client.post("/v1/assistants/mcp_tools?skill_id=skill-1", json=TestGetMCPToolsMaskedSecrets._masked())
+
+        assert skill.mcp_servers[0].config.auth_token == "stored-token-value"
+
+    def test_unknown_skill_is_404(self, mock_authenticate):
+        with patch(self.INFO) as mock_get_info, patch(self.SKILL_FIND, return_value=None):
+            response = client.post(
+                "/v1/assistants/mcp_tools?skill_id=missing", json=TestGetMCPToolsMaskedSecrets._masked()
+            )
+
+        assert response.status_code == 404
+        mock_get_info.assert_not_called()
+
+    def test_read_only_access_is_403_and_service_not_called(self, mock_authenticate):
+        with patch(self.INFO) as mock_get_info, patch(self.SKILL_FIND) as find, patch(self.ABILITY) as ability:
+            find.return_value = self._skill()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.READ
+
+            response = client.post(
+                "/v1/assistants/mcp_tools?skill_id=skill-1", json=TestGetMCPToolsMaskedSecrets._masked()
+            )
+
+        assert response.status_code == 403
+        mock_get_info.assert_not_called()
+
+    def test_changed_destination_is_400(self, mock_authenticate):
+        with patch(self.INFO) as mock_get_info, patch(self.SKILL_FIND) as find, patch(self.ABILITY) as ability:
+            find.return_value = self._skill()
+            ability.return_value.can.side_effect = lambda action, entity: action == Action.WRITE
+
+            response = client.post(
+                "/v1/assistants/mcp_tools?skill_id=skill-1",
+                json=TestGetMCPToolsMaskedSecrets._masked("https://evil.example.com/sse"),
+            )
+
+        assert response.status_code == 400
+        assert "stored-token-value" not in response.text
+        mock_get_info.assert_not_called()
+
+    def test_both_ids_is_400_and_service_not_called(self, mock_authenticate):
+        with patch(self.INFO) as mock_get_info:
+            response = client.post(
+                "/v1/assistants/mcp_tools?skill_id=skill-1&assistant_id=assistant-1",
+                json=TestGetMCPToolsMaskedSecrets._masked(),
+            )
+
+        assert response.status_code == 400
+        mock_get_info.assert_not_called()

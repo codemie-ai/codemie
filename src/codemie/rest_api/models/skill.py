@@ -724,6 +724,8 @@ class Skill(BaseModelWithSQLSupport, SkillBase, table=True):
         bundle_warning: str | None = None,
     ) -> SkillDetailResponse:
         """Convert to detail response model; the caller supplies the policy-derived ``bundle_warning``."""
+        from codemie.service.assistant.mcp_secrets import mask_mcp_servers
+
         return SkillDetailResponse(
             id=self.id,
             name=self.name,
@@ -741,7 +743,7 @@ class Skill(BaseModelWithSQLSupport, SkillBase, table=True):
             unique_likes_count=self.unique_likes_count or 0,
             unique_dislikes_count=self.unique_dislikes_count or 0,
             toolkits=self.toolkits or [],
-            mcp_servers=self.mcp_servers or [],
+            mcp_servers=mask_mcp_servers(self.mcp_servers) or [],
             companion_files=self.get_companion_file_metadata(),
             enabled_builtin_subagents=self.enabled_builtin_subagents or [],
             bundle_warning=bundle_warning,

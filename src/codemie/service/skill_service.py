@@ -37,6 +37,7 @@ from codemie.service.monitoring.metrics_constants import SKILL_GENERATOR_TOTAL_M
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.service.spend.origin_context import spend_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
+from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import CreatedByUser
@@ -537,6 +538,8 @@ class SkillService:
         SkillService._require_project_access(
             request.project, user, "Only admins or project members can create skills in a project"
         )
+        if offenders := find_masked_fields(request.mcp_servers):
+            raise masked_secrets_error(offenders)
 
         # Check for duplicate name
         existing = SkillRepository.get_by_name_author_project(
@@ -706,6 +709,9 @@ class SkillService:
             )
 
         SkillService._raise_if_no_access(user, skill, Action.WRITE)
+
+        if request.mcp_servers is not None:
+            request.mcp_servers = restore_masked_secrets(request.mcp_servers, skill.mcp_servers)
 
         # Validate and apply project change
         updates = {}

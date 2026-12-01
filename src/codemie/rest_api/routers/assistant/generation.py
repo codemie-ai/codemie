@@ -205,7 +205,7 @@ def check_mcp_server(request: MCPServerCheckRequest, user: User = Depends(authen
     """
     Test if MCP server config is valid
     """
-    resolved_server = resolve_mcp_server_for_call(request.mcp_server, request.assistant_id, user)
+    resolved_server = resolve_mcp_server_for_call(request.mcp_server, request.assistant_id, user, request.skill_id)
     try:
         success, message = MCPServerTester(request.model_copy(update={"mcp_server": resolved_server}), user).test()
 

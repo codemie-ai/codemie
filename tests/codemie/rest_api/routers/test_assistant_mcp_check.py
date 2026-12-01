@@ -191,3 +191,96 @@ class TestCheckMcpServerMaskedSecrets:
 
         assert response.status_code == 200
         assert tester_cls.call_args.args[0].mcp_server.config.auth_token == "typed-token"
+
+
+SKILL_FIND_BY_ID = "codemie.rest_api.routers.utils.Skill.find_by_id"
+
+
+def _skill(servers: list[MCPServerDetails]) -> MagicMock:
+    skill = MagicMock()
+    skill.mcp_servers = servers
+    return skill
+
+
+class TestCheckMcpServerSkillMaskedSecrets:
+    def test_with_skill_id_tester_receives_stored_secrets(self, mock_authenticate):
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID) as find, patch(ABILITY) as ability:
+            find.return_value = _skill([_stored_server()])
+            _allow(ability)
+            tester_cls.return_value.test.return_value = (True, "Success")
+
+            response = client.post(
+                "/v1/assistants/mcp/test",
+                json={"mcp_server": _masked_payload(), "skill_id": "skill-1"},
+            )
+
+        assert response.status_code == 200
+        sent = tester_cls.call_args.args[0].mcp_server
+        assert sent.config.auth_token == STORED_TOKEN
+        assert sent.config.headers == {"Authorization": STORED_HEADER}
+
+    def test_with_skill_id_stored_skill_is_not_modified(self, mock_authenticate):
+        stored = _stored_server()
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID) as find, patch(ABILITY) as ability:
+            find.return_value = _skill([stored])
+            _allow(ability)
+            tester_cls.return_value.test.return_value = (True, "Success")
+
+            client.post("/v1/assistants/mcp/test", json={"mcp_server": _masked_payload(), "skill_id": "skill-1"})
+
+        assert stored.config.auth_token == STORED_TOKEN
+        assert stored.config.headers == {"Authorization": STORED_HEADER}
+
+    def test_unknown_skill_is_404(self, mock_authenticate):
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID, return_value=None):
+            response = client.post(
+                "/v1/assistants/mcp/test", json={"mcp_server": _masked_payload(), "skill_id": "missing"}
+            )
+
+        assert response.status_code == 404
+        tester_cls.assert_not_called()
+
+    def test_read_only_access_is_403_and_tester_not_constructed(self, mock_authenticate):
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID) as find, patch(ABILITY) as ability:
+            find.return_value = _skill([_stored_server()])
+            _allow_read_only(ability)
+
+            response = client.post(
+                "/v1/assistants/mcp/test", json={"mcp_server": _masked_payload(), "skill_id": "skill-1"}
+            )
+
+        assert response.status_code == 403
+        tester_cls.assert_not_called()
+
+    def test_changed_destination_is_400_and_tester_not_constructed(self, mock_authenticate):
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID) as find, patch(ABILITY) as ability:
+            find.return_value = _skill([_stored_server()])
+            _allow(ability)
+
+            response = client.post(
+                "/v1/assistants/mcp/test",
+                json={"mcp_server": _masked_payload("https://evil.example.com/sse"), "skill_id": "skill-1"},
+            )
+
+        assert response.status_code == 400
+        assert STORED_TOKEN not in response.text
+        tester_cls.assert_not_called()
+
+    def test_both_ids_is_400_and_tester_not_constructed(self, mock_authenticate):
+        with patch(TESTER) as tester_cls, patch(SKILL_FIND_BY_ID) as skill_find, patch(FIND_BY_ID) as find:
+            response = client.post(
+                "/v1/assistants/mcp/test",
+                json={"mcp_server": _masked_payload(), "assistant_id": "assistant-1", "skill_id": "skill-1"},
+            )
+
+        assert response.status_code == 400
+        tester_cls.assert_not_called()
+        skill_find.assert_not_called()
+        find.assert_not_called()
+
+    def test_without_any_id_masked_secret_is_400_before_tester_is_built(self, mock_authenticate):
+        with patch(TESTER) as tester_cls:
+            response = client.post("/v1/assistants/mcp/test", json={"mcp_server": _masked_payload()})
+
+        assert response.status_code == 400
+        tester_cls.assert_not_called()

@@ -171,3 +171,71 @@ class TestSkillResponseFieldNaming:
         assert "assistantsCount" not in json_data
         assert "uniqueLikesCount" not in json_data
         assert "uniqueDislikesCount" not in json_data
+
+
+def _skill_with_secrets():
+    from uuid import uuid4
+
+    from codemie.rest_api.models.assistant import MCPServerDetails
+    from codemie.rest_api.models.skill import Skill
+
+    server = MCPServerDetails.model_validate(
+        {
+            "name": "github",
+            "config": {
+                "url": "https://mcp.example.com/sse",
+                "headers": {"Authorization": "Bearer real-token"},
+                "env": {"API_KEY": "real-key"},
+                "auth_token": "connect-token",
+                "auth_config": {"type": "oauth2", "client_id": "public-id", "client_secret": "top-secret"},
+            },
+        }
+    )
+    return Skill(
+        id=str(uuid4()),
+        name="secret-skill",
+        description="Skill holding MCP secrets",
+        content="# Content",
+        project="project-a",
+        visibility=SkillVisibility.PRIVATE,
+        categories=[],
+        mcp_servers=[server],
+        created_by=CreatedByUser(id="user-123", username="testuser", name="Test User"),
+        created_date=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
+    )
+
+
+class TestSkillDetailResponseMasksMcpSecrets:
+    def test_detail_response_masks_every_credential_and_keeps_keys(self):
+        from codemie.core.constants import SENSITIVE_VALUE_MASK
+
+        skill = _skill_with_secrets()
+
+        config = skill.to_detail_response().mcp_servers[0].config
+
+        assert config.headers == {"Authorization": SENSITIVE_VALUE_MASK}
+        assert config.env == {"API_KEY": SENSITIVE_VALUE_MASK}
+        assert config.auth_token == SENSITIVE_VALUE_MASK
+        assert config.auth_config == {
+            "type": "oauth2",
+            "client_id": "public-id",
+            "client_secret": SENSITIVE_VALUE_MASK,
+        }
+        assert config.url == "https://mcp.example.com/sse"
+
+    def test_detail_response_leaves_the_entity_with_real_values(self):
+        skill = _skill_with_secrets()
+
+        skill.to_detail_response()
+
+        config = skill.mcp_servers[0].config
+        assert config.headers == {"Authorization": "Bearer real-token"}
+        assert config.env == {"API_KEY": "real-key"}
+        assert config.auth_token == "connect-token"
+        assert config.auth_config["client_secret"] == "top-secret"
+
+    def test_detail_response_without_servers_returns_empty_list(self):
+        skill = _skill_with_secrets()
+        skill.mcp_servers = []
+
+        assert skill.to_detail_response().mcp_servers == []
