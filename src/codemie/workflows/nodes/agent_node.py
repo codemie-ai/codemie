@@ -145,6 +145,15 @@ class AgentNode(BaseNode[AgentMessages]):
 
         return task
 
+    def _readable_input_context(self, state_schema: Type[StateSchemaType]) -> dict:
+        context = dict(get_context_store_from_state_schema(state_schema))
+        # The agent's prompt always carries the item (`get_task`), whatever `resolve_dynamic_values_in_prompt` says
+        if self.current_task_key:
+            current_task = state_schema.get(self.current_task_key, "")
+            if isinstance(current_task, dict):
+                context.update(current_task)
+        return context
+
     def before_execution(
         self,
         state_schema: Type[StateSchemaType],
@@ -331,7 +340,7 @@ class AgentNode(BaseNode[AgentMessages]):
                     result += f" {iter_number} of {total_iterations}"
         return result
 
-    def post_process_output(self, state_schema: Type[AgentMessages], task, output: TaskResult) -> str:
+    def post_process_output(self, state_schema: type[AgentMessages], task, output: TaskResult) -> str:
         """Process the agent's task result into a string format.
 
         This method checks if the agent execution was successful and extracts

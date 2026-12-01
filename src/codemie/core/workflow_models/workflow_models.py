@@ -400,10 +400,11 @@ class WorkflowState(BaseModel):
     finish_iteration: bool = False
     next: WorkflowNextState
     output_schema: str | None = None  # JSON schema
-    # Loading a stored workflow never fails on these two keys; the shape is enforced by the YAML-schema stage and the
+    # Loading a stored workflow never fails on these keys; the shape is enforced by the YAML-schema stage and the
     # contract linker only. `input_schema` is typed as text and drops anything else (see its validator below).
     input_schema: str | None = None  # JSON text of the node input contract
     save_validation: Any | None = None  # contract save validation mode: "warn" or "strict"
+    runtime_validation: Any | None = None  # contract runtime check mode: "warn" or "strict"
     retry_policy: WorkflowRetryPolicy = WorkflowRetryPolicy()
     interrupt_before: bool = False
     tool_id: str | None = None

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import math
 import os
 import uuid
@@ -39,6 +40,8 @@ from codemie.core.workflow_models import (
     WorkflowExecutionStatusEnum,
     YamlConfigHistory,
 )
+from codemie.core.workflow_models.workflow_execution import FindingResponse
+from codemie.core.workflow_models.workflow_execution_findings import WorkflowExecutionStateFinding
 from codemie.core.workflow_models.workflow_config import WorkflowConfigBase
 from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository
 from codemie.repository.repository_factory import FileRepositoryFactory
@@ -53,6 +56,7 @@ from codemie.service.spend.hydration import hydrate_request_cost
 from codemie.service.spend.ledger import ComposedScope, DimensionScope, UserTerm
 from codemie.service.spend.rendering import RenderedSpend, render_composed_spend, render_spend, spend_fields
 from codemie.service.spend.spend_service import spend_service
+from codemie.workflows.runtime_contracts import runtime_checks_enabled
 
 MAX_ITEMS_PER_PAGE = 10_000
 _EXECUTION_ID_KEYWORD = "execution_id.keyword"
@@ -360,37 +364,23 @@ class WorkflowService:
                 conversation_id=conversation_id if is_chat_execution else None,
                 parent_execution_id=parent_execution_id,
                 attributes=attributes,
+                config_hash=(
+                    hashlib.sha256((workflow_config.yaml_config or '').encode('utf-8')).hexdigest()
+                    if runtime_checks_enabled()
+                    else None
+                ),
             )
 
             # Only add conversation history for chat executions (streamable workflows)
             if is_chat_execution:
-                # Add user message and assistant reference to conversation history
-                user_message = GeneratedMessage(
-                    date=datetime.now(),
-                    role=ChatRole.USER.value,
-                    message=user_input,
-                    message_raw=user_input,
-                    history_index=history_index,
-                    file_names=file_names,
+                user_message, assistant_message_ref = WorkflowService._chat_history_messages(
+                    workflow_config, user_input, file_names, execution_id, history_index
                 )
-
-                # Add assistant message as a reference to the workflow execution
-                assistant_message_ref = GeneratedMessage(
-                    date=datetime.now(),
-                    role=ChatRole.ASSISTANT.value,
-                    history_index=history_index,
-                    assistant_id=workflow_config.id,
-                    workflow_execution_ref=True,  # Mark as reference
-                    execution_id=execution_id,  # Reference to the execution
-                    thoughts=[],  # Will be materialized on retrieval
-                    message=None,  # Will be materialized on retrieval
-                )
-
                 conversation.history = [*(conversation.history or []), user_message, assistant_message_ref]
                 conversation.update()
                 AgentWorkspaceService().sync_uploaded_files(
                     conversation_id=conversation_id,
-                    file_urls=file_names or [],
+                    file_urls=file_names,
                     user=user,
                 )
 
@@ -405,11 +395,7 @@ class WorkflowService:
 
             execution_config.save(refresh=True)
 
-            if parent_execution_id:
-                parent_exec = WorkflowService.find_workflow_execution_by_id(parent_execution_id)
-                if parent_exec:
-                    parent_exec.active_sub_execution_id = execution_id
-                    parent_exec.save()
+            WorkflowService._link_parent_execution(parent_execution_id, execution_id)
 
             if not is_chat_execution:
                 logger.info(
@@ -426,6 +412,46 @@ class WorkflowService:
             if run_files_registered and execution_id:
                 WorkflowService._cleanup_run_files_workspace(execution_id, user.user_id)
             raise e
+
+    @staticmethod
+    def _chat_history_messages(
+        workflow_config: WorkflowConfig,
+        user_input: str | None,
+        file_names: list[str],
+        execution_id: str,
+        history_index: int,
+    ) -> tuple[GeneratedMessage, GeneratedMessage]:
+        """The user message and the execution reference a chat execution adds to its conversation history."""
+        user_message = GeneratedMessage(
+            date=datetime.now(),
+            role=ChatRole.USER.value,
+            message=user_input,
+            message_raw=user_input,
+            history_index=history_index,
+            file_names=file_names,
+        )
+        # The assistant message is a reference to the workflow execution
+        assistant_message_ref = GeneratedMessage(
+            date=datetime.now(),
+            role=ChatRole.ASSISTANT.value,
+            history_index=history_index,
+            assistant_id=workflow_config.id,
+            workflow_execution_ref=True,  # Mark as reference
+            execution_id=execution_id,  # Reference to the execution
+            thoughts=[],  # Will be materialized on retrieval
+            message=None,  # Will be materialized on retrieval
+        )
+        return user_message, assistant_message_ref
+
+    @staticmethod
+    def _link_parent_execution(parent_execution_id: str | None, execution_id: str) -> None:
+        """Point the parent execution, when there is one, at its active sub-execution."""
+        if not parent_execution_id:
+            return
+        parent_exec = WorkflowService.find_workflow_execution_by_id(parent_execution_id)
+        if parent_exec:
+            parent_exec.active_sub_execution_id = execution_id
+            parent_exec.save()
 
     @staticmethod
     def _cleanup_run_files_workspace(execution_id: str, user_id: str) -> None:
@@ -604,6 +630,78 @@ class WorkflowService:
             logger.error(f"Failed to get recent workflows for user: {e}", exc_info=True)
             raise e
 
+    @staticmethod
+    def _load_findings(execution_id: str) -> tuple[int, list[WorkflowExecutionStateFinding]]:
+        """``(findings_total, rows)`` from one snapshot."""
+        return WorkflowExecutionStateFinding.load_with_total(execution_id)
+
+    @staticmethod
+    def _saved_finding_counts(execution_ids: list[str]) -> dict[str, tuple[int, int]]:
+        """``(findings_total, saved rows)`` per execution from one snapshot."""
+        return WorkflowExecutionStateFinding.totals_and_counts(execution_ids)
+
+    @classmethod
+    def build_execution_response(
+        cls,
+        execution: WorkflowExecution,
+        tokens_usage: TokensUsage | None = None,
+        with_findings: bool = False,
+        saved_count: int | None = None,
+        runtime_fields: bool = True,
+        findings_total: int | None = None,
+    ) -> WorkflowExecutionResponse:
+        """Build the execution response. Runtime fields are filled only while runtime checks are enabled.
+
+        `with_findings` loads the finding rows (GET); `saved_count` and `findings_total` let the list pass what it
+        already fetched in one grouped query instead of querying per row; `runtime_fields=False` leaves the runtime
+        fields out. The total and the rows always come from one snapshot, never from the execution row read earlier,
+        which can trail a finding committed since. `config_hash` is never copied.
+        """
+        row = execution.model_dump()
+        if tokens_usage is not None:
+            row["tokens_usage"] = tokens_usage
+        if not runtime_fields or not runtime_checks_enabled():
+            row.pop("findings_total", None)
+            return WorkflowExecutionResponse(**row)
+
+        if findings_total is None:
+            findings_total = execution.findings_total or 0
+        try:
+            if with_findings:
+                findings_total, findings = cls._load_findings(execution.execution_id)
+                saved_count = len(findings)
+                row["findings"] = [FindingResponse(**finding.model_dump()) for finding in findings]
+            elif saved_count is None:
+                snapshot = cls._saved_finding_counts([execution.execution_id])
+                findings_total, saved_count = snapshot.get(execution.execution_id, (findings_total, 0))
+        except Exception:
+            # The write side is fail-open, so the read side is too: a findings table that lags or a database error
+            # must not turn the execution into a 500. The runtime fields are left out of the response.
+            logger.error("Runtime findings of execution '%s' could not be read", execution.execution_id, exc_info=True)
+            row.pop("findings_total", None)
+            return WorkflowExecutionResponse(**row)
+        row["findings_total"] = findings_total
+        row["dropped_count"] = max(findings_total - saved_count, 0)
+        return WorkflowExecutionResponse(**row)
+
+    @classmethod
+    def build_execution_responses(cls, executions: List[WorkflowExecution]) -> List[WorkflowExecutionResponse]:
+        """List shape: counts only, with one grouped query for the whole page."""
+        counts: dict[str, tuple[int, int]] | None = {}
+        if runtime_checks_enabled():
+            try:
+                counts = cls._saved_finding_counts([e.execution_id for e in executions])
+            except Exception:
+                logger.error("Runtime finding counts of the execution list could not be read", exc_info=True)
+                counts = None
+        if counts is None:
+            return [cls.build_execution_response(execution, runtime_fields=False) for execution in executions]
+        responses = []
+        for execution in executions:
+            total, saved = counts.get(execution.execution_id, (execution.findings_total or 0, 0))
+            responses.append(cls.build_execution_response(execution, saved_count=saved, findings_total=total))
+        return responses
+
     @classmethod
     def get_workflow_execution_list(
         cls,
@@ -636,11 +734,7 @@ class WorkflowService:
             executions = session.exec(query).all()
 
         # Convert to response model
-        items = [
-            WorkflowExecutionResponse(**execution.model_dump())
-            for execution in executions
-            if Ability(user).list(execution)
-        ]
+        items = cls.build_execution_responses([execution for execution in executions if Ability(user).list(execution)])
 
         pages = math.ceil(total / per_page)
         meta = {"page": page, "per_page": per_page, "total": total, "pages": pages}
@@ -1065,16 +1159,16 @@ class WorkflowService:
         }
 
     @classmethod
-    def _get_workflow_breakdown(
+    def _get_workflow_breakdown(  # noqa: PLR0913 - one filter per breakdown dimension, keyword-only
         cls,
         session: Session,
-        filters: List,
+        filters: list,
         *,
         user_term: UserTerm | None = None,
         project: str | None = None,
         period: TimeRange | None = None,
         project_owners: tuple[str, ...] = (),
-    ) -> List[dict]:
+    ) -> list[dict]:
         """Get spending breakdown by individual workflows.
 
         The SQL groups **activity** by `WorkflowExecution.workflow_id` - the id, never the mutable

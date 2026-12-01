@@ -49,6 +49,7 @@ MAX_CONTRACT_DEPTH = MAX_INPUT_CONTRACT_DEPTH
 _SCHEMA_ROOT_KEYS = frozenset(
     {"type", "properties", "$schema", "$ref", "$defs", "definitions", "allOf", "anyOf", "oneOf"}
 )
+_JSON_TYPES = frozenset({"string", "number", "integer", "boolean", "object", "array", "null"})
 
 
 class ContractForm(str, Enum):
@@ -99,6 +100,28 @@ def classify_output_contract(value: object) -> OutputContract:
             return _unknown(ContractForm.INVALID, reason)
         return _classify_document(value)
     return _unknown(ContractForm.INVALID, "not_text")
+
+
+def classify_output_check_contract(value: object) -> OutputContract:
+    """`classify_output_contract` with the fields a runtime output check compares (EPMCDME-16507).
+
+    A schema-form contract here also keeps a property typed only `null` and a `required` name with no property: both
+    are valid JSON Schema, so the output check must see them. Design-time readers keep `_schema_fields`, whose types
+    follow the narrower input-contract rules.
+    """
+    contract = classify_output_contract(value)
+    if contract.form is not ContractForm.SCHEMA:
+        return contract
+    # A schema-form contract is always a dict with a dict `properties`
+    document: dict = json.loads(value) if isinstance(value, str) else value  # type: ignore[assignment]
+    return OutputContract(
+        form=contract.form,
+        fields=_output_check_fields(document["properties"], document.get("required")),
+        known_source=contract.known_source,
+        recovered=contract.recovered,
+        producer_note=contract.producer_note,
+        reason=contract.reason,
+    )
 
 
 def read_input_contract_fields(text: object) -> tuple[ContractField, ...] | None:
@@ -171,6 +194,30 @@ def _schema_fields(properties: dict[str, object], required: object) -> tuple[Con
             types = (declared,) if isinstance(declared, str) else tuple(declared)
         fields.append(ContractField(str(name), types, str(name) in required_names))
     return tuple(fields)
+
+
+def _output_check_fields(properties: dict[str, object], required: object) -> tuple[ContractField, ...]:
+    required_items = required if isinstance(required, list) else []
+    required_names = list(dict.fromkeys(item for item in required_items if isinstance(item, str)))
+    fields = [
+        ContractField(str(name), _json_types(entry), str(name) in required_names) for name, entry in properties.items()
+    ]
+    declared = {field.name for field in fields}
+    fields.extend(ContractField(name, None, True) for name in required_names if name not in declared)
+    return tuple(fields)
+
+
+def _json_types(entry: object) -> tuple[str, ...] | None:
+    declared = entry.get("type") if isinstance(entry, dict) else None
+    if isinstance(declared, str):
+        declared = [declared]
+    if (
+        isinstance(declared, list)
+        and declared
+        and all(isinstance(item, str) and item in _JSON_TYPES for item in declared)
+    ):
+        return tuple(declared)
+    return None
 
 
 def _array_root_contract(document: dict[str, object]) -> OutputContract:

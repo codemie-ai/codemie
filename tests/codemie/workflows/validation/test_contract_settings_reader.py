@@ -79,6 +79,24 @@ def test_missing_or_unreadable_yaml_gives_defaults(yaml_config):
     assert settings == ContractSettings(mode=ContractValidationMode.WARN, require_input_contracts=False)
 
 
+@pytest.mark.parametrize(
+    ("keys", "save_mode", "runtime_mode"),
+    [
+        ({"runtime_validation": "strict"}, ContractValidationMode.WARN, ContractValidationMode.STRICT),
+        ({"save_validation": "strict"}, ContractValidationMode.STRICT, ContractValidationMode.WARN),
+        (
+            {"save_validation": "warn", "runtime_validation": "strict"},
+            ContractValidationMode.WARN,
+            ContractValidationMode.STRICT,
+        ),
+        ({"runtime_validation": "off"}, ContractValidationMode.WARN, ContractValidationMode.WARN),
+    ],
+)
+def test_runtime_mode_is_read_on_its_own(keys, save_mode, runtime_mode):
+    settings = read_contract_settings(_config(_dump(**keys)))
+    assert (settings.mode, settings.runtime_mode) == (save_mode, runtime_mode)
+
+
 def test_state_level_validation_is_not_a_workflow_setting():
     text = yaml.safe_dump({"states": [{"id": "s1", "save_validation": "strict"}]})
     assert read_contract_settings(_config(text)).mode is ContractValidationMode.WARN

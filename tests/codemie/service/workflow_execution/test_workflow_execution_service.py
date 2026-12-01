@@ -996,6 +996,32 @@ class TestFinishState:
 
         service.thought_queue.send.assert_not_called()
 
+    @pytest.mark.parametrize("late_status", [WorkflowExecutionStatusEnum.FAILED, WorkflowExecutionStatusEnum.SUCCEEDED])
+    @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState.find_by_id")
+    def test_a_state_aborted_while_the_node_finished_stays_aborted(self, mock_find_by_id, service, late_status):
+        """An abort that lands after the node read the abort flag (e.g. during a strict contract check) wins."""
+        state = MagicMock(status=WorkflowExecutionStatusEnum.ABORTED, started_at=None, id="exec-state-4", task="t")
+        state.name = "state_a"
+        mock_find_by_id.return_value = state
+        service.thought_queue = MagicMock()
+
+        service.finish_state(execution_state_id="exec-state-4", output="contract violation", status=late_status)
+
+        assert state.status == WorkflowExecutionStatusEnum.ABORTED
+        state.save.assert_called_once()
+        payload = json.loads(service.thought_queue.send.call_args[0][0])
+        assert payload["workflow_state"]["status"] == WorkflowExecutionStatusEnum.ABORTED.value
+
+    @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState.find_by_id")
+    def test_an_in_progress_state_takes_the_failed_status(self, mock_find_by_id, service):
+        state = MagicMock(status=WorkflowExecutionStatusEnum.IN_PROGRESS)
+        mock_find_by_id.return_value = state
+        service.thought_queue = None
+
+        service.finish_state(execution_state_id="exec-state-5", output="x", status=WorkflowExecutionStatusEnum.FAILED)
+
+        assert state.status == WorkflowExecutionStatusEnum.FAILED
+
 
 class TestWorkflowExecutionLockReentrant:
     def test_record_transition_does_not_deadlock_inside_lock(self, service):

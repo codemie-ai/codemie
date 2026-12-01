@@ -1082,6 +1082,7 @@ class Config(BaseSettings):
     CONVERSATION_ANALYSIS_LLM_MODEL: str = "gemini-3-flash"
     WORKFLOW_GENERATION_ENABLED: bool = False
     WORKFLOW_CONTRACT_LINKING_ENABLED: bool = False  # Save-time workflow contract linking and validation
+    WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED: bool = False  # Runtime checks of declared workflow contracts
     WORKFLOW_GENERATOR_LLM_MODEL: str = ""  # Workflow generator model; falls back to global default when empty
     CONVERSATION_ANALYSIS_PROJECTS_FILTER: list[str] = ["demo", "codemie", "epm-cdme"]  # Project filter
 

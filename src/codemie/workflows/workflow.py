@@ -43,7 +43,8 @@ from codemie.configs import logger, config
 from codemie.configs.customer_config import customer_config
 from codemie.enterprise.observability import get_observability_provider
 from codemie.core.exceptions import InterruptedException
-from codemie.workflows.exceptions import FeatureDisabledError, IteratorInputNotFoundError
+from codemie.workflows.exceptions import CONTRACT_FAILURE_TYPES, FeatureDisabledError, IteratorInputNotFoundError
+from codemie.workflows.runtime_contracts import RuntimeContractChecker
 from codemie.core.otel_tracing import get_otel_context_for_thread, propagated_span, record_exception_on_span
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.core.thread import MessageQueue
@@ -139,6 +140,8 @@ _SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
 class WorkflowExecutor:
     INTERRUPT_CONFIRMATION_MSG = "**Workflow is stopped, waiting for confirmation to continue** <br>"
     workflow_execution_config: WorkflowExecution | None = None
+    # True when the run failed a runtime contract check; a parent sub-workflow node reads it to skip its retries.
+    contract_failure: bool = False
 
     @classmethod
     def create_executor(
@@ -425,6 +428,7 @@ class WorkflowExecutor:
             user=user,
             thought_queue=thought_queue,
         )
+        self.workflow_execution_service.runtime_contract_checker = RuntimeContractChecker(workflow_config, execution_id)
         self.graph_callback = LanggraphNodeCallback(
             self.thought_queue,
             author=ThoughtAuthorType.Agent,
@@ -1346,6 +1350,7 @@ class WorkflowExecutor:
 
     def _handle_task_exception(self, e: Exception, chunks_collector: List[str]) -> None:
         """Handle when an exception is raised during the workflow execution"""
+        self.contract_failure = isinstance(getattr(e, "original_exc", None) or e, CONTRACT_FAILURE_TYPES)
         stacktrace = traceback.format_exc()
         exception_type = type(e).__name__
         error_message = str(e)

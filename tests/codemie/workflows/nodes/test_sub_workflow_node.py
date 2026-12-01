@@ -303,6 +303,34 @@ def test_execute_raises_when_child_fails(node, state_schema):
     parent_exec_final.save.assert_called_once()
 
 
+@pytest.mark.parametrize("contract_failure", [True, False])
+def test_failed_child_is_retried_unless_it_failed_a_contract_check(node, state_schema, contract_failure):
+    from codemie.core.workflow_models.workflow_models import WorkflowRetryPolicy
+    from codemie.workflows.exceptions import SubWorkflowContractViolationError
+
+    child_exec = MagicMock(execution_id="child-id")
+    failed_child = MagicMock(overall_status=WorkflowExecutionStatusEnum.FAILED)
+    parent_exec_initial = MagicMock(active_sub_execution_id=None)
+
+    with (
+        patch("codemie.workflows.nodes.sub_workflow_node.customer_config") as mock_cfg,
+        patch('codemie.workflows.nodes.sub_workflow_node.WorkflowService') as mock_svc,
+        patch('codemie.workflows.workflow.WorkflowExecutor') as mock_executor,
+    ):
+        mock_cfg.is_feature_enabled.return_value = True
+        mock_svc.return_value.get_workflow.return_value = MagicMock(max_nesting_level=None)
+        mock_svc.get_nesting_depth.return_value = 0
+        mock_svc.create_workflow_execution.return_value = child_exec
+        mock_svc.find_workflow_execution_by_id.side_effect = [parent_exec_initial, failed_child, MagicMock()]
+        mock_executor.create_executor.return_value = MagicMock(contract_failure=contract_failure)
+
+        with pytest.raises(SubWorkflowExecutionError) as caught:
+            node.execute(state_schema, {})
+
+    assert isinstance(caught.value, SubWorkflowContractViolationError) is contract_failure
+    assert WorkflowRetryPolicy.custom_retry_on(caught.value) is (not contract_failure)
+
+
 # ── T7: active_sub_execution_id set on parent before stream ──────────────────
 
 

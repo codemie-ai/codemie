@@ -53,6 +53,8 @@ class SupervisorNodeConfigSchema(BaseModel):
 @deprecated
 class SupervisorNode(BaseNode[SupervisorAgentMessages]):
     config_schema = SupervisorNodeConfigSchema
+    # The output is a fixed decision sentence, so a declared output contract never applies.
+    checks_declared_output_contract = False
 
     def __init__(
         self,

@@ -68,8 +68,15 @@ from codemie.workflows.constants import (
     SUMMARIZE_MEMORY_NODE,
 )
 from codemie.workflows.context_rules import build_context_update, output_key_context_value
+from codemie.workflows.contracts.reader import ContractForm, classify_output_contract, read_input_contract_fields
+from codemie.workflows.runtime_contracts import (
+    RuntimeContractChecker,
+    finding_identity,
+    runtime_checks_enabled,
+)
 from codemie.workflows.utils import (
     prepare_messages,
+    get_context_store_from_state_schema,
     parse_from_string_representation,
     evaluate_next_candidate,
     exclude_prior_messages,
@@ -86,6 +93,10 @@ class ExecutionAbortedException(Exception):
 
 
 class BaseNode(ABC, Generic[StateSchemaType]):
+    # False for a class whose output shape is fixed by the class: the save-time model ignores a declared output
+    # contract on it (`_fixed_output_effect` in contracts/effects.py), so the runtime does not check it either.
+    checks_declared_output_contract: bool = True
+
     def __init__(
         self,
         callbacks: list[BaseCallback],
@@ -348,13 +359,18 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 execution_context=execution_context,
             )
 
+        checks_enabled = runtime_checks_enabled()
+        if checks_enabled:
+            self._check_runtime_input(state_schema, execution_state_id)
+
         raw_output = self.execute(state_schema, execution_context)
         processed_output = self.post_process_output(state_schema, task, raw_output)
 
-        if self._is_execution_aborted():
-            status = WorkflowExecutionStatusEnum.ABORTED
-        else:
-            status = WorkflowExecutionStatusEnum.SUCCEEDED
+        aborted = self._is_execution_aborted()
+        if checks_enabled and not aborted:
+            self._check_runtime_output(state_schema, processed_output, execution_state_id)
+
+        status = WorkflowExecutionStatusEnum.ABORTED if aborted else WorkflowExecutionStatusEnum.SUCCEEDED
 
         truncated = getattr(raw_output, "truncated", False)
 
@@ -392,6 +408,58 @@ class BaseNode(ABC, Generic[StateSchemaType]):
             final_state[PREVIOUS_EXECUTION_STATE_ID] = execution_state_id
 
         return raw_output, final_state
+
+    def _readable_input_context(self, state_schema: Type[StateSchemaType]) -> dict:
+        """The values this node can read as input: the context store plus the iteration item on the first state.
+
+        Subclasses override this to mirror how they resolve placeholders. Returns a new dict. Tool nodes use it as is:
+        arguments resolve against the whole store plus the item, and `input_key` only narrows where a tool looks, not
+        what the node is declared to read.
+        """
+        context = dict(get_context_store_from_state_schema(state_schema))
+        if state_schema.get(FIRST_STATE_IN_ITERATION):
+            task = state_schema.get(TASK_KEY)
+            if isinstance(task, dict):
+                context.update(task)
+        return context
+
+    def _runtime_checker(self) -> RuntimeContractChecker | None:
+        """The checker the executor built, shared by every node of this run."""
+        return getattr(self.workflow_execution_service, "runtime_contract_checker", None)
+
+    def _check_runtime_input(self, state_schema: Type[StateSchemaType], execution_state_id: str) -> None:
+        try:
+            workflow_state = getattr(self, "workflow_state", None)
+            if workflow_state is None or read_input_contract_fields(workflow_state.input_schema) is None:
+                return
+            checker = self._runtime_checker()
+            if checker is None:
+                return
+            context = self._readable_input_context(state_schema)
+            iteration_key = finding_identity(state_schema)
+        except Exception:
+            logger.warning("Runtime contract input check could not be prepared and was skipped", exc_info=True)
+            return
+        checker.check_input(workflow_state, context, execution_state_id, iteration_key)
+
+    def _check_runtime_output(
+        self, state_schema: Type[StateSchemaType], processed_output: str, execution_state_id: str
+    ) -> None:
+        try:
+            workflow_state = getattr(self, "workflow_state", None)
+            if workflow_state is None or not self.checks_declared_output_contract:
+                return
+            if classify_output_contract(workflow_state.output_schema).form is not ContractForm.SCHEMA:
+                return
+            checker = self._runtime_checker()
+            if checker is None:
+                return
+            parsed = self._parse_output_object(processed_output)
+            iteration_key = finding_identity(state_schema)
+        except Exception:
+            logger.warning("Runtime contract output check could not be prepared and was skipped", exc_info=True)
+            return
+        checker.check_output(workflow_state, parsed, execution_state_id, iteration_key)
 
     def _direct_state_update(self, execution_state_id: str) -> None:
         """Fallback when finish_state fails: update the state row directly and emit the stream event."""
@@ -641,6 +709,17 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         )
 
     @classmethod
+    def _parse_output_object(cls, processed_output: str) -> Any:
+        """Parse the output as the context write does: a list holding at least one dict is merged into one dict.
+
+        Any other value (a string, a scalar, a list with no dict) is returned as parsed.
+        """
+        parsed = parse_from_string_representation(processed_output)
+        if isinstance(parsed, list) and any(isinstance(item, dict) for item in parsed):
+            return cls._merge_list_to_dict(parsed)
+        return parsed
+
+    @classmethod
     def _merge_list_to_dict(cls, parsed_output: list) -> dict:
         """Merge all dict items from a list into a single dictionary.
 
@@ -677,10 +756,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 new_values.update(task)
 
         # Parse and add output values
-        parsed_output = parse_from_string_representation(processed_output)
-
-        if isinstance(parsed_output, list):
-            parsed_output = self._merge_list_to_dict(parsed_output)
+        parsed_output = self._parse_output_object(processed_output)
 
         if isinstance(parsed_output, dict):
             new_values.update(parsed_output)
@@ -833,7 +909,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         """
         return self.node_name if self.node_name else self.__class__.__name__
 
-    def generate_execution_context(self, state_schema: Type[StateSchemaType]):
+    def generate_execution_context(self, state_schema: type[StateSchemaType]):
         """Generate the execution context dictionary for this node.
 
         Creates a dictionary containing context variables that will be passed
@@ -847,7 +923,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
             **self.kwargs,
         }
 
-    def post_process_output(self, state_schema: Type[StateSchemaType], task, output) -> str:
+    def post_process_output(self, state_schema: type[StateSchemaType], task, output) -> str:
         """Post-process the raw output from the execute method.
 
         This method converts the raw output from execute() into a string format
@@ -865,7 +941,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         return json.dumps(output)
 
     def _apply_node_input_guardrails(
-        self, state_schema: Type[StateSchemaType], assistant: Optional[AssistantBase] = None
+        self, state_schema: type[StateSchemaType], assistant: Optional[AssistantBase] = None
     ):
         """
         Apply workflow guardrails to the input for this node.

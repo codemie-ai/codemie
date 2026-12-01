@@ -110,6 +110,7 @@ from codemie.core.workflow_models.workflow_execution import (
     WorkflowExecution,
     WorkflowExecutionStateThought,
 )
+from codemie.core.workflow_models.workflow_execution_findings import WorkflowExecutionStateFinding  # noqa: F401
 from codemie.rest_api.models.background_tasks import BackgroundTasks
 from codemie.rest_api.models.background_job import BackgroundJob
 from codemie.rest_api.models.index import IndexInfo

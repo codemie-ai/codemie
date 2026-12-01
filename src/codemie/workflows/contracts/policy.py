@@ -72,7 +72,7 @@ from codemie.workflows.contracts.models import (
     StrictSource,
 )
 from codemie.workflows.contracts.reader import ContractForm
-from codemie.workflows.contracts.settings import ContractSettings, read_mode
+from codemie.workflows.contracts.settings import SAVE_VALIDATION_KEY, ContractSettings, read_mode
 from codemie.workflows.contracts.simulate_model import (
     REASON_DERIVATION_FAILED,
     REASON_DUPLICATE_STATE_ID,
@@ -274,11 +274,14 @@ def _quote(names: Iterable[object]) -> str:
 # --- modes ---------------------------------------------------------------------------------------
 
 
-def resolve_state_modes(states: Iterable[Any], settings: ContractSettings) -> dict[str, ContractValidationMode]:
-    """The effective mode of every state: its own `save_validation` when recognised, else the workflow mode (AC-20).
+def resolve_state_modes(
+    states: Iterable[Any], workflow_mode: ContractValidationMode, key: str = SAVE_VALIDATION_KEY
+) -> dict[str, ContractValidationMode]:
+    """The effective mode of every state for the mode `key`: the state's own value when recognised, else
+    `workflow_mode` (AC-20). `key` is `save_validation` for the linker and `runtime_validation` for the runtime checker.
 
-    Only members with a non-empty string `id` are listed (a duplicate id keeps the first); a `save_validation` value
-    that is not `strict` or `warn` is the schema stage's to reject and inherits here.
+    Only members with a non-empty string `id` are listed (a duplicate id keeps the first); a value that is not `strict`
+    or `warn` is the schema stage's to reject and inherits here.
     """
     modes: dict[str, ContractValidationMode] = {}
     for state in states:
@@ -286,9 +289,9 @@ def resolve_state_modes(states: Iterable[Any], settings: ContractSettings) -> di
             state_id = getattr(state, "id", None)
             if not isinstance(state_id, str) or not state_id or state_id in modes:
                 continue
-            modes[state_id] = read_mode(getattr(state, "save_validation", None), settings.mode)
+            modes[state_id] = read_mode(getattr(state, key, None), workflow_mode)
         except Exception:
-            logger.warning("Contract linker could not read the mode of a state", exc_info=True)
+            logger.warning("Could not read the %s mode of a state", key, exc_info=True)
     return modes
 
 
@@ -347,7 +350,7 @@ def render_message(finding: Finding) -> str:
 
 
 def _build_report(result: SimulationResult, states: Iterable[Any], settings: ContractSettings) -> ContractLinkReport:
-    modes = resolve_state_modes(states, settings)
+    modes = resolve_state_modes(states, settings.mode)
     records = []
     for finding in result.findings:
         mode = _mode_of(finding.record, modes, settings)
@@ -375,7 +378,7 @@ def _build_report(result: SimulationResult, states: Iterable[Any], settings: Con
 
 def _safe_modes(states: Iterable[Any], settings: ContractSettings) -> dict[str, ContractValidationMode]:
     try:
-        return resolve_state_modes(states, settings)
+        return resolve_state_modes(states, settings.mode)
     except Exception:
         logger.warning("Contract linker could not resolve state modes", exc_info=True)
         return {}

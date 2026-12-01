@@ -59,6 +59,7 @@ CONFIG_IDS = {
     "analyticsCLIInsights": "features:analyticsCLIInsights",
     "usageAttribution": "features:usageAttribution",
     "workflowContracts": "features:workflowContracts",
+    "workflowContractRuntimeChecks": "features:workflowContractRuntimeChecks",
 }
 
 
@@ -171,7 +172,7 @@ class CustomerConfig(BaseModel):
         component = _resolve_component(component_id, self.components, [], set())
         return component is not None and component.settings.enabled
 
-    def _get_runtime_config(self) -> List[Component]:
+    def _get_runtime_config(self) -> List[Component]:  # noqa: PLR0915  # one flat append per runtime feature flag
         """Generate runtime-computed configuration components.
 
         These components are determined by actual system state rather than YAML configuration.
@@ -453,6 +454,15 @@ class CustomerConfig(BaseModel):
             Component(
                 id=CONFIG_IDS["workflowContracts"],
                 settings=ComponentSetting(enabled=config.WORKFLOW_CONTRACT_LINKING_ENABLED),
+            )
+        )
+
+        # Runtime contract checks are env-only too (WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED); the UI hides the
+        # runtime validation setting while they are off, since no run would read it.
+        runtime_config.append(
+            Component(
+                id=CONFIG_IDS["workflowContractRuntimeChecks"],
+                settings=ComponentSetting(enabled=config.WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED),
             )
         )
 

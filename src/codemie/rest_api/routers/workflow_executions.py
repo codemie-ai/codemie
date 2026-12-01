@@ -19,6 +19,7 @@ from typing import Annotated, Dict, List, NoReturn, Optional
 from elasticsearch import NotFoundError
 from fastapi import APIRouter, Query, status, Depends, BackgroundTasks, Body, Request
 
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from codemie.rest_api.dependencies.core import require_core
@@ -31,6 +32,7 @@ from codemie.core.thread import ThreadedGenerator
 from codemie.core.dual_queue import DualQueue
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.core.workflow_models import (
+    WorkflowExecution,
     WorkflowExecutionState,
     WorkflowExecutionResponse,
     WorkflowExecutionStateResponse,
@@ -217,7 +219,7 @@ def get_workflow_executions(
     response_model_by_alias=True,
 )
 async def get_workflow_execution(execution_id: str, user: User = Depends(authenticate)):
-    execution = WorkflowService().find_workflow_execution_by_id(execution_id)
+    execution = await run_in_threadpool(WorkflowService().find_workflow_execution_by_id, execution_id)
 
     if not execution:
         raise ExtendedHTTPException(
@@ -233,7 +235,21 @@ async def get_workflow_execution(execution_id: str, user: User = Depends(authent
     # The Info popup reads this route, so a cost still pending when the run ended settles here
     # (AD-28 rule 7); the usage shown is the hydrated one, which the row carries only once settled.
     tokens_usage = await WorkflowService.hydrate_execution_cost(execution)
-    return WorkflowExecutionResponse(**{**execution.model_dump(), "tokens_usage": tokens_usage})
+    return await run_in_threadpool(
+        WorkflowService.build_execution_response, execution, tokens_usage, with_findings=True
+    )
+
+
+def _create_execution_body(execution: WorkflowExecution) -> dict:
+    """The create response: the table row without runtime-only columns, shaped like GET for the runtime fields.
+
+    ``config_hash`` is never returned. ``findings_total`` and ``dropped_count`` come from the same builder as GET
+    and list, so they appear only while runtime checks are enabled; a run that was just created has no saved rows.
+    """
+    body = execution.model_dump(exclude={"config_hash", "findings_total"})
+    runtime_fields = WorkflowService.build_execution_response(execution, saved_count=0)
+    body.update(runtime_fields.model_dump(include={"findings_total", "dropped_count"}))
+    return body
 
 
 @router.post(
@@ -358,7 +374,7 @@ def create_workflow_execution(
         stream = getattr(workflow, "stream")
         background_tasks.add_task(stream)
 
-        return execution
+        return _create_execution_body(execution)
     except Exception as e:
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,

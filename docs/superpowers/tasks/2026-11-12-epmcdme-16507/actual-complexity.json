@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "generated": "2026-11-12T12:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 29,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Workflow engine core is touched across base_node.py, agent_node.py, tool_node.py and transform_node.py, plus runtime_contracts.py, contracts/runtime_check.py, workflow_service.py, the workflow_executions router, workflow_execution.py and config.py. base_node.py is a shared node base used by every node type, so the change reaches multiple workflow and agent paths." },
+    { "dimension": "technical_risk", "reason": "New atomic capped INSERT ... SELECT ... ON CONFLICT DO NOTHING with a findings_total counter raised by SQL expression, retry-stable iteration_key identity, a shared per-executor checker guarded by a lock, STRICT-mode ContractViolationError raise, and a feature flag (WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED) implying staged rollout. Concurrency and retry semantics have no exact precedent in the diff. Known limit documented: retried over-cap findings count again." },
+    { "dimension": "file_change_estimate", "reason": "29 files changed (diffstat: 2185 insertions, 20 deletions). Roughly 19 are modified and about 10 are new (findings model, runtime_check.py, runtime_contracts.py, alembic migration c7d8e9f0a1b2, and new test modules), spanning src/codemie/core, rest_api, service, workflows, external/alembic, configs, deploy-templates, docs and tests. This meets the 16+ modified and 6+ new XXL threshold. New file count is inferred from file paths, not from git status against the base." },
+    { "dimension": "affected_layers", "reason": "API (router, response models, openapi baseline), Service (workflow_service, runtime checker), DB-Persistence (new workflow_execution_state_findings table, two new workflow_executions columns, migration), and Infrastructure (config.py, .env.example, deploy-templates/values.yaml). Base layer count is 4 (L). Bumped to XL for a significant schema change (new table with unique constraint and indexes, plus config_hash and findings_total columns)." },
+    { "dimension": "total_boundary", "reason": "Summed total is 26, the L/XL boundary. Per the Step 6 borderline rule, leaned to XL because Technical Risk and Component Scope are both XL (5). Matrix mapping alone would give L (brainstorming). Caller should treat this as a borderline XL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utility base_node.py used by all node types",
+    "Affected Layers bumped from L to XL: significant schema change (new findings table, two workflow_executions columns, alembic migration)",
+    "Technical Risk scored XL: staged rollout behind a feature flag, concurrency and retry semantics with no exact precedent, DB-backed atomic cap",
+    "Borderline total 26 leaned to XL per Step 6 (Technical Risk and Component Scope at XL)"
+  ],
+  "split_recommendation": "by-dependency+by-phase: 1) findings-storage (migration, WorkflowExecutionStateFinding model, atomic add_finding with cap, config_hash and findings_total) -> 2) runtime-checks (runtime_contracts.py, contracts/runtime_check.py, node wiring in base/agent/tool/transform nodes, config flag, ContractViolationError) -> 3) findings-api (workflow_executions router, workflow_service hydration, response models, openapi baseline). All slices are single-repo (codemie) and sequential; each depends on the previous. Slice granularity is a suggestion for the caller, not a mandatory cross-repo split."
+}

@@ -332,9 +332,21 @@ def test_ac20_state_strict_declared_error_still_blocks_and_derived_error_now_blo
 def test_ac20_unrecognised_state_value_inherits_the_workflow_mode(value):
     states = [WorkflowState.model_construct(id="a", assistant_id="x", next=None, save_validation=value)]
 
-    modes = resolve_state_modes(states, ContractSettings(mode=STRICT))
+    modes = resolve_state_modes(states, STRICT)
 
     assert modes == {"a": STRICT}
+
+
+def test_resolve_state_modes_reads_only_the_named_key():
+    states = [
+        WorkflowState.model_construct(
+            id="a", assistant_id="x", next=None, save_validation="strict", runtime_validation="warn"
+        ),
+        WorkflowState.model_construct(id="b", assistant_id="x", next=None, save_validation="strict"),
+    ]
+
+    assert resolve_state_modes(states, WARN) == {"a": STRICT, "b": STRICT}
+    assert resolve_state_modes(states, WARN, "runtime_validation") == {"a": WARN, "b": WARN}
 
 
 def test_ac20_effective_modes_are_listed_per_state_in_the_report():

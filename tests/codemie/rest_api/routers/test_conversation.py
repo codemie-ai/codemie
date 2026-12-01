@@ -1006,10 +1006,12 @@ class TestCascadeDeleteWorkflowExecutionOnConversationDelete:
 
         mock_session.exec.side_effect = [
             exec_ids_result,  # SELECT execution_ids  (cascade step 1)
-            state_ids_result,  # SELECT state_ids      (cascade step 2)
-            MagicMock(),  # DELETE transitions    (cascade step 4)
-            MagicMock(),  # DELETE states         (cascade step 5)
-            MagicMock(),  # DELETE executions     (cascade step 6)
+            MagicMock(),  # SELECT ... FOR UPDATE (cascade step 2: lock the execution rows)
+            MagicMock(),  # DELETE findings       (cascade step 3)
+            state_ids_result,  # SELECT state_ids      (cascade step 4)
+            MagicMock(),  # DELETE transitions    (cascade step 5)
+            MagicMock(),  # DELETE states         (cascade step 6)
+            MagicMock(),  # DELETE executions     (cascade step 7)
             delete_result,  # DELETE conversation
         ]
 
@@ -1018,14 +1020,14 @@ class TestCascadeDeleteWorkflowExecutionOnConversationDelete:
         with patch("codemie.rest_api.models.conversation.Session", return_value=mock_session):
             result = Conversation.delete_by_id(target_conv_id)
 
-        # Sanity: 6 calls total (2 SELECTs + 4 DELETEs)
-        assert mock_session.exec.call_count == 6, f"Expected 6 session.exec calls; got {mock_session.exec.call_count}"
+        # Sanity: 8 calls total (3 SELECTs, one of them the row lock, + 5 DELETEs)
+        assert mock_session.exec.call_count == 8, f"Expected 8 session.exec calls; got {mock_session.exec.call_count}"
         assert result == {"status": "deleted"}
 
-        # Call index 4 is DELETE(WorkflowExecution) — cascade step 6.
-        # (0=SELECT exec_ids, 1=SELECT state_ids, 2=DELETE transitions,
-        #  3=DELETE states, 4=DELETE executions, 5=DELETE conversation)
-        delete_exec_stmt = mock_session.exec.call_args_list[4][0][0]
+        # Call index 6 is DELETE(WorkflowExecution) — cascade step 7.
+        # (0=SELECT exec_ids, 1=SELECT FOR UPDATE, 2=DELETE findings, 3=SELECT state_ids,
+        #  4=DELETE transitions, 5=DELETE states, 6=DELETE executions, 7=DELETE conversation)
+        delete_exec_stmt = mock_session.exec.call_args_list[6][0][0]
         compiled = self._compile_stmt(delete_exec_stmt)
 
         # The WHERE clause must scope to the pre-collected execution PKs.

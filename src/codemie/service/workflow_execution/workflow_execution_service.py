@@ -67,6 +67,8 @@ class WorkflowExecutionService:
         self.thought_queue = thought_queue  # For streaming state events
         self.workflow_execution = None
         self._run_attributes: dict[str, str] | None = None
+        # Set by WorkflowExecutor: one runtime contract checker per executor, shared by all its nodes
+        self.runtime_contract_checker: Any = None
         self._refresh_workflow_execution()
         self._current_history_index = self._compute_current_history_index()
 
@@ -517,6 +519,11 @@ class WorkflowExecutionService:
                     "it may have been deleted by a concurrent operation."
                 )
                 return
+            if state.status == WorkflowExecutionStatusEnum.ABORTED and status != WorkflowExecutionStatusEnum.ABORTED:
+                # An abort marked this in-flight state while the node was still finishing (abort reads and contract
+                # checks are not atomic with this write); the abort wins, as it does for the execution row.
+                logger.info(f"Execution state {execution_state_id} is ABORTED; keeping it instead of {status.value}")
+                status = WorkflowExecutionStatusEnum.ABORTED
             state.output = output
             state.status = status
             state.truncated = truncated

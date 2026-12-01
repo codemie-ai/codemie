@@ -1,0 +1,201 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round; 6/6 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User sent all 6 findings to the fix-up round"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round; 6/6 resolved"
+    }
+  ],
+  "reviewed_head": "5596233fbea19a5e8c631c2de3535a54f760e9f2",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 6 prior blocking findings resolved on source/decision proof; no new findings discovered in this targeted round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 127,
+      "title": "Findings SQL tests skip without PostgreSQL",
+      "problem": "Tests that execute the findings SQL (cap of 100, duplicate detection, SQL-expression counter, update() not clobbering findings_total, cascade delete) call pytest.skip when PostgreSQL is unreachable; all other tests mock add_finding or the session.",
+      "impact": "Regressions in the cap predicate, ON CONFLICT target or findings_total handling stay green wherever PostgreSQL is absent. CI provisioning unverified.",
+      "recommendation": "Add a PostgreSQL-free test compiling the INSERT..SELECT..ON CONFLICT statement against the postgresql dialect and asserting the cap predicate and constraint name, or guarantee PostgreSQL is provisioned in the verification path.",
+      "status": "resolved",
+      "check_notes": "PostgreSQL-free compile test added asserting cap predicate and conflict target",
+      "fix": {
+        "change": "Extracted WorkflowExecutionStateFinding.build_insert; added PostgreSQL-free dialect-compile test",
+        "test": "test_insert_statement_compiles_with_cap_predicate_and_conflict_target_without_postgres"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 154,
+      "title": "New code uses Optional instead of X | None",
+      "problem": "code-quality.md prefers X | None; the diff adds Optional[str], Optional[dict[str, Any]], Optional[list[FindingResponse]] in the findings model and response models, and Optional[RuntimeContractChecker] in base_node.py.",
+      "impact": "Documented code-quality standard broken by newly added code; blocks the workflow.",
+      "recommendation": "Use X | None in the newly added annotations; leave pre-existing Optional lines untouched.",
+      "status": "resolved",
+      "check_notes": "No added Optional remains in new code; base_node uses X | None",
+      "fix": {
+        "change": "Used X | None in newly added annotations (findings model, response models, config_hash, base_node)",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 195,
+      "title": "Finding identity and retry semantics differ from spec",
+      "problem": "Spec asks uniqueness per (execution_state_id, check, field) with a retried attempt overwriting; add_finding keys on (execution_id, state_id, iteration_key, check, field) and uses ON CONFLICT DO NOTHING, keeping the first attempt's row. A findings_total column and dropped_count response key not in the spec were added.",
+      "impact": "Partial on a required spec requirement. Dedupe goal holds but retry overwrite semantics and state-row linkage differ; a retried over-cap finding also inflates findings_total.",
+      "recommendation": "Decide whether the deviation is accepted (update spec) or conform to the spec key and overwrite behaviour.",
+      "status": "decided",
+      "check_notes": "Human decision recorded in fix_evidence: accept current design with rationale",
+      "fix": {
+        "change": "Accepted per user decision; no code change",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Accept current design: key (execution_id, state_id, iteration_key, check, field), ON CONFLICT DO NOTHING, findings_total column with atomic increment, dropped_count derived",
+        "rationale": "User explicitly requested these at the plan gate (plan-feedback.local.md): retries create new execution_state_ids so a retry-stable key is required; plan deviations section records it."
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "title": "Findings model appended to large module",
+      "problem": "code-quality.md Module Cohesion: about 110 lines of findings model, atomic add_finding and loaders were added to a 572-line file; workflow_service.py (+74 in 1212 lines) and base_node.py (+58 in 1026 lines) also grew.",
+      "impact": "Documented module-cohesion rule broken and large modules keep growing.",
+      "recommendation": "Move WorkflowExecutionStateFinding with add_finding and the findings loaders/count helpers into their own module and import it from the existing files.",
+      "status": "resolved",
+      "check_notes": "Findings model moved to workflow_execution_findings.py",
+      "fix": {
+        "change": "Moved finding model, add_finding and loaders into workflow_execution_findings.py; same key/semantics",
+        "test": "test_workflow_execution_findings.py"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/workflows/nodes/base_node.py",
+      "line": 377,
+      "title": "Provenance report computed per node, not per executor",
+      "problem": "The RuntimeContractChecker is cached on each node instance (_contract_checker), so link_workflow_contracts runs once per node recording a finding rather than once per executor as spec item 9 requires; provenance is also attached to every input finding, not only missing-input ones. Concurrent first use can build several checkers.",
+      "impact": "Partial on a required spec requirement; repeated link analysis cost scales with workflow size on the node execution path.",
+      "recommendation": "Share one checker or provenance index per executor/execution (lock-guarded) and attach provenance only to missing-input findings.",
+      "status": "resolved",
+      "check_notes": "shared_checker lives on shared service under lock; provenance only for missing inputs",
+      "fix": {
+        "change": "shared_checker caches one checker per executor service; provenance only for missing-input findings",
+        "test": "TestSharedChecker"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/nodes/base_node.py",
+      "line": 386,
+      "title": "Advisory check errors can fail a node",
+      "problem": "_readable_input_context, read_input_contract_fields and the output parse run in BaseNode before the checker's try/except, so an error there propagates as a node execution error. Reachability not fully confirmed.",
+      "impact": "In WARN mode an advisory check error can fail or retry the node, contradicting the crash policy that internal errors are logged and skipped.",
+      "recommendation": "Wrap the pre-checker steps in try/except that re-raises ContractViolationError and logs other exceptions.",
+      "status": "resolved",
+      "check_notes": "Pre-checker steps wrapped in try/except; checker call stays outside",
+      "fix": {
+        "change": "Pre-checker steps wrapped in try/except in BaseNode; ContractViolationError still propagates",
+        "test": "test_preparation_errors_are_skipped_not_raised, test_output_parse_errors_are_skipped_not_raised"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "7. Finding storage: unique per state/check/field, retry overwrites, cap, truncation",
+      "status": "partial",
+      "notes": "Identity key and DO NOTHING retry differ from spec; findings_total added beyond spec"
+    },
+    {
+      "kind": "spec",
+      "item": "9. Provenance computed once per executor, stored on missing-input findings",
+      "status": "partial",
+      "notes": "Checker cached per node instance; provenance attached to every input finding"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 10 subjects match EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "New code uses Optional instead of X | None; new concerns appended to large modules (cohesion rule)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No concrete issue seen; bound parameters, no credential logging"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Spec items 7 and 9 only partially met (finding identity/overwrite semantics need a human decision; provenance computed per node not per executor); standards code-quality partial and findings SQL tests skip without PostgreSQL. 9 candidates dismissed as noise or handled; 0 deferred; fix-pack and brief written.",
+    "confidence": "low",
+    "risk_flags": [
+      "migration",
+      "public-api",
+      "data-contract"
+    ]
+  }
+}

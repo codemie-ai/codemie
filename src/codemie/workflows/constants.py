@@ -30,7 +30,7 @@ class WorkflowErrorType(str, Enum):
 
 
 class ContractValidationMode(str, Enum):
-    """Contract validation mode; mirrors the `save_validation` enum in execution_config_schema.yaml."""
+    """Contract validation mode; mirrors the `save_validation` and `runtime_validation` enums in the YAML schema."""
 
     STRICT = "strict"
     WARN = "warn"

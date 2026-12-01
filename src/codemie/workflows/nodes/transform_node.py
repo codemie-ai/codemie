@@ -67,7 +67,7 @@ from codemie.workflows.transform_constants import (
     SCHEMA_KEY_TYPE,
     SCALAR_COERCIONS,
 )
-from codemie.workflows.utils import DotDict, get_messages_from_state_schema
+from codemie.workflows.utils import DotDict, get_context_store_from_state_schema, get_messages_from_state_schema
 from codemie.workflows.utils.safe_eval import SafeEvalError, safe_eval
 from codemie.workflows.utils.transform_node_utils import (
     extract_field,
@@ -203,6 +203,10 @@ class TransformNode(BaseNode[AgentMessages]):
             else:
                 # Unknown error strategy, fail safely
                 raise TransformationError(f"Unknown error strategy: {on_error}") from e
+
+    def _readable_input_context(self, state_schema: AgentMessages) -> dict:
+        # `_extract_source_data` reads the context store only; the iteration item is not overlaid.
+        return dict(get_context_store_from_state_schema(state_schema))
 
     def _extract_source_data(self, state_schema: AgentMessages) -> dict:
         """Extract data based on input_source configuration.

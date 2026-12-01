@@ -60,6 +60,9 @@ LENIENT_STATE_KEYS = [
     ("save_validation", "off"),
     ("save_validation", 1),
     ("save_validation", {"a": 1}),
+    ("runtime_validation", "foo"),
+    ("runtime_validation", "strict"),
+    ("runtime_validation", 1),
     ("input_schema", {"a": 1}),
     ("input_schema", '{"type": "object", "properties": {}}'),
 ]
@@ -76,8 +79,9 @@ def test_mode_enum_values():
 def test_mode_enum_equals_state_and_workflow_yaml_enums():
     mode_values = {m.value for m in ContractValidationMode}
     state_def = WORKFLOW_EXECUTION_CONFIG_SCHEMA["$defs"]["State"]["properties"]
-    assert set(state_def["save_validation"]["enum"]) == mode_values
-    assert set(WORKFLOW_EXECUTION_CONFIG_SCHEMA["properties"]["save_validation"]["enum"]) == mode_values
+    for key in ("save_validation", "runtime_validation"):
+        assert set(state_def[key]["enum"]) == mode_values
+        assert set(WORKFLOW_EXECUTION_CONFIG_SCHEMA["properties"][key]["enum"]) == mode_values
 
 
 def test_yaml_schema_declares_input_schema_string_and_require_flag_boolean():
@@ -87,7 +91,7 @@ def test_yaml_schema_declares_input_schema_string_and_require_flag_boolean():
 
 
 def _loaded(key, value):
-    """What the model keeps: `save_validation` keeps any value, `input_schema` keeps text and drops everything else."""
+    """What the model keeps: the mode keys keep any value, `input_schema` keeps text and drops everything else."""
     return None if key == "input_schema" and not isinstance(value, str) else value
 
 
@@ -101,6 +105,7 @@ def test_workflow_state_new_keys_default_to_none():
     state = WorkflowState(id="s1", assistant_id="a1", next={"state_id": "end"})
     assert state.input_schema is None
     assert state.save_validation is None
+    assert state.runtime_validation is None
 
 
 @pytest.mark.parametrize("key, value", LENIENT_STATE_KEYS)
@@ -137,6 +142,9 @@ def test_stored_workflow_with_bad_new_keys_loads_via_create_executor(key, value)
         ("save_validation", "off"),
         ("save_validation", 1),
         ("save_validation", {"a": 1}),
+        ("runtime_validation", "foo"),
+        ("runtime_validation", "off"),
+        ("runtime_validation", 1),
         ("input_schema", {"a": 1}),
     ],
 )
@@ -157,6 +165,7 @@ def test_validate_workflow_rejects_bad_state_keys_at_schema_stage_with_state_id_
 def test_schema_accepts_valid_state_validation_and_string_input_schema(value):
     state_yaml = _base_config()
     state_yaml["states"][0]["save_validation"] = value
+    state_yaml["states"][0]["runtime_validation"] = value
     state_yaml["states"][0]["input_schema"] = '{"type": "object", "properties": {"a": {"type": "string"}}}'
     validate_workflow_execution_config_yaml(yaml.safe_dump(state_yaml))
 
@@ -165,6 +174,7 @@ def test_schema_accepts_valid_state_validation_and_string_input_schema(value):
 def test_schema_accepts_valid_workflow_level_keys(value):
     state_yaml = _base_config()
     state_yaml["save_validation"] = value
+    state_yaml["runtime_validation"] = value
     state_yaml["require_input_contracts"] = True
     validate_workflow_execution_config_yaml(yaml.safe_dump(state_yaml))
 
@@ -174,6 +184,8 @@ def test_schema_accepts_valid_workflow_level_keys(value):
     [
         ("save_validation", "off", "save_validation"),
         ("save_validation", 1, "save_validation"),
+        ("runtime_validation", "off", "runtime_validation"),
+        ("runtime_validation", 1, "runtime_validation"),
         ("require_input_contracts", "yes", "require_input_contracts"),
         ("require_input_contracts", 1, "require_input_contracts"),
     ],
@@ -207,8 +219,10 @@ def test_builtin_templates_are_not_newly_rejected(template):
 def _schema_without_contract_keys() -> dict:
     schema = copy.deepcopy(WORKFLOW_EXECUTION_CONFIG_SCHEMA)
     schema["properties"].pop("save_validation", None)
+    schema["properties"].pop("runtime_validation", None)
     schema["properties"].pop("require_input_contracts", None)
     schema["$defs"]["State"]["properties"].pop("save_validation", None)
+    schema["$defs"]["State"]["properties"].pop("runtime_validation", None)
     schema["$defs"]["State"]["properties"].pop("input_schema", None)
     return schema
 

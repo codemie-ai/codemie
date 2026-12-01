@@ -56,6 +56,8 @@ extraEnv:
     value: "false"
   - name: WORKFLOW_CONTRACT_LINKING_ENABLED
     value: "false"
+  - name: WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED
+    value: "false"
   - name: SUBWORKFLOW_MAX_NESTING_DEPTH
     value: "1"
   - name: SUBWORKFLOW_POOL_ENABLED

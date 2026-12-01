@@ -176,6 +176,10 @@ class SummarizeConversationNode(BaseNode[AgentMessages]):
 
 
 class SummarizeConversationCommandNode(BaseNode[AgentMessages]):
+    # The node rewrites the message history and leaves the context store alone, so a declared output contract
+    # never applies.
+    checks_declared_output_contract = False
+
     def __init__(
         self,
         callbacks: list[BaseCallback],

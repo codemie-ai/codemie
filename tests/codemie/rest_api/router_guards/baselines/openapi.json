@@ -11162,6 +11162,107 @@
         "title": "FinalOperatorFeedback",
         "type": "object"
       },
+      "FindingResponse": {
+        "description": "A runtime contract finding as shown on the execution GET.",
+        "properties": {
+          "actual": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "check": {
+            "title": "Check",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "execution_state_id": {
+            "title": "Execution State Id",
+            "type": "string"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "iteration_key": {
+            "title": "Iteration Key",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provenance"
+          },
+          "state_id": {
+            "title": "State Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "execution_state_id",
+          "state_id",
+          "iteration_key",
+          "check",
+          "field",
+          "mode",
+          "message"
+        ],
+        "title": "FindingResponse",
+        "type": "object"
+      },
       "ForgotPasswordRequest": {
         "description": "Forgot password request body",
         "properties": {
@@ -37539,6 +37640,17 @@
             ],
             "title": "Date"
           },
+          "dropped_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dropped Count"
+          },
           "execution_id": {
             "title": "Execution Id",
             "type": "string"
@@ -37561,6 +37673,31 @@
             },
             "title": "File Names",
             "type": "array"
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FindingResponse"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "findings_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings Total"
           },
           "id": {
             "anyOf": [
@@ -38613,6 +38750,15 @@
           "retry_policy": {
             "$ref": "#/components/schemas/WorkflowRetryPolicy",
             "default": {}
+          },
+          "runtime_validation": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Validation"
           },
           "save_validation": {
             "anyOf": [

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Add flag-gated runtime input/output contract checks per workflow node attempt with no retry on contract failure, a linked findings table, execution config hash, provenance recompute, API exposure and an Alembic migration.",
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "BaseNode lifecycle (shared by all node types), contracts domain reuse, WorkflowExecutionService, new findings model, WorkflowExecution hash column, execution REST models, settings flag, with per-node-type input readers (agent, tool, transform)." },
+    { "dimension": "technical_risk", "reason": "No runtime precedent; retry suppression must integrate with LangGraph exception-driven custom_retry_on shared by executor and sub-workflow pool; exactly-once for sub-workflow/external-write tools; output check ordering vs finish_state and context write; provenance recompute on running config incl. resume. ACs enumerate many edge cases (strict/warn/flag off) with no existing runtime test template, so bumped." },
+    { "dimension": "file_change_estimate", "reason": "Modified: base_node, workflow_models, workflow_execution, workflow_execution_service, workflow_service, workflow_executions router, config.py, .env.example, values.yaml, guides, likely workflow.py and node subclasses. New: runtime check module, finding model, Alembic migration, tests." },
+    { "dimension": "affected_layers", "reason": "Service/runtime, DB-persistence (new table, new column, migration), API (response models), infrastructure/config (flag in three places)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: closest pattern (save-time linker, never raises) does not cover runtime retry suppression; enumerated edge-case ACs lack an existing test template",
+    "Changes database schema: Affected Layers includes persistence with migration"
+  ],
+  "split_recommendation": null
+}

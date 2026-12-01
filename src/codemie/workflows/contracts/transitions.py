@@ -111,6 +111,7 @@ STATE_FIELD_IMPACTS: dict[str, FieldImpact] = {
     "resolve_dynamic_values_in_prompt": FieldImpact.REQUIREMENT,
     "result_as_human_message": FieldImpact.HISTORY,
     "retry_policy": FieldImpact.OTHER,
+    "runtime_validation": FieldImpact.OTHER,
     "save_validation": FieldImpact.OTHER,
     "task": FieldImpact.REQUIREMENT,
     "tool_args": FieldImpact.REQUIREMENT,

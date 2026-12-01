@@ -20,6 +20,7 @@ from codemie.configs.customer_config import customer_config
 from codemie.service.workflow_pool import workflow_pool
 from codemie.workflows.exceptions import (
     FeatureDisabledError,
+    SubWorkflowContractViolationError,
     SubWorkflowExecutionError,
     WorkflowNestingDepthExceededError,
 )
@@ -71,11 +72,11 @@ class SubWorkflowNode(BaseNode):
         parent_exec = WorkflowService.find_workflow_execution_by_id(self.execution_id)
 
         if parent_exec and parent_exec.active_sub_execution_id:
-            child_execution = self._resume_child(parent_exec, state_schema, user)
+            child_execution, child_executor = self._resume_child(parent_exec, state_schema, user)
         else:
-            child_execution = self._create_child(parent_exec, state_schema, user)
+            child_execution, child_executor = self._create_child(parent_exec, state_schema, user)
 
-        return self._handle_child_outcome(child_execution)
+        return self._handle_child_outcome(child_execution, child_executor)
 
     def _resume_child(self, parent_exec, state_schema, user):
         from codemie.workflows.workflow import WorkflowExecutor
@@ -97,7 +98,7 @@ class SubWorkflowNode(BaseNode):
             resume_execution=True,
         )
         child_executor.stream()
-        return child_execution
+        return child_execution, child_executor
 
     def _create_child(self, parent_exec, state_schema, user):
         from codemie.workflows.workflow import WorkflowExecutor
@@ -137,9 +138,9 @@ class SubWorkflowNode(BaseNode):
         finally:
             workflow_pool.release(self.sub_workflow_id, child_config, graph)
 
-        return child_execution
+        return child_execution, child_executor
 
-    def _handle_child_outcome(self, child_execution):
+    def _handle_child_outcome(self, child_execution, child_executor):
         from codemie.core.exceptions import InterruptedException
 
         finished_child = WorkflowService.find_workflow_execution_by_id(child_execution.execution_id)
@@ -163,6 +164,11 @@ class SubWorkflowNode(BaseNode):
             raise ExecutionAbortedException("Sub-workflow was aborted")
 
         if finished_child.overall_status == WorkflowExecutionStatusEnum.FAILED:
+            # A contract failure fails the same way on every new child, so the parent must not retry it.
+            if child_executor.contract_failure is True:
+                raise SubWorkflowContractViolationError(
+                    child_execution.execution_id, "Sub-workflow failed a runtime contract check"
+                )
             raise SubWorkflowExecutionError(child_execution.execution_id)
 
         return WorkflowService.find_last_execution_state_output(child_execution.execution_id) or ""

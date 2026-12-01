@@ -29,6 +29,8 @@ Create, update, the saved-workflow dry-run (`POST /v1/workflows/{id}/validate`),
 | Avoid | Prefer |
 |---|---|
 | A per-router copy of the parse, normalize and validate sequence, or a `WorkflowService.validate_for_update` method (removed) | `save_validation.prepare` then `save_validation.validate` |
+| Reading `WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED` in workflow code other than `runtime_checks_enabled()` (`workflows/runtime_contracts.py`) | Call `runtime_checks_enabled()` |
+| Driving runtime contract checks from `save_validation`, or falling back to it | The runtime checker reads `runtime_validation` only: state, then workflow, then `warn`, via `resolve_state_modes(states, settings.runtime_mode, RUNTIME_VALIDATION_KEY)` |
 | Reading `WORKFLOW_CONTRACT_LINKING_ENABLED` in routers, services or the executor (only the UI runtime component in `customer_config.py` reads it directly) | `contract_linking_enabled()`; pass `link_contracts` explicitly only to override (version restore passes `False`) |
 | Letting a non-database advisory or issue-shaping failure fail a save | Catch, log and degrade. Database failures during warning-provider reads still return safe HTTP 503. |
 | Calling the sync pipeline directly from an async handler | `asyncio.to_thread(...)` around each step |
