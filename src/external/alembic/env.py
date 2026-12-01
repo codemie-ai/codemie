@@ -91,7 +91,6 @@ from codemie.rest_api.models.user_management import (
     UserProject,
     UserKnowledgeBase,
     EmailVerificationToken,
-    IdpUserSnapshot,
 )
 from codemie.core.workflow_models.workflow_config import WorkflowConfig
 from codemie.rest_api.models.conversation_folder import ConversationFolder

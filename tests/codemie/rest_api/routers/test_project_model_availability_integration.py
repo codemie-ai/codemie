@@ -108,7 +108,6 @@ class TestEndToEndModelRestrictionFlow:
             "all_models": all_models,
         }
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     @patch("codemie.rest_api.routers.llm_models.llm_service")
     @patch("codemie.rest_api.routers.llm_models.application_repository")
@@ -118,7 +117,6 @@ class TestEndToEndModelRestrictionFlow:
         mock_llm_app_repo,
         mock_llm_service,
         mock_proj_service,
-        mock_ensure_user_management_enabled,
         setup_project_and_user,
     ):
         """
@@ -246,13 +244,11 @@ class TestEndToEndModelRestrictionFlow:
         models_b_names = {m.base_name for m in models_b}
         assert models_a_names.isdisjoint(models_b_names)
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     @pytest.mark.anyio
     async def test_changing_restrictions_updates_available_models(
         self,
         mock_proj_service,
-        mock_ensure_user_management_enabled,
         setup_project_and_user,
     ):
         """Test that changing model restrictions updates available models for new assistants."""
@@ -390,13 +386,11 @@ class TestPermissionBoundaries:
 class TestDataConsistency:
     """Tests for data consistency and edge cases."""
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     @pytest.mark.anyio
     async def test_backend_persists_model_selection(
         self,
         mock_proj_service,
-        mock_ensure_user_management_enabled,
     ):
         """Test that model selection is persisted (via project_service.update_allowed_models,
         which manages its own DB session) and can be read back via the detail response mapper.

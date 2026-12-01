@@ -651,10 +651,7 @@ def test_suspend_route_answers_with_the_services_administrator_check(client, ref
 
 
 @pytest.fixture
-def share_catalog(client, signed_in, monkeypatch):
-    from codemie.configs import config
-
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def share_catalog(client, signed_in):
     calls = {
         name: AsyncMock(return_value=value)
         for name, value in (
@@ -732,21 +729,6 @@ def test_sharing_manager_refusals_keep_their_status(client, share_catalog, name,
     }[name]
     response = request()
     assert response.status_code == status and error in response.text
-
-
-def test_the_share_routes_need_user_management(client, share_catalog, monkeypatch):
-    from codemie.configs import config
-
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", False)
-    app = f"/v1/hosted-applications/{uuid4()}"
-    for response in (
-        client.get(f"{app}/shared-with"),
-        client.get(f"{app}/sharable-users?q=ab"),
-        client.post(f"{app}/share", json={"user_ids": ["u-2"]}, headers=share_headers()),
-        client.request("DELETE", f"{app}/share", json={"user_ids": ["u-2"]}, headers=share_headers()),
-    ):
-        assert response.status_code == 400
-    assert all(call.await_count == 0 for call in share_catalog.values())
 
 
 def test_the_list_accepts_the_shared_scope_and_app_responses_carry_no_grantees(client, signed_in):
@@ -839,10 +821,7 @@ LINK = {"link": {"id": "l-1", "token": "tok-abc", "created_at": "2026-11-06T00:0
 
 
 @pytest.fixture
-def link_catalog(client, signed_in, monkeypatch):
-    from codemie.configs import config
-
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def link_catalog(client, signed_in):
     calls = {
         "get_share_link": AsyncMock(return_value=LINK),
         "create_share_link": AsyncMock(return_value=LINK),
@@ -888,21 +867,6 @@ def test_share_link_writes_and_open_need_the_mutation_guard(client, link_catalog
         client.post("/v1/hosted-applications/share-links/open", content=b'{"token": "t"}', headers=bare),
     ):
         assert response.status_code == 415
-    assert all(call.await_count == 0 for call in link_catalog.values())
-
-
-def test_share_link_routes_need_user_management(client, link_catalog, monkeypatch):
-    from codemie.configs import config
-
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", False)
-    app = f"/v1/hosted-applications/{uuid4()}/share-link"
-    for response in (
-        client.get(app),
-        client.post(app, headers=cover_headers("application/json")),
-        client.delete(app, headers=cover_headers("application/json")),
-        client.post("/v1/hosted-applications/share-links/open", json={"token": "t"}, headers=share_headers()),
-    ):
-        assert response.status_code == 400
     assert all(call.await_count == 0 for call in link_catalog.values())
 
 

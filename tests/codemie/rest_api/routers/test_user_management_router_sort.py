@@ -25,8 +25,7 @@ from codemie.rest_api.routers.user_management_router import router
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 
-# The main app mounts this router only when ENABLE_USER_MANAGEMENT is set at import time,
-# so the tests mount it on a dedicated app.
+# The tests mount the router on a dedicated app.
 app = FastAPI()
 app.include_router(router)
 client = TestClient(app)
@@ -35,11 +34,10 @@ URL = "/v1/admin/users"
 
 @pytest.fixture
 def mock_service():
-    """Authenticate as an admin, enable user management and stub the service."""
+    """Authenticate as an admin and stub the service."""
     admin = User(id="admin-user", email="admin@example.com", username="admin", name="Admin", is_admin=True)
     app.dependency_overrides[authenticate] = lambda: admin
     with (
-        patch("codemie.rest_api.routers.user_management_router.config.ENABLE_USER_MANAGEMENT", True),
         patch("codemie.rest_api.routers.user_management_router.user_management_service") as service,
     ):
         service.list_users_with_flow.return_value = PaginatedUserListResponse(

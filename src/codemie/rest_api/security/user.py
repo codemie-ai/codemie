@@ -70,32 +70,6 @@ def resolve_default_project(project_names: Iterable[str], stored_default: str | 
     return min(names)
 
 
-def idp_workspace_name(project_names: Iterable[str], username: str | None) -> str | None:
-    """The username-named personal workspace IDP-claims mode creates when the claims list it (legacy_jwt)."""
-    return username if username and username in set(project_names) else None
-
-
-def derive_idp_default_project(project_names: Iterable[str], email: str | None, username: str | None) -> str | None:
-    """IDP-claims mode stores no default: the email-named personal project, else the username workspace,
-    else the first project by name (EPMCDME-16625 D8). Login and runs started without a request share it."""
-    names = list(project_names)
-    derived = resolve_default_project(names, None, email)
-    if same_project_name(derived, email):
-        return derived
-    return idp_workspace_name(names, username) or derived
-
-
-def personal_workspace_names(email: str | None, username: str | None, project_names: Iterable[str]) -> frozenset[str]:
-    """Names that denote the user's own personal budget rather than a project budget (EPMCDME-16625).
-
-    The email-named personal project always counts; in IDP-claims mode the username-named workspace does too.
-    """
-    names = {email} if email else set()
-    if not config.ENABLE_USER_MANAGEMENT and (workspace := idp_workspace_name(project_names, username)):
-        names.add(workspace)
-    return frozenset(names)
-
-
 def resolve_membership_default(memberships: Iterable[Any], email: str | None) -> str | None:
     """resolve_default_project over UserProject-like rows (``project_name``, ``is_default``)."""
     rows = list(memberships)
@@ -129,12 +103,7 @@ def _mask_email(value: str | None) -> str | None:
 
 
 class User(BaseModel):
-    """User model for authentication context
-
-    This model is populated from:
-    - IDP JWT claims when ENABLE_USER_MANAGEMENT=False
-    - Database tables when ENABLE_USER_MANAGEMENT=True
-    """
+    """User model for authentication context, populated from the database tables."""
 
     id: str
     username: str = ""
@@ -150,7 +119,7 @@ class User(BaseModel):
     is_admin: bool = Field(default=False)
     is_maintainer: bool = Field(default=False)
     is_auditor: bool = Field(default=False)
-    project_limit: int | None = Field(default=None)  # NULL = unlimited (admins); set from DB when flag ON
+    project_limit: int | None = Field(default=None)
     auth_token: str | None = Field(None, exclude=True)
     # Client-scoped OAuth2 access token (e.g. BFF client-credentials). Never a user token.
     client_access_token: str | None = Field(None, exclude=True)
@@ -162,15 +131,10 @@ class User(BaseModel):
         """Resolve is_admin at construction time.
 
         - ENV=local: Always True (dev override)
-        - ENABLE_USER_MANAGEMENT=False: Legacy IDP role-based
-        - ENABLE_USER_MANAGEMENT=True: Value passed from DB at construction
+        - Otherwise: Value passed from DB at construction
         """
         if Environment.LOCAL.value == config.ENV:
             self.is_admin = True
-        elif not config.ENABLE_USER_MANAGEMENT:
-            self.is_admin = (bool(config.ADMIN_USER_ID) and self.id == config.ADMIN_USER_ID) or (
-                config.ADMIN_ROLE_NAME in self.roles
-            )
 
         if self.is_maintainer:
             self.is_admin = True
@@ -212,21 +176,11 @@ class User(BaseModel):
         return self.user_type == config.EXTERNAL_USER_TYPE
 
     def effective_default_project(self) -> str | None:
-        """The default project the UI shows and budget attribution tries first, or None without projects.
-
-        IDP-claims mode stores no default, so it is derived as attribution derives it: the UI then shows the
-        project that pays (EPMCDME-16625 AR-7; routing follows what the UI shows, EPMCDME-15738).
-        """
-        if config.ENABLE_USER_MANAGEMENT:
-            return resolve_default_project(self.project_names, self.default_project, self.email)
-        return self.default_project or derive_idp_default_project(
-            self.project_names, self.email or None, self.username or None
-        )
+        """The default project the UI shows and budget attribution tries first, or None without projects."""
+        return resolve_default_project(self.project_names, self.default_project, self.email)
 
     @property
     def current_project(self) -> str:
-        # Not effective_default_project(): asset-less calls use this as their credentials project, and credentials
-        # keep their pre-EPMCDME-16625 choice (matrix row 18).
         return resolve_default_project(self.project_names, self.default_project, self.email) or DEMO_PROJECT
 
     def has_access_to_application(self, app_name: str) -> bool:

@@ -61,7 +61,6 @@ def engine(monkeypatch):
         conn.execute(CreateTable(Settings.__table__))  # not create_all: ix_settings_project_name is declared twice
     monkeypatch.setattr(Settings, "get_engine", staticmethod(lambda: engine))
     monkeypatch.setattr(config, "ENV", "dev")
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     return engine
 
 

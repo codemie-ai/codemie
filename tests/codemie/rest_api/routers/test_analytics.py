@@ -2050,31 +2050,19 @@ class TestGetUserKeySpending:
             assert metadata["execution_time_ms"] >= 0
 
     @pytest.mark.asyncio
-    async def test_user_id_returns_400_when_user_management_disabled(self, mock_user):
-        """user_id parameter requires ENABLE_USER_MANAGEMENT=True."""
-        from codemie.rest_api.routers.analytics.spending import get_user_budget_usage
-
-        with patch.object(config, "ENABLE_USER_MANAGEMENT", False):
-            with pytest.raises(ExtendedHTTPException) as exc_info:
-                await get_user_budget_usage(user=mock_user, user_id="some-user-id")
-
-        assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
-
-    @pytest.mark.asyncio
     async def test_user_id_returns_404_when_target_not_found(self, mock_user):
         """Returns 404 when the target user does not exist in the database."""
         from codemie.rest_api.routers.analytics.spending import get_user_budget_usage
 
         mock_user.is_admin = True
 
-        with patch.object(config, "ENABLE_USER_MANAGEMENT", True):
-            with patch(
-                "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
-                new_callable=AsyncMock,
-                return_value=(None, []),
-            ):
-                with pytest.raises(ExtendedHTTPException) as exc_info:
-                    await get_user_budget_usage(user=mock_user, user_id="missing-user-id")
+        with patch(
+            "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+            new_callable=AsyncMock,
+            return_value=(None, []),
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                await get_user_budget_usage(user=mock_user, user_id="missing-user-id")
 
         assert exc_info.value.code == status.HTTP_404_NOT_FOUND
 
@@ -2091,14 +2079,13 @@ class TestGetUserKeySpending:
         mock_user.is_admin = False
         mock_user.admin_project_names = ["caller-project"]
 
-        with patch.object(config, "ENABLE_USER_MANAGEMENT", True):
-            with patch(
-                "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
-                new_callable=AsyncMock,
-                return_value=(target_db, {"target-only-project"}),
-            ):
-                with pytest.raises(ExtendedHTTPException) as exc_info:
-                    await get_user_budget_usage(user=mock_user, user_id="target-id")
+        with patch(
+            "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+            new_callable=AsyncMock,
+            return_value=(target_db, {"target-only-project"}),
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                await get_user_budget_usage(user=mock_user, user_id="target-id")
 
         assert exc_info.value.code == status.HTTP_403_FORBIDDEN
 
@@ -2115,18 +2102,17 @@ class TestGetUserKeySpending:
 
         mock_user.is_admin = True
 
-        with patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch(
+            "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+            new_callable=AsyncMock,
+            return_value=(target_db, {"some-project"}),
+        ):
             with patch(
-                "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+                "codemie.service.analytics.handlers.budget_usage_service.BudgetUsageService.get_budget_usage",
                 new_callable=AsyncMock,
-                return_value=(target_db, {"some-project"}),
+                return_value=(_get_key_spending_columns(), []),
             ):
-                with patch(
-                    "codemie.service.analytics.handlers.budget_usage_service.BudgetUsageService.get_budget_usage",
-                    new_callable=AsyncMock,
-                    return_value=(_get_key_spending_columns(), []),
-                ):
-                    response = await get_user_budget_usage(user=mock_user, user_id="target-id")
+                response = await get_user_budget_usage(user=mock_user, user_id="target-id")
 
         assert "data" in response
         assert response["data"]["rows"] == []
@@ -2145,18 +2131,17 @@ class TestGetUserKeySpending:
         mock_user.is_admin = False
         mock_user.admin_project_names = ["shared-project"]
 
-        with patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch(
+            "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+            new_callable=AsyncMock,
+            return_value=(target_db, {"shared-project", "other-project"}),
+        ):
             with patch(
-                "codemie.rest_api.routers.analytics.spending.asyncio.to_thread",
+                "codemie.service.analytics.handlers.budget_usage_service.BudgetUsageService.get_budget_usage",
                 new_callable=AsyncMock,
-                return_value=(target_db, {"shared-project", "other-project"}),
+                return_value=(_get_key_spending_columns(), []),
             ):
-                with patch(
-                    "codemie.service.analytics.handlers.budget_usage_service.BudgetUsageService.get_budget_usage",
-                    new_callable=AsyncMock,
-                    return_value=(_get_key_spending_columns(), []),
-                ):
-                    response = await get_user_budget_usage(user=mock_user, user_id="target-id")
+                response = await get_user_budget_usage(user=mock_user, user_id="target-id")
 
         assert "data" in response
 

@@ -37,7 +37,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import StaticPool
 
-from codemie.configs import config
 from codemie.core.ability import Action
 from codemie.core.hosted_applications.access import manageable
 from codemie.core.hosted_applications.errors import HostedApplicationError
@@ -572,9 +571,8 @@ GRANTEES = ("viewer", "outsider")  # viewer is a project member of an unshared a
 
 
 @pytest_asyncio.fixture
-async def grant_world(database, launch, monkeypatch):
+async def grant_world(database, launch):
     engine, _ = database
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     async with engine.begin() as connection:
         await connection.execute(sa.text("CREATE SCHEMA IF NOT EXISTS codemie"))
         await connection.run_sync(Permission.__table__.create, checkfirst=True)

@@ -32,7 +32,7 @@ MODULE = "codemie.service.analytics.cli_analytics_project_gate"
 
 
 def make_user(**kwargs) -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u-1", email="u@example.com", **kwargs)
 
 
@@ -64,7 +64,6 @@ MEMBER = {"project_names": ["Proj-A"]}
 @pytest.fixture(autouse=True)
 def membership():
     with (
-        patch.object(config, "ENABLE_USER_MANAGEMENT", True),
         patch(f"{MODULE}.user_project_repository.aget_by_user_and_project", new_callable=AsyncMock) as mock,
     ):
         mock.return_value = object()
@@ -91,14 +90,6 @@ async def test_membership_lookup_failure_is_unavailable(lookup, membership):
     membership.side_effect = RuntimeError("db down")
     with pytest.raises(TelemetryStorageUnavailableError):
         await build_ingest_gate(make_user(**MEMBER), "Proj-A")(frozenset())
-
-
-@pytest.mark.asyncio
-async def test_legacy_idp_access_does_not_require_database_membership(lookup, membership):
-    user = make_user(**MEMBER)
-    with patch.object(config, "ENABLE_USER_MANAGEMENT", False):
-        assert await build_ingest_gate(user, "Proj-A")(frozenset()) is None
-    membership.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -262,7 +253,7 @@ def test_a_plain_gate_names_no_project():
 
 def _hash_of(user_id: str, key: str):
     with patch.object(config, "CLI_ANALYTICS_LOG_HMAC_KEY", key, create=True):
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             return build_ingest_gate(User(id=user_id, email="u@example.com"), "Proj-A").user_hash
 
 

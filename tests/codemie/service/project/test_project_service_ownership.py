@@ -26,7 +26,7 @@ from codemie.service.project.project_service import ProjectService
 
 @pytest.fixture
 def regular_user() -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="user-1", username="user1", email="user1@example.com", is_admin=False)
 
 

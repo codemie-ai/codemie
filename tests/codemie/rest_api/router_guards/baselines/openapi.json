@@ -45604,7 +45604,7 @@
         "operationId": "get_user_budget_usage_v1_analytics_budget_usage_get",
         "parameters": [
           {
-            "description": "Optional target user ID. When provided, returns budget usage for that user. Requires the caller to be a global admin, maintainer, or project admin for at least one project the target user belongs to. Only valid when ENABLE_USER_MANAGEMENT=True.",
+            "description": "Optional target user ID. When provided, returns budget usage for that user. Requires the caller to be a global admin, maintainer, or project admin for at least one project the target user belongs to.",
             "in": "query",
             "name": "user_id",
             "required": false,
@@ -45618,7 +45618,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional target user ID. When provided, returns budget usage for that user. Requires the caller to be a global admin, maintainer, or project admin for at least one project the target user belongs to. Only valid when ENABLE_USER_MANAGEMENT=True.",
+              "description": "Optional target user ID. When provided, returns budget usage for that user. Requires the caller to be a global admin, maintainer, or project admin for at least one project the target user belongs to.",
               "title": "User Id"
             }
           }

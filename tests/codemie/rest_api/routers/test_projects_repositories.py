@@ -35,7 +35,7 @@ SECRET = "s3cret"
 
 
 def make_user(**kwargs) -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u1", email="u@example.com", **kwargs)
 
 
@@ -80,9 +80,7 @@ def deps():
         patch(f"{MOD}.get_session", fake_session),
         patch(f"{MOD}.application_repository") as apps,
         patch(f"{MOD}.RepositoryRegistrationRepository") as regs,
-        patch("codemie.rest_api.routers.projects._common.config") as cfg,
     ):
-        cfg.ENABLE_USER_MANAGEMENT = True
         apps.get_by_name.return_value = project
         regs.register.return_value = SimpleNamespace(normalized_remote="github.com/Org/Repo", project_name="proj")
         regs.unregister.return_value = "github.com/Org/Repo"
@@ -172,9 +170,7 @@ def real_db():
         with (
             patch(f"{MOD}.get_session", real_session),
             patch(f"{MOD}.application_repository") as apps,
-            patch("codemie.rest_api.routers.projects._common.config") as cfg,
         ):
-            cfg.ENABLE_USER_MANAGEMENT = True
             apps.get_by_name.return_value = project
             yield client(make_user(is_admin=True))
     finally:

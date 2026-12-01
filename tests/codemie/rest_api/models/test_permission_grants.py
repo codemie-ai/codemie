@@ -70,8 +70,7 @@ class TestEligibleInternalUser:
 
 class TestLiveGrants:
     def test_joins_users_and_gates_internal_user(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            statement = live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), eligible_internal_user)
+        statement = live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), eligible_internal_user)
         sql = _sql(statement)
         assert "JOIN users ON users.id = permissions.principal_id" in sql
         assert "permissions.principal_type" in sql
@@ -81,37 +80,21 @@ class TestLiveGrants:
             assert forbidden not in sql
 
     def test_selects_resource_id_and_level(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            statement = live_grants(ResourceType.DATASOURCE, sa.literal("u-1"), eligible_internal_user)
+        statement = live_grants(ResourceType.DATASOURCE, sa.literal("u-1"), eligible_internal_user)
         assert [c.name for c in statement.selected_columns] == ["resource_id", "permission_level"]
-
-    def test_user_management_off_is_always_false(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", False):
-            statement = live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), eligible_internal_user)
-        sql = _sql(statement)
-        assert "false" in sql.lower() or "1 != 1" in sql
-        assert "JOIN" not in sql
-
-    def test_gate_is_read_at_call_time(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", False):
-            off = _sql(live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), eligible_internal_user))
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            on = _sql(live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), eligible_internal_user))
-        assert off != on
 
 
 class TestGrantExists:
     def test_compares_resource_id_without_cast_and_covers_action(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            statement = sa.select(sa.literal(1)).where(
-                grant_exists(
-                    ResourceType.HOSTED_APPLICATION,
-                    Permission.resource_id,
-                    sa.literal("u-1"),
-                    Action.WRITE,
-                    recipient=eligible_internal_user,
-                )
+        statement = sa.select(sa.literal(1)).where(
+            grant_exists(
+                ResourceType.HOSTED_APPLICATION,
+                Permission.resource_id,
+                sa.literal("u-1"),
+                Action.WRITE,
+                recipient=eligible_internal_user,
             )
+        )
         sql = _sql(statement)
         assert "EXISTS" in sql
         assert "CAST(" not in sql
@@ -124,22 +107,20 @@ class TestGrantExists:
 class TestRecipientPolicy:
     def test_live_grants_apply_the_policy_they_are_given(self):
         """The internal-only policy is no longer baked into the generic statement (ALMA SC-9)."""
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            sql = _sql(live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), lambda users: users.is_auditor))
+        sql = _sql(live_grants(ResourceType.HOSTED_APPLICATION, sa.literal("u-1"), lambda users: users.is_auditor))
         assert "users.is_auditor" in sql and "users.user_type" not in sql
 
     def test_grant_exists_compares_through_the_resource_key(self):
-        with patch.object(permission_module.config, "ENABLE_USER_MANAGEMENT", True):
-            statement = sa.select(sa.literal(1)).where(
-                grant_exists(
-                    ResourceType.ASSISTANT,
-                    sa.literal("a-1"),
-                    sa.literal("u-1"),
-                    Action.READ,
-                    recipient=eligible_internal_user,
-                    resource_key=lambda column: sa.cast(column, sa.Text),
-                )
+        statement = sa.select(sa.literal(1)).where(
+            grant_exists(
+                ResourceType.ASSISTANT,
+                sa.literal("a-1"),
+                sa.literal("u-1"),
+                Action.READ,
+                recipient=eligible_internal_user,
+                resource_key=lambda column: sa.cast(column, sa.Text),
             )
+        )
         assert "CAST(permissions.resource_id AS TEXT) =" in _sql(statement)
 
 

@@ -91,7 +91,7 @@ Files in this directory:
 | Content domain | A **separate registrable domain** (for example `apps-content.example.net` when CodeMie runs on `example.com`), never a subdomain of CodeMie, the identity provider or any other first-party site. Startup refuses a content domain that shares a registrable domain with `FRONTEND_URL`, `CALLBACK_API_BASE_URL`, the Keycloak URLs, JWKS issuers or token-exchange URLs. For `oidc` and `entraid-oidc` without JWKS validation, no setting names the identity provider host, so the content domain must also not share a registrable domain with the identity provider. |
 | DNS and TLS | Wildcard DNS `*.<content domain>` to the ingress and a valid wildcard certificate for `*.<content domain>` on port 443. |
 | Ingress | Section 4. Host preserved, no rewriting of `X-Forwarded-Host`, no caching or authentication on content hosts, large uploads allowed on the management host. |
-| Identity | User management (`ENABLE_USER_MANAGEMENT=true`) with any `IDP_PROVIDER`, JWKS validation on or off. Section 5. |
+| Identity | Any `IDP_PROVIDER`, JWKS validation on or off. Section 5. |
 | Storage | A dedicated private bucket on S3 (`FILES_STORAGE_TYPE=aws`) or GCS (`FILES_STORAGE_TYPE=gcp`), used by one deployment only. Azure is not supported yet. Section 6. |
 | Validator nodes | The supplied pod uses **Linux amd64** nodes because the pinned upstream scanner image is amd64-only. The Python validator also supports aarch64, but using that architecture requires a separately built and qualified scanner. Nodes need **Landlock ABI 3 or later** (normally Linux 6.2 or later), with the runtime seccomp profile permitting Landlock system calls. The validator refuses to start without confinement (section 7). |
 | Database | Alembic revisions `e3b7c1a95d42`, `f8d24a6c0b17` and `6158f5209f50`, applied through the normal migration step. The first adds the hosted tables to the core schema; the second changes shared platform tables: `HOSTED_APPLICATION` grants in `permissions`, the common `share_links` table, and `grant_source='name'` on existing assistant grants; the third adds the automatic cover pointer to `hosted_application_versions` (three nullable columns, no backfill). |
@@ -152,7 +152,7 @@ The rest comes from settings the platform already has:
 | Value | Source |
 |---|---|
 | UI origin (content `frame-ancestors`, CSRF checks, launch policy) | The origin of `FRONTEND_URL`, the origin the API already trusts for CORS. |
-| Identity | `IDP_PROVIDER`, `ENABLE_USER_MANAGEMENT`, and optionally `JWKS_VALIDATION_ENABLED`, `JWKS_TRUSTED_ISSUERS`. Hosted data is keyed by the CodeMie user id; `JWT_ISSUER` is not read. Section 5. |
+| Identity | `IDP_PROVIDER`, and optionally `JWKS_VALIDATION_ENABLED`, `JWKS_TRUSTED_ISSUERS`. Hosted data is keyed by the CodeMie user id; `JWT_ISSUER` is not read. Section 5. |
 | Membership checks and people search | The CodeMie `users` table only. The feature calls no identity provider API. |
 
 ### Fixed limits
@@ -242,8 +242,6 @@ Hosted endpoints require a verified identity. The API records it after the platf
 the request and loaded the user. Hosted applications trust CodeMie's own authentication and need no
 identity provider API.
 
-- Set `ENABLE_USER_MANAGEMENT=true`. Without it, startup refuses the feature with
-  `Hosted applications need user management (ENABLE_USER_MANAGEMENT=true)`.
 - Every `IDP_PROVIDER` works (`local`, `keycloak`, `oidc`, `entraid-oidc`), with JWKS validation on or off.
 - The principal is the CodeMie user id. Hosted tables and sessions are keyed by it, not by the token issuer.
 - Access checks read the `users` and `user_projects` tables: a row with `is_active` true,

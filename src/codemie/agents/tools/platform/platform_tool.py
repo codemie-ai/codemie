@@ -574,8 +574,7 @@ def _resolve_spend_terms(
     the same window, and resolving per read is how two figures on one response come to disagree.
 
     **The caller's own name needs no lookup.** Their session already holds the account, so the term is
-    built from it: a lookup could land on another account sharing the display name, and finds nobody
-    where no `users` row is ever written (legacy-JWT mode).
+    built from it: a lookup could land on another account sharing the display name.
 
     A `None` window means the port cannot read it. A `None` user term beside a `user_name` means the
     name resolved to nobody - a display name nobody carries, a deleted account, a lookup that timed

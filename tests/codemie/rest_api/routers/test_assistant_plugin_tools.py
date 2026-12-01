@@ -41,10 +41,13 @@ def mock_auth_header():
     return {"Authorization": "Bearer test_token"}
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def mock_authenticate(mock_user):
     """Mock authentication dependency."""
-    with patch("codemie.rest_api.routers.assistant.toolkits.authenticate", return_value=mock_user) as mock:
+    with patch(
+        "codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user",
+        return_value=mock_user,
+    ) as mock:
         yield mock
 
 

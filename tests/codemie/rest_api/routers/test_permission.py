@@ -80,7 +80,7 @@ PERMISSIONS_PATH = "/v1/permissions"
 NOT_FOUND_MSG = "not_found"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 def test_create_permission_success(
     mock_create, mock_auth, mock_user, sample_permission_request, sample_permission, mock_headers
@@ -109,7 +109,7 @@ def test_create_permission_success(
     mock_create.assert_called_once()
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 def test_create_permission_already_exists(
     mock_create, mock_auth, mock_user, sample_permission_request, sample_permission, mock_headers
@@ -133,7 +133,7 @@ def test_create_permission_already_exists(
     mock_create.assert_called_once()
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 def test_create_permission_resource_not_found(
     mock_create, mock_auth, mock_user, sample_permission_request, mock_headers
@@ -154,7 +154,7 @@ def test_create_permission_resource_not_found(
     assert exc_info.value.help == "Please ensure the specified ID is correct"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 def test_create_permission_principal_not_found(
     mock_create, mock_auth, mock_user, sample_permission_request, mock_headers
@@ -172,7 +172,7 @@ def test_create_permission_principal_not_found(
     assert exc_info.value.help == "Please ensure the specified ID is correct"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 def test_create_permission_access_denied(mock_create, mock_auth, mock_user, sample_permission_request, mock_headers):
     """Test permission creation with access denied error"""
@@ -186,7 +186,7 @@ def test_create_permission_access_denied(mock_create, mock_auth, mock_user, samp
     assert exc_info.value.message == "Access denied"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
 @patch("codemie.configs.logger")
 def test_create_permission_unprocessable_entity(
@@ -203,7 +203,7 @@ def test_create_permission_unprocessable_entity(
     assert exc_info.value.message == "Failed to create a permission"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionDeletionService, "run")
 def test_delete_permission_success(mock_delete, mock_auth, mock_user, mock_headers):
     """Test successful permission deletion"""
@@ -216,7 +216,7 @@ def test_delete_permission_success(mock_delete, mock_auth, mock_user, mock_heade
     mock_delete.assert_called_once_with(permission_id=permission_id, user=ANY)
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionDeletionService, "run")
 def test_delete_permission_not_found(mock_delete, mock_auth, mock_user, mock_headers):
     """Test permission deletion with not found error"""
@@ -231,7 +231,7 @@ def test_delete_permission_not_found(mock_delete, mock_auth, mock_user, mock_hea
     assert exc_info.value.message == "Permission not found"
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionDeletionService, "run")
 def test_delete_permission_access_denied(mock_delete, mock_auth, mock_user, mock_headers):
     """Test permission deletion with access denied error"""
@@ -247,7 +247,7 @@ def test_delete_permission_access_denied(mock_delete, mock_auth, mock_user, mock
     assert "delete permissions for" in exc_info.value.details
 
 
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionDeletionService, "run")
 @patch("codemie.configs.logger")
 def test_delete_permission_unprocessable_entity(mock_logger, mock_delete, mock_auth, mock_user, mock_headers):

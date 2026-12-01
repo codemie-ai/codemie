@@ -470,13 +470,10 @@ class TestGetUsersList:
     """Tests for get_users_list / _fetch_all_users_with_after_key."""
 
     @pytest.fixture(autouse=True)
-    def _enable_user_management(self):
+    def _clear_access_context_cache(self):
         from codemie.service.analytics.access_filter import AccessFilter
 
         AccessFilter._context_cache.clear()
-        with patch("codemie.service.analytics.handlers.user_handler.config") as mock_cfg:
-            mock_cfg.ENABLE_USER_MANAGEMENT = True
-            yield mock_cfg
 
     @pytest.mark.asyncio
     async def test_single_page_returns_all_users(self, handler, mock_repository):
@@ -691,30 +688,6 @@ class TestGetUsersList:
 
         assert response["data"]["users"] == []
         assert response["data"]["total_count"] == 0
-
-    # ── Super-admin with ENABLE_USER_MANAGEMENT=False falls back to ES ───────
-
-    @pytest.mark.asyncio
-    @patch(
-        "codemie.service.analytics.handlers.user_identity_resolver.UserIdentityResolver.resolve_and_merge",
-        new_callable=AsyncMock,
-    )
-    @patch("codemie.service.analytics.handlers.user_handler.get_async_session")
-    @patch("codemie.service.analytics.handlers.user_handler.user_repository")
-    async def test_get_users_list_superadmin_falls_back_to_es_when_flag_disabled(
-        self, mock_pg_repo, mock_session_ctx, mock_resolve_and_merge, handler, mock_repository, mock_user
-    ):
-        """When ENABLE_USER_MANAGEMENT=False, admin uses ES path and PG is not called."""
-        mock_user.is_admin = True
-        mock_resolve_and_merge.side_effect = lambda users: users
-        mock_repository.execute_aggregation_query = AsyncMock(return_value=_make_es_page([]))
-
-        with patch("codemie.service.analytics.handlers.user_handler.config") as mock_cfg:
-            mock_cfg.ENABLE_USER_MANAGEMENT = False
-            response = await handler.get_users_list(time_period="last_30_days")
-
-        mock_pg_repo.aquery_active_users.assert_not_called()
-        assert response["data"]["users"] == []
 
     # ── Email inclusion (PG super-admin path) ─────────────────────────────────
 

@@ -196,7 +196,7 @@ class CustomerConfig(BaseModel):
         runtime_config.append(
             Component(
                 id=CONFIG_IDS["userManagement"],
-                settings=ComponentSetting(enabled=config.ENABLE_USER_MANAGEMENT),
+                settings=ComponentSetting(enabled=True),
             )
         )
 

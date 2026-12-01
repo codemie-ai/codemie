@@ -25,7 +25,6 @@ from collections.abc import Callable
 from functools import partial
 
 from codemie.clients.postgres import get_async_session
-from codemie.configs import config
 from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
 from codemie.repository.user_repository import user_repository
 from codemie.rest_api.security.user import User
@@ -159,7 +158,7 @@ class UserHandler:
         access_ctx = AccessFilter(self._user).get_project_access_context()
 
         # Super admins bypass project filtering entirely (unrestricted access)
-        if access_ctx.is_admin and config.ENABLE_USER_MANAGEMENT:
+        if access_ctx.is_admin:
             start_time = time.monotonic()
             async with get_async_session() as session:
                 pg_users = await user_repository.aquery_active_users(session, search=search, projects=projects)

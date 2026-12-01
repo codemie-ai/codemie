@@ -326,25 +326,6 @@ class AuthenticationService:
 
         return db_user
 
-    @staticmethod
-    async def ensure_project_exists(project_name: str) -> None:
-        """Ensure project record exists in applications table
-
-        Used by legacy JWT mode to create personal workspaces.
-
-        Args:
-            project_name: Project name to ensure exists
-        """
-        from codemie.clients.postgres import get_async_session
-
-        try:
-            async with get_async_session() as session:
-                await application_repository.aget_or_create(session, project_name)
-                await session.commit()
-                logger.debug(f"Ensured project exists: {project_name}")
-        except Exception as e:
-            logger.warning(f"Failed to ensure project exists: {project_name}, error: {e}", exc_info=True)
-
     # ===========================================
     # Complete Authentication Flows
     # ===========================================

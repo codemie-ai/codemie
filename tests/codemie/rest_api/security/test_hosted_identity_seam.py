@@ -22,7 +22,6 @@ import pytest
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.security.user import User
-from codemie.rest_api.security.user_providers.legacy_jwt import LegacyJwtUserProvider
 from codemie.rest_api.security.user_providers.persistent import PersistentUserProvider
 
 SEAM = "codemie.core.hosted_applications.identity.record_platform_identity"
@@ -115,12 +114,3 @@ async def test_local_sign_in_passes_the_validated_jwt():
         request = MagicMock()
         await PersistentUserProvider().authenticate_and_load_user(request, MagicMock())
     seam.assert_called_once_with(request, "local-user", provider="local", verified=({"sub": "local-user"}, "t"))
-
-
-@pytest.mark.asyncio
-async def test_legacy_provider_records_nothing():
-    with patch("codemie.rest_api.security.user_providers.legacy_jwt.authentication_service") as service:
-        service.ensure_project_exists = AsyncMock()
-        with patch(SEAM) as seam:
-            await LegacyJwtUserProvider().authenticate_and_load_user(MagicMock(), idp_accepting([]))
-    seam.assert_not_called()

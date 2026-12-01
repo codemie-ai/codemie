@@ -32,13 +32,13 @@ from codemie.service.project.project_service import ProjectService
 
 @pytest.fixture
 def regular_user() -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="user-1", username="user1", email="user1@example.com", is_admin=False)
 
 
 @pytest.fixture
 def super_admin_user() -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
 
 
@@ -118,7 +118,7 @@ class TestProjectServiceCreateSharedProject:
         mock_activity,
     ):
         """EPMCDME-14325: activity event carries project_name + actor email/display name snapshot."""
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             user = User(id="user-1", username="user1", email="user1@example.com", name="User One", is_admin=False)
 
         mock_session = MagicMock()
@@ -381,7 +381,7 @@ class TestProjectServiceCreateSharedProject:
 
 @pytest.fixture
 def service_account() -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="svc-1", username="svc", email="svc@example.com", is_admin=False, user_type="service_account")
 
 
@@ -1379,7 +1379,7 @@ class TestProjectServiceUpdateProjectActivityEvent:
         mock_upr,
         mock_activity,
     ):
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             user = User(
                 id="user-1",
                 username="user1",

@@ -22,7 +22,7 @@ from codemie.rest_api.security.user import User
 
 
 def _make_auditor():
-    with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+    with patch.object(config, 'ENV', 'dev'):
         return User(
             id="aud-1",
             email="aud@example.com",
@@ -49,7 +49,7 @@ class TestAnalyticsAuditorGuards:
         from codemie.rest_api.routers.analytics._spending_support import _authorize_admin_budget_view
         from codemie.core.exceptions import ExtendedHTTPException
 
-        with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+        with patch.object(config, 'ENV', 'dev'):
             regular = User(
                 id="reg-1",
                 username="reg",

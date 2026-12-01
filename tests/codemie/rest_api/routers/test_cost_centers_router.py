@@ -42,7 +42,6 @@ def _super_admin() -> User:
 
 
 class TestCostCenterRouter:
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
@@ -51,9 +50,7 @@ class TestCostCenterRouter:
         mock_cost_center_service,
         mock_application_repository,
         mock_get_session,
-        mock_config,
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_session = MagicMock()
         mock_get_session.return_value.__enter__.return_value = mock_session
         mock_application_repository.count_active_projects_by_cost_center_id.return_value = 0
@@ -76,7 +73,6 @@ class TestCostCenterRouter:
         assert response.name == "epm-cdme"
         assert response.project_count == 0
 
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
@@ -85,9 +81,7 @@ class TestCostCenterRouter:
         mock_cost_center_service,
         mock_application_repository,
         mock_get_session,
-        mock_config,
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_session = MagicMock()
         mock_get_session.return_value.__enter__.return_value = mock_session
         mock_application_repository.count_active_projects_by_cost_center_id.return_value = 0
@@ -105,7 +99,6 @@ class TestCostCenterRouter:
         assert response.pagination.total == 1
         assert response.data[0].name == "epm-cdme"
 
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
@@ -114,9 +107,7 @@ class TestCostCenterRouter:
         mock_cost_center_service,
         mock_application_repository,
         mock_get_session,
-        mock_config,
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_session = MagicMock()
         mock_get_session.return_value.__enter__.return_value = mock_session
         cost_center_id = uuid4()
@@ -149,7 +140,6 @@ class TestCostCenterRouter:
 
 
 class TestCostCenterBudgetRollup:
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")
     @patch("codemie.rest_api.routers.cost_centers.get_async_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
@@ -162,13 +152,11 @@ class TestCostCenterBudgetRollup:
         mock_application_repository,
         mock_get_async_session,
         mock_get_cost_center_budget_summary,
-        mock_config,
     ):
         import asyncio
 
         from codemie.rest_api.routers.cost_centers import get_cost_center_budget_rollup
 
-        mock_config.ENABLE_USER_MANAGEMENT = True
         cost_center_id = uuid4()
         mock_get_session.return_value.__enter__.return_value = MagicMock()
         mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
@@ -205,7 +193,6 @@ class TestCostCenterBudgetRollup:
         assert response.budget_limit == 60.0
         assert response.budgets[0].budget_category == BudgetCategory.PLATFORM
 
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")
     @patch("codemie.rest_api.routers.cost_centers.get_async_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
@@ -218,13 +205,11 @@ class TestCostCenterBudgetRollup:
         mock_application_repository,
         mock_get_async_session,
         mock_get_cost_center_budget_summary,
-        mock_config,
     ):
         import asyncio
 
         from codemie.rest_api.routers.cost_centers import get_cost_center_budget_rollup
 
-        mock_config.ENABLE_USER_MANAGEMENT = True
         cost_center_id = uuid4()
         mock_get_session.return_value.__enter__.return_value = MagicMock()
         mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
@@ -241,7 +226,6 @@ class TestCostCenterBudgetRollup:
         assert response.budgets == []
         assert response.budget_limit is None
 
-    @patch("codemie.rest_api.routers.cost_centers.config")
     @patch("codemie.rest_api.routers.cost_centers.get_async_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.get_session")
@@ -252,7 +236,6 @@ class TestCostCenterBudgetRollup:
         mock_get_session,
         mock_application_repository,
         mock_get_async_session,
-        mock_config,
     ):
         """AC2: costCenters being enabled is no longer sufficient — budgetManagement is its own
         gate, enforced by get_cost_center_budget_summary()'s own chokepoint (not mocked here)."""
@@ -260,7 +243,6 @@ class TestCostCenterBudgetRollup:
 
         from codemie.rest_api.routers.cost_centers import get_cost_center_budget_rollup
 
-        mock_config.ENABLE_USER_MANAGEMENT = True
         cost_center_id = uuid4()
         mock_get_session.return_value.__enter__.return_value = MagicMock()
         mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")

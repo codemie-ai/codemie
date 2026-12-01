@@ -112,7 +112,7 @@ class _ProjectIngestGate:
                     return REASON_CONTEXT_REQUIRED
                 if not self._user.has_access_to_application(application.name):
                     return REASON_CONTEXT_REQUIRED
-                if config.ENABLE_USER_MANAGEMENT and not self._user.is_admin_or_maintainer:
+                if not self._user.is_admin_or_maintainer:
                     # Auth caches project lists for 30s. Check current membership so removal
                     # takes effect on every worker as soon as the change is committed.
                     membership = await user_project_repository.aget_by_user_and_project(
@@ -323,8 +323,7 @@ async def _usable(session, user: User, name: str) -> Application | None:
     if not user.has_access_to_application(application.name):
         return None
     if (
-        config.ENABLE_USER_MANAGEMENT
-        and not user.is_admin_or_maintainer
+        not user.is_admin_or_maintainer
         and await user_project_repository.aget_by_user_and_project(session, user.id, application.name) is None
     ):
         return None  # live membership, as in the legacy gate

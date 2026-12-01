@@ -33,7 +33,7 @@ from codemie.rest_api.security.user import User
 def deployed_environment():
     """ENV=local resolves every user to admin (user.py resolve_is_admin), which would make
     every case here pass for the wrong reason. Pin a deployed-like config instead."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         yield
 
 

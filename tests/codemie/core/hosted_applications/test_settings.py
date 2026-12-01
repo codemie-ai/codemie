@@ -37,7 +37,6 @@ def config(**changes):
         "HOSTED_APPS_VALIDATOR_URL": "https://validator.internal",
         "HOSTED_APPS_VALIDATOR_KEY": "b" * 48,
         "FILES_STORAGE_DIR": "./codemie-storage",
-        "ENABLE_USER_MANAGEMENT": True,
         "IDP_PROVIDER": "local",
         "JWT_ISSUER": "codemie-local",
         "JWKS_VALIDATION_ENABLED": False,
@@ -247,23 +246,15 @@ def test_local_mode_stays_on_loopback(changes):
 
 @pytest.mark.parametrize("provider", ["local", "keycloak", "oidc", "entraid-oidc"])
 @pytest.mark.parametrize("jwks", [False, True])
-def test_every_provider_works_with_user_management(provider, jwks):
-    result = settings(IDP_PROVIDER=provider, ENABLE_USER_MANAGEMENT=True, JWKS_VALIDATION_ENABLED=jwks)
+def test_every_provider_works(provider, jwks):
+    result = settings(IDP_PROVIDER=provider, JWKS_VALIDATION_ENABLED=jwks)
     assert result.enabled, result.disabled_reason
     assert result.authority == IdentityAuthority(30)
-
-
-@pytest.mark.parametrize("provider", ["local", "keycloak", "oidc", "entraid-oidc"])
-def test_feature_is_off_without_user_management(provider):
-    result = settings(IDP_PROVIDER=provider, ENABLE_USER_MANAGEMENT=False, JWT_ISSUER="")
-    assert not result.enabled
-    assert result.disabled_reason == "Hosted applications need user management (ENABLE_USER_MANAGEMENT=true)"
 
 
 def test_keycloak_service_account_settings_are_not_needed():
     result = settings(
         IDP_PROVIDER="keycloak",
-        ENABLE_USER_MANAGEMENT=True,
         KEYCLOAK_ADMIN_URL="",
         KEYCLOAK_ADMIN_REALM="",
         KEYCLOAK_ADMIN_CLIENT_ID="",
@@ -274,26 +265,20 @@ def test_keycloak_service_account_settings_are_not_needed():
 
 @pytest.mark.parametrize(("configured", "expected"), [(0, 5), (5, 5), (30, 30)])
 def test_leeway_follows_the_jwks_validator(configured, expected):
-    result = settings(ENABLE_USER_MANAGEMENT=True, JWKS_LEEWAY_SECONDS=configured)
+    result = settings(JWKS_LEEWAY_SECONDS=configured)
     assert result.authority.leeway_seconds == expected
 
 
 def test_enterprise_identity_providers_must_be_installed(enterprise_idp_installed):
     enterprise_idp_installed.return_value = False
-    result = settings(IDP_PROVIDER="keycloak", ENABLE_USER_MANAGEMENT=True)
+    result = settings(IDP_PROVIDER="keycloak")
     assert not result.enabled
     assert "identity provider" in result.disabled_reason
 
 
-def test_local_sign_in_requires_user_management():
-    result = settings(ENABLE_USER_MANAGEMENT=False)
-    assert not result.enabled
-    assert result.disabled_reason
-
-
 @pytest.mark.parametrize("issuer", ["", "i" * 256])
 def test_the_jwt_issuer_length_does_not_matter(issuer):
-    result = settings(ENABLE_USER_MANAGEMENT=True, JWT_ISSUER=issuer)
+    result = settings(JWT_ISSUER=issuer)
     assert result.enabled, result.disabled_reason
     assert result.authority == IdentityAuthority(30)
 

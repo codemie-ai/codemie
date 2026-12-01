@@ -61,7 +61,7 @@ def _regular_user():
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch("codemie.rest_api.routers.project_settings._check_permission")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_validates_new_project_permission(
     mock_authenticate,
     mock_check_perm,
@@ -117,7 +117,7 @@ async def test_update_project_setting_validates_new_project_permission(
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch("codemie.rest_api.routers.project_settings._check_permission")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_does_not_move_when_update_settings_fails(
     mock_authenticate,
     mock_check_perm,
@@ -168,7 +168,7 @@ async def test_update_project_setting_does_not_move_when_update_settings_fails(
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch("codemie.rest_api.routers.project_settings._check_permission")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_rejects_unauthorized_project_change(
     mock_authenticate, mock_check_perm, mock_get_ability, mock_ability, mock_settings
 ):
@@ -214,7 +214,7 @@ async def test_update_project_setting_rejects_unauthorized_project_change(
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch("codemie.rest_api.routers.project_settings._check_permission")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_skips_permission_check_when_project_unchanged(
     mock_authenticate,
     mock_check_perm,
@@ -258,7 +258,7 @@ async def test_update_project_setting_skips_permission_check_when_project_unchan
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch("codemie.rest_api.routers.project_settings._check_permission")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_allows_global_admin_to_change_any_project(
     mock_authenticate,
     mock_check_perm,

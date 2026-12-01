@@ -39,7 +39,7 @@ from codemie.rest_api.models.user_reactions import (
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.idp import get_idp_provider
 from codemie.rest_api.security.user import User, resolve_membership_default
-from codemie.rest_api.security.user_providers import get_user_provider
+from codemie.rest_api.security.user_providers.persistent import PersistentUserProvider
 from codemie.service.monitoring.conversation_monitoring_service import ConversationMonitoringService
 from codemie.service.assistant.assistant_user_interaction_service import assistant_user_interaction_service
 from codemie.service.skill_user_interaction_service import skill_user_interaction_service
@@ -58,29 +58,17 @@ router = APIRouter(
 
 
 def _get_user_response(user: User) -> UserResponse:
-    """Helper to build UserResponse from authenticated user.
-
-    F-10: When user management is enabled, queries DB directly for projects
-    instead of relying on the security context indirection.
-    """
+    """Helper to build UserResponse from authenticated user, reading projects directly from the DB."""
     from codemie.clients.postgres import get_session
     from codemie.core.models import Application
+    from codemie.repository.user_project_repository import user_project_repository
     from sqlmodel import select
 
     with get_session() as session:
-        if config.ENABLE_USER_MANAGEMENT:
-            from codemie.repository.user_project_repository import user_project_repository
-
-            user_projects = user_project_repository.get_by_user_id(session, user.id)
-            project_admin_map = {p.project_name: p.is_project_admin for p in user_projects}
-            default_project = resolve_membership_default(user_projects, user.email)
-            default_projects = {default_project} if default_project else set()
-        else:
-            # Legacy path: derive from security context (IDP mode). Its default is derived, never stored: show the
-            # one budget attribution charges first (EPMCDME-16625 AR-7).
-            project_admin_map = {name: name in user.admin_project_names for name in user.project_names}
-            default_project = user.effective_default_project()
-            default_projects = {default_project} if default_project else set()
+        user_projects = user_project_repository.get_by_user_id(session, user.id)
+        project_admin_map = {p.project_name: p.is_project_admin for p in user_projects}
+        default_project = resolve_membership_default(user_projects, user.email)
+        default_projects = {default_project} if default_project else set()
 
         display_name_map = dict(
             session.exec(
@@ -178,7 +166,7 @@ async def _resolve_logout_user_id(request: Request) -> str | None:
     """
     try:
         user = await asyncio.wait_for(
-            get_user_provider().authenticate_and_load_user(request, get_idp_provider()),
+            PersistentUserProvider().authenticate_and_load_user(request, get_idp_provider()),
             timeout=config.LOGOUT_TOKEN_CLEANUP_TIMEOUT_SECONDS,
         )
         return user.id

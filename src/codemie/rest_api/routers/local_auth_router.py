@@ -95,10 +95,6 @@ async def register(request: Request, response: Response, data: RegistrationReque
     - EMAIL_VERIFICATION_ENABLED=True: {message} and sends verification email
     - EMAIL_VERIFICATION_ENABLED=False: {access_token, user} (instant login)
     """
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="User registration not available")
-
     # Check local auth mode
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Registration only available in local auth mode")
@@ -130,10 +126,6 @@ async def verify_email(request: Request, response: Response, data: VerifyEmailRe
 
     Rate limit: 10/hour
     """
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="Email verification not available")
-
     # Check local auth mode
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Email verification only available in local auth mode")
@@ -152,9 +144,6 @@ async def login(request: Request, response: Response, data: LoginRequest):
 
     Rate limit: 5/15min
     """
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="Local login not available")
-
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Login only available in local auth mode")
 
@@ -174,10 +163,6 @@ async def forgot_password(request: Request, data: ForgotPasswordRequest):
 
     Always returns success for privacy (doesn't reveal if email exists)
     """
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="Password reset not available")
-
     # Check local auth mode
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Password reset only available in local auth mode")
@@ -195,10 +180,6 @@ async def reset_password(request: Request, data: PasswordResetRequest):
 
     Rate limit: 5/hour
     """
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="Password reset not available")
-
     # Check local auth mode
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Password reset only available in local auth mode")
@@ -215,10 +196,6 @@ async def change_password(data: PasswordChangeRequest, user: User = Depends(auth
 
     Requires current password for verification.
     """
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="Password change not available")
-
     # Check local auth mode
     if config.IDP_PROVIDER != "local":
         raise ExtendedHTTPException(code=400, message="Password change only available in local auth mode")

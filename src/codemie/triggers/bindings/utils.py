@@ -26,8 +26,7 @@ def resolve_trigger_user(user_id: str) -> User | None:
 
     Budget attribution needs the owner's real projects and default project (EPMCDME-16625 D7). The owner is loaded
     as LocalIdp loads a signed loopback call (AR-10), so a run and its callbacks see the same owner. A stand-in is
-    only used for an owner with no user row on ENV local, or when user management is off: that mode keeps no user
-    rows and has no deactivation, so the owner's last login (claims snapshot) stands in when it is fresh.
+    only used for an owner with no user row on ENV local.
     """
     lookup = _load_trigger_owner(user_id)
     if lookup.user is not None:
@@ -52,14 +51,14 @@ def _load_trigger_owner(user_id: str) -> UserLookup:
 
     try:
         with get_session() as session:
-            return load_user_by_id(session, user_id, with_snapshot=True)
+            return load_user_by_id(session, user_id)
     except Exception:
         logger.warning("resolve_trigger_user: DB lookup failed for user_id=%r", user_id)
         return UserLookup(None, has_row=False)
 
 
 def _may_stand_in(lookup: UserLookup) -> bool:
-    return (config.ENV == "local" or not config.ENABLE_USER_MANAGEMENT) and not lookup.has_row
+    return config.ENV == "local" and not lookup.has_row
 
 
 def validate_assistant(assistant_id):

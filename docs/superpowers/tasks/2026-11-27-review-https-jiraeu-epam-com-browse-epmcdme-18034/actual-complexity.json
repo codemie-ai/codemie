@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 178,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Removes the user-provider abstraction's JWT-claims branch (user_providers factory/base/legacy_jwt/persistent), the security user/authentication path, the IDP base/local/enterprise wrapper, and every router and service that branched on the switch (projects, cost_centers, provisioning, user management, analytics, budget attribution, triggers, hosted applications). Subsystem-wide but a deletion with one clear target, so XL rather than XXL." },
+    { "dimension": "technical_risk", "reason": "Touches authentication and authorization paths: the persistent user provider becomes the only mode and the ENV-dependent stand-in behavior in LocalIdp is changed. There is no exact precedent for removing a legacy auth mode, so the closest pattern (the existing persistent provider) does not cover the removal itself. Auth red flag bump applied. Mitigated by the removal being a deletion, with no remaining ENABLE_USER_MANAGEMENT or legacy_jwt references in src/." },
+    { "dimension": "file_change_estimate", "reason": "178 files changed (921 insertions, 3498 deletions): about 68 source, config, deploy and docs files plus about 110 test files across many directories. 16+ files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "API (routers), Service (authentication, user, budget, analytics, permission), DB-Persistence (idp_user_snapshot_repository, alembic env.py), and Infrastructure (config.py, .env.example, deploy-templates/values.yaml). No UI or new external integration, and no schema migration." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: affects authentication and authorization (user provider and IDP stand-in behavior).",
+    "Component Scope kept at XL: touches core shared utilities (config, security user/authentication) and multiple routers and workflows."
+  ],
+  "split_recommendation": null
+}

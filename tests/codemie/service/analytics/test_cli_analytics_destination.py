@@ -37,7 +37,7 @@ SHARED = Application.ProjectType.SHARED
 
 def make_user(**kwargs) -> User:
     kwargs.setdefault("project_names", ["Linked", "Registered", "Default", EMAIL])
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u-1", email=EMAIL, **kwargs)
 
 
@@ -77,7 +77,6 @@ def world():
         return None if found is None or found.deleted_at is not None else found
 
     with (
-        patch.object(config, "ENABLE_USER_MANAGEMENT", True),
         patch(f"{MODULE}.get_async_session", session),
         patch(f"{MODULE}.application_repository.aget_active_by_name_case_insensitive", side_effect=lookup),
         patch(f"{MODULE}.user_project_repository.aget_by_user_and_project", w.membership),

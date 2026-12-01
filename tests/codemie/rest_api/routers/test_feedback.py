@@ -38,7 +38,6 @@ AUDITOR = "audit-user"
 @pytest.fixture(autouse=True)
 def _pin_non_local_mode(monkeypatch):
     monkeypatch.setattr(config, "ENV", "development")
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
 
 
 def _new_conversation(user_id, marked=False):

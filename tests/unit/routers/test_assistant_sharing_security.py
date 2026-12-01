@@ -119,7 +119,6 @@ def test_get_shared_with_delegates_to_list_for_owner():
 
     owner, asst = MagicMock(), MagicMock()
     with (
-        patch(f"{_R}.config.ENABLE_USER_MANAGEMENT", True),
         patch(f"{_R}._get_assistant_by_id_or_raise", return_value=asst),
         patch(f"{_R}.AssistantShareService.list_for_owner", return_value=[]) as lst,
     ):
@@ -133,7 +132,6 @@ def test_get_shared_with_non_owner_raises_403():
     from codemie.rest_api.routers.assistant.management import get_shared_with
 
     with (
-        patch(f"{_R}.config.ENABLE_USER_MANAGEMENT", True),
         patch(f"{_R}._get_assistant_by_id_or_raise", return_value=MagicMock()),
         patch(
             f"{_R}.AssistantShareService.list_for_owner",
@@ -152,7 +150,6 @@ async def test_get_sharable_users_delegates_to_search_for_owner():
 
     owner, asst = MagicMock(), MagicMock()
     with (
-        patch(f"{_R}.config.ENABLE_USER_MANAGEMENT", True),
         patch(f"{_R}._get_assistant_by_id_or_raise", return_value=asst),
         patch(
             f"{_R}.AssistantShareService.search_sharable_users_for_owner",

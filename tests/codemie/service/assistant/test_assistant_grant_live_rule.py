@@ -47,8 +47,7 @@ PERMISSIONS = sa.Table(
 
 
 @pytest.fixture
-def session(monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def session():
     engine = sa.create_engine("sqlite://")
     UserDB.__table__.create(engine)
     PERMISSIONS.create(engine)
@@ -103,11 +102,6 @@ def test_only_an_eligible_internal_grantee_keeps_an_assistant_grant(session, uid
 def test_legacy_rows_without_grant_source_still_count(session):
     grants = named_grant_service.preload(session, ResourceType.ASSISTANT, User(id="live", username="live"))
     assert grants.levels == {ASSISTANT_ID: Action.READ}
-
-
-def test_user_management_off_counts_no_assistant_grant(session, monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", False)
-    assert named_grant_service.preload(session, ResourceType.ASSISTANT, User(id="live", username="live")).levels == {}
 
 
 @pytest.mark.parametrize("uid, count", [("live", 1), ("deactivated", 0)])

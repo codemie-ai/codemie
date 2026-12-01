@@ -163,7 +163,6 @@ class TestRegisterEndpoint:
     ):
         """Register success with email verification enabled returns message"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         # Use AsyncMock for async service methods
         mock_service.register_user_with_flow = AsyncMock(
@@ -194,7 +193,6 @@ class TestRegisterEndpoint:
     ):
         """Register success with email verification disabled returns token and sets cookie"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_config.AUTH_COOKIE_NAME = "codemie_access_token"
         mock_config.AUTH_COOKIE_HTTPONLY = True
@@ -228,27 +226,9 @@ class TestRegisterEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_register_disabled_feature_flag(self, mock_config, mock_request, mock_response):
-        """Register fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = RegistrationRequest(
-            email="new@example.com", username="newuser", password="securepass123456", name="New User"
-        )
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await register(mock_request, mock_response, data)
-
-        assert exc_info.value.code == 400
-        assert "User registration not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_register_non_local_idp(self, mock_config, mock_request, mock_response):
         """Register fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "keycloak"
         data = RegistrationRequest(
             email="new@example.com", username="newuser", password="securepass123456", name="New User"
@@ -271,7 +251,6 @@ class TestLoginEndpoint:
     async def test_login_success(self, mock_service, mock_config, mock_request, mock_response, mock_user_detail):
         """Login success returns token, user, and sets cookie"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_config.AUTH_COOKIE_NAME = "codemie_access_token"
         mock_config.AUTH_COOKIE_HTTPONLY = True
@@ -307,7 +286,6 @@ class TestLoginEndpoint:
     async def test_login_invalid_credentials(self, mock_service, mock_config, mock_request, mock_response):
         """Login with invalid credentials raises 401"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_service.authenticate_and_login.side_effect = ExtendedHTTPException(code=401, message="Invalid credentials")
         data = LoginRequest(email="user@example.com", password="wrongpassword")
@@ -321,25 +299,9 @@ class TestLoginEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_login_disabled_feature_flag(self, mock_config, mock_request, mock_response):
-        """Login fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = LoginRequest(email="user@example.com", password="password123456")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await login(mock_request, mock_response, data)
-
-        assert exc_info.value.code == 400
-        assert "Local login not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_login_non_local_idp(self, mock_config, mock_request, mock_response):
         """Login fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "oidc"
         data = LoginRequest(email="user@example.com", password="password123456")
 
@@ -360,7 +322,6 @@ class TestVerifyEmailEndpoint:
     async def test_verify_email_success(self, mock_service, mock_config, mock_request, mock_response):
         """Verify email success returns token and sets cookie"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_config.AUTH_COOKIE_NAME = "codemie_access_token"
         mock_config.AUTH_COOKIE_HTTPONLY = True
@@ -394,7 +355,6 @@ class TestVerifyEmailEndpoint:
     async def test_verify_email_runs_service_in_threadpool(
         self, mock_service, mock_config, mock_run_in_threadpool, mock_request, mock_response
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_config.AUTH_COOKIE_NAME = "codemie_access_token"
         mock_config.AUTH_COOKIE_HTTPONLY = True
@@ -416,25 +376,9 @@ class TestVerifyEmailEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_verify_email_disabled_feature_flag(self, mock_config, mock_request, mock_response):
-        """Verify email fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = VerifyEmailRequest(token="verification-token-abc")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await verify_email(mock_request, mock_response, data)
-
-        assert exc_info.value.code == 400
-        assert "Email verification not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_verify_email_non_local_idp(self, mock_config, mock_request, mock_response):
         """Verify email fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "keycloak"
         data = VerifyEmailRequest(token="verification-token-abc")
 
@@ -455,7 +399,6 @@ class TestForgotPasswordEndpoint:
     async def test_forgot_password_success(self, mock_service, mock_config, mock_request):
         """Forgot password success returns message"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         # Use AsyncMock for async service methods
         mock_service.request_password_reset_flow = AsyncMock(
@@ -472,25 +415,9 @@ class TestForgotPasswordEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_forgot_password_disabled_feature_flag(self, mock_config, mock_request):
-        """Forgot password fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = ForgotPasswordRequest(email="user@example.com")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await forgot_password(mock_request, data)
-
-        assert exc_info.value.code == 400
-        assert "Password reset not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_forgot_password_non_local_idp(self, mock_config, mock_request):
         """Forgot password fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "oidc"
         data = ForgotPasswordRequest(email="user@example.com")
 
@@ -511,7 +438,6 @@ class TestResetPasswordEndpoint:
     async def test_reset_password_success(self, mock_service, mock_config, mock_request):
         """Reset password success returns message"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_service.reset_password_with_token.return_value = {"message": "Password reset successfully"}
         data = PasswordResetRequest(token="reset-token-xyz", new_password="newsecurepass456789")
@@ -525,25 +451,9 @@ class TestResetPasswordEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_reset_password_disabled_feature_flag(self, mock_config, mock_request):
-        """Reset password fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = PasswordResetRequest(token="reset-token-xyz", new_password="newsecurepass456789")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await reset_password(mock_request, data)
-
-        assert exc_info.value.code == 400
-        assert "Password reset not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_reset_password_non_local_idp(self, mock_config, mock_request):
         """Reset password fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "keycloak"
         data = PasswordResetRequest(token="reset-token-xyz", new_password="newsecurepass456789")
 
@@ -564,7 +474,6 @@ class TestChangePasswordEndpoint:
     async def test_change_password_success(self, mock_service, mock_config, mock_user):
         """Change password success returns message"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_service.change_password_authenticated.return_value = {"message": "Password changed successfully"}
         data = PasswordChangeRequest(current_password="OldTestPass123", new_password="NewTestPass123")
@@ -580,25 +489,9 @@ class TestChangePasswordEndpoint:
 
     @pytest.mark.asyncio
     @patch("codemie.rest_api.routers.local_auth_router.config")
-    async def test_change_password_disabled_feature_flag(self, mock_config, mock_user):
-        """Change password fails when ENABLE_USER_MANAGEMENT=False"""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        data = PasswordChangeRequest(current_password="OldTestPass123", new_password="NewTestPass123")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await change_password(data, user=mock_user)
-
-        assert exc_info.value.code == 400
-        assert "Password change not available" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.local_auth_router.config")
     async def test_change_password_non_local_idp(self, mock_config, mock_user):
         """Change password fails when IDP_PROVIDER is not local"""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "oidc"
         data = PasswordChangeRequest(current_password="OldTestPass123", new_password="NewTestPass123")
 

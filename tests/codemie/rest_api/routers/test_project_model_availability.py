@@ -141,12 +141,10 @@ def mock_llm_models():
 class TestProjectLevelModelRestriction:
     """Tests for setting allowed models at project level."""
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_update_allowed_models_restricts_to_three_models(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         project_admin_user,
         mock_project,
     ):
@@ -171,12 +169,10 @@ class TestProjectLevelModelRestriction:
         assert response.allowed_models == selected_models
         assert len(response.allowed_models) == 3
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_update_allowed_models_with_default_model(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         project_admin_user,
         mock_project,
     ):
@@ -220,12 +216,10 @@ class TestProjectLevelModelRestriction:
 
         assert exc_info.value.code == 400
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_update_allowed_models_authorization_check(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         regular_user,
         mock_project,
     ):
@@ -248,12 +242,10 @@ class TestProjectLevelModelRestriction:
 
         assert exc_info.value.code == 403
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_reset_allowed_models_clears_both_fields(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         project_admin_user,
         mock_project,
     ):
@@ -963,12 +955,10 @@ class TestEdgeCases:
 
         mock_app_repo.get_by_name.assert_not_called()
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_update_allowed_models_preserves_order(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         project_admin_user,
         mock_project,
     ):
@@ -1031,12 +1021,10 @@ class TestUIModelConfigurationPersistence:
         assert response.allowed_models == selected_models
         assert response.default_model == default_model
 
-    @patch("codemie.rest_api.routers.projects.management._ensure_user_management_enabled")
     @patch("codemie.rest_api.routers.projects.management.project_service")
     def test_ui_updates_persist_to_backend(
         self,
         mock_project_service,
-        mock_ensure_user_management_enabled,
         project_admin_user,
         mock_project,
     ):

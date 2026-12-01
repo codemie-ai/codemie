@@ -22,7 +22,6 @@ from uuid import UUID
 from fastapi import Depends, Path, Request
 
 from codemie.clients.postgres import get_session
-from codemie.configs import config
 from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
@@ -54,8 +53,6 @@ def _authorize_project_access(
     Returns the project if the user has WRITE permission (owner, project admin, or super admin).
     Returns 404 instead of 403 to avoid revealing project existence to unauthorized users.
     """
-    _ensure_user_management_enabled()
-
     action = f"{request.method} {request.url.path}"
     with get_session() as session:
         project = application_repository.get_by_name(session, project_name)
@@ -80,8 +77,3 @@ def _raise_project_not_found(user_id: str, action: str) -> NoReturn:
     http_method = action.split()[0] if action else "UNKNOWN"
     logger.warning(f"project_authorization_failed: user_id={user_id}, method={http_method}, timestamp={timestamp}")
     raise ExtendedHTTPException(code=404, message="Project not found")
-
-
-def _ensure_user_management_enabled() -> None:
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="User management not enabled")

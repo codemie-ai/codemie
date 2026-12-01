@@ -57,8 +57,9 @@ class TestPlatformToolkit(unittest.TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
-        self.admin_user = User(id="admin-user", name="Admin", username="admin", roles=["admin"])
-        self.regular_user = User(id="regular-user", name="Regular", username="regular", roles=[])
+        self.admin_user = User(id="admin-user", name="Admin", username="admin", roles=["admin"], is_admin=True)
+        with patch("codemie.rest_api.security.user.config.ENV", "production"):
+            self.regular_user = User(id="regular-user", name="Regular", username="regular", roles=[], is_admin=False)
 
     def test_get_tools_ui_info_for_admin(self):
         """Test get_tools_ui_info returns all tools for admin user"""

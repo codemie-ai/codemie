@@ -695,15 +695,13 @@ def test_hosted_events_get_no_assistant_id():
 # ---- preload: one statement over live_grants, fail closed elsewhere ------------------------------------------------
 
 
-def test_preload_statement_reads_live_grants_only(monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def test_preload_statement_reads_live_grants_only():
     text = sql(svc.preload_statement(ResourceType.ASSISTANT, "user-1"))
     assert "JOIN users" in text and "is_active" in text and "deleted_at" in text and "user_type" in text
     assert "permissions.resource_type" in text and "permissions.principal_type" in text
 
 
-def test_preload_statement_narrows_to_valid_uuid_ids(monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def test_preload_statement_narrows_to_valid_uuid_ids():
     statement = svc.preload_statement(ResourceType.ASSISTANT, "user-1", [ASSISTANT_ID, "not-a-uuid"])
     assert "permissions.resource_id IN" in sql(statement)
     values = statement.compile(dialect=postgresql.dialect()).params.values()
@@ -725,14 +723,26 @@ async def test_apreload_matches_preload_and_names_the_hosted_class():
     assert grants.class_name == "HostedApplications" and grants.levels == {str(a): svc.Action.READ}
 
 
+def test_load_class_grants_reads_the_database_for_a_non_admin_user():
+    from unittest.mock import MagicMock, patch
+
+    a = uuid4()
+    session = RecordingSession([(a, svc.Action.READ)])
+    session_class = MagicMock()
+    session_class.return_value.__enter__.return_value = session
+    with patch.object(svc, "Session", session_class), patch.object(svc.BaseModelWithSQLSupport, "get_engine"):
+        grants = svc.load_class_grants(User(id="user-1", username="user-1", is_admin=False), "Assistant")
+    assert grants.levels == {str(a): svc.Action.READ}
+    assert len(session.statements) == 1
+
+
 def test_preload_without_ids_to_check_runs_no_statement():
     session = RecordingSession()
     assert svc.preload(session, ResourceType.ASSISTANT, ACTOR, []).levels == {}
     assert session.statements == []
 
 
-def test_granted_ids_statement_compares_through_the_type_key(monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
+def test_granted_ids_statement_compares_through_the_type_key():
     from sqlalchemy import literal
 
     assistant_sql = sql(svc.granted_ids_statement(ResourceType.ASSISTANT, literal("user-1")))

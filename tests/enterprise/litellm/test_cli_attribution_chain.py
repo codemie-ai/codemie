@@ -78,13 +78,9 @@ class TestAnAdminWhoIsNotAMemberNeverRunsOnTheNamedProjectsKey:
 
     @pytest.fixture(autouse=True)
     def _admin_flag_comes_from_the_database(self, monkeypatch):
-        # User.resolve_is_admin recomputes is_admin from config: off ENV=local with user management off it
-        # drops the flag passed in, so a test that left either setting changed turned this admin into a
-        # regular user. Pin the production mode where is_admin comes from the user row.
         from codemie.configs import config
 
         monkeypatch.setattr(config, "ENV", "development")
-        monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
 
     @pytest.mark.asyncio
     async def test_the_project_check_keeps_the_admins_own_project(self):
@@ -165,7 +161,7 @@ class TestARegularUserNamingAProjectTheyCannotUseIsRefused:
         from codemie.core.exceptions import ExtendedHTTPException
 
         # ENV=local makes every user an admin; this user must be a regular one.
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             user = User(
                 id="u-1",
                 username="alice",
@@ -187,6 +183,39 @@ class TestARegularUserNamingAProjectTheyCannotUseIsRefused:
             await proxy_router._authorize_project_header(headers, request_info, user)
 
         assert refused.value.code == 403
+
+    @pytest.mark.asyncio
+    async def test_403_when_the_cached_project_list_names_a_project_whose_membership_row_is_gone(self):
+        from codemie.configs import config
+        from codemie.core.exceptions import ExtendedHTTPException
+
+        with patch.object(config, "ENV", "dev"):
+            user = User(
+                id="u-1",
+                username="alice",
+                email="alice@example.com",
+                project_names=[FOREIGN_PROJECT],
+                default_project=FOREIGN_PROJECT,
+            )
+        assert not user.is_admin_or_maintainer
+        headers = {proxy_router.HEADER_CODEMIE_CLI_PROJECT: FOREIGN_PROJECT}
+        request_info = proxy_router._extract_request_info(headers, user)
+        with (
+            patch(f"{PROXY_ROUTER}.get_async_session", new=_no_session),
+            patch(
+                "codemie.repository.application_repository.application_repository.aget_active_by_name_case_insensitive",
+                new=AsyncMock(return_value=SimpleNamespace(name=FOREIGN_PROJECT)),
+            ),
+            patch(
+                "codemie.repository.user_project_repository.user_project_repository.aget_by_user_and_project",
+                new=AsyncMock(return_value=None),
+            ) as membership,
+            pytest.raises(ExtendedHTTPException) as refused,
+        ):
+            await proxy_router._authorize_project_header(headers, request_info, user)
+
+        assert refused.value.code == 403
+        membership.assert_awaited_once()
 
 
 class TestTheCliStreamTriesTheDefaultProjectBeforeThePersonalBudget:

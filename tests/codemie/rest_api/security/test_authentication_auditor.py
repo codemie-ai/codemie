@@ -34,7 +34,6 @@ def anyio_backend():
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_auditor_access_granted_for_admin(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='alice', is_admin=True, is_maintainer=False, is_auditor=False)
@@ -44,7 +43,6 @@ async def test_auditor_access_granted_for_admin(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_auditor_access_granted_for_maintainer(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='alice', is_admin=False, is_maintainer=True, is_auditor=False)
@@ -54,7 +52,6 @@ async def test_auditor_access_granted_for_maintainer(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_auditor_access_granted_for_auditor(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='alice', is_admin=False, is_maintainer=False, is_auditor=True)
@@ -64,7 +61,6 @@ async def test_auditor_access_granted_for_auditor(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_auditor_access_denied_for_regular_user(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='alice', is_admin=False, is_maintainer=False, is_auditor=False)
@@ -87,7 +83,6 @@ async def test_auditor_access_denied_for_regular_user(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_access_only_denies_pure_auditor(mocker):
     """Pure auditor gets 403 from admin_access_only (gates PUT/POST/DELETE user
     endpoints; also the PUT .../is_auditor assignment path)."""
@@ -100,7 +95,6 @@ async def test_admin_access_only_denies_pure_auditor(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_access_only_allows_admin(mocker):
     """PUT .../is_auditor assignment succeeds for a plain admin caller."""
     request = mocker.MagicMock()
@@ -111,7 +105,6 @@ async def test_admin_access_only_allows_admin(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_access_only_allows_maintainer(mocker):
     """PUT .../is_auditor assignment succeeds for a maintainer caller."""
     request = mocker.MagicMock()
@@ -122,7 +115,6 @@ async def test_admin_access_only_allows_maintainer(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_maintainer_access_only_denies_pure_auditor(mocker):
     """Pure auditor gets 403 from maintainer_access_only (gates budget write routes)."""
     request = mocker.MagicMock()

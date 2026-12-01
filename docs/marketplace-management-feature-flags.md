@@ -92,10 +92,7 @@ A moderator is any user for whom `is_admin_or_maintainer` is true — that is,
 `is_admin` **or** `is_maintainer` (`rest_api/security/permissions.py:20`). How
 those resolve depends on your deployment:
 
-- `ENABLE_USER_MANAGEMENT=true` (expected in production): both come from the
-  database user record.
-- `ENABLE_USER_MANAGEMENT=false`: `is_admin` is IDP-role based — the user id
-  matches `ADMIN_USER_ID`, or the user carries `ADMIN_ROLE_NAME`.
+- Production: both come from the database user record.
 - `ENV=local`: every user is an admin. A dev-only override — never relied on in
   production.
 

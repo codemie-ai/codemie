@@ -32,6 +32,7 @@ from codemie.core.workflow_models import (
     WorkflowExecutionStatusEnum,
 )
 from codemie.core.workflow_models.workflow_config import WorkflowMode, WorkflowConfig
+from codemie.configs import config
 from codemie.rest_api.main import app
 from codemie.rest_api.security.user import User
 
@@ -55,6 +56,16 @@ WORKFLOW_EXECUTIONS_URL = f"/v1/workflows/{WORKFLOW_ID}/executions"
 EXPORT_WORKFLOW_EXECUTION_URL = f"{WORKFLOW_EXECUTIONS_URL}/{EXECUTION_ID}/export"
 RESUME_URL = f"/v1/workflows/{WORKFLOW_ID}/executions/{EXECUTION_ID}/resume"
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def mock_dev_header_user(monkeypatch):
+    monkeypatch.setattr(config, "ENV", "local")
+    with patch(
+        "codemie.service.user.authentication_service.authentication_service.authenticate_dev_header",
+        return_value=USER,
+    ):
+        yield
 
 
 @pytest.fixture

@@ -50,7 +50,7 @@ def _get_local_login_cookies(request: Request) -> dict[str, str]:
 @router.get("/login/{port}")
 async def login(request: Request, port: int = Path(..., ge=1, le=65535)):
     token = {"provider": config.IDP_PROVIDER}
-    if token["provider"] == "local" and config.ENABLE_USER_MANAGEMENT:
+    if token["provider"] == "local":
         token["cookies"] = _get_local_login_cookies(request)
         if not token["cookies"]:
             login_url = f"{config.FRONTEND_URL}/auth/sign-in?next={get_api_root_path()}/v1/auth/login/{port}"

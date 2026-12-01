@@ -53,7 +53,6 @@ FORBIDDEN_VENDOR_TERMS = ("servicenow", "epam_project_code", "action")
 def api_switched_on(monkeypatch):
     monkeypatch.setattr(provisioning_access, "_provisioning_routes", frozenset())
     monkeypatch.setattr(config, "PROVISIONING_API_ENABLED", True)
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
 
 
 @pytest.fixture
@@ -73,7 +72,7 @@ def act_as():
     """Mount the API on a fresh app whose real authenticate() resolves every request to `user`."""
     provider = MagicMock()
     with (
-        patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
         patch("codemie.rest_api.security.authentication.IdpFactory"),
         patch("codemie.rest_api.security.teams_authentication_resolver.is_teams_bot_request", return_value=False),
     ):

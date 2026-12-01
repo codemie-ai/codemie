@@ -89,7 +89,7 @@ class TestPrebuiltAssistant(unittest.TestCase):
             self.assertNotIn(assistant.name, self.admin_only_assistants)
 
     def test_prebuilt_assistants_admin_only_assistants_included_for_admin_user(self):
-        user = User(id="admin_user", roles=["admin"])
+        user = User(id="admin_user", roles=["admin"], is_admin=True)
         expected_prebuilt_assistants_count = 33
 
         assistants = PrebuiltAssistant.prebuilt_assistants(user)

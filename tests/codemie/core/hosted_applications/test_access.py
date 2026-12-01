@@ -411,12 +411,6 @@ def test_manageable_has_no_grant_term():
         assert "permissions" not in _sql(access.manageable(APPS, sa.literal("u-outsider"), action))
 
 
-@pytest.fixture
-def user_management_on(monkeypatch):
-    monkeypatch.setattr(access.config, "ENABLE_USER_MANAGEMENT", True)
-    monkeypatch.setattr("codemie.rest_api.models.permission.config.ENABLE_USER_MANAGEMENT", True)
-
-
 def _grant(connection, app_id, user_id, level=Action.READ):
     connection.execute(
         PERMISSIONS.insert().values(
@@ -434,7 +428,7 @@ def _matches(connection, app_id, condition):
     return connection.execute(sa.select(APPS.c.id).where(APPS.c.id == app_id, condition)).first() is not None
 
 
-def test_a_grant_makes_the_app_readable_but_not_manageable(engine, user_management_on):
+def test_a_grant_makes_the_app_readable_but_not_manageable(engine):
     with engine.begin() as connection:
         app_id = seed_app(connection, "u-creator")
         uid = sa.literal("u-outsider")
@@ -447,7 +441,7 @@ def test_a_grant_makes_the_app_readable_but_not_manageable(engine, user_manageme
         assert not _matches(connection, app_id, access.readable(APPS, uid))
 
 
-def test_a_grant_does_not_open_a_suspended_app_or_an_ineligible_user(engine, user_management_on):
+def test_a_grant_does_not_open_a_suspended_app_or_an_ineligible_user(engine):
     with engine.begin() as connection:
         suspended = seed_app(connection, "u-creator", security_state="suspended")
         clear = seed_app(connection, "u-creator")
@@ -457,13 +451,6 @@ def test_a_grant_does_not_open_a_suspended_app_or_an_ineligible_user(engine, use
         assert not _matches(connection, suspended, access.readable(APPS, sa.literal("u-outsider")))
         assert _matches(connection, clear, access.readable(APPS, sa.literal("u-outsider")))
         assert not _matches(connection, clear, access.readable(APPS, sa.literal("u-ext")))
-
-
-def test_grants_are_ignored_while_user_management_is_off(engine):
-    with engine.begin() as connection:
-        app_id = seed_app(connection, "u-creator")
-        _grant(connection, app_id, "u-outsider")
-        assert not _matches(connection, app_id, access.readable(APPS, sa.literal("u-outsider")))
 
 
 def _may_remove(connection, resource_id, persona):
@@ -564,7 +551,7 @@ def _sharing_user(persona):
 
 
 @pytest.mark.parametrize(("persona", "expected_admitted"), SHARING_PERSONAS.items())
-def test_is_sharing_manager_equals_the_sql_sharing_manager(engine, user_management_on, persona, expected_admitted):
+def test_is_sharing_manager_equals_the_sql_sharing_manager(engine, persona, expected_admitted):
     user = _sharing_user(persona)
     with engine.begin() as connection:
         _seed_other_project_admin(connection)

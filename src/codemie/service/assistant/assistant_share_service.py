@@ -25,7 +25,6 @@ from __future__ import annotations
 from sqlalchemy import Text, cast, select
 from sqlmodel import Session
 
-from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.assistant import Assistant, AssistantConfiguration, AssistantRequest
 from codemie.rest_api.models.base import BaseModelWithSQLSupport
@@ -114,15 +113,8 @@ class AssistantShareService:
     def ensure_no_personal_integration_if_shared(
         cls, assistant_id: str, assistant_like: Assistant | AssistantRequest | AssistantConfiguration
     ) -> None:
-        """Reject a config with personal integrations for an assistant shared with named users.
-
-        Inactive when user management is off: named grants are not honored then, so nothing is shared.
-        """
-        if (
-            config.ENABLE_USER_MANAGEMENT
-            and cls.has_named_grants(assistant_id)
-            and cls.assistant_uses_personal_integration(assistant_like)
-        ):
+        """Reject a config with personal integrations for an assistant shared with named users."""
+        if cls.has_named_grants(assistant_id) and cls.assistant_uses_personal_integration(assistant_like):
             raise ExtendedHTTPException(
                 code=400,
                 message="Personal integrations cannot be used in a shared assistant. "

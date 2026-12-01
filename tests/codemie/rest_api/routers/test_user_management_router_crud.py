@@ -148,10 +148,9 @@ class TestCreateUser:
     ):
         """Test successful user creation in local mode.
 
-        AC: Super admin can create users when ENABLE_USER_MANAGEMENT=True and IDP_PROVIDER=local
+        AC: Super admin can create users when IDP_PROVIDER=local
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         request_data = UserCreateRequest(
@@ -195,7 +194,6 @@ class TestCreateUser:
         create_local_user_with_flow. Previously create_user() never forwarded
         data.is_auditor, so requested auditors were silently created as is_auditor=False.
         """
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         request_data = UserCreateRequest(
@@ -214,35 +212,12 @@ class TestCreateUser:
         assert call_kwargs.get("is_auditor") is True
 
     @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_create_user_disabled_management(self, mock_config, admin_user):
-        """Test user creation fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = UserCreateRequest(
-            email="newuser@example.com",
-            username="newuser",
-            password="SecurePass123!",
-        )
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            create_user(request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
-    @patch("codemie.rest_api.routers.user_management_router.config")
     def test_create_user_non_local_mode(self, mock_config, admin_user):
         """Test user creation fails in IDP mode.
 
         AC: Returns 400 when IDP_PROVIDER is not 'local'
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "keycloak"
 
         request_data = UserCreateRequest(
@@ -262,12 +237,10 @@ class TestCreateUser:
 class TestUpdateUser:
     """Tests for PUT /v1/admin/users/{user_id} endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_update_user_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
         mock_user_detail,
     ):
@@ -276,7 +249,6 @@ class TestUpdateUser:
         AC: Super admin can update user fields
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = UserUpdateRequest(
             name="Updated Name",
@@ -311,12 +283,10 @@ class TestUpdateUser:
         )
 
     @pytest.mark.parametrize("caller_fixture", ["admin_user", "maintainer_user"])
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_update_user_forwards_is_auditor(
         self,
         mock_service,
-        mock_config,
         caller_fixture,
         mock_user_detail,
         request,
@@ -329,7 +299,6 @@ class TestUpdateUser:
         role that is authorized to reach this router function (admin_access_only allows
         both admin and maintainer via resolve_is_admin auto-promotion).
         """
-        mock_config.ENABLE_USER_MANAGEMENT = True
         caller = request.getfixturevalue(caller_fixture)
 
         request_data = UserUpdateRequest(is_auditor=True)
@@ -344,12 +313,10 @@ class TestUpdateUser:
         call_kwargs = mock_service.update_user_fields.call_args.kwargs
         assert call_kwargs.get("is_auditor") is True
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_update_user_with_project_limit(
         self,
         mock_service,
-        mock_config,
         admin_user,
         mock_user_detail,
     ):
@@ -358,7 +325,6 @@ class TestUpdateUser:
         AC: Supports setting project_limit to explicit values or null
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = UserUpdateRequest(
             project_limit=5,
@@ -376,34 +342,14 @@ class TestUpdateUser:
         assert call_kwargs["project_limit"] == 5
         assert call_kwargs["project_limit_provided"] is True
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_update_user_disabled_management(self, mock_config, admin_user):
-        """Test user update fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = UserUpdateRequest(name="Updated Name")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            update_user("user-456", request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestDeactivateUser:
     """Tests for DELETE /v1/admin/users/{user_id} endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_deactivate_user_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful user deactivation.
@@ -411,7 +357,6 @@ class TestDeactivateUser:
         AC: Super admin can deactivate users (soft delete)
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.deactivate_user_flow.return_value = {"message": "User deactivated"}
 
@@ -425,31 +370,13 @@ class TestDeactivateUser:
             admin_user,
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_deactivate_user_disabled_management(self, mock_config, admin_user):
-        """Test user deactivation fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            deactivate_user("user-456", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestReactivateUser:
     """Tests for POST /v1/admin/users/{user_id}/reactivate endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_reactivate_user_success(self, mock_service, mock_config, admin_user):
+    def test_reactivate_user_success(self, mock_service, admin_user):
         """Admin reactivates a user; the service result is returned unchanged."""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.reactivate_user_flow.return_value = {"id": "user-456", "is_active": True}
 
         result = reactivate_user("user-456", admin_user, None)
@@ -457,25 +384,10 @@ class TestReactivateUser:
         assert result == {"id": "user-456", "is_active": True}
         mock_service.reactivate_user_flow.assert_called_once_with("user-456", admin_user)
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_reactivate_user_disabled_management(self, mock_service, mock_config, admin_user):
-        """Returns 400 and does not call the service when ENABLE_USER_MANAGEMENT=False."""
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            reactivate_user("user-456", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-        mock_service.reactivate_user_flow.assert_not_called()
-
     @pytest.mark.parametrize("code", [404, 409])
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_reactivate_user_service_errors_propagate(self, mock_service, mock_config, admin_user, code):
+    def test_reactivate_user_service_errors_propagate(self, mock_service, admin_user, code):
         """Service 404/409 errors propagate unchanged."""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.reactivate_user_flow.side_effect = ExtendedHTTPException(code=code, message="boom")
 
         with pytest.raises(ExtendedHTTPException) as exc_info:
@@ -489,12 +401,10 @@ class TestReactivateUser:
 class TestAdminChangePassword:
     """Tests for PUT /v1/admin/users/{user_id}/password endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.password_management_service")
     def test_admin_change_password_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful admin password change.
@@ -502,7 +412,6 @@ class TestAdminChangePassword:
         AC: Super admin can change user password without current password
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = AdminPasswordChangeRequest(new_password="NewSecurePass123!")
 
@@ -519,24 +428,6 @@ class TestAdminChangePassword:
             actor_user_id="admin-123",
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_admin_change_password_disabled_management(self, mock_config, admin_user):
-        """Test admin password change fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = AdminPasswordChangeRequest(new_password="NewSecurePass123!")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            admin_change_password("user-456", request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 # ===========================================
 # Project Access Management Tests
@@ -546,12 +437,10 @@ class TestAdminChangePassword:
 class TestProjectAccess:
     """Tests for project access management endpoints."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_assign_project_access_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful project access assignment.
@@ -559,7 +448,6 @@ class TestProjectAccess:
         AC: Super admin can grant project access to users
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = ProjectAccessRequest(
             project_name="demo-project",
@@ -580,12 +468,10 @@ class TestProjectAccess:
             actor=admin_user,
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_assign_project_access_as_admin(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test assigning project access with admin privileges.
@@ -593,7 +479,6 @@ class TestProjectAccess:
         AC: Can assign users as project admins
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = ProjectAccessRequest(
             project_name="demo-project",
@@ -610,30 +495,10 @@ class TestProjectAccess:
         call_kwargs = mock_service.grant_project_access.call_args[1]
         assert call_kwargs["is_project_admin"] is True
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_assign_project_access_disabled_management(self, mock_config, admin_user):
-        """Test project access assignment fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = ProjectAccessRequest(project_name="demo-project")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            add_project_access("user-456", request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_revoke_project_access_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful project access revocation.
@@ -641,7 +506,6 @@ class TestProjectAccess:
         AC: Super admin can revoke project access from users
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.revoke_project_access.return_value = {"message": "Access revoked"}
 
@@ -656,22 +520,6 @@ class TestProjectAccess:
             actor=admin_user,
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_revoke_project_access_disabled_management(self, mock_config, admin_user):
-        """Test project access revocation fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            remove_project_access("user-456", "demo-project", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 # ===========================================
 # Knowledge Base Access Management Tests
@@ -681,12 +529,10 @@ class TestProjectAccess:
 class TestKnowledgeBaseAccess:
     """Tests for knowledge base access management endpoints."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_assign_kb_access_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful knowledge base access assignment.
@@ -694,7 +540,6 @@ class TestKnowledgeBaseAccess:
         AC: Super admin can grant knowledge base access to users
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = KnowledgeBaseAccessRequest(kb_name="docs-kb")
 
@@ -711,30 +556,10 @@ class TestKnowledgeBaseAccess:
             actor_user_id="admin-123",
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_assign_kb_access_disabled_management(self, mock_config, admin_user):
-        """Test knowledge base access assignment fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = KnowledgeBaseAccessRequest(kb_name="docs-kb")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            add_knowledge_base_access("user-456", request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_revoke_kb_access_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful knowledge base access revocation.
@@ -742,7 +567,6 @@ class TestKnowledgeBaseAccess:
         AC: Super admin can revoke knowledge base access from users
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.revoke_kb_access.return_value = {"message": "KB access revoked"}
 
@@ -757,22 +581,6 @@ class TestKnowledgeBaseAccess:
             actor_user_id="admin-123",
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_revoke_kb_access_disabled_management(self, mock_config, admin_user):
-        """Test knowledge base access revocation fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            remove_knowledge_base_access("user-456", "docs-kb", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 # ===========================================
 # Additional Endpoint Tests for Coverage
@@ -782,12 +590,10 @@ class TestKnowledgeBaseAccess:
 class TestListUsers:
     """Tests for GET /v1/admin/users endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_list_users_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful user listing with pagination.
@@ -795,7 +601,6 @@ class TestListUsers:
         AC: Super admin can list users with pagination
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_response = PaginatedUserListResponse(
             data=[
@@ -834,40 +639,14 @@ class TestListUsers:
         assert result == mock_response
         mock_service.list_users_with_flow.assert_called_once()
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_list_users_disabled_management(self, mock_config, admin_user):
-        """Test user listing fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            list_users(
-                page=0,
-                per_page=20,
-                search=None,
-                filters=None,
-                sort_by=None,
-                sort_order="asc",
-                user=admin_user,
-            )
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestGetUser:
     """Tests for GET /v1/admin/users/{user_id} endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
     def test_get_user_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
         mock_user_detail,
     ):
@@ -876,7 +655,6 @@ class TestGetUser:
         AC: Super admin can get user details
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.get_user_detail.return_value = mock_user_detail
 
@@ -887,32 +665,14 @@ class TestGetUser:
         assert result == mock_user_detail
         mock_service.get_user_detail.assert_called_once()
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_get_user_disabled_management(self, mock_config, admin_user):
-        """Test user detail retrieval fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            get_user("user-456", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestGetUserProjects:
     """Tests for GET /v1/admin/users/{user_id}/projects endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_get_user_projects_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful retrieval of user's project access.
@@ -920,7 +680,6 @@ class TestGetUserProjects:
         AC: Super admin can view user's project access
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.get_user_projects_list.return_value = {
             "projects": [
@@ -936,32 +695,14 @@ class TestGetUserProjects:
         assert len(result["projects"]) == 1
         mock_service.get_user_projects_list.assert_called_once_with("user-456")
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_get_user_projects_disabled_management(self, mock_config, admin_user):
-        """Test getting user projects fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            get_user_projects("user-456", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestUpdateProjectAccess:
     """Tests for PUT /v1/admin/users/{user_id}/projects/{project_name} endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_update_project_access_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful project access update.
@@ -969,7 +710,6 @@ class TestUpdateProjectAccess:
         AC: Super admin can update user's project admin status
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         request_data = ProjectAccessUpdateRequest(is_project_admin=True)
 
@@ -987,34 +727,14 @@ class TestUpdateProjectAccess:
             actor=admin_user,
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_update_project_access_disabled_management(self, mock_config, admin_user):
-        """Test project access update fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        request_data = ProjectAccessUpdateRequest(is_project_admin=True)
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            update_project_access("user-456", "demo-project", request_data, admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message
-
 
 class TestGetUserKnowledgeBases:
     """Tests for GET /v1/admin/users/{user_id}/knowledge-bases endpoint."""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
     def test_get_user_knowledge_bases_success(
         self,
         mock_service,
-        mock_config,
         admin_user,
     ):
         """Test successful retrieval of user's knowledge base access.
@@ -1022,7 +742,6 @@ class TestGetUserKnowledgeBases:
         AC: Super admin can view user's knowledge base access
         """
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
 
         mock_service.get_user_knowledge_bases_list.return_value = {
             "knowledge_bases": [{"kb_name": "docs-kb", "date": datetime.now()}]
@@ -1035,19 +754,3 @@ class TestGetUserKnowledgeBases:
         assert "knowledge_bases" in result
         assert len(result["knowledge_bases"]) == 1
         mock_service.get_user_knowledge_bases_list.assert_called_once_with("user-456")
-
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_get_user_knowledge_bases_disabled_management(self, mock_config, admin_user):
-        """Test getting user knowledge bases fails when user management is disabled.
-
-        AC: Returns 400 when ENABLE_USER_MANAGEMENT=False
-        """
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            get_user_knowledge_bases("user-456", admin_user, None)
-
-        assert exc_info.value.code == 400
-        assert "User management not enabled" in exc_info.value.message

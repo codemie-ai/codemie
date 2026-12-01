@@ -74,13 +74,13 @@ def kata_service(mock_repository, mock_progress_repository, mock_interaction_rep
 @pytest.fixture
 def admin_user():
     """Admin user fixture."""
-    return User(id="admin123", username="admin", name="Admin User", roles=["admin"])
+    return User(id="admin123", username="admin", name="Admin User", roles=["admin"], is_admin=True)
 
 
 @pytest.fixture
 def regular_user():
     """Regular user fixture."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="user123", username="user", name="Regular User", is_admin=False)
 
 

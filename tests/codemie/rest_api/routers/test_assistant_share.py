@@ -34,8 +34,7 @@ def client():
     from codemie.rest_api.routers.assistant import management as assistant_router
 
     app.dependency_overrides[assistant_router.authenticate] = lambda: _auth_user()
-    with patch("codemie.rest_api.routers.assistant.management.config.ENABLE_USER_MANAGEMENT", True):
-        yield TestClient(app)
+    yield TestClient(app)
     app.dependency_overrides = {}
 
 
@@ -100,20 +99,6 @@ def test_sharable_users_filters_internal_only(client):
 
 
 @pytest.mark.parametrize("method,url,body,svc_method", _ROUTES)
-def test_share_routes_return_400_when_user_management_disabled(client, method, url, body, svc_method):
-    with (
-        patch("codemie.rest_api.routers.assistant.management.config.ENABLE_USER_MANAGEMENT", False),
-        patch(_FIND) as find,
-        patch(f"{_SVC}.{svc_method}") as svc,
-    ):
-        resp = client.request(method, url, json=body)
-    assert resp.status_code == 400
-    assert "User management not enabled" in resp.text
-    find.assert_not_called()
-    svc.assert_not_called()
-
-
-@pytest.mark.parametrize("method,url,body,svc_method", _ROUTES)
 def test_share_routes_return_404_for_unknown_assistant(client, method, url, body, svc_method):
     with patch(_FIND, return_value=None), patch(f"{_SVC}.{svc_method}") as svc:
         resp = client.request(method, url, json=body)
@@ -170,7 +155,6 @@ def _run_update(request, repo, *, has_grants, setting_type):
         patch(f"{_UPD}.GuardrailService"),
         patch(f"{_UPD}._track_assistant_management_metric"),
         patch(f"{_UPD}.AssistantRepository", return_value=repo),
-        patch("codemie.service.assistant.assistant_share_service.config.ENABLE_USER_MANAGEMENT", True),
         patch(f"{_SVC}.has_named_grants", return_value=has_grants),
         patch(_SETTINGS, return_value=stored),
     ):

@@ -180,6 +180,11 @@ async def test_group_a_returns_200_empty_when_elasticsearch_unconfigured(path):
             "codemie.configs.customer_config.CustomerConfig.is_feature_enabled",
             return_value=True,
         ),
+        patch(
+            "codemie.service.analytics.handlers.user_handler.user_repository.aquery_active_users",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
     ):
         transport = ASGITransport(app=_APP)
         async with AsyncClient(transport=transport, base_url="http://testserver") as ac:

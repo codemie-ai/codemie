@@ -45,10 +45,8 @@ def admin_user():
 
 
 class TestSetDefaultProjectEndpoint:
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
-    def test_calls_service_with_correct_args(self, mock_service, mock_config, admin_user):
-        mock_config.ENABLE_USER_MANAGEMENT = True
+    def test_calls_service_with_correct_args(self, mock_service, admin_user):
         mock_service.set_default_project.return_value = {"message": "Default project set successfully"}
 
         result = set_default_project("user-456", "demo-project", admin_user, None)
@@ -58,21 +56,10 @@ class TestSetDefaultProjectEndpoint:
             user_id="user-456", project_name="demo-project", actor=admin_user
         )
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_disabled_management_returns_400(self, mock_config, admin_user):
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            set_default_project("user-456", "demo-project", admin_user, None)
-
-        assert exc_info.value.code == 400
-
 
 class TestClearDefaultProjectEndpoint:
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_access_service")
-    def test_calls_service_with_correct_args(self, mock_service, mock_config, admin_user):
-        mock_config.ENABLE_USER_MANAGEMENT = True
+    def test_calls_service_with_correct_args(self, mock_service, admin_user):
         mock_service.clear_default_project.return_value = {"message": "Default project cleared successfully"}
 
         result = clear_default_project("user-456", "demo-project", admin_user, None)
@@ -81,15 +68,6 @@ class TestClearDefaultProjectEndpoint:
         mock_service.clear_default_project.assert_called_once_with(
             user_id="user-456", project_name="demo-project", actor=admin_user
         )
-
-    @patch("codemie.rest_api.routers.user_management_router.config")
-    def test_disabled_management_returns_400(self, mock_config, admin_user):
-        mock_config.ENABLE_USER_MANAGEMENT = False
-
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            clear_default_project("user-456", "demo-project", admin_user, None)
-
-        assert exc_info.value.code == 400
 
 
 class TestDefaultProjectPermissionGate:
@@ -110,7 +88,6 @@ class TestDefaultProjectPermissionGate:
         assert admin_or_maintainer_access_only in dependencies
 
     @pytest.mark.asyncio
-    @patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True)
     @patch("codemie.rest_api.security.user.config.ENV", "production")
     @pytest.mark.parametrize(
         "flags,allowed",

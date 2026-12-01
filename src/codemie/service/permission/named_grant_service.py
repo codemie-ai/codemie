@@ -34,7 +34,6 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from codemie.configs import config
 from codemie.core.ability import Action, PreloadedGrants, levels_covering
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import CreatedByUser
@@ -674,8 +673,6 @@ def load_class_grants(user: User, class_name: str) -> PreloadedGrants | None:
     resource_type = resource_type_for_class(class_name)
     if resource_type is None:
         return None
-    if not config.ENABLE_USER_MANAGEMENT:
-        return _preloaded(resource_type, [])  # ``live_grants`` is empty then; skip the round trip
     with Session(BaseModelWithSQLSupport.get_engine()) as session:
         return preload(session, resource_type, user)
 

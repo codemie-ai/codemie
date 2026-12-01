@@ -153,11 +153,8 @@ def identity_authority(config) -> IdentityAuthority:
     """The identity settings of hosted applications: CodeMie user management.
 
     Every sign-in provider works, because the feature binds the user that the platform has already
-    authenticated. The persistent user table serves membership checks and people search, so user management
-    is required.
+    authenticated. The persistent user table serves membership checks and people search.
     """
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ValueError("Hosted applications need user management (ENABLE_USER_MANAGEMENT=true)")
     if str(getattr(config, "IDP_PROVIDER", "local")).lower() != "local" and not _enterprise_idp_available():
         raise ValueError("The configured identity provider is not installed")
     return IdentityAuthority(max(5, int(getattr(config, "JWKS_LEEWAY_SECONDS", 5))))

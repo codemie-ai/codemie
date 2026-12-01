@@ -58,7 +58,7 @@ WRITERS = {"admin", "maintainer"}
 
 def make_user(label: str) -> User:
     kwargs, _ = ROLES[label]
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id=f"user-{label}", email=f"{label}@example.com", **kwargs)
 
 
@@ -80,15 +80,13 @@ def project_row(**extra) -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
-def _user_management_on():
+def _stub_settings_and_cost_center():
     with (
-        patch("codemie.rest_api.routers.projects._common.config") as cfg,
         patch("codemie.rest_api.routers.projects.crud.SettingsService") as crud_settings,
         patch("codemie.rest_api.routers.projects.management.SettingsService") as mgmt_settings,
         patch("codemie.rest_api.routers.projects.crud._resolve_cost_center_name", return_value=None),
         patch("codemie.rest_api.routers.projects.management._resolve_cost_center_name", return_value=None),
     ):
-        cfg.ENABLE_USER_MANAGEMENT = True
         crud_settings.get_enforce_member_spend_limits.return_value = False
         mgmt_settings.get_enforce_member_spend_limits.return_value = False
         yield
@@ -383,7 +381,7 @@ def real_create_service():
 
 
 def _ordinary_user() -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="user-creator", email="creator@example.com", project_names=["demo"])
 
 

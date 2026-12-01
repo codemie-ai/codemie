@@ -185,9 +185,8 @@ def test_can_passes_the_action_to_the_granted_role():
     assert calls == [Action.READ]
 
 
-def test_is_shared_with_fails_closed_without_a_preload(monkeypatch):
+def test_is_shared_with_fails_closed_without_a_preload():
     """No preload means no grant: the assistant does no per-object lookup (shared named-grant rule)."""
-    monkeypatch.setattr("codemie.rest_api.models.permission.config.ENABLE_USER_MANAGEMENT", True)
     assistant = _make_assistant(project="proj", shared=False)
     with (
         patch("codemie.rest_api.models.assistant.Session") as assistant_session,

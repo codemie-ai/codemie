@@ -41,7 +41,7 @@ sample_metrics_request = {
 
 @pytest.mark.anyio
 @patch.object(BaseMonitoringService, 'send_count_metric')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_send_metric_success(mock_authenticate, mock_send_count_metric):
     # Arrange
     mock_authenticate.return_value = User(id="user123", name="testuser", username="testuser@example.com")
@@ -72,7 +72,7 @@ async def test_send_metric_success(mock_authenticate, mock_send_count_metric):
 
 @pytest.mark.anyio
 @patch.object(BaseMonitoringService, 'send_count_metric')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_send_metric_includes_chrome_extension_header(mock_authenticate, mock_send_count_metric):
     # Arrange
     mock_authenticate.return_value = User(id="user123", name="testuser", username="testuser@example.com")
@@ -105,7 +105,7 @@ async def test_send_metric_includes_chrome_extension_header(mock_authenticate, m
 
 @pytest.mark.anyio
 @patch.object(BaseMonitoringService, 'send_count_metric')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_send_metric_minimal(mock_authenticate, mock_send_count_metric):
     # Arrange
     mock_authenticate.return_value = User(id="user123", name="testuser", username="testuser@example.com")
@@ -131,7 +131,7 @@ async def test_send_metric_minimal(mock_authenticate, mock_send_count_metric):
 
 @pytest.mark.anyio
 @patch.object(BaseMonitoringService, 'send_count_metric')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_send_metric_decodes_repository_branch_and_passes_project_raw(mock_authenticate, mock_send_count_metric):
     # Arrange
     mock_authenticate.return_value = User(id="user123", name="testuser", username="testuser@example.com")
@@ -169,7 +169,7 @@ async def test_send_metric_decodes_repository_branch_and_passes_project_raw(mock
 
 @pytest.mark.anyio
 @patch.object(BaseMonitoringService, 'send_count_metric')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_send_metric_without_attribution_headers_unaffected(mock_authenticate, mock_send_count_metric):
     # Arrange
     mock_authenticate.return_value = User(id="user123", name="testuser", username="testuser@example.com")

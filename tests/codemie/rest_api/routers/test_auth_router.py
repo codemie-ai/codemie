@@ -38,7 +38,6 @@ def _decode_token_from_redirect(location: str) -> dict:
 
 def test_login_local_provider_forwards_valid_auth_cookie(monkeypatch):
     monkeypatch.setattr(auth_router.config, "IDP_PROVIDER", "local")
-    monkeypatch.setattr(auth_router.config, "ENABLE_USER_MANAGEMENT", True)
     monkeypatch.setattr(auth_router.config, "AUTH_COOKIE_NAME", "codemie_access_token")
 
     validator = MagicMock()
@@ -63,7 +62,6 @@ def test_login_local_provider_forwards_valid_auth_cookie(monkeypatch):
 
 def test_login_local_provider_redirects_to_sign_in_when_cookie_invalid(monkeypatch):
     monkeypatch.setattr(auth_router.config, "IDP_PROVIDER", "local")
-    monkeypatch.setattr(auth_router.config, "ENABLE_USER_MANAGEMENT", True)
     monkeypatch.setattr(auth_router.config, "AUTH_COOKIE_NAME", "codemie_access_token")
     monkeypatch.setattr(auth_router.config, "FRONTEND_URL", "http://frontend.local")
     monkeypatch.setattr(auth_router.config, "API_ROOT_PATH", "")
@@ -86,7 +84,6 @@ def test_login_local_provider_redirects_to_sign_in_when_cookie_invalid(monkeypat
 
 def test_login_local_provider_accepts_bearer_header_when_cookie_missing(monkeypatch):
     monkeypatch.setattr(auth_router.config, "IDP_PROVIDER", "local")
-    monkeypatch.setattr(auth_router.config, "ENABLE_USER_MANAGEMENT", True)
     monkeypatch.setattr(auth_router.config, "AUTH_COOKIE_NAME", "codemie_access_token")
 
     validator = MagicMock()

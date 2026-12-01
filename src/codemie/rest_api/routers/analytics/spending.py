@@ -276,12 +276,6 @@ async def get_user_spending(
 
 async def _resolve_admin_budget_subject(user: "User", user_id: str) -> tuple[str, str | None, str | None]:
     """Look up target user for admin budget view; raise if not found or not authorized."""
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(
-            code=status.HTTP_400_BAD_REQUEST,
-            message="user_id parameter requires ENABLE_USER_MANAGEMENT to be enabled.",
-            help="Remove the user_id parameter or enable user management.",
-        )
     from codemie.clients.postgres import get_session
     from codemie.repository.user_project_repository import user_project_repository
     from codemie.service.user.user_management_service import UserManagementService
@@ -334,8 +328,7 @@ async def get_user_budget_usage(
         description=(
             "Optional target user ID. When provided, returns budget usage for that user. "
             "Requires the caller to be a global admin, maintainer, or project admin "
-            "for at least one project the target user belongs to. "
-            "Only valid when ENABLE_USER_MANAGEMENT=True."
+            "for at least one project the target user belongs to."
         ),
     ),
 ) -> TabularResponse:

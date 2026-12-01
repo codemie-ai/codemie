@@ -1,0 +1,279 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001/002/003 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all: CR-001 (remove allow_stand_in), CR-002, CR-003 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001/002/003 resolved"
+    }
+  ],
+  "reviewed_head": "1edc26449a883a85a852565c380e7b2aa5def398",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The only blocking finding, CR-001, is resolved: LocalIdp.authenticate (idp/local.py:70) no longer takes allow_stand_in, the stand-in exists only on the ENV=local early return (:97), a missing or failed DB lookup raises 401 (:106-111), and authentication.py:129 and the tests no longer pass or assert it. Advisory CR-002 and CR-003 are also resolved. Business and standards rows are carried forward from the prior verdict.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "auth",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/security/idp/local.py",
+      "line": 71,
+      "title": "LocalIdp keeps allow_stand_in parameter",
+      "problem": "Spec Scope 4 requires LocalIdp.authenticate to lose allow_stand_in so the stand-in user exists only on the ENV=local early return and signed loopback callbacks always need an active users row. idp/local.py:71,75,80,120 still carry the parameter (default True) with live stand-in branches at :77 and :124; authentication.py:129 still passes allow_stand_in=False; tests/codemie/rest_api/security/idp/test_local_idp.py:240,254,263 and test_authentication.py:310 still pass or assert it, and the docstring at :86 documents it. signed_loopback is still used (via _stand_in_component), so only allow_stand_in is the leftover.",
+      "impact": "A required spec item (Scope 4 / AC5) is unmet. Non-loopback LocalIdp requests, which take the default True, on a non-local ENV with no users row or a failed DB lookup still receive a stand-in user, which the spec says must exist only on ENV=local. The default-path callers were not fully traced, so exact reachability is unconfirmed.",
+      "recommendation": "Remove allow_stand_in from _user_without_active_row and authenticate (and the docstring): no active row or a failed DB lookup raises _user_not_active() (401), with the stand-in kept only on the ENV=local early return. Drop the argument at authentication.py:129 and update test_local_idp.py and test_authentication.py. Confirm no caller relies on the default-True path first.",
+      "status": "resolved",
+      "check_notes": "local.py:70 signature has only signed_loopback; stand-in only at the ENV=local return (:97-98); DB failure and missing row raise 401 (:106-111); authentication.py:129 and tests no longer reference allow_stand_in.",
+      "fix": {
+        "change": "Removed allow_stand_in and the stand-in branches from LocalIdp.authenticate: outside ENV=local a failed lookup or missing active row raises 401; dropped the arg at authentication.py",
+        "test": "tests/codemie/rest_api/security/idp/test_local_idp.py::test_authenticate_refuses_user_missing_from_db, test_authenticate_refuses_when_the_lookup_fails"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/agents/tools/platform/test_platform_tool.py",
+      "line": 654,
+      "title": "Admin test users depend on ambient ENV",
+      "problem": "TestGetKeySpendingTool.setUp (test_platform_tool.py:654) and TestPlatformToolkit.setUp (test_platform_toolkit.py:60) build admin_user with roles=[\"admin\"] but no is_admin=True. Role-derived admin was removed from User.resolve_is_admin, so the user is admin only while config.ENV == \"local\" at construction; the tool checks user.is_admin.",
+      "impact": "Trigger: ENV set to a non-local value before setUp, such as test reordering or parallel runs after a test that leaves config.ENV changed. Passes today under the default local ENV, so no behaviour consequence in the normal run.",
+      "recommendation": "Construct admin_user with is_admin=True (as ADMIN at test_platform_tool.py:315 does) in both setUp methods.",
+      "status": "resolved",
+      "check_notes": "test_platform_tool.py:654 and test_platform_toolkit.py:60 now build admin_user with is_admin=True.",
+      "fix": {
+        "change": "admin_user fixtures in both platform test setUp methods now pass is_admin=True",
+        "test": "tests/codemie/agents/tools/platform/test_platform_tool.py, test_platform_toolkit.py"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/enterprise/litellm/test_cli_attribution_chain.py",
+      "line": 158,
+      "title": "No test pins proxy membership re-check",
+      "problem": "proxy_router._authorize_project_header (proxy_router.py:601) now always re-checks the live user_projects row for non-admin callers. No test covers a user whose cached project_names names the project but whose membership row is gone: the helper at test_cli_attribution_chain.py:66-69 always returns a membership, and the 403 test at :158-185 never reaches the lookup.",
+      "impact": "No behaviour consequence today; deleting or inverting the membership re-check would pass the suite and ship a stale-cache authorization bypass for up to the 30s cache window.",
+      "recommendation": "Add a test with project_names=[FOREIGN_PROJECT], aget_active_by_name_case_insensitive returning the application and user_project_repository.aget_by_user_and_project returning None, asserting _authorize_project_header raises ExtendedHTTPException with code 403.",
+      "status": "resolved",
+      "check_notes": "test_cli_attribution_chain.py:188-217 adds a 403 test with aget_by_user_and_project returning None and asserts the membership lookup was awaited.",
+      "fix": {
+        "change": "Added test where cached project_names names the project but the membership row is gone",
+        "test": "tests/enterprise/litellm/test_cli_attribution_chain.py::TestARegularUserNamingAProjectTheyCannotUseIsRefused::test_403_when_the_cached_project_list_names_a_project_whose_membership_row_is_gone"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Scope 1: ENABLE_USER_MANAGEMENT and IDP_USER_SNAPSHOT_* removed from config.py; local-provider rejection kept",
+      "status": "pass",
+      "notes": "config.py hunks remove the setting and snapshot settings; IDP_PROVIDER=local rejection kept"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: legacy_jwt.py, factory selection and protocol docstring mention deleted; persistent provider used directly",
+      "status": "pass",
+      "notes": "legacy_jwt.py and factory.py deleted; callers use PersistentUserProvider directly"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 3: JWT-claims support code deleted (snapshot service/repo/model, workspace helpers, off-branches)",
+      "status": "pass",
+      "notes": "all listed items removed; resolve_is_admin keeps ENV=local rule; no remaining references in src"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: LocalIdp.authenticate loses allow_stand_in and with_snapshot; stand-in only on ENV=local; _may_stand_in updated",
+      "status": "fail",
+      "notes": "with_snapshot removed and _may_stand_in updated, but allow_stand_in still a parameter (default True) at idp/local.py:71,80,120 with live stand-in branches"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 5: every user-management guard/helper deleted; routers registered unconditionally",
+      "status": "pass",
+      "notes": "guards removed across routers; main.py registers unconditionally; provisioning keeps PROVISIONING_API_ENABLED"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 6: switch-off short-circuits removed in CLI gate, user_handler, share service, permission, grants, attribution",
+      "status": "pass",
+      "notes": "all listed sites take the unconditional switch-on branch"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: lifespan helpers lose only the switch condition",
+      "status": "pass",
+      "notes": "other conditions in main.py helpers kept"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 8: hosted identity_authority no longer raises 'Hosted applications need user management'",
+      "status": "pass",
+      "notes": "raise removed in core/hosted_applications/settings.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 9: customer_config emits features:userManagement enabled=True as a constant",
+      "status": "pass",
+      "notes": "ComponentSetting(enabled=True); tests updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 10: OpenAPI sentence removed, baselines updated, guarded_app pin and profile id text removed",
+      "status": "pass",
+      "notes": "spending.py, openapi.json, guarded_app.py and profile test edited"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 11: text updates in env example, values.yaml, README, guides and docs pages; no new docs pages",
+      "status": "pass",
+      "notes": "named files edited; no new docs files"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12: tests - switch pins removed, snapshot/legacy tests deleted, new mock-based tests added",
+      "status": "pending-stage-7",
+      "notes": "new tests present; remaining proof is full-suite execution"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: switch absent from backend src/, tests/, values.yaml and README; setting the env var has no effect",
+      "status": "pass",
+      "notes": "only the env-var-ignored test remains; Config extra=ignore proven by test_config.py:160"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: LegacyJwtUserProvider and factory selection deleted; no JWT-claims membership path",
+      "status": "pass",
+      "notes": "no remaining get_user_provider or legacy_jwt references"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: first login of unknown IdP user creates a users row via create_user_from_idp",
+      "status": "pass",
+      "notes": "persistent path unchanged; unknown-user test present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: later logins sync only profile fields, never re-seed roles, memberships or project-admin",
+      "status": "pass",
+      "notes": "test asserts sync awaited, create and budget sync not awaited"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: all previously gated routers always registered with switch-on behavior; every switch-off branch deleted",
+      "status": "partial",
+      "notes": "routers and guards done, but LocalIdp allow_stand_in switch-off-era stand-in branch remains (idp/local.py:75,120)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: CLI analytics project gate always checks DB memberships",
+      "status": "pass",
+      "notes": "both sites unconditional; legacy-IDP test deleted"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: local-IdP superadmin bootstrap always runs on the persistent path",
+      "status": "pass",
+      "notes": "main.py condition drops the switch; bootstrap test asserts is_admin True"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: features:userManagement is enabled=true as a constant",
+      "status": "pass",
+      "notes": "customer_config.py enabled=True; tests assert it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: route list and router-guard baselines unchanged except the removed spending.py sentence",
+      "status": "pass",
+      "notes": "only openapi.json user_id description lines changed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: regression tests pass, no test runs in switch-off or JWT mode, full suite and make ruff pass",
+      "status": "pending-stage-7",
+      "notes": "suite and make ruff results are execution evidence owned by Stage 7"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "11 subjects in the review range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "no new source files; no leftover references to removed symbols in src, deploy-templates or guides; no untyped or Optional-style additions seen"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "adjudicated against development/security-patterns.md; central authenticate dependency kept; signed-loopback path uses allow_stand_in=False; IDP_PROVIDER=local checks intact"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "One critical blocking finding: LocalIdp.authenticate still carries the allow_stand_in parameter that spec Scope 4 / AC5 require removed (CR-001); 2 advisory test findings (CR-002, CR-003) are included in the findings total. 0 deferred; 14 candidates dismissed as noise or spec-intended (orphan idp_user_snapshots table, ignored env var and trigger-owner skip are spec-excluded). The diff is oversized (91 files), so not every changed file could be read in full; confidence is low.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "auth",
+      "public-api"
+    ]
+  }
+}

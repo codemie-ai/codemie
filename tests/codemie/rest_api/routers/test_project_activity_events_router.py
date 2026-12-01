@@ -343,8 +343,8 @@ class TestProjectActivityEventsRealAccessDependency:
         return User(id="pa-1", username="pa", roles=[])
 
     @pytest.fixture(autouse=True)
-    def _user_management_on(self):
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    def _non_local_env(self):
+        with patch.object(config, "ENV", "dev"):
             yield
 
     @pytest.mark.parametrize("suffix", ["", "/metadata"])

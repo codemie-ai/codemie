@@ -33,13 +33,13 @@ MEMBER_COLUMNS = [{"id": "user_id", "label": "User", "type": "string", "format":
 
 def _admin_user() -> User:
     """A global admin caller. ENV patched so is_admin is honoured, not recomputed from roles."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="caller-admin", username="admin", email="admin@corp.com", is_admin=True)
 
 
 def _project_admin_user(projects: list[str]) -> User:
     """A caller who is admin of `projects` only. ENV patched so is_admin is not forced True."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="caller-pa",
             username="pa",
@@ -52,7 +52,7 @@ def _project_admin_user(projects: list[str]) -> User:
 
 def _plain_user() -> User:
     """A caller who administers nothing."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="caller-plain",
             username="plain",

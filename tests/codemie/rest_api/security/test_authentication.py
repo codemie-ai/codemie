@@ -77,7 +77,7 @@ async def _authenticate_with_user(mocker, user: User) -> User:
     provider.authenticate_and_load_user = AsyncMock(return_value=user)
 
     with (
-        patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
         patch("codemie.rest_api.security.authentication.IdpFactory"),
     ):
         return await authenticate(request, internal_user_id=None, bind_key=None)
@@ -133,7 +133,7 @@ async def test_authenticate_sets_logging_username_from_user_username(mocker):
 @pytest.mark.anyio
 async def test_admin_access_only_success(mocker):
     request = mocker.MagicMock()
-    request.state.user = User(id='1', username='test', roles=['admin'])
+    request.state.user = User(id='1', username='test', roles=['admin'], is_admin=True)
 
     result = await admin_access_only(request)
     assert result is None
@@ -141,7 +141,6 @@ async def test_admin_access_only_success(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_access_only_allows_maintainer(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=False, is_maintainer=True)
@@ -152,7 +151,6 @@ async def test_admin_access_only_allows_maintainer(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_access_only_failure(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=False)
@@ -163,7 +161,6 @@ async def test_admin_access_only_failure(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_maintainer_access_only_failure_for_regular_admin(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=True, is_maintainer=False)
@@ -174,7 +171,6 @@ async def test_maintainer_access_only_failure_for_regular_admin(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_maintainer_access_only_success(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=True, is_maintainer=True)
@@ -185,7 +181,6 @@ async def test_maintainer_access_only_success(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_or_maintainer_access_only_success_for_maintainer(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=False, is_maintainer=True)
@@ -197,7 +192,6 @@ async def test_admin_or_maintainer_access_only_success_for_maintainer(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_admin_or_maintainer_access_only_failure_for_regular_user(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', roles=[], is_admin=False, is_maintainer=False)
@@ -312,13 +306,11 @@ async def test_authenticate_with_valid_hmac_signature(mocker):
         user = await authenticate(mock_request, internal_user_id=user_id, bind_key=headers["X-Bind-Key"])
 
     assert user.id == user_id
-    # Only the signed branch may read the owner's IDP-claims snapshot (EPMCDME-16625 AR-5)
-    assert local_auth.await_args.kwargs["signed_loopback"] is True
+    local_auth.assert_awaited_once_with(mock_request)
 
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_user_detail_access_maintainer():
     request = MagicMock()
     request.state.user = User(id="maintainer-1", username="maintainer", is_admin=False, is_maintainer=True, roles=[])
@@ -338,7 +330,6 @@ def test_application_access_check_success(mocker):
 
 
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 def test_application_access_check_failure(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', project_names=['app1'], is_admin=False)
@@ -356,7 +347,6 @@ def test_kb_access_check_success(mocker):
 
 
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 def test_kb_access_check_failure(mocker):
     request = mocker.MagicMock()
     request.state.user = User(id='1', username='test', knowledge_bases=['kb1'], is_admin=False)
@@ -367,7 +357,6 @@ def test_kb_access_check_failure(mocker):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_user_detail_access_admin():
     """Test that admins can access any user detail endpoint (Story 18)"""
     # Arrange
@@ -384,7 +373,6 @@ async def test_user_detail_access_admin():
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_user_detail_access_auditor():
     """EPMCDME-10930 spec 5.2: pure auditor gets access to GET /v1/admin/users/{id}
     via the auditor fast-path in project_admin_or_admin_user_detail_access.
@@ -402,7 +390,6 @@ async def test_user_detail_access_auditor():
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 @patch('codemie.repository.user_repository.user_repository')
 async def test_user_detail_access_auditor_skips_db_query(mock_user_repo):
     """EPMCDME-10930 spec 3.2: the auditor fast-path must be checked before the
@@ -423,7 +410,6 @@ async def test_user_detail_access_auditor_skips_db_query(mock_user_repo):
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 @patch('codemie.clients.postgres.get_session')
 @patch('codemie.repository.user_repository.user_repository')
 @patch('codemie.repository.user_project_repository.user_project_repository')
@@ -465,7 +451,6 @@ async def test_user_detail_access_project_admin_can_view(
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 @patch('codemie.clients.postgres.get_session')
 @patch('codemie.repository.user_repository.user_repository')
 @patch('codemie.repository.user_project_repository.user_project_repository')
@@ -505,7 +490,6 @@ async def test_user_detail_access_project_admin_cannot_view(
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_user_detail_access_regular_user_denied():
     """Test that regular users are denied access to user detail endpoint (Story 18)"""
     # Arrange
@@ -530,7 +514,6 @@ async def test_user_detail_access_regular_user_denied():
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_user_detail_access_project_admin_missing_user_id():
     """Test that project admin gets 403 when user_id is missing from path params (Story 18)"""
     # Arrange
@@ -553,7 +536,6 @@ async def test_user_detail_access_project_admin_missing_user_id():
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 @patch('codemie.clients.postgres.get_session')
 @patch('codemie.repository.user_repository.user_repository')
 async def test_user_detail_access_project_admin_user_not_exists(
@@ -606,7 +588,7 @@ class TestAuthenticateProvisioningScope:
         provider = MagicMock()
         provider.authenticate_and_load_user = AsyncMock(return_value=caller)
         with (
-            patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+            patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
             patch("codemie.rest_api.security.authentication.IdpFactory"),
             registered_clients(make_client()),
         ):
@@ -654,7 +636,7 @@ class TestAuthenticateTeamsSenderBranch:
         provider = MagicMock()
         provider.authenticate_and_load_user = AsyncMock(return_value=caller)
         with (
-            patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+            patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
             patch("codemie.rest_api.security.authentication.IdpFactory"),
         ):
             return await authenticate(request, internal_user_id=None, bind_key=None)
@@ -773,7 +755,7 @@ class TestTeamsSenderSwapReachesNonChatRouter:
         provider = MagicMock()
         provider.authenticate_and_load_user = AsyncMock(return_value=caller)
         with (
-            patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+            patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
             patch("codemie.rest_api.security.authentication.IdpFactory"),
         ):
             client = TestClient(self._build_app())
@@ -791,7 +773,7 @@ class TestTeamsSenderSwapReachesNonChatRouter:
         provider = MagicMock()
         provider.authenticate_and_load_user = AsyncMock(return_value=caller)
         with (
-            patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+            patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
             patch("codemie.rest_api.security.authentication.IdpFactory"),
         ):
             client = TestClient(self._build_app())
@@ -803,7 +785,6 @@ class TestTeamsSenderSwapReachesNonChatRouter:
 
 @pytest.mark.anyio
 @patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', True)
 async def test_signed_internal_call_for_a_user_missing_from_db_gets_401(mocker):
     """Signed internal callbacks get no stand-in user outside ENV local (EPMCDME-13928)."""
     user_id = "missing-user"
@@ -831,34 +812,4 @@ async def test_signed_internal_call_for_a_user_missing_from_db_gets_401(mocker):
         await authenticate(mock_request, internal_user_id=user_id, bind_key=headers["X-Bind-Key"])
 
     assert exc.value.code == 401
-
-
-@pytest.mark.anyio
-@patch.object(config, 'ENV', 'dev')
-@patch.object(config, 'ENABLE_USER_MANAGEMENT', False)
-async def test_signed_internal_call_keeps_stand_in_with_user_management_off(mocker):
-    """That mode keeps no user rows, so scheduled callbacks must keep working (EPMCDME-13928)."""
-    user_id = "missing-user"
-    headers = sign_internal_request(user_id)
-    header_map = {
-        "X-Bind-Key": headers["X-Bind-Key"],
-        "X-Bind-Nonce": headers["X-Bind-Nonce"],
-        "X-Bind-Timestamp": headers["X-Bind-Timestamp"],
-        "user-id": user_id,
-    }
-    mock_request = MagicMock()
-    mock_request.headers.get = lambda key, default="": header_map.get(key, default)
-    mock_request.state = MagicMock()
-
-    session_ctx = MagicMock()
-    session_ctx.__aenter__ = AsyncMock(return_value=MagicMock())
-    session_ctx.__aexit__ = AsyncMock(return_value=False)
-    mocker.patch("codemie.clients.postgres.get_async_session", return_value=session_ctx)
-    mocker.patch(
-        "codemie.repository.user_repository.user_repository.aget_active_by_id", new=AsyncMock(return_value=None)
-    )
-    mocker.patch("codemie.repository.user_repository.user_repository.aget_by_id", new=AsyncMock(return_value=None))
-
-    user = await authenticate(mock_request, internal_user_id=user_id, bind_key=headers["X-Bind-Key"])
-
-    assert user.id == user_id
+    assert exc.value.details == "User is not active"

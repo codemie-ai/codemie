@@ -62,7 +62,7 @@ def _ok_response():
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_move_success(mock_authenticate, mock_transfer, admin_user):
     # Arrange
     mock_authenticate.return_value = admin_user
@@ -108,7 +108,7 @@ async def test_admin_guard_denies_non_elevated_user():
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_is_guarded_by_admin_dependency(mock_authenticate, mock_transfer, admin_user):
     """A denial from the admin guard blocks the route before the service is reached."""
     # Arrange
@@ -151,7 +151,7 @@ async def test_transfer_is_guarded_by_admin_dependency(mock_authenticate, mock_t
     ids=["missing-mode", "unsupported-mode", "blank-source"],
 )
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_rejects_invalid_payload(mock_authenticate, mock_transfer, admin_user, payload):
     # Arrange
     mock_authenticate.return_value = admin_user
@@ -168,7 +168,7 @@ async def test_transfer_rejects_invalid_payload(mock_authenticate, mock_transfer
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_propagates_service_errors(mock_authenticate, mock_transfer, admin_user):
     # Arrange
     mock_authenticate.return_value = admin_user
@@ -191,7 +191,7 @@ async def test_transfer_propagates_service_errors(mock_authenticate, mock_transf
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_user_only_filter(mock_authenticate, mock_transfer, admin_user):
     mock_authenticate.return_value = admin_user
     mock_transfer.return_value = _ok_response()
@@ -221,7 +221,7 @@ async def test_transfer_user_only_filter(mock_authenticate, mock_transfer, admin
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_project_only_filter(mock_authenticate, mock_transfer, admin_user):
     mock_authenticate.return_value = admin_user
     mock_transfer.return_value = _ok_response()
@@ -251,7 +251,7 @@ async def test_transfer_project_only_filter(mock_authenticate, mock_transfer, ad
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.settings.SettingsTransferService.transfer")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_with_list_filter(mock_authenticate, mock_transfer, admin_user):
     mock_authenticate.return_value = admin_user
     mock_transfer.return_value = _ok_response()
@@ -280,7 +280,7 @@ async def test_transfer_with_list_filter(mock_authenticate, mock_transfer, admin
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_transfer_both_flags_false_returns_422(mock_authenticate, admin_user):
     mock_authenticate.return_value = admin_user
 

@@ -26,8 +26,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from codemie.configs import config, logger
-from codemie.rest_api.security.user import derive_idp_default_project, personal_workspace_names, same_project_name
+from codemie.configs import logger
+from codemie.rest_api.security.user import same_project_name
 
 
 class AssetKind(StrEnum):
@@ -50,8 +50,6 @@ class AttributionInput:
     member_projects: frozenset[str]  # member and admin projects
     default_project: str | None
     cli_project: str | None = None
-    # Other names of the user's own personal budget besides the email (IDP-claims username workspace).
-    personal_projects: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,14 +95,6 @@ def member_spelling(project: str | None, members: frozenset[str]) -> str | None:
     return variants[0] if len(variants) == 1 else None
 
 
-def _idp_default_project(project_names: list[str], email: str, username: object) -> str | None:
-    """IDP-claims mode stores no default, so attribution derives one (D8). It is kept off the user object: the
-    credentials lookup reads user.default_project and must not change with billing (EPMCDME-16625 row 18)."""
-    if config.ENABLE_USER_MANAGEMENT:
-        return None
-    return derive_idp_default_project(project_names, email or None, _text(username))
-
-
 def attribution_input_for_user(
     user: object,
     *,
@@ -115,16 +105,10 @@ def attribution_input_for_user(
     fallback_default: str | None = None,
 ) -> AttributionInput:
     """Build the resolver input from a user, tolerating partial user objects (internal callers, test doubles)."""
-    project_names = _names(getattr(user, "project_names", None))
     email = _text(getattr(user, "email", None)) or ""
     members = member_projects(user)
-    personal = personal_workspace_names(email, _text(getattr(user, "username", None)), project_names)
     # A caller's project hint stands in for a missing default only when the user may charge it (CR-007).
-    if (
-        fallback_default
-        and fallback_default not in members
-        and not any(same_project_name(fallback_default, name) for name in personal)
-    ):
+    if fallback_default and fallback_default not in members and not same_project_name(fallback_default, email):
         fallback_default = None
     return AttributionInput(
         kind=kind,
@@ -132,16 +116,13 @@ def attribution_input_for_user(
         is_global=is_global,
         email=email,
         member_projects=members,
-        default_project=_text(getattr(user, "default_project", None))
-        or _idp_default_project(project_names, email, getattr(user, "username", None))
-        or fallback_default,
+        default_project=_text(getattr(user, "default_project", None)) or fallback_default,
         cli_project=cli_project,
-        personal_projects=personal,
     )
 
 
 def _is_personal(project: str | None, inp: AttributionInput) -> bool:
-    return same_project_name(project, inp.email) or any(same_project_name(project, p) for p in inp.personal_projects)
+    return same_project_name(project, inp.email)
 
 
 def _is_member(project: str | None, inp: AttributionInput) -> bool:

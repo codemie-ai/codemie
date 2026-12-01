@@ -62,10 +62,6 @@ async def update_profile(data: UserProfileUpdateRequest, user: User = Depends(au
             code=403, message="Profile update only available in local auth mode. Use IDP to manage profile."
         )
 
-    # Check feature flag
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="User management not enabled")
-
     # Delegate to service layer (handles all business logic and email sending)
     updated_user = await user_profile_service.update_profile(
         user_id=user.id, name=data.name, picture=data.picture, email=data.email

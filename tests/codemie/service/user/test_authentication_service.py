@@ -906,7 +906,7 @@ class TestBuildSecurityUser:
         )
 
         # Act - patch config so resolve_is_admin preserves the passed is_admin=True value
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             result = AuthenticationService._build_security_user(db_user, auth_token)
 
         # Assert
@@ -1455,6 +1455,87 @@ class TestAuthenticatePersistentUser:
             assert result == expected_user
 
 
+class TestIdpLoginSeedsOnlyOnce:
+    """First IDP login seeds the user row; later logins only sync the profile."""
+
+    @staticmethod
+    def _idp_user(user_id: str) -> security_user.User:
+        return security_user.User(
+            id=user_id,
+            username="alice",
+            name="Alice",
+            email="alice@example.com",
+            user_type="human",
+            roles=[],
+            project_names=["project1"],
+            admin_project_names=["project1"],
+            knowledge_bases=[],
+            is_admin=False,
+        )
+
+    @staticmethod
+    def _db_user(user_id: str) -> UserDB:
+        return UserDB(
+            id=user_id, email="alice@example.com", username="alice", name="Alice", is_active=True, deleted_at=None
+        )
+
+    @pytest.mark.asyncio
+    async def test_unknown_idp_user_is_created_once_and_not_synced(self):
+        user_id = str(uuid4())
+        idp_user = self._idp_user(user_id)
+        db_user = self._db_user(user_id)
+        session = AsyncMock()
+
+        with (
+            patch("codemie.clients.postgres.get_async_session", return_value=_make_async_session_cm(session)),
+            patch("codemie.service.user.authentication_service.user_repository") as repo,
+            patch("codemie.service.user.authentication_service.config") as cfg,
+            patch.object(
+                AuthenticationService, "create_user_from_idp", new_callable=AsyncMock, return_value=db_user
+            ) as create,
+            patch.object(AuthenticationService, "sync_idp_user_profile", new_callable=AsyncMock) as sync,
+            patch.object(AuthenticationService, "_build_security_user", return_value=idp_user),
+            patch.object(AuthenticationService, "_finalize_authentication", new_callable=AsyncMock),
+            patch.object(AuthenticationService, "_sync_budget_for_idp_projects", new_callable=AsyncMock),
+            patch("codemie.service.budget.budget_service.budget_service"),
+        ):
+            cfg.IDP_PROVIDER = "keycloak"
+            repo.aget_by_id = AsyncMock(return_value=None)
+
+            await AuthenticationService.authenticate_persistent_user(user_id, idp_user, "token")
+
+        create.assert_awaited_once_with(session, idp_user)
+        sync.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_second_login_only_syncs_the_profile(self):
+        user_id = str(uuid4())
+        idp_user = self._idp_user(user_id)
+        db_user = self._db_user(user_id)
+        session = AsyncMock()
+
+        with (
+            patch("codemie.clients.postgres.get_async_session", return_value=_make_async_session_cm(session)),
+            patch("codemie.service.user.authentication_service.user_repository") as repo,
+            patch("codemie.service.user.authentication_service.config") as cfg,
+            patch.object(AuthenticationService, "create_user_from_idp", new_callable=AsyncMock) as create,
+            patch.object(
+                AuthenticationService, "sync_idp_user_profile", new_callable=AsyncMock, return_value=db_user
+            ) as sync,
+            patch.object(AuthenticationService, "_build_security_user", return_value=idp_user),
+            patch.object(AuthenticationService, "_finalize_authentication", new_callable=AsyncMock),
+            patch.object(AuthenticationService, "_sync_budget_for_idp_projects", new_callable=AsyncMock) as budgets,
+        ):
+            cfg.IDP_PROVIDER = "keycloak"
+            repo.aget_by_id = AsyncMock(return_value=db_user)
+
+            await AuthenticationService.authenticate_persistent_user(user_id, idp_user, "token")
+
+        sync.assert_awaited_once_with(session, db_user, idp_user)
+        create.assert_not_awaited()
+        budgets.assert_not_awaited()
+
+
 class TestSyncBudgetForIdpProjects:
     """Tests for _sync_budget_for_idp_projects helper internals"""
 
@@ -1522,53 +1603,6 @@ class TestSyncBudgetForIdpProjects:
 
         # project2 was still processed despite project1 failing
         mock_sync.assert_called_once_with(mock_session, "project2", user_id, actor_id=None)
-
-
-class TestEnsureProjectExists:
-    """Tests for ensure_project_exists() method"""
-
-    @pytest.mark.asyncio
-    async def test_ensure_project_exists_success(self):
-        """Successfully ensures project exists"""
-        # Arrange
-        project_name = "test-project"
-        mock_session = AsyncMock()
-
-        with (
-            patch("codemie.clients.postgres.get_async_session") as mock_get_session,
-            patch("codemie.service.user.authentication_service.application_repository") as mock_app_repo,
-        ):
-            mock_get_session.return_value = _make_async_session_cm(mock_session)
-            mock_app_repo.aget_or_create = AsyncMock()
-
-            # Act
-            await AuthenticationService.ensure_project_exists(project_name)
-
-            # Assert
-            mock_app_repo.aget_or_create.assert_called_once_with(mock_session, project_name)
-            mock_session.commit.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_ensure_project_exists_handles_failure(self):
-        """Logs warning and continues when project creation fails"""
-        # Arrange
-        project_name = "failing-project"
-        mock_session = AsyncMock()
-
-        with (
-            patch("codemie.clients.postgres.get_async_session") as mock_get_session,
-            patch("codemie.service.user.authentication_service.application_repository") as mock_app_repo,
-            patch("codemie.service.user.authentication_service.logger") as mock_logger,
-        ):
-            mock_get_session.return_value = _make_async_session_cm(mock_session)
-            mock_app_repo.aget_or_create = AsyncMock(side_effect=Exception("DB error"))
-
-            # Act - should not raise
-            await AuthenticationService.ensure_project_exists(project_name)
-
-            # Assert
-            mock_logger.warning.assert_called_once()
-            assert project_name in mock_logger.warning.call_args[0][0]
 
 
 class TestAuthenticateDevHeader:

@@ -157,7 +157,6 @@ def env():
         patch(f"{GATE}.resolve_destination", resolve),
         patch(f"{GATE}.get_async_session", session),
         patch(f"{GATE}.personal_project_service.ensure_personal_project_async", provision),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", False),
     ):
         yield Env(TestClient(app), engine, resolve, settings, provision, user)
 
@@ -576,7 +575,6 @@ def lookup():
             AsyncMock(side_effect=lambda _s, name: apps.get(name.lower())),
         ),
         patch(f"{GATE}.user_project_repository.aget_by_user_and_project", new_callable=AsyncMock),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", False),
     ):
         yield apps
 

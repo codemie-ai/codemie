@@ -23,7 +23,7 @@ from codemie.clients.postgres import get_session
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
 from codemie.repository.application_repository import application_repository
-from codemie.rest_api.routers.projects._common import _ensure_user_management_enabled, _raise_project_not_found
+from codemie.rest_api.routers.projects._common import _raise_project_not_found
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.project.repository_registration_service import (
@@ -54,7 +54,6 @@ def _authorize(
     user: User = Depends(authenticate),
 ) -> Application:
     """Global admin/maintainer or this project's admin; 404 otherwise (does not reveal the project)."""
-    _ensure_user_management_enabled()
     with get_session() as session:
         project = application_repository.get_by_name(session, project_name)
     action = f"{request.method} {request.url.path}"

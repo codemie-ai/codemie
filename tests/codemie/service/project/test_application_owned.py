@@ -75,7 +75,6 @@ class TestApplicationIsOwnedBy:
 
 
 @patch.object(config, "ENV", "dev")
-@patch.object(config, "ENABLE_USER_MANAGEMENT", True)
 class TestApplicationIsManagedBy:
     def test_project_admin_of_project(self):
         app = make_app("shared", created_by="owner-1")
@@ -104,7 +103,6 @@ class TestApplicationIsManagedBy:
 
 
 @patch.object(config, "ENV", "dev")
-@patch.object(config, "ENABLE_USER_MANAGEMENT", True)
 class TestApplicationIsSharedWith:
     def test_super_admin_shared_project(self):
         app = make_app("shared")
@@ -139,7 +137,6 @@ class TestApplicationIsSharedWith:
 
 
 @patch.object(config, "ENV", "dev")
-@patch.object(config, "ENABLE_USER_MANAGEMENT", True)
 class TestAbilityCanIntegration:
     """Integration tests: Ability.can() with Application using the full permission matrix."""
 

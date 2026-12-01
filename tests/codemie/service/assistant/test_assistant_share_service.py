@@ -364,17 +364,12 @@ def test_has_named_grants():
         assert AssistantShareService.has_named_grants(ASSISTANT_ID) is False
 
 
-@pytest.mark.parametrize("enabled,refused", [(True, True), (False, False)])
-def test_personal_integration_guard_is_inactive_when_user_management_disabled(enabled, refused):
+def test_personal_integration_guard_refuses_a_shared_assistant_with_personal_integrations():
     with (
-        patch(f"{MODULE}.config.ENABLE_USER_MANAGEMENT", enabled),
         patch.object(AssistantShareService, "has_named_grants", return_value=True),
         patch.object(AssistantShareService, "assistant_uses_personal_integration", return_value=True),
     ):
-        if refused:
-            with pytest.raises(ExtendedHTTPException):
-                AssistantShareService.ensure_no_personal_integration_if_shared(ASSISTANT_ID, _assistant())
-        else:
+        with pytest.raises(ExtendedHTTPException):
             AssistantShareService.ensure_no_personal_integration_if_shared(ASSISTANT_ID, _assistant())
 
 

@@ -245,14 +245,13 @@ class TestAccessControl:
 
     def test_admin_has_full_access(self, sample_skill):
         # Act & Assert
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True):
-            admin_user = User(
-                id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
-            )
-            ability = Ability(admin_user)
-            assert ability.can(Action.READ, sample_skill) is True
-            assert ability.can(Action.WRITE, sample_skill) is True
-            assert ability.can(Action.DELETE, sample_skill) is True
+        admin_user = User(
+            id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
+        )
+        ability = Ability(admin_user)
+        assert ability.can(Action.READ, sample_skill) is True
+        assert ability.can(Action.WRITE, sample_skill) is True
+        assert ability.can(Action.DELETE, sample_skill) is True
 
     def test_project_manager_has_full_access_in_their_project(self, project_manager_user, sample_skill):
         # sample_skill is in project-a, manager manages project-a
@@ -686,15 +685,12 @@ class TestCreateSkill:
         mock_repository.create.return_value = sample_skill
 
         # Act
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True):
-            admin = User(
-                id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
-            )
-            with patch.object(
-                SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project
-            ):
-                with patch.object(SkillRepository, "create", mock_repository.create):
-                    result = SkillService.create_skill(request, admin)
+        admin = User(
+            id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
+        )
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                result = SkillService.create_skill(request, admin)
 
         # Assert
         mock_repository.create.assert_called_once()
@@ -888,11 +884,10 @@ class TestUpdateSkill:
 
     def test_update_skill_move_to_project_global_admin_allowed(self, mock_repository, sample_skill):
         # Act
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True):
-            global_admin = User(
-                id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
-            )
-            result = self._move_skill_to_project(mock_repository, sample_skill, global_admin, "project-z")
+        global_admin = User(
+            id="admin-123", username="admin", project_names=["project-x"], admin_project_names=[], is_admin=True
+        )
+        result = self._move_skill_to_project(mock_repository, sample_skill, global_admin, "project-z")
 
         # Assert
         mock_repository.update.assert_called_once_with(sample_skill.id, {"project": "project-z"})

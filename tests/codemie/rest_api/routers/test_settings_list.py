@@ -60,7 +60,10 @@ def mock_query_postgres():
 
 @pytest.fixture
 def authenticated(user):
-    with patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate", return_value=user) as mock:
+    with patch(
+        "codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user",
+        return_value=user,
+    ) as mock:
         yield mock
 
 

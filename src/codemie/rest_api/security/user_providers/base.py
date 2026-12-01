@@ -25,9 +25,7 @@ from codemie.rest_api.security.idp.base import BaseIdp
 class UserProvider(Protocol):
     """Protocol for user authentication providers
 
-    Two implementations:
-    - LegacyJwtUserProvider: Ephemeral JWT-based auth (ENABLE_USER_MANAGEMENT=False)
-    - PersistentUserProvider: Database-backed auth (ENABLE_USER_MANAGEMENT=True)
+    Implemented by PersistentUserProvider: database-backed auth.
     """
 
     async def authenticate_and_load_user(self, request: Request, idp: BaseIdp) -> User:

@@ -24,7 +24,7 @@ from codemie.rest_api.security.user import User
 
 
 def _build_user(**fields) -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(**fields)
 
 

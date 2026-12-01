@@ -63,15 +63,12 @@ def _route_calls(user: User) -> dict:
 @pytest.mark.parametrize("route", ["bulk_put", "get", "reset_post", "put"])
 async def test_user_budget_route_is_403_when_budget_management_is_disabled(route):
     with (
-        patch(f"{ROUTER}.config") as mock_config,
         patch(f"{ROUTER}.require_litellm_enabled"),
         patch(f"{ROUTER}.budget_service") as mock_budget_service,
         patch(f"{ROUTER}.budget_repository") as mock_budget_repository,
         patch(f"{ROUTER}.get_async_session") as mock_session,
         patch.object(CustomerConfig, "is_feature_enabled", return_value=False),
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
-
         with pytest.raises(ExtendedHTTPException) as raised:
             await _route_calls(_admin())[route]()
 

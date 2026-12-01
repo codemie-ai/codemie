@@ -55,7 +55,7 @@ def regular_user():
 @pytest.fixture
 def admin_user():
     """Admin user fixture."""
-    return User(id="admin123", username="adminuser", name="Admin User", roles=["admin"])
+    return User(id="admin123", username="adminuser", name="Admin User", roles=["admin"], is_admin=True)
 
 
 @pytest.fixture

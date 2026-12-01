@@ -600,7 +600,6 @@ class TestRollbackToVersion:
         mock_get_version.return_value = mock_config
 
         with (
-            patch("codemie.service.assistant.assistant_share_service.config.ENABLE_USER_MANAGEMENT", True),
             patch.object(AssistantShareService, "has_named_grants", return_value=has_grants),
             patch.object(
                 AssistantShareService, "assistant_uses_personal_integration", return_value=personal
@@ -828,7 +827,6 @@ class TestApplyVersionToAssistant:
         mock_get_version.return_value = mock_config
 
         with (
-            patch("codemie.service.assistant.assistant_share_service.config.ENABLE_USER_MANAGEMENT", True),
             patch.object(AssistantShareService, "has_named_grants", return_value=has_grants),
             patch.object(
                 AssistantShareService, "assistant_uses_personal_integration", return_value=personal

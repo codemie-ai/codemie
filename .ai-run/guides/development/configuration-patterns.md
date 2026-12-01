@@ -20,7 +20,7 @@ Gate optional behavior through config at assembly points or service boundaries.
 | Scattered feature flag checks in unrelated modules | Centralize checks near app/router/service assembly |
 | Assuming enterprise features always exist | Use enterprise loader/provider abstractions |
 
-Evidence: user-management routers are gated by config in `src/codemie/rest_api/main.py:706`.
+Evidence: the local-auth router is gated by config in `src/codemie/rest_api/main.py:1615`.
 
 ### Workflow Contract Linking
 

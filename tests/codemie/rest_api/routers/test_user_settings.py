@@ -70,7 +70,7 @@ project_app_admin_settings = Settings(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.run')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_user_settings(mock_authenticate, mock_index_service):
     mock_authenticate.return_value = User(id="user123", username="testuser")
 
@@ -84,7 +84,7 @@ async def test_index_user_settings(mock_authenticate, mock_index_service):
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_available_settings(mock_authenticate, mock_get_settings):
     if config.ENV == "local":
         config.ENV = "dev"
@@ -102,7 +102,7 @@ async def test_index_available_settings(mock_authenticate, mock_get_settings):
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_all_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_settings_scope_query_param_has_no_effect(
     mock_authenticate, mock_get_all_settings, mock_get_settings
 ):
@@ -126,11 +126,11 @@ async def test_index_settings_scope_query_param_has_no_effect(
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_all_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_settings_admin(mock_authenticate, mock_get_all_settings, mock_get_settings):
     if config.ENV == "local":
         config.ENV = "dev"
-    mock_authenticate.return_value = User(id="user123", username="testuser", roles=["admin"])
+    mock_authenticate.return_value = User(id="user123", username="testuser", roles=["admin"], is_admin=True)
     mock_get_all_settings.return_value = [project_settings, project_admin_settings]
     mock_get_settings.side_effect = [[user_settings]]
 
@@ -148,7 +148,7 @@ async def test_index_settings_admin(mock_authenticate, mock_get_all_settings, mo
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_settings_app_admin(mock_authenticate, mock_get_settings):
     if config.ENV == "local":
         config.ENV = "dev"
@@ -167,7 +167,7 @@ async def test_index_settings_app_admin(mock_authenticate, mock_get_settings):
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_no_user_settings(mock_authenticate, mock_get_settings):
     mock_authenticate.return_value = User(id="user123", username="testuser")
     mock_get_settings.return_value = []
@@ -182,7 +182,7 @@ async def test_index_no_user_settings(mock_authenticate, mock_get_settings):
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_tester.SettingsTester.test')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting(mock_authenticate, mock_test_setting):
     mock_authenticate.return_value = User(id="user123", username="testuser")
     mock_test_setting.return_value = (True, "Test Passed")
@@ -201,7 +201,7 @@ async def test_test_setting(mock_authenticate, mock_test_setting):
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_tester.SettingsTester.test')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_exception(mock_authenticate, mock_test_setting):
     mock_authenticate.return_value = User(id="user123", username="testuser")
     mock_test_setting.side_effect = Exception("Test Failed")
@@ -234,7 +234,7 @@ def _stored(
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_foreign_user_setting_denied(mock_auth, mock_get_by_id, mock_test):
     mock_auth.return_value = User(id="attacker-9", username="attacker")
     mock_get_by_id.return_value = _stored(setting_type=SettingType.USER, user_id="owner-1")
@@ -253,7 +253,7 @@ async def test_test_setting_foreign_user_setting_denied(mock_auth, mock_get_by_i
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_owner_allowed(mock_auth, mock_get_by_id, mock_test):
     mock_auth.return_value = User(id="owner-1", username="owner")
     mock_get_by_id.return_value = _stored(setting_type=SettingType.USER, user_id="owner-1")
@@ -272,7 +272,7 @@ async def test_test_setting_owner_allowed(mock_auth, mock_get_by_id, mock_test):
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.GenericJiraIssueTool")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_changed_url_refused_with_fixed_message(mock_auth, mock_get_by_id, mock_jira_tool):
     mock_auth.return_value = User(id="owner-1", username="owner")
     stored = _stored(setting_type=SettingType.USER, user_id="owner-1")
@@ -306,7 +306,7 @@ async def test_test_setting_changed_url_refused_with_fixed_message(mock_auth, mo
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_project_member_allowed(mock_auth, mock_get_by_id, mock_test):
     mock_auth.return_value = User(id="member-2", username="member", project_names=["proj-A"])
     mock_get_by_id.return_value = _stored(setting_type=SettingType.PROJECT, user_id="owner-1", project_name="proj-A")
@@ -325,7 +325,7 @@ async def test_test_setting_project_member_allowed(mock_auth, mock_get_by_id, mo
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_project_non_member_denied(mock_auth, mock_get_by_id, mock_test):
     if config.ENV == "local":
         config.ENV = "dev"
@@ -346,7 +346,7 @@ async def test_test_setting_project_non_member_denied(mock_auth, mock_get_by_id,
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_credential_type_mismatch_rejected(mock_auth, mock_get_by_id, mock_test):
     mock_auth.return_value = User(id="owner-1", username="owner")
     mock_get_by_id.return_value = _stored(credential_type=CredentialTypes.JIRA, user_id="owner-1")
@@ -365,7 +365,7 @@ async def test_test_setting_credential_type_mismatch_rejected(mock_auth, mock_ge
 @pytest.mark.anyio
 @patch("codemie.service.settings.settings_tester.SettingsTester.test")
 @patch("codemie.rest_api.models.settings.Settings.get_by_id")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_setting_missing_setting_returns_404(mock_auth, mock_get_by_id, mock_test):
     mock_auth.return_value = User(id="owner-1", username="owner")
     mock_get_by_id.return_value = None
@@ -384,7 +384,7 @@ async def test_test_setting_missing_setting_returns_404(mock_auth, mock_get_by_i
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_project_access_denied(
     mock_authenticate,
     mock_project_access_check,
@@ -421,7 +421,7 @@ async def test_create_user_setting_project_access_denied(
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_project_access_denied(
     mock_authenticate, mock_project_access_check, mock_update_setting, mock_get_setting_ability
 ):
@@ -458,7 +458,7 @@ async def test_update_user_setting_project_access_denied(
 @patch("codemie.enterprise.litellm.require_litellm_enabled")
 @patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_regular_user_create_litellm_denied_when_personal_feature_disabled(
     mock_authenticate,
     mock_create_setting,
@@ -497,7 +497,7 @@ async def test_regular_user_create_litellm_denied_when_personal_feature_disabled
 @patch("codemie.enterprise.litellm.require_litellm_enabled")
 @patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_regular_user_create_litellm_allowed_when_personal_feature_enabled(
     mock_authenticate,
     mock_create_setting,
@@ -539,7 +539,7 @@ async def test_regular_user_create_litellm_allowed_when_personal_feature_enabled
 @patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_regular_user_update_litellm_denied_when_personal_feature_disabled(
     mock_authenticate,
     mock_get_setting_ability,
@@ -583,7 +583,7 @@ async def test_regular_user_update_litellm_denied_when_personal_feature_disabled
 @patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_regular_user_update_litellm_allowed_when_personal_feature_enabled(
     mock_authenticate,
     mock_get_setting_ability,
@@ -628,7 +628,7 @@ async def test_regular_user_update_litellm_allowed_when_personal_feature_enabled
 @patch("codemie.enterprise.litellm.require_litellm_enabled")
 @patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_admin_create_litellm_unchanged_when_personal_feature_disabled(
     mock_authenticate,
     mock_create_setting,
@@ -636,7 +636,7 @@ async def test_admin_create_litellm_unchanged_when_personal_feature_disabled(
     mock_require_litellm_enabled,
     mock_validate_litellm_request,
 ):
-    user = User(id="admin123", username="admin", roles=["admin"])
+    user = User(id="admin123", username="admin", roles=["admin"], is_admin=True)
     mock_authenticate.return_value = user
     mock_is_feature_enabled.return_value = False
     created_setting = SimpleNamespace(id_="setting-456")
@@ -669,7 +669,7 @@ async def test_admin_create_litellm_unchanged_when_personal_feature_disabled(
 @patch("codemie.rest_api.models.settings.Settings.check_ms_teams_exist_for_user", return_value=True)
 @patch("codemie.service.assistant.assistant_service.AssistantService.belongs_to_project", return_value=True)
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_accepts_ms_teams(
     mock_authenticate, mock_create_setting, mock_belongs_to_project, mock_singleton, mock_is_feature_enabled
 ):
@@ -703,7 +703,7 @@ async def test_create_user_setting_accepts_ms_teams(
 )
 @patch("codemie.service.assistant.assistant_service.AssistantService.belongs_to_project", return_value=True)
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_ms_teams_singleton_conflict(
     mock_authenticate, mock_create_setting, mock_belongs_to_project, mock_singleton, mock_is_feature_enabled
 ):
@@ -743,7 +743,7 @@ async def test_create_user_setting_ms_teams_singleton_conflict(
 )
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_accepts_ms_teams(
     mock_authenticate,
     mock_get_setting_ability,
@@ -783,7 +783,7 @@ async def test_update_user_setting_accepts_ms_teams(
 @patch("codemie.rest_api.routers.user_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_refuses_rename_of_managed_row_with_project_change(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_ability, mock_settings, stored_alias
 ):
@@ -813,7 +813,7 @@ async def test_update_user_setting_refuses_rename_of_managed_row_with_project_ch
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_rejects_unknown_credential_type(mock_authenticate):
     """An unrecognized credential_type must fail request validation (422), not reach the service."""
     mock_authenticate.return_value = User(id="user123", username="testuser")

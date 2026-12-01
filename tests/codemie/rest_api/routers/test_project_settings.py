@@ -51,7 +51,7 @@ def _teams_bot_integration_enabled():
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.run')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_user_settings(mock_authenticate, mock_index_service):
     mock_authenticate.return_value = User(id="user123", username="testuser")
 
@@ -65,7 +65,7 @@ async def test_index_user_settings(mock_authenticate, mock_index_service):
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.get_users')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_project_settings_users(mock_authenticate, mock_get_users):
     """Test that /settings/project/users endpoint returns list of users who created project settings"""
     from codemie.core.models import CreatedByUser
@@ -97,7 +97,7 @@ async def test_get_project_settings_users(mock_authenticate, mock_get_users):
 @patch("codemie.rest_api.routers.project_settings.validate_litellm_request")
 @patch("codemie.enterprise.litellm.require_litellm_enabled")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_regular_user_cannot_create_project_litellm_when_personal_feature_exists(
     mock_authenticate,
     mock_create_setting,
@@ -134,7 +134,7 @@ def _admin_user():
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.project_settings.logger")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_project_setting_logs_on_success(mock_authenticate, mock_create_setting, mock_logger):
     """create_project_setting emits a logger.info containing 'project_setting_created'."""
     mock_authenticate.return_value = _admin_user()
@@ -163,7 +163,7 @@ async def test_create_project_setting_logs_on_success(mock_authenticate, mock_cr
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_logs_on_success(
     mock_authenticate, mock_get_ability, mock_update_settings, mock_ability, mock_settings, mock_logger
 ):
@@ -242,7 +242,7 @@ def _assert_forbidden_for(excinfo, action):
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_rejects_non_owner_converting_personal_setting(
     mock_authenticate,
     mock_get_ability,
@@ -274,7 +274,7 @@ async def test_update_project_setting_rejects_non_owner_converting_personal_sett
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_rejects_non_owner_when_stored_type_is_null_or_owner_missing(
     mock_authenticate,
     mock_get_ability,
@@ -305,7 +305,7 @@ async def test_update_project_setting_rejects_non_owner_when_stored_type_is_null
 @patch("codemie.rest_api.routers.project_settings.Settings")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_rejects_real_project_admin_non_owner_past_ability_check(
     mock_authenticate, mock_get_ability, mock_update_settings, mock_settings, mock_transfer_service
 ):
@@ -329,7 +329,7 @@ async def test_update_project_setting_rejects_real_project_admin_non_owner_past_
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_allows_owner_to_convert_personal_setting(
     mock_authenticate, mock_get_ability, mock_update_settings, mock_ability, mock_settings
 ):
@@ -350,7 +350,7 @@ async def test_update_project_setting_allows_owner_to_convert_personal_setting(
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_unchanged_for_project_typed_setting_of_other_user(
     mock_authenticate, mock_get_ability, mock_update_settings, mock_ability, mock_settings
 ):
@@ -375,7 +375,7 @@ async def test_update_project_setting_unchanged_for_project_typed_setting_of_oth
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_project_setting_refuses_rename_of_managed_row_with_project_change(
     mock_authenticate, mock_get_ability, mock_update_settings, mock_ability, mock_settings, stored_alias
 ):
@@ -399,7 +399,7 @@ async def test_update_project_setting_refuses_rename_of_managed_row_with_project
 @patch("codemie.rest_api.routers.project_settings.logger")
 @patch("codemie.rest_api.routers.project_settings.Settings")
 @patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_project_setting_logs_on_success(
     mock_authenticate, mock_delete_entities, mock_settings, mock_logger
 ):
@@ -430,7 +430,7 @@ async def _delete_project_setting():
 @patch("codemie.service.settings.settings.SettingsService.delete_setting")
 @patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
 @patch("codemie.rest_api.routers.project_settings.Settings")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_project_setting_rejects_project_admin_deleting_other_users_personal_setting(
     mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting
 ):
@@ -454,7 +454,7 @@ async def test_delete_project_setting_rejects_project_admin_deleting_other_users
 @patch("codemie.service.settings.settings.SettingsService.delete_setting")
 @patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
 @patch("codemie.rest_api.routers.project_settings.Settings")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_project_setting_rejects_project_admin_when_stored_type_is_null_or_owner_missing(
     mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting, stored_type, stored_user_id
 ):
@@ -494,7 +494,7 @@ def _maintainer_user():
 @patch("codemie.service.settings.settings.SettingsService.delete_setting")
 @patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
 @patch("codemie.rest_api.routers.project_settings.Settings")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_project_setting_still_allowed_for_permitted_callers(
     mock_authenticate,
     mock_settings,
@@ -521,7 +521,7 @@ async def test_delete_project_setting_still_allowed_for_permitted_callers(
 @patch("codemie.service.settings.settings.SettingsService.delete_setting")
 @patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
 @patch("codemie.rest_api.routers.project_settings.Settings")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_project_setting_rejects_project_admin_of_other_project(
     mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting
 ):
@@ -542,7 +542,7 @@ async def test_delete_project_setting_rejects_project_admin_of_other_project(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_ms_teams_project_setting_succeeds(mock_authenticate, mock_create_setting):
     user = User(id="user123", username="testuser", project_names=["proj1"])
     user.is_admin = True
@@ -567,7 +567,7 @@ async def test_create_ms_teams_project_setting_succeeds(mock_authenticate, mock_
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_ms_teams_project_setting_rejects_invalid_request(mock_authenticate, mock_create_setting):
     user = User(id="user123", username="testuser", project_names=["proj1"])
     user.is_admin = True
@@ -597,7 +597,7 @@ async def test_create_ms_teams_project_setting_rejects_invalid_request(mock_auth
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_ms_teams_project_setting_checks_permission_before_validation(
     mock_authenticate, mock_create_setting
 ):
@@ -630,7 +630,7 @@ async def test_create_ms_teams_project_setting_checks_permission_before_validati
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_ms_teams_project_setting_revalidates(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_ability, mock_settings
 ):
@@ -667,7 +667,7 @@ async def test_update_ms_teams_project_setting_revalidates(
 @patch("codemie.rest_api.routers.project_settings.Ability")
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_ms_teams_project_setting_rejects_project_mismatch(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_ability, mock_settings
 ):
@@ -702,7 +702,7 @@ async def test_update_ms_teams_project_setting_rejects_project_mismatch(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_ms_teams_integrity_error_maps_to_409(mock_authenticate, mock_create_setting):
     """The ms_teams-specific 409 must only fire for MS_TEAMS credential_type."""
     from sqlalchemy.exc import IntegrityError
@@ -732,7 +732,7 @@ async def test_create_ms_teams_integrity_error_maps_to_409(mock_authenticate, mo
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.project_settings.logger")
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_git_integrity_error_maps_to_generic_422(mock_authenticate, mock_create_setting, mock_logger):
     """A non-ms_teams IntegrityError must not be reported as an ms_teams conflict."""
     from sqlalchemy.exc import IntegrityError
@@ -757,7 +757,7 @@ async def test_create_git_integrity_error_maps_to_generic_422(mock_authenticate,
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_project_setting_rejects_unknown_credential_type(mock_authenticate):
     """An unrecognized credential_type must fail request validation (422), not reach the service."""
     mock_authenticate.return_value = _admin_user()

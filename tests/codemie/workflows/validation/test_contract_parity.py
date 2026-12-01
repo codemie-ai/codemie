@@ -440,7 +440,7 @@ def test_new_validation_checks_real_project_membership_without_write_permission(
     from codemie.core.models import UserEntity
     from codemie.service.workflow.save_validation import prepare
 
-    with patch.object(config, "ENV", "test"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "test"):
         caller = User(
             id="plain-member", project_names=["demo"] if member else [], admin_project_names=[], is_admin=False
         )

@@ -326,17 +326,9 @@ class Config(BaseSettings):
     ADMIN_ROLE_NAME: str = "admin"
 
     # ===========================================
-    # User Management Feature Flag
+    # User Management
     # ===========================================
-    ENABLE_USER_MANAGEMENT: bool = False  # Master switch for new user management system
-    # IDP-claims mode: how long after a user's last login a trigger may still run with the project memberships seen
-    # then. Bounds how long revoked access survives in background runs; older snapshots keep only the identity.
-    IDP_USER_SNAPSHOT_MAX_AGE_HOURS: int = 24
-    # IDP-claims mode: how long a user's name and email are kept after their last login, so a stale owner's runs are
-    # still charged to their own personal budget. Older snapshots are deleted and give a bare user id.
-    IDP_USER_SNAPSHOT_IDENTITY_RETENTION_DAYS: int = 30
-
-    USER_PROJECT_LIMIT: int = 3  # Max number of shared projects per user (enforced when ENABLE_USER_MANAGEMENT=True)
+    USER_PROJECT_LIMIT: int = 3  # Max number of shared projects per user
     COST_CENTER_NAME_PATTERN: str = r"^[a-z0-9]+-[a-z0-9]+$"
 
     # ===========================================
@@ -354,7 +346,7 @@ class Config(BaseSettings):
     # Keycloak Migration
     # ===========================================
     # The identity provider owns users, platform admin and project membership, and a sync job writes them through
-    # the management API. Turning it on also turns ENABLE_USER_MANAGEMENT on (see finalize_settings).
+    # the management API.
     IDP_MANAGED_ENABLED: bool = False
 
     KEYCLOAK_MIGRATION_ENABLED: bool = False
@@ -1322,7 +1314,7 @@ class Config(BaseSettings):
         return self
 
     def _apply_idp_managed_mode(self) -> None:
-        """IdP-managed mode needs user management on. It does not depend on the identity provider."""
+        """IdP-managed mode cannot run with the local identity provider."""
         if not self.IDP_MANAGED_ENABLED:
             return
         if self.IDP_PROVIDER == "local":
@@ -1330,9 +1322,6 @@ class Config(BaseSettings):
                 "IDP_MANAGED_ENABLED=true cannot be used with IDP_PROVIDER=local: the local provider accepts only "
                 "platform tokens, so the sync job cannot authenticate. Set IDP_PROVIDER to an external provider."
             )
-        if not self.ENABLE_USER_MANAGEMENT:
-            logging.getLogger(__name__).info("IDP_MANAGED_ENABLED turns ENABLE_USER_MANAGEMENT on")
-        self.ENABLE_USER_MANAGEMENT = True
 
     @computed_field
     @property

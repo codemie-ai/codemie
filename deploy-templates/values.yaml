@@ -161,8 +161,8 @@ extraEnv:
   # Hosted applications (EPMCDME-16001) are off until the customer-config feature
   # features:hostedApplications is on (FEATURE_HOSTED_APPLICATIONS overrides it). They also need a
   # separate content domain with wildcard DNS/TLS, the validator pod, a shared RWX volume mounted through
-  # extraVolumes/extraVolumeMounts, and user management (ENABLE_USER_MANAGEMENT=true; any IDP_PROVIDER
-  # works). Runbook and objects: hosted-applications/README.md and kubernetes.yaml
+  # extraVolumes/extraVolumeMounts, and any IDP_PROVIDER
+  # (user management is always on). Runbook and objects: hosted-applications/README.md and kubernetes.yaml
   # - name: FEATURE_HOSTED_APPLICATIONS
   #   value: "true"
   # - name: HOSTED_APPS_CONTENT_DOMAIN

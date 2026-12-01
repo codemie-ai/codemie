@@ -48,7 +48,7 @@ def _user(*, global_write: bool) -> MagicMock:
 
 def _ordinary_user() -> User:
     """A real user with no global or project-admin rights (ENV=local would make every User admin)."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u-1", email="u-1@example.com", project_names=["demo"])
 
 

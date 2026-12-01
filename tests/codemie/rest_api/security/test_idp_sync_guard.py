@@ -111,7 +111,7 @@ def _build_app(root_path: str = "") -> FastAPI:
 @pytest.fixture(autouse=True)
 def _real_authenticate_with_stub_provider():
     with (
-        patch.object(authentication, "get_user_provider", return_value=_Provider()),
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=_Provider()),
         patch.object(authentication.IdpFactory, "create", return_value=MagicMock()),
         patch.object(authentication, "enforce_provisioning_scope"),
     ):
@@ -165,7 +165,10 @@ def test_empty_setting_does_not_restrict_anyone_elsewhere():
 
 
 def test_public_route_stays_public_without_credentials(configured):
-    with patch.object(authentication, "get_user_provider", side_effect=AssertionError("must not authenticate")):
+    with patch(
+        "codemie.rest_api.security.user_providers.persistent.PersistentUserProvider",
+        side_effect=AssertionError("must not authenticate"),
+    ):
         assert TestClient(_build_app()).get("/v1/health").status_code == 200
 
 

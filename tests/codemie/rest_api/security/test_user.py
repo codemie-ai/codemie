@@ -189,31 +189,23 @@ class TestUserProperties:
     @pytest.mark.parametrize(
         "project_names,expected",
         [
-            (["alpha", "jdoe"], "jdoe"),
+            (["alpha", "jdoe"], "alpha"),
             (["alpha", "jdoe", "j@example.com"], "j@example.com"),
             (["zeta", "alpha"], "alpha"),
         ],
-        ids=["username-workspace", "email-project", "first-by-name"],
+        ids=["username-workspace-is-not-special", "email-project", "first-by-name"],
     )
-    def test_effective_default_in_idp_claims_mode_is_the_default_billing_charges(self, project_names, expected):
-        """EPMCDME-16625 AR-7: one derivation, so the UI default and the billed default agree."""
-        from codemie.service.budget.attribution_resolver import AssetKind, attribution_input_for_user
-
+    def test_effective_default_resolves_without_username_workspace_rule(self, project_names, expected):
         user = User(id="test", username="jdoe", email="j@example.com", project_names=project_names)
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", False):
-            billed = attribution_input_for_user(user, kind=AssetKind.NO_ASSET).default_project
-            assert user.effective_default_project() == billed == expected
+        assert user.effective_default_project() == expected
 
-    def test_current_project_in_idp_claims_mode_keeps_the_credentials_choice(self):
-        """Matrix row 18: asset-less calls look up credentials under current_project, which must not move."""
-        user = User(id="test", username="jdoe", email="j@example.com", project_names=["alpha", "jdoe"])
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", False):
-            assert user.current_project == "alpha"
+    def test_effective_default_prefers_the_stored_default(self):
+        user = User(id="test", email="j@example.com", project_names=["alpha", "beta"], default_project="beta")
+        assert user.effective_default_project() == "beta"
 
-    def test_current_project_with_user_management_keeps_the_first_project_by_name(self):
+    def test_current_project_keeps_the_first_project_by_name(self):
         user = User(id="test", username="jdoe", email="j@example.com", project_names=["alpha", "jdoe"])
-        with patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True):
-            assert user.current_project == "alpha"
+        assert user.current_project == "alpha"
 
     def test_current_project_default_beats_personal_project(self):
         user = User(
@@ -273,6 +265,28 @@ class TestUserProperties:
         user = User(id="test", username="test", admin_project_names=["app1"])
         assert user.is_application_admin("app1") is True
         assert user.is_application_admin("app2") is False
+
+
+class TestResolveIsAdmin:
+    @pytest.fixture
+    def non_local(self, monkeypatch):
+        monkeypatch.setattr("codemie.rest_api.security.user.config.ENV", "production")
+        monkeypatch.setattr("codemie.rest_api.security.user.config.ADMIN_USER_ID", "admin-id")
+        monkeypatch.setattr("codemie.rest_api.security.user.config.ADMIN_ROLE_NAME", "admin")
+
+    def test_db_supplied_non_admin_stays_non_admin_whatever_admin_config_says(self, non_local):
+        user = User(id="admin-id", roles=["admin"], is_admin=False)
+        assert user.is_admin is False
+
+    def test_db_supplied_admin_stays_admin(self, non_local):
+        assert User(id="someone", is_admin=True).is_admin is True
+
+    def test_maintainer_is_admin(self, non_local):
+        assert User(id="someone", is_maintainer=True).is_admin is True
+
+    def test_local_env_makes_every_user_admin(self, monkeypatch):
+        monkeypatch.setattr("codemie.rest_api.security.user.config.ENV", "local")
+        assert User(id="someone", is_admin=False).is_admin is True
 
 
 class TestUserAsUserModel:

@@ -1971,7 +1971,6 @@ KNOWLEDGE_BASE_ROLES = (
 
 
 @pytest.mark.parametrize(("role", "lists_all"), KNOWLEDGE_BASE_ROLES)
-@patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", True)
 @patch("codemie.rest_api.security.user.config.ENV", "production")
 @patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.get_all")
 @patch("codemie.rest_api.routers.index.queries.KnowledgeBaseIndexInfo.filter_by_names_or_user")

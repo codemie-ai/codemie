@@ -969,7 +969,7 @@ class UserResponse(BaseModel):
     email: str = Field(default="")  # Added for user management (EPMCDME-10160)
     # Phase 2: Replaced applications/applications_admin with projects array
     projects: list[ProjectInfoResponse] = Field(default_factory=list)
-    project_limit: Optional[int] = None  # NULL = unlimited (admins); None when user management disabled
+    project_limit: Optional[int] = None
     picture: str = Field(default="")
     knowledge_bases: list[str] = Field(default_factory=list)
     user_type: Optional[str] = None

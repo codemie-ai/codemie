@@ -27,6 +27,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from unittest.mock import patch, MagicMock
 
+from codemie.configs import config
 from codemie.rest_api.main import app
 from codemie.rest_api.security.user import User
 from codemie.core.workflow_models import WorkflowExecutionTransitionResponse
@@ -50,6 +51,16 @@ WORKFLOW_CONFIG = WorkflowConfig(
 USER = User(id=USER_ID)
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def mock_dev_header_user(monkeypatch):
+    monkeypatch.setattr(config, "ENV", "local")
+    with patch(
+        "codemie.service.user.authentication_service.authentication_service.authenticate_dev_header",
+        return_value=USER,
+    ):
+        yield
 
 
 @pytest.fixture

@@ -1130,7 +1130,7 @@ def _setup_metrics_rotation_scheduler(app: FastAPI):
 
 def _initialize_jwt_keys():
     """Auto-generate RSA keys for local auth if not present (EPMCDME-10160)"""
-    if config.IDP_PROVIDER == "local" and config.ENABLE_USER_MANAGEMENT:
+    if config.IDP_PROVIDER == "local":
         try:
             from codemie.service.jwt_service import jwt_service
 
@@ -1143,12 +1143,7 @@ def _initialize_jwt_keys():
 
 def _bootstrap_superadmin():
     """Bootstrap SuperAdmin user if configured and none exists (EPMCDME-10160)"""
-    if not (
-        config.ENABLE_USER_MANAGEMENT
-        and config.SUPERADMIN_EMAIL
-        and config.SUPERADMIN_PASSWORD
-        and config.IDP_PROVIDER == "local"
-    ):
+    if not (config.SUPERADMIN_EMAIL and config.SUPERADMIN_PASSWORD and config.IDP_PROVIDER == "local"):
         return
 
     try:
@@ -1165,7 +1160,7 @@ def _bootstrap_superadmin():
 
 async def _run_keycloak_migration() -> None:
     """Bulk-migrate Keycloak users to DB at startup (cluster-safe, idempotent)."""
-    if not (config.KEYCLOAK_MIGRATION_ENABLED and config.IDP_PROVIDER == "keycloak" and config.ENABLE_USER_MANAGEMENT):
+    if not (config.KEYCLOAK_MIGRATION_ENABLED and config.IDP_PROVIDER == "keycloak"):
         return
     try:
         from codemie.enterprise.migration.coordinator import run_keycloak_migration
@@ -1615,13 +1610,12 @@ app.include_router(user_preferences_router.router)
 app.include_router(user_profile_settings_router.router)
 
 # User management routers (EPMCDME-10160)
-if config.ENABLE_USER_MANAGEMENT:
-    app.include_router(user_management_router.router)
-    app.include_router(user_profile_router.router)
-    if config.IDP_PROVIDER == "local":
-        app.include_router(local_auth_router.router)
-    app.include_router(activity_events_router.router)
-    app.include_router(project_activity_events_router.router)
+app.include_router(user_management_router.router)
+app.include_router(user_profile_router.router)
+if config.IDP_PROVIDER == "local":
+    app.include_router(local_auth_router.router)
+app.include_router(activity_events_router.router)
+app.include_router(project_activity_events_router.router)
 
 mount_provisioning_api(app)
 

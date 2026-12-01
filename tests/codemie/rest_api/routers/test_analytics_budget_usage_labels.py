@@ -137,7 +137,6 @@ async def test_budget_usage_admin_view_passes_target_email_as_subject_email():
     captured = {}
     with (
         _patched_budget_usage(captured),
-        patch.object(spending.config, "ENABLE_USER_MANAGEMENT", True),
         patch("codemie.clients.postgres.get_session"),
         patch(
             "codemie.service.user.user_management_service.UserManagementService.get_user_by_id",

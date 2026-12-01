@@ -45,7 +45,6 @@ LOGGER_PATH = "codemie.rest_api.routers.provisioning.logger"
 def api_switched_on(monkeypatch):
     monkeypatch.setattr(provisioning_access, "_provisioning_routes", frozenset())
     monkeypatch.setattr(config, "PROVISIONING_API_ENABLED", True)
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
 
 
 @pytest.fixture
@@ -60,7 +59,7 @@ def act_as():
     """Mount the API on a fresh app whose real authenticate() resolves every request to `user`."""
     provider = MagicMock()
     with (
-        patch("codemie.rest_api.security.authentication.get_user_provider", return_value=provider),
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
         patch("codemie.rest_api.security.authentication.IdpFactory"),
         patch("codemie.rest_api.security.teams_authentication_resolver.is_teams_bot_request", return_value=False),
     ):
@@ -160,16 +159,8 @@ class TestAccess:
 
 
 class TestMounting:
-    @pytest.mark.parametrize(
-        "api_enabled,user_management,warning",
-        [(False, True, None), (True, False, "provisioning_api_disabled")],
-        ids=["api_off", "user_management_off"],
-    )
-    def test_api_off_or_user_management_off_gives_404(
-        self, act_as, mock_service, monkeypatch, api_enabled, user_management, warning
-    ):
-        monkeypatch.setattr(config, "PROVISIONING_API_ENABLED", api_enabled)
-        monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", user_management)
+    def test_api_off_gives_404(self, act_as, mock_service, monkeypatch):
+        monkeypatch.setattr(config, "PROVISIONING_API_ENABLED", False)
 
         with registered_clients(make_client()), patch(LOGGER_PATH) as logger:
             client = act_as(_client_user())
@@ -178,8 +169,7 @@ class TestMounting:
 
         assert lookup.status_code == 404
         _assert_access_denied(other)
-        warnings = [call.args[0] for call in logger.warning.call_args_list]
-        assert [message.split(":")[0] for message in warnings] == ([warning] if warning else [])
+        logger.warning.assert_not_called()
 
     def test_empty_registry_logs_warning(self, act_as, mock_service):
         with registered_clients(), patch(LOGGER_PATH) as logger:

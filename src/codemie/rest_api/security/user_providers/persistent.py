@@ -76,7 +76,6 @@ def _extract_local_auth_token(request: Request) -> str:
 class PersistentUserProvider(UserProvider):
     """Database-backed user provider with organic IDP migration
 
-    Used when ENABLE_USER_MANAGEMENT=True.
     Loads/creates users from database.
     Supports organic migration from IDP on first login.
 

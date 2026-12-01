@@ -25,7 +25,7 @@ from codemie.service.project import cli_analytics_policy as policy
 
 
 def make_user(**kwargs) -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u-1", email="u@example.com", **kwargs)
 
 

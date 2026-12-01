@@ -18,7 +18,6 @@ Set `IDP_MANAGED_ENABLED=true` to turn the mode on.
 
 - The platform does not start with `IDP_PROVIDER=local`: that provider accepts only platform tokens, so the sync job
   cannot authenticate.
-- The switch turns user management (`ENABLE_USER_MANAGEMENT`) on, even if you left it off.
 - Requests that change users, admin status or project membership through the platform return 403.
 - The provisioning API (`/v1/provisioning`) refuses, with the same 403, a request that would create a project or
   assign project admins. Budgets and cost centers of existing projects keep working.

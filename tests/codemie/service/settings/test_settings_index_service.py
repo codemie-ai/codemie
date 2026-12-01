@@ -135,7 +135,7 @@ def test_get_users_for_project_settings_app_admin(mock_session_class):
 
     from codemie.configs import config as _cfg
 
-    with patch.object(_cfg, 'ENV', 'dev'), patch.object(_cfg, 'ENABLE_USER_MANAGEMENT', True):
+    with patch.object(_cfg, 'ENV', 'dev'):
         regular_user = User(id="user", roles=["user"], admin_project_names=["demo", "project1"], is_admin=False)
 
     # When

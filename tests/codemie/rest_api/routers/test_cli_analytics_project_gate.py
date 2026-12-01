@@ -62,7 +62,7 @@ RESPONSES = {
 
 
 def make_user(projects: list[str]) -> User:
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id="u-1", email="dev@example.com", project_names=projects)
 
 
@@ -104,7 +104,6 @@ def env():
         patch(f"{GATE}.get_async_session", session),
         patch(f"{GATE}.application_repository.aget_active_by_name_case_insensitive", lookup),
         patch(f"{GATE}.user_project_repository.aget_by_user_and_project", new_callable=AsyncMock),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", True),
     ):
         yield Env(TestClient(app), engine, apps, lookup, users)
 
@@ -486,7 +485,7 @@ async def test_gate_raw_project_header_unchanged():
     with (
         patch(f"{GATE}.get_async_session", _fake_session),
         patch(f"{GATE}.application_repository.aget_active_by_name_case_insensitive", _lookup_exact(stored_app)),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", False),
+        patch(f"{GATE}.user_project_repository.aget_by_user_and_project", new_callable=AsyncMock),
     ):
         reason = await gate(frozenset())
 

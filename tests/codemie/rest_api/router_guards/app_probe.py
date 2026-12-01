@@ -130,7 +130,7 @@ def _idp_sync_guard_report(app: Any) -> dict[str, Any]:
     authenticated = 0
     with (
         patch.object(config, "IDP_SYNC_SERVICE_ACCOUNT_USERNAME", account_id),
-        patch.object(authentication, "get_user_provider", return_value=_Provider()),
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=_Provider()),
         patch.object(authentication.IdpFactory, "create", return_value=MagicMock()),
         patch.object(authentication, "enforce_provisioning_scope"),
     ):

@@ -575,7 +575,6 @@ def request_user(monkeypatch, persona, *, env):
     from codemie.rest_api.security.user import User
 
     monkeypatch.setattr(config, "ENV", env)
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     user_id, memberships, _ = PERSONAS[persona]
     user = User(id=user_id, username=user_id, project_names=list(memberships))
     now = utcnow()

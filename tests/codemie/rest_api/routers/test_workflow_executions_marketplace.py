@@ -82,7 +82,7 @@ def mock_infrastructure(mocker: MagicMock) -> None:
     mocker.patch("codemie.rest_api.routers.workflow_executions._validate_remote_entities_and_raise")
     mocker.patch("codemie.rest_api.routers.workflow_executions.WorkflowExecutor")
     mocker.patch(
-        "codemie.rest_api.security.authentication.authenticate",
+        "codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user",
         return_value=_USER,
     )
 

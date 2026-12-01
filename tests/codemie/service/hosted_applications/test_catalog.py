@@ -49,7 +49,6 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplications as App,
 )
 from codemie.rest_api.models.hosted_application_requests import AppCreate, AppPatch
-from codemie.configs import config
 from codemie.rest_api.models.permission import Action, Permission, PrincipalType, ResourceType, ShareLink
 from codemie.rest_api.models.user_management import UserDB, UserProject
 from codemie.rest_api.security.hosted_applications import HostedActor
@@ -587,7 +586,7 @@ async def test_project_and_created_by_narrow_every_scope(catalog, people, engine
 
 
 @pytest.mark.asyncio
-async def test_shared_and_status_describe_the_callers_own_apps(catalog, people, engine, grants_on):
+async def test_shared_and_status_describe_the_callers_own_apps(catalog, people, engine):
     actor = people["creator"]
     await create(catalog, actor, name="Private")
     by_name = await create(catalog, actor, name="People")
@@ -703,12 +702,12 @@ async def test_list_rejects_malformed_category_filters(catalog, people, category
 
 
 @pytest_asyncio.fixture
-async def live(database, grants_on):
+async def live(database):
     """A real-PostgreSQL catalog over the directory ``conftest.py``'s ``database`` fixture.
 
     The ``catalog`` fixture above runs the list SQL on in-memory SQLite, which has no JSONB containment, so the
-    category filter's own behaviour is exercised here. ``grants_on`` comes along because the ``shared`` scope
-    reads named grants; the seeded principals and categories are the directory conftest's.
+    category filter's own behaviour is exercised here. The seeded principals and categories are the directory
+    conftest's.
     """
     engine, _ = database
 
@@ -1054,11 +1053,6 @@ async def test_patch_not_touching_categories_succeeds_when_one_stored_id_still_e
 # ---- named view-only grants ----
 
 
-@pytest.fixture
-def grants_on(monkeypatch):
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
-
-
 async def grant_row(engine, app_id, principal, level=Action.READ):
     async with engine.begin() as connection:
         await connection.execute(
@@ -1074,7 +1068,7 @@ async def grant_row(engine, app_id, principal, level=Action.READ):
 
 
 @pytest.mark.asyncio
-async def test_a_grantee_reads_the_app_and_lists_it_under_shared(catalog, people, engine, grants_on):
+async def test_a_grantee_reads_the_app_and_lists_it_under_shared(catalog, people, engine):
     app = await create(catalog, people["creator"], name="Granted")
     assert await names(catalog, people["outsider"], scope="shared") == []
     await grant_row(engine, app["id"], "u-outsider")
@@ -1136,9 +1130,7 @@ def test_project_scope_lists_every_project_for_a_platform_admin_and_member_proje
 
 
 @pytest.mark.asyncio
-async def test_grants_are_preloaded_once_per_transaction_and_reach_every_ability(
-    catalog, people, engine, grants_on, monkeypatch
-):
+async def test_grants_are_preloaded_once_per_transaction_and_reach_every_ability(catalog, people, engine, monkeypatch):
     for index in range(3):
         app = await create(catalog, people["creator"], name=f"App {index}")
         await grant_row(engine, app["id"], "u-outsider")
@@ -1163,7 +1155,7 @@ async def test_grants_are_preloaded_once_per_transaction_and_reach_every_ability
 
 
 @pytest.mark.asyncio
-async def test_rows_the_share_writes_are_the_rows_the_grant_terms_read(catalog, people, engine, grants_on):
+async def test_rows_the_share_writes_are_the_rows_the_grant_terms_read(catalog, people, engine):
     """Writer/reader contract: the rows agrant upserts make the grantee a reader and list the app as shared."""
     app = await create(catalog, people["creator"], name="Round trip")
     rows = named_grant_service.grant_rows(
@@ -1382,7 +1374,7 @@ NON_MANAGERS = {
 @pytest.mark.parametrize("case", list(NON_MANAGERS))
 @pytest.mark.parametrize("operation", list(sharing_operations(None, None)))
 async def test_non_managers_are_refused_on_every_sharing_operation(
-    catalog, people, engine, grants_on, share_calls, link_calls, case, operation
+    catalog, people, engine, share_calls, link_calls, case, operation
 ):
     events, removed = link_calls
     persona, columns, level, can_read = NON_MANAGERS[case]
@@ -1426,7 +1418,7 @@ SHARING_GATE = {
 @pytest.mark.parametrize("lock", [False, True])
 @pytest.mark.parametrize("case", list(SHARING_GATE))
 async def test_the_real_sharing_gate_admits_only_sharing_managers_on_an_active_app(
-    catalog, people, engine, repository, grants_on, case, lock
+    catalog, people, engine, repository, case, lock
 ):
     persona, columns, level, admitted = SHARING_GATE[case]
     app = await create(catalog, people["creator"])
@@ -1678,7 +1670,6 @@ def open_calls(link_calls, engine, monkeypatch):
 
     monkeypatch.setattr(named_grant_service, "alink_grant", alink_grant)
     monkeypatch.setattr(named_grant_service, "alist_shared_with", REAL_LIST_SHARED_WITH)
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     return calls
 
 

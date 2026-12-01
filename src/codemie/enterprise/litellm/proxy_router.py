@@ -598,7 +598,7 @@ async def _authorize_project_header(headers: Headers | httpx.Headers | dict, req
     async with get_async_session() as session:
         application = await application_repository.aget_active_project_for_read(session, project)
         allowed = application is not None and user.has_access_to_application(application.name)
-        if allowed and config.ENABLE_USER_MANAGEMENT and not user.is_admin_or_maintainer:
+        if allowed and not user.is_admin_or_maintainer:
             # The auth cache holds project lists for 30s and is not cleared on every removal path,
             # so confirm the membership row still exists.
             membership = await user_project_repository.aget_by_user_and_project(session, user.id, application.name)

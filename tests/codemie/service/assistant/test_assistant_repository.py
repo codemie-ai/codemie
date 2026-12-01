@@ -806,23 +806,6 @@ def test_query_project_with_marketplace_sorts_by_clone_count_after_unique_users_
     assert unique_users_pos < clone_count_pos, "clone_count must sort after unique_users_count"
 
 
-@pytest.fixture(autouse=True)
-def _user_management_enabled(monkeypatch):
-    monkeypatch.setattr("codemie.rest_api.models.permission.config.ENABLE_USER_MANAGEMENT", True)
-
-
-def test_filter_omits_per_user_grant_path_when_user_management_disabled(monkeypatch):
-    monkeypatch.setattr("codemie.rest_api.models.permission.config.ENABLE_USER_MANAGEMENT", False)
-    user = MagicMock()
-    user.is_external_user = False
-    user.id = "user-99"
-
-    sql_str = str(AssistantRepository._per_user_grant_condition(user)).lower()
-
-    # The gate lives in ``live_grants`` (one statement of the live rule): the grant select matches nothing.
-    assert "where false" in sql_str
-
-
 def test_filter_includes_per_user_grant_path():
     """Non-global base condition for regular user includes a permissions subquery."""
     user = MagicMock()
@@ -874,12 +857,11 @@ def test_external_user_predicates_skip_named_grants(mock_external_user):
 
 @patch("codemie.service.assistant.assistant_share_service.Session")
 @patch("codemie.service.assistant.assistant_repository.Session")
-def test_query_preloads_grants_in_one_permission_query(mock_session_class, share_session, mock_user, monkeypatch):
+def test_query_preloads_grants_in_one_permission_query(mock_session_class, share_session, mock_user):
     """A page of N assistants reads the user's grants once, through Ability's lazy load; granted rows get READ (a9)."""
     from codemie.core.ability import Action, PreloadedGrants
     from codemie.rest_api.models.permission import ResourceType
 
-    monkeypatch.setattr("codemie.service.permission.named_grant_service.config.ENABLE_USER_MANAGEMENT", True)
     page = []
     for i in range(3):
         asst = Assistant(

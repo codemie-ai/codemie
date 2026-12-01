@@ -25,12 +25,6 @@ from codemie.triggers.bindings.webhook import WebhookService
 _REPO = "codemie.repository.user_repository.user_repository"
 
 
-@pytest.fixture(autouse=True)
-def _user_management_on():
-    with patch("codemie.triggers.bindings.utils.config.ENABLE_USER_MANAGEMENT", True):
-        yield
-
-
 @pytest.fixture
 def user_lookup():
     """Patch the owner lookups: active_user is what get_active_by_id returns, any_user what get_by_id returns."""
@@ -39,7 +33,6 @@ def user_lookup():
         patch("codemie.clients.postgres.get_session") as mock_get_session,
         patch(f"{_REPO}.get_active_by_id", side_effect=lambda _s, _uid: state["active_user"]),
         patch(f"{_REPO}.get_by_id", side_effect=lambda _s, _uid: state["any_user"]),
-        patch("codemie.repository.idp_user_snapshot_repository.idp_user_snapshot_repository.get", return_value=None),
     ):
         mock_get_session.return_value.__enter__.return_value = MagicMock()
         yield state
@@ -90,16 +83,6 @@ def test_resolve_trigger_user_returns_none_when_lookup_fails_outside_local():
 def test_resolve_trigger_user_keeps_stand_in_for_unknown_owner_on_local(user_lookup):
     with patch("codemie.triggers.bindings.utils.config.ENV", "local"):
         assert utils.resolve_trigger_user("local-id").id == "local-id"
-
-
-def test_resolve_trigger_user_keeps_stand_in_with_user_management_off(user_lookup):
-    """That mode keeps no user rows, so automations must keep running for every owner."""
-    with (
-        patch("codemie.triggers.bindings.utils.config.ENV", "dev"),
-        patch("codemie.triggers.bindings.utils.config.ENABLE_USER_MANAGEMENT", False),
-    ):
-        assert utils.resolve_trigger_user("jwt-user").id == "jwt-user"
-        assert utils.is_trigger_owner_active("jwt-user") is True
 
 
 def test_resolve_trigger_user_refuses_deactivated_owner_on_local(user_lookup):

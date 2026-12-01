@@ -36,7 +36,6 @@ from codemie.rest_api.models.project import (
 )
 from codemie.rest_api.routers.projects._common import (
     _authorize_project_access,
-    _ensure_user_management_enabled,
 )
 
 
@@ -187,8 +186,6 @@ def validate_users_from_csv(
     """
     from codemie.service.project.csv_import_service import MAX_CSV_BYTES, csv_import_service
 
-    _ensure_user_management_enabled()
-
     content = file.file.read(MAX_CSV_BYTES + 1)
     if len(content) > MAX_CSV_BYTES:
         raise ExtendedHTTPException(
@@ -222,8 +219,6 @@ def import_users_from_csv(
     """
     from codemie.service.project.csv_import_service import MAX_CSV_BYTES, csv_import_service
     from codemie.service.project.project_assignment_service import project_assignment_service
-
-    _ensure_user_management_enabled()
 
     content = file.file.read(MAX_CSV_BYTES + 1)
     if len(content) > MAX_CSV_BYTES:

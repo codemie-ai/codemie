@@ -20,8 +20,6 @@ from fastapi import APIRouter, Depends, Path, Query
 from fastapi.concurrency import run_in_threadpool
 
 from codemie.clients.postgres import get_async_session, get_session
-from codemie.configs import config
-from codemie.core.exceptions import ExtendedHTTPException
 from codemie.repository.application_repository import application_repository
 from codemie.rest_api.models.cost_center import (
     CostCenterCreateRequest,
@@ -52,11 +50,6 @@ router = APIRouter(
 )
 
 
-def _ensure_user_management_enabled() -> None:
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=400, message="User management not enabled")
-
-
 def _serialize_cost_centers(session, cost_centers):
     project_counts = {
         cost_center.id: application_repository.count_active_projects_by_cost_center_id(session, cost_center.id)
@@ -81,7 +74,6 @@ def create_cost_center(
     user: User = Depends(authenticate),
     _: None = Depends(admin_access_only),
 ):
-    _ensure_user_management_enabled()
     with get_session() as session:
         cost_center = cost_center_service.create(
             session,
@@ -102,7 +94,6 @@ def list_cost_centers(
     user: User = Depends(authenticate),
     _: None = Depends(admin_or_maintainer_or_auditor_access),
 ):
-    _ensure_user_management_enabled()
     with get_session() as session:
         cost_centers, total = cost_center_service.list_paginated(
             session,
@@ -123,7 +114,6 @@ def get_cost_center_detail(
     user: User = Depends(authenticate),
     _: None = Depends(admin_or_maintainer_or_auditor_access),
 ):
-    _ensure_user_management_enabled()
     with get_session() as session:
         cost_center = cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id)
         projects = application_repository.list_projects_by_cost_center_id(session, cost_center.id)
@@ -155,8 +145,6 @@ async def get_cost_center_budget_rollup(
     user: User = Depends(authenticate),
     _: None = Depends(admin_or_maintainer_or_auditor_access),
 ):
-    _ensure_user_management_enabled()
-
     def _resolve_cost_center_name() -> str:
         with get_session() as session:
             return cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id).name
@@ -177,7 +165,6 @@ def update_cost_center(
     user: User = Depends(authenticate),
     _: None = Depends(admin_access_only),
 ):
-    _ensure_user_management_enabled()
     with get_session() as session:
         cost_center = cost_center_service.update(
             session,
@@ -196,7 +183,6 @@ def delete_cost_center(
     user: User = Depends(authenticate),
     _: None = Depends(admin_access_only),
 ):
-    _ensure_user_management_enabled()
     with get_session() as session:
         cost_center_service.delete(session, user=user, cost_center_id=cost_center_id)
         session.commit()

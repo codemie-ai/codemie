@@ -20,7 +20,7 @@ Register API surfaces centrally and keep feature startup side effects explicit.
 | Hidden route registration in service modules | Add routers through the main FastAPI app registration area |
 | Feature flags scattered across routers | Gate optional routers where the app is assembled |
 
-Evidence: the FastAPI app is created at `src/codemie/rest_api/main.py:1000`; optional user-management routers are gated at `src/codemie/rest_api/main.py:1092`.
+Evidence: the FastAPI app is created at `src/codemie/rest_api/main.py:1487`; optional routers are gated at `src/codemie/rest_api/main.py:1615`.
 
 ## Shared Core
 

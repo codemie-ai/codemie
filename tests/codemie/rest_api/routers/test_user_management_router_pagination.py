@@ -45,11 +45,9 @@ def mock_admin_access():
 class TestPerPageValidation:
     """Test per_page parameter validation (Story 7)"""
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_per_page_10_allowed(self, mock_service, mock_config, mock_user, mock_admin_access):
+    def test_per_page_10_allowed(self, mock_service, mock_user, mock_admin_access):
         """AC: per_page=10 is valid"""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 10},
@@ -68,11 +66,9 @@ class TestPerPageValidation:
         assert result is not None
         mock_service.list_users_with_flow.assert_called_once()
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_per_page_20_allowed(self, mock_service, mock_config, mock_user, mock_admin_access):
+    def test_per_page_20_allowed(self, mock_service, mock_user, mock_admin_access):
         """AC: per_page=20 is valid (default)"""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 20},
@@ -90,11 +86,9 @@ class TestPerPageValidation:
 
         assert result is not None
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_per_page_50_allowed(self, mock_service, mock_config, mock_user, mock_admin_access):
+    def test_per_page_50_allowed(self, mock_service, mock_user, mock_admin_access):
         """AC: per_page=50 is valid"""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 50},
@@ -112,11 +106,9 @@ class TestPerPageValidation:
 
         assert result is not None
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_per_page_100_allowed(self, mock_service, mock_config, mock_user, mock_admin_access):
+    def test_per_page_100_allowed(self, mock_service, mock_user, mock_admin_access):
         """AC: per_page=100 is valid"""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 100},

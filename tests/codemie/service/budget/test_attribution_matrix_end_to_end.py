@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""EPMCDME-16625 matrix rows that span several modules: web context, CLI identity, IDP mode, triggers."""
+"""EPMCDME-16625 matrix rows that span several modules: web context, CLI identity, triggers."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -108,34 +108,6 @@ def test_web_and_cli_use_the_same_personal_customer_id():
         )
 
     assert web_customer == cli_customer == "alice"
-
-
-@pytest.mark.asyncio
-async def test_idp_claims_mode_default_is_the_personal_project():
-    """D8: without User Management the derived default is the personal project, as for a user with none assigned."""
-    from codemie.rest_api.security.user_providers.legacy_jwt import LegacyJwtUserProvider
-
-    claims_user = User(id="u-1", username="alice", email="alice@example.com", project_names=["zeta", "alice"])
-    idp = MagicMock()
-    idp.authenticate = AsyncMock(return_value=claims_user)
-    with (
-        patch("codemie.rest_api.security.user.config.ENABLE_USER_MANAGEMENT", False),
-        patch(
-            "codemie.rest_api.security.user_providers.legacy_jwt.authentication_service.ensure_project_exists",
-            new=AsyncMock(),
-        ),
-        patch(
-            "codemie.rest_api.security.user_providers.legacy_jwt.idp_user_snapshot_service.remember",
-            new=AsyncMock(),
-        ),
-    ):
-        user = await LegacyJwtUserProvider().authenticate_and_load_user(MagicMock(), idp)
-        ctx, _ = _context(None, user, funded={"zeta"})
-
-    # The derived default lives only in attribution: credential lookup still sees no stored default.
-    assert user.default_project is None
-    assert ctx.current_project == "alice@example.com"
-    assert ctx.budget_fallback_from is None
 
 
 def test_row_17_trigger_owner_is_attributed_with_real_memberships():

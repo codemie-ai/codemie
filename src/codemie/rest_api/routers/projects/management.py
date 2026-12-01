@@ -31,7 +31,6 @@ from codemie.rest_api.models.project import (
 )
 from codemie.rest_api.routers.projects._common import (
     _authorize_project_access,
-    _ensure_user_management_enabled,
     _resolve_cost_center_name,
 )
 from codemie.rest_api.security.idp_lock import require_no_idp_lock
@@ -51,7 +50,6 @@ def update_project(
     project_name: str = Path(alias="projectName"),
     user: User = Depends(authenticate),
 ):
-    _ensure_user_management_enabled()
     cli_analytics_policy.require_write(user, payload.model_fields_set)
 
     optional_kwargs = {}
@@ -106,8 +104,6 @@ def update_allowed_models(
     Returns 403 if user lacks admin/maintainer role.
     Returns 404 if project doesn't exist.
     """
-    _ensure_user_management_enabled()
-
     project = project_service.update_allowed_models(
         user,
         project_name,
@@ -140,8 +136,6 @@ def reset_allowed_models(
     Returns 403 if user lacks admin/maintainer role.
     Returns 404 if project doesn't exist.
     """
-    _ensure_user_management_enabled()
-
     project = project_service.reset_allowed_models(user, project_name)
 
     return AllowedModelsUpdateResponse(

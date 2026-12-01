@@ -30,7 +30,6 @@ from fastapi.testclient import TestClient
 
 import codemie.rest_api.routers.cli_analytics as ingest_router
 import codemie.rest_api.routers.cli_analytics_ingest_route as route_module
-from codemie.configs import config
 from codemie.repository.cli_analytics.factory import CliAnalyticsStorage
 from codemie.repository.cli_analytics.postgres.ingestor import PostgresTelemetryIngestor
 from codemie.rest_api.security.authentication import authenticate
@@ -100,7 +99,6 @@ def env(world):
         patch.object(ingest_router, "get_cli_analytics_storage", return_value=storage),
         patch.object(ingest_router, "customer_config", customer_config),
         patch.object(route_module, "customer_config", customer_config),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", True),
     ):
         yield Env(TestClient(app), engine, world)
 

@@ -56,7 +56,7 @@ def anyio_backend():
 
 @pytest.mark.anyio
 @patch("codemie.service.background_tasks_service.BackgroundTasksService.get_task")
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_task(mock_authenticate, mock_get_task):
     mock_authenticate.return_value = User(id="user123", username="testuser", name="test")
     mock_get_task.return_value = mock_task
@@ -80,7 +80,7 @@ async def test_get_task(mock_authenticate, mock_get_task):
 
 @pytest.mark.anyio
 @patch("codemie.service.background_tasks_service.BackgroundTasksService.get_task")
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_task_not_found(mock_authenticate, mock_get_task):
     mock_authenticate.return_value = User(id="user123", username="testuser")
     # Mock the service to raise a KeyError when task is not found
@@ -99,7 +99,7 @@ async def test_get_task_not_found(mock_authenticate, mock_get_task):
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.authentication.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_task_unauthorized(mock_authenticate):
     mock_authenticate.return_value = None
 

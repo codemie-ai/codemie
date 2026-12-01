@@ -68,12 +68,20 @@ def mock_user():
 
 
 @pytest.fixture
-def mock_user_project():
-    """Create a mock user project."""
-    mock_project = MagicMock()
-    mock_project.project_name = "test-project"
-    mock_project.is_project_admin = True
-    return mock_project
+def user_projects_db():
+    """Patch the user_projects read behind /v1/user; the returned list holds the membership rows."""
+    rows = [
+        MagicMock(project_name="test-project", is_project_admin=True, is_default=False),
+        MagicMock(project_name="another-project", is_project_admin=False, is_default=False),
+    ]
+    session = MagicMock()
+    session.exec.return_value.all.return_value = []
+    with (
+        patch("codemie.clients.postgres.get_session") as mock_get_session,
+        patch("codemie.repository.user_project_repository.user_project_repository.get_by_user_id", return_value=rows),
+    ):
+        mock_get_session.return_value.__enter__.return_value = session
+        yield rows
 
 
 # =============================================================================
@@ -82,29 +90,22 @@ def mock_user_project():
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
-async def test_get_user_basic(mock_authenticate, mock_user):
-    """Test GET /v1/user returns user data with IDP mode (ENABLE_USER_MANAGEMENT=False)."""
-    # Arrange
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_get_user_basic(mock_authenticate, mock_user, user_projects_db):
+    """Test GET /v1/user returns user data with projects read from the user_projects table."""
     mock_authenticate.return_value = mock_user
 
-    # Act
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
         response = await ac.get("/v1/user", headers={"user-id": "user-123"})
 
-    # Assert
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert data["user_id"] == "user-123"
     assert data["username"] == "testuser"
-    # Note: name in response comes from User.full_name which returns name when available, falls back to username
     assert data["name"] == "Test User"
     assert data["email"] == "test@example.com"
     assert data["is_maintainer"] is False
-    # Note: In local ENV, both is_admin and is_admin can be True (dev override)
-    # Just verify they're boolean values
-    assert isinstance(data["is_admin"], bool)
     assert isinstance(data["is_admin"], bool)
     assert data["picture"] == "https://example.com/avatar.png"
     assert len(data["projects"]) == 2
@@ -115,8 +116,8 @@ async def test_get_user_basic(mock_authenticate, mock_user):
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
-async def test_get_user_reflects_is_auditor(mock_authenticate):
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_get_user_reflects_is_auditor(mock_authenticate, user_projects_db):
     """EPMCDME-10930 regression: GET /v1/user must echo is_auditor from the security context.
 
     _get_user_response previously built UserResponse without passing is_auditor from the
@@ -148,41 +149,6 @@ async def test_get_user_reflects_is_auditor(mock_authenticate):
     assert data["is_auditor"] is True
 
 
-@pytest.mark.anyio
-async def test_get_user_with_management_flag(mock_user, mock_user_project):
-    """Test GET /v1/user with ENABLE_USER_MANAGEMENT=True queries DB for projects.
-
-    AC: When user management is enabled, endpoint queries DB directly
-    instead of relying on security context.
-
-    NOTE: This test verifies the code path but currently uses default ENABLE_USER_MANAGEMENT=False
-    to avoid database connection issues in tests. The actual logic is tested through
-    integration tests with real database.
-    """
-    # This test currently demonstrates the desired behavior but relies on
-    # the existing test infrastructure. The actual ENABLE_USER_MANAGEMENT=True
-    # path with database calls is covered by integration tests.
-    #
-    # For unit test purposes, we verify the endpoint returns user data correctly
-    # with the current test setup (ENABLE_USER_MANAGEMENT=False)
-
-    with patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate") as mock_authenticate:
-        mock_authenticate.return_value = mock_user
-
-        # Act
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            response = await ac.get("/v1/user", headers={"user-id": "user-123"})
-
-        # Assert - verify endpoint works correctly
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["user_id"] == "user-123"
-        # Projects are returned (from user security context in this test setup)
-        assert "projects" in data
-        assert len(data["projects"]) >= 0
-
-
 def test_get_user_response_exposes_is_default_with_user_management(mock_user):
     """EPMCDME-15110: /v1/user marks the user's default project so clients can show it."""
     from codemie.rest_api.routers.user import _get_user_response
@@ -194,7 +160,6 @@ def test_get_user_response_exposes_is_default_with_user_management(mock_user):
     session = MagicMock()
     session.exec.return_value.all.return_value = []
     with (
-        patch("codemie.rest_api.routers.user.config.ENABLE_USER_MANAGEMENT", True),
         patch("codemie.clients.postgres.get_session") as mock_get_session,
         patch("codemie.repository.user_project_repository.user_project_repository.get_by_user_id", return_value=rows),
     ):
@@ -217,7 +182,6 @@ def test_get_user_response_derives_personal_default_when_none_stored(mock_user):
     session = MagicMock()
     session.exec.return_value.all.return_value = []
     with (
-        patch("codemie.rest_api.routers.user.config.ENABLE_USER_MANAGEMENT", True),
         patch("codemie.clients.postgres.get_session") as mock_get_session,
         patch("codemie.repository.user_project_repository.user_project_repository.get_by_user_id", return_value=rows),
     ):
@@ -227,40 +191,14 @@ def test_get_user_response_derives_personal_default_when_none_stored(mock_user):
     assert {p.name: p.is_default for p in response.projects} == {"test-project": False, "test@example.com": True}
 
 
-@pytest.mark.parametrize(
-    "project_names,expected_default",
-    [
-        (["test-project", "another-project"], "another-project"),
-        (["alpha", "testuser"], "testuser"),
-        (["testuser", "test@example.com"], "test@example.com"),
-    ],
-    ids=["first-by-name", "username-workspace", "email-project"],
-)
-def test_get_user_response_legacy_path_marks_the_default_billing_charges(project_names, expected_default):
-    """IDP mode stores no default; /v1/user marks the one budget attribution derives (EPMCDME-16625 AR-7)."""
-    from codemie.rest_api.routers.user import _get_user_response
-
-    user = User(id="user-123", username="testuser", email="test@example.com", project_names=project_names)
-    session = MagicMock()
-    session.exec.return_value.all.return_value = []
-    with (
-        patch("codemie.rest_api.routers.user.config.ENABLE_USER_MANAGEMENT", False),
-        patch("codemie.clients.postgres.get_session") as mock_get_session,
-    ):
-        mock_get_session.return_value.__enter__.return_value = session
-        response = _get_user_response(user)
-
-    assert [p.name for p in response.projects if p.is_default] == [expected_default]
-
-
 # =============================================================================
 # Test GET /v1/profile endpoint
 # =============================================================================
 
 
 @pytest.mark.anyio
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
-async def test_get_profile(mock_authenticate, mock_user):
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_get_profile(mock_authenticate, mock_user, user_projects_db):
     """Test GET /v1/profile returns user profile (alias for /v1/user).
 
     AC Story 3: User profile response includes projects array.
@@ -291,7 +229,7 @@ async def test_get_profile(mock_authenticate, mock_user):
 @pytest.mark.parametrize("api_key, expected", [("key", True), ("", False)])
 @patch("codemie.rest_api.routers.user.llm_service.get_allowed_audio_transcription_models")
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_user_data_survives_a_failing_stt_catalog_lookup(
     mock_authenticate, mock_get_by_fields, mock_stt_models, api_key, expected, mock_user, monkeypatch
 ):
@@ -313,7 +251,7 @@ async def test_get_user_data_survives_a_failing_stt_catalog_lookup(
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_user_data_existing(mock_authenticate, mock_get_by_fields, mock_user):
     """Test GET /v1/user/data returns existing user data."""
     # Arrange
@@ -337,7 +275,7 @@ async def test_get_user_data_existing(mock_authenticate, mock_get_by_fields, moc
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_user_data_creates_new(mock_authenticate, mock_get_by_fields, mock_user):
     """Test GET /v1/user/data creates new UserData when not found."""
     # Arrange
@@ -367,7 +305,7 @@ async def test_get_user_data_creates_new(mock_authenticate, mock_get_by_fields, 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.conversation_monitoring_service")
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_data_success(mock_authenticate, mock_get_by_fields, mock_monitoring_service, mock_user):
     """Test PUT /v1/user/data updates existing user data."""
     # Arrange
@@ -395,7 +333,7 @@ async def test_update_user_data_success(mock_authenticate, mock_get_by_fields, m
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_data_creates_new(mock_authenticate, mock_get_by_fields, mock_user):
     """Test PUT /v1/user/data creates new record when not found."""
     # Arrange
@@ -420,7 +358,7 @@ async def test_update_user_data_creates_new(mock_authenticate, mock_get_by_field
 
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_data_error_handling(mock_authenticate, mock_get_by_fields, mock_user):
     """Test PUT /v1/user/data handles update errors gracefully."""
     # Arrange
@@ -449,7 +387,7 @@ async def test_update_user_data_error_handling(mock_authenticate, mock_get_by_fi
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_assistants_only_minimal(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_user
 ):
@@ -495,7 +433,7 @@ async def test_get_reactions_assistants_only_minimal(
 @patch("codemie.rest_api.routers.user.Assistant.get_by_ids")
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_assistants_with_details(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_get_assistants, mock_user
 ):
@@ -547,7 +485,7 @@ async def test_get_reactions_assistants_with_details(
 @patch("codemie.rest_api.routers.user.SkillService.get_skills_by_ids")
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_skills_with_details(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_get_skills, mock_user
 ):
@@ -601,7 +539,7 @@ async def test_get_reactions_skills_with_details(
 @patch("codemie.rest_api.routers.user.SkillService.get_skills_by_ids")
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_all_resources(
     mock_authenticate,
     mock_skill_service,
@@ -671,7 +609,7 @@ async def test_get_reactions_all_resources(
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_with_reaction_type_filter(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_user
 ):
@@ -706,7 +644,7 @@ async def test_get_reactions_with_reaction_type_filter(
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_invalid_reaction_type(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_user
 ):
@@ -729,7 +667,7 @@ async def test_get_reactions_invalid_reaction_type(
 @patch("codemie.rest_api.routers.user.Assistant.get_by_ids")
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_assistant_not_found_fallback(
     mock_authenticate, mock_skill_service, mock_assistant_service, mock_get_assistants, mock_user
 ):
@@ -772,7 +710,7 @@ async def test_get_reactions_assistant_not_found_fallback(
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_empty_result(mock_authenticate, mock_skill_service, mock_assistant_service, mock_user):
     """Test GET /v1/user/reactions returns empty list when no reactions."""
     # Arrange
@@ -794,7 +732,7 @@ async def test_get_reactions_empty_result(mock_authenticate, mock_skill_service,
 @pytest.mark.anyio
 @patch("codemie.rest_api.routers.user.assistant_user_interaction_service")
 @patch("codemie.rest_api.routers.user.skill_user_interaction_service")
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_reactions_error_handling(mock_authenticate, mock_skill_service, mock_assistant_service, mock_user):
     """Test GET /v1/user/reactions handles unexpected errors gracefully."""
     # Arrange
@@ -833,7 +771,7 @@ def logout_deps(monkeypatch, mock_user):
     provider.authenticate_and_load_user = AsyncMock(return_value=mock_user)
     with (
         patch("codemie.rest_api.routers.user.get_idp_provider", return_value=idp),
-        patch("codemie.rest_api.routers.user.get_user_provider", return_value=provider),
+        patch("codemie.rest_api.routers.user.PersistentUserProvider", return_value=provider),
     ):
         yield SimpleNamespace(idp=idp, provider=provider)
 
@@ -1007,7 +945,7 @@ def _keycloak_access_token() -> str:
 
 @pytest.fixture
 def real_keycloak_chain(monkeypatch):
-    """Route logout through the real IdpFactory, JwksValidatingIdp, Keycloak IdP and legacy user provider.
+    """Route logout through the real IdpFactory, JwksValidatingIdp, Keycloak IdP and persistent user provider.
 
     Yields configure(jwks_enabled), which returns the session cookie name of the real IdP.
     """
@@ -1015,8 +953,15 @@ def real_keycloak_chain(monkeypatch):
     monkeypatch.setattr(IdpFactory, "_idp_registry", dict(IdpFactory._idp_registry))
     register_enterprise_idps()
     monkeypatch.setattr(config, "IDP_PROVIDER", "keycloak")
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", False)
     monkeypatch.setattr(config, "KEYCLOAK_LOGOUT_URL", _LOGOUT_URL)
+
+    async def load_idp_user(user_id, idp_user, auth_token, *args, **kwargs):
+        return idp_user
+
+    monkeypatch.setattr(
+        "codemie.rest_api.security.user_providers.persistent.authentication_service.authenticate_persistent_user",
+        load_idp_user,
+    )
 
     def configure(jwks_enabled: bool) -> str:
         monkeypatch.setattr(config, "JWKS_VALIDATION_ENABLED", jwks_enabled)

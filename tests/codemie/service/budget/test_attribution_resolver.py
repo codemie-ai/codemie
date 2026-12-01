@@ -244,25 +244,23 @@ async def test_async_matches_sync(inp, funded):
     assert await aresolve_attribution(inp, is_funded) == expected
 
 
-def test_idp_username_workspace_counts_as_personal():
-    inp = AttributionInput(
-        kind=AssetKind.NO_ASSET,
-        asset_project=None,
-        is_global=False,
+def test_default_project_is_never_derived_from_project_names():
+    from types import SimpleNamespace
+
+    from codemie.service.budget.attribution_resolver import attribution_input_for_user
+
+    user = SimpleNamespace(
         email=EMAIL,
-        member_projects=frozenset({"carol", "team-a"}),
-        default_project="carol",
-        personal_projects=frozenset({"carol"}),
+        username="carol",
+        project_names=["carol", "team-a"],
+        admin_project_names=[],
+        default_project=None,
     )
 
-    decision, probed = _run(inp, {"carol"})
-
-    assert decision.charged_project is None
-    assert decision.fallback_kind is None
-    assert probed == []
+    assert attribution_input_for_user(user, kind=AssetKind.NO_ASSET).default_project is None
 
 
-def test_asset_in_idp_username_workspace_targets_default():
+def test_username_named_project_is_an_ordinary_project():
     inp = AttributionInput(
         kind=AssetKind.PROJECT_ASSET,
         asset_project="carol",
@@ -270,12 +268,11 @@ def test_asset_in_idp_username_workspace_targets_default():
         email=EMAIL,
         member_projects=frozenset({"carol", "team-d"}),
         default_project="team-d",
-        personal_projects=frozenset({"carol"}),
     )
 
-    decision, _ = _run(inp, {"team-d"})
+    decision, _ = _run(inp, {"carol", "team-d"})
 
-    assert decision.charged_project == "team-d"
+    assert decision.charged_project == "carol"
 
 
 def test_an_aborted_funded_check_stops_the_walk():

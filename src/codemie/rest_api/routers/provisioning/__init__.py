@@ -45,14 +45,8 @@ router.include_router(budgets.router)
 
 
 def mount_provisioning_api(app: FastAPI) -> None:
-    """Mount the router when the API and user management are both on, and confine clients to it."""
+    """Mount the router when the API is on, and confine clients to it."""
     if not config.PROVISIONING_API_ENABLED:
-        return
-    if not config.ENABLE_USER_MANAGEMENT:
-        logger.warning(
-            "provisioning_api_disabled: requires ENABLE_USER_MANAGEMENT=true, router not registered,"
-            " domain=provisioning"
-        )
         return
     if provisioning_clients_config.is_empty:
         logger.warning(

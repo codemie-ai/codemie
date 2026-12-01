@@ -36,7 +36,7 @@ from codemie.service.dynamic_config_service import DynamicConfigService
 @pytest.fixture
 def mock_user():
     """Super admin user fixture"""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="admin-123",
             name="Admin User",
@@ -56,7 +56,7 @@ def mock_user():
 @pytest.fixture
 def mock_regular_user():
     """Regular user fixture (not admin)"""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="user-123",
             name="Regular User",
@@ -526,7 +526,6 @@ def test_delete_success(mock_session_cls, mock_config, mock_user, sample_config)
     """Delete removes config when it exists"""
     # Arrange
     mock_config.ENV = "production"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     mock_session = MagicMock()
     mock_session_cls.return_value.__enter__.return_value = mock_session
@@ -548,7 +547,6 @@ def test_delete_not_found(mock_session_cls, mock_config, mock_user):
     """Delete raises 404 when config not found"""
     # Arrange
     mock_config.ENV = "production"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     mock_session = MagicMock()
     mock_session_cls.return_value.__enter__.return_value = mock_session
@@ -575,7 +573,6 @@ def test_delete_trusted_as_domains_redacts_raw_value_in_audit_log(
 ):
     """Deleting MCP_AUTH_TRUSTED_AS_DOMAINS must not log the raw allowlist value."""
     mock_config.ENV = "production"
-    mock_config.ENABLE_USER_MANAGEMENT = True
     trust_config = DynamicConfig(
         id="config-trust",
         key="MCP_AUTH_TRUSTED_AS_DOMAINS",
@@ -610,7 +607,6 @@ def test_delete_private_network_allowlist_redacts_raw_value_in_audit_log(
 ):
     """Deleting MCP_AUTH_DISCOVERY_PRIVATE_NETWORK_ALLOWLIST must not log internal CIDR/IP topology."""
     mock_config.ENV = "production"
-    mock_config.ENABLE_USER_MANAGEMENT = True
     trust_config = DynamicConfig(
         id="config-private-network",
         key="MCP_AUTH_DISCOVERY_PRIVATE_NETWORK_ALLOWLIST",
@@ -640,7 +636,6 @@ def test_delete_not_admin(mock_config, mock_regular_user):
     """Delete raises 403 when user is not super admin"""
     # Arrange - ensure ENV is not local (which makes everyone admin)
     mock_config.ENV = "production"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     # Act & Assert
     with pytest.raises(ExtendedHTTPException) as exc_info:

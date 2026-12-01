@@ -48,7 +48,7 @@ def anyio_backend():
 @pytest.fixture
 def mock_user():
     # Patch config so is_admin is not forced to True by the dev/local environment check
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="user-1",
             username="tester",
@@ -65,7 +65,7 @@ def mock_user():
 @pytest.fixture
 def mock_unauthorized_user():
     # Patch config so is_admin is not forced to True by the dev/local environment check
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(
             id="user-2",
             username="unauthorized",

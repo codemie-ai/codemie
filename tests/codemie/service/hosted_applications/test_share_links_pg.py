@@ -33,7 +33,6 @@ import sqlalchemy as sa
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from codemie.configs import config
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.repository.hosted_applications.repository import HostedTransaction
 from codemie.rest_api.models.hosted_application import HostedApplications as App
@@ -68,9 +67,8 @@ def events(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def world(database, launch, events, monkeypatch):
+async def world(database, launch, events):
     engine, _ = database
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     async with engine.begin() as connection:
         await connection.execute(sa.text("CREATE SCHEMA IF NOT EXISTS codemie"))
         await connection.run_sync(Permission.__table__.create, checkfirst=True)

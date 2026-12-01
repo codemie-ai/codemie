@@ -94,7 +94,6 @@ class TestUpdateProfileSuccess:
     ):
         """Test successful profile update with all fields provided."""
         # Arrange: Enable feature and set local IDP
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
         mock_config.ENV = "test"  # Set non-local env to avoid dev override
 
@@ -159,7 +158,6 @@ class TestUpdateProfileSuccess:
     ):
         """Test profile update with only name field."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(
@@ -208,7 +206,6 @@ class TestUpdateProfileSuccess:
     ):
         """Test profile update with only picture field."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(
@@ -256,7 +253,6 @@ class TestUpdateProfileSuccess:
     ):
         """Test profile update with only email field."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(
@@ -304,7 +300,6 @@ class TestUpdateProfileSuccess:
     ):
         """Test profile update handles None/empty picture gracefully."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(
@@ -330,31 +325,6 @@ class TestUpdateProfileSuccess:
         assert result.picture == ""
 
 
-class TestUpdateProfileFeatureDisabled:
-    """Tests for feature flag enforcement (ENABLE_USER_MANAGEMENT)."""
-
-    @patch("codemie.rest_api.routers.user_profile_router.config")
-    @pytest.mark.asyncio
-    async def test_update_profile_disabled_feature_flag(
-        self,
-        mock_config,
-        regular_user,
-    ):
-        """Test profile update returns 400 when ENABLE_USER_MANAGEMENT=False."""
-        # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = False
-        mock_config.IDP_PROVIDER = "local"  # IDP check happens after feature flag
-
-        payload = UserProfileUpdateRequest(name="New Name")
-
-        # Act & Assert
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            await update_profile(data=payload, user=regular_user)
-
-        assert exc_info.value.code == 400
-        assert exc_info.value.message == "User management not enabled"
-
-
 class TestUpdateProfileNonLocalIDP:
     """Tests for IDP provider restrictions (local auth only)."""
 
@@ -367,7 +337,6 @@ class TestUpdateProfileNonLocalIDP:
     ):
         """Test profile update returns 403 when IDP_PROVIDER is Keycloak."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "keycloak"
 
         payload = UserProfileUpdateRequest(email="newemail@example.com")
@@ -389,7 +358,6 @@ class TestUpdateProfileNonLocalIDP:
     ):
         """Test profile update returns 403 when IDP_PROVIDER is OIDC."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "oidc"
 
         payload = UserProfileUpdateRequest(name="New Name")
@@ -410,7 +378,6 @@ class TestUpdateProfileNonLocalIDP:
     ):
         """Test profile update returns 403 when IDP_PROVIDER is Azure AD."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "azure-ad"
 
         payload = UserProfileUpdateRequest(picture="https://example.com/pic.jpg")
@@ -436,7 +403,6 @@ class TestUpdateProfileServiceErrors:
     ):
         """Test profile update propagates 404 when user not found."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         mock_service.update_profile = AsyncMock(
@@ -466,7 +432,6 @@ class TestUpdateProfileServiceErrors:
     ):
         """Test profile update propagates 409 when email already exists."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         mock_service.update_profile = AsyncMock(
@@ -496,7 +461,6 @@ class TestUpdateProfileServiceErrors:
     ):
         """Test profile update propagates 400 for validation errors."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         mock_service.update_profile = AsyncMock(
@@ -535,7 +499,6 @@ class TestUpdateProfileUnauthenticated:
     ):
         """Test profile update uses authenticated user's ID from JWT."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         mock_service.update_profile = AsyncMock(
@@ -587,12 +550,10 @@ class TestUpdateProfileResponseStructure:
     ):
         """Test response includes is_admin from authenticated user context."""
         # Arrange - Configure router
-        mock_router_config.ENABLE_USER_MANAGEMENT = True
         mock_router_config.IDP_PROVIDER = "local"
         mock_router_config.ENV = "test"  # Non-local to avoid dev override
 
         # Configure for User.is_admin property evaluation
-        mock_user_config.ENABLE_USER_MANAGEMENT = True
         mock_user_config.ENV = "test"  # Non-local to avoid dev override
 
         super_admin_user = User(
@@ -645,7 +606,6 @@ class TestUpdateProfileResponseStructure:
     ):
         """Test response includes user's project assignments with admin flags."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(
@@ -699,7 +659,6 @@ class TestUpdateProfileResponseStructure:
     ):
         """Test response includes user's knowledge base assignments from context."""
         # Arrange
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.IDP_PROVIDER = "local"
 
         updated_user = SimpleNamespace(

@@ -21,12 +21,12 @@ from codemie.service.workflow_config.workflow_config_index_service import Workfl
 
 @pytest.fixture
 def mock_admin_user():
-    return User(id='test', roles=['admin'])
+    return User(id='test', roles=['admin'], is_admin=True)
 
 
 @pytest.fixture
 def mock_user():
-    with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+    with patch.object(config, 'ENV', 'dev'):
         return User(id='test_user', roles=['user'], project_names=['demo'], is_admin=False)
 
 

@@ -84,7 +84,7 @@ def mock_create_payload():
 PROVIDER_PATH = "/v1/providers/1234"
 
 
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch("codemie.service.provider.ProviderService.index")
 def test_list_providers(mock_index, mock_authenticate, mock_admin_user, mock_headers):
     mock_authenticate.return_value = mock_admin_user
@@ -97,7 +97,7 @@ def test_list_providers(mock_index, mock_authenticate, mock_admin_user, mock_hea
     mock_index.assert_called_once()
 
 
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch("codemie.service.provider.ProviderService.get")
 def test_get_provider(mock_get, mock_authenticate, mock_admin_user, mock_headers):
     mock_authenticate.return_value = mock_admin_user
@@ -110,7 +110,7 @@ def test_get_provider(mock_get, mock_authenticate, mock_admin_user, mock_headers
     mock_get.assert_called_once()
 
 
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch("codemie.service.provider.ProviderService.create")
 def test_create_provider(mock_create, mock_authenticate, mock_admin_user, mock_headers, mock_create_payload):
     mock_authenticate.return_value = mock_admin_user
@@ -122,7 +122,7 @@ def test_create_provider(mock_create, mock_authenticate, mock_admin_user, mock_h
     mock_create.assert_called_once()
 
 
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch("codemie.service.provider.ProviderService.update")
 def test_update_provider(mock_update, mock_authenticate, mock_admin_user, mock_headers, mock_create_payload):
     mock_authenticate.return_value = mock_admin_user
@@ -135,7 +135,7 @@ def test_update_provider(mock_update, mock_authenticate, mock_admin_user, mock_h
     mock_update.assert_called_once()
 
 
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch("codemie.service.provider.ProviderService.delete")
 def test_delete_provider(mock_delete, mock_authenticate, mock_admin_user, mock_headers, mock_create_payload):
     mock_authenticate.return_value = mock_admin_user

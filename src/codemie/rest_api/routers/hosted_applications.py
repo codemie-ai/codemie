@@ -25,7 +25,6 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from codemie.configs import config
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.hosted_apps_gateway.management import HostedAPIRoute
@@ -80,13 +79,6 @@ def runtime(request: Request) -> HostedApplicationsRuntime:
 
 # Raw cover bodies; the service checks that each file's signature matches the declared type.
 COVER_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp")
-
-
-def user_management(value: HostedApplicationsRuntime = Depends(runtime)) -> HostedApplicationsRuntime:
-    """Named grants rest on the user directory; without user management the share routes are closed."""
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise HostedApplicationError("USER_MANAGEMENT_DISABLED", "User management not enabled", 400)
-    return value
 
 
 def mutation(request: Request, value: HostedApplicationsRuntime = Depends(runtime)) -> HostedApplicationsRuntime:
@@ -233,7 +225,7 @@ async def creators(
 async def open_share_link(
     body: ShareLinkOpenRequest,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
     _guard: HostedApplicationsRuntime = Depends(mutation),
 ) -> JSONResponse:
     """Exchange a share-link token for the app id; the token is never echoed back."""
@@ -244,7 +236,7 @@ async def open_share_link(
 async def shared_with(
     app_id: UUID,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
 
@@ -258,7 +250,7 @@ async def sharable_users(
     app_id: UUID,
     q: str = Query(..., min_length=2, max_length=200),
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
 
@@ -272,7 +264,7 @@ async def share(
     app_id: UUID,
     body: ShareUsersRequest,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
     _guard: HostedApplicationsRuntime = Depends(mutation),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
@@ -287,7 +279,7 @@ async def unshare(
     app_id: UUID,
     body: ShareUsersRequest,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
     _guard: HostedApplicationsRuntime = Depends(mutation),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
@@ -301,7 +293,7 @@ async def unshare(
 async def get_share_link(
     app_id: UUID,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
 
@@ -314,7 +306,7 @@ async def get_share_link(
 async def create_share_link(
     app_id: UUID,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
     _guard: HostedApplicationsRuntime = Depends(mutation),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
@@ -328,7 +320,7 @@ async def create_share_link(
 async def revoke_share_link(
     app_id: UUID,
     identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(user_management),
+    value: HostedApplicationsRuntime = Depends(runtime),
     _guard: HostedApplicationsRuntime = Depends(mutation),
 ) -> JSONResponse:
     """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.

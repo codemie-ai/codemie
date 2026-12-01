@@ -25,7 +25,7 @@ under-reports. Embeddings sit on the email path and are 92.4% of rows.
 rows and foreign traffic do not stop existing at activation, and a reader that forgets them
 under-reports history.
 
-**Unresolvable is a state, not an error.** Legacy-JWT mode, a deleted user, a principal that matches
+**Unresolvable is a state, not an error.** A deleted user, a principal that matches
 nobody - the resolver returns what it *can* cover and says the other grammar is missing. That
 annotation is a `partial` entry on the `identity_bridge` dimension and **never** an `unavailable`
 flag: the period is fully covered and every row sits at or above the coverage floor, so nothing here

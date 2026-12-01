@@ -383,7 +383,7 @@ class TestDeleteBudgetEndpoint:
 
     @pytest.mark.asyncio
     async def test_maintainer_access_only_rejects_plain_admin(self):
-        with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+        with patch.object(config, "ENV", "dev"):
             plain_admin = User(id="admin-1", username="admin", is_admin=True, is_maintainer=False)
         request = SimpleNamespace(state=SimpleNamespace(user=plain_admin))
 

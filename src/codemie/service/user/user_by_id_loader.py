@@ -24,13 +24,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from codemie.configs import config
 from codemie.rest_api.security.user import User, resolve_membership_default
 
 
 @dataclass(frozen=True, slots=True)
 class UserLookup:
-    # The active user, or in IDP-claims mode the owner's recent last-login claims; None when neither exists.
+    # The active user; None when there is none.
     user: User | None
     # A users row exists, active or not: with no user, the id belongs to a deactivated user.
     has_row: bool
@@ -58,47 +57,29 @@ def user_from_rows(db_user: Any, projects: Iterable[Any], kbs: Iterable[Any]) ->
     )
 
 
-def _reads_snapshot(with_snapshot: bool) -> bool:
-    # Snapshots exist only in IDP-claims mode, which keeps no users rows (AR-5: callers opt in).
-    return with_snapshot and not config.ENABLE_USER_MANAGEMENT
-
-
-def load_user_by_id(session, user_id: str, *, with_snapshot: bool) -> UserLookup:
-    """Load a user by id; ``with_snapshot`` only for trigger owners and signed loopback calls (AR-5)."""
-    from codemie.repository.idp_user_snapshot_repository import idp_user_snapshot_repository
+def load_user_by_id(session, user_id: str) -> UserLookup:
+    """Load a user by id."""
     from codemie.repository.user_kb_repository import user_kb_repository
     from codemie.repository.user_project_repository import user_project_repository
     from codemie.repository.user_repository import user_repository
-    from codemie.service.user.idp_user_snapshot_service import current_user_from_snapshot
 
     db_user = user_repository.get_active_by_id(session, user_id)
     if db_user is not None:
         projects = user_project_repository.get_by_user_id(session, db_user.id)
         kbs = user_kb_repository.get_by_user_id(session, db_user.id)
         return UserLookup(user_from_rows(db_user, projects, kbs), has_row=True)
-    if user_repository.get_by_id(session, user_id) is not None:
-        return UserLookup(None, has_row=True)
-    if not _reads_snapshot(with_snapshot):
-        return UserLookup(None, has_row=False)
-    return UserLookup(current_user_from_snapshot(idp_user_snapshot_repository.get(session, user_id)), has_row=False)
+    return UserLookup(None, has_row=user_repository.get_by_id(session, user_id) is not None)
 
 
-async def aload_user_by_id(session, user_id: str, *, with_snapshot: bool) -> UserLookup:
+async def aload_user_by_id(session, user_id: str) -> UserLookup:
     """Async twin of load_user_by_id."""
-    from codemie.repository.idp_user_snapshot_repository import idp_user_snapshot_repository
     from codemie.repository.user_kb_repository import user_kb_repository
     from codemie.repository.user_project_repository import user_project_repository
     from codemie.repository.user_repository import user_repository
-    from codemie.service.user.idp_user_snapshot_service import current_user_from_snapshot
 
     db_user = await user_repository.aget_active_by_id(session, user_id)
     if db_user is not None:
         projects = await user_project_repository.aget_by_user_id(session, db_user.id)
         kbs = await user_kb_repository.aget_by_user_id(session, db_user.id)
         return UserLookup(user_from_rows(db_user, projects, kbs), has_row=True)
-    if await user_repository.aget_by_id(session, user_id) is not None:
-        return UserLookup(None, has_row=True)
-    if not _reads_snapshot(with_snapshot):
-        return UserLookup(None, has_row=False)
-    snapshot = await idp_user_snapshot_repository.aget(session, user_id)
-    return UserLookup(current_user_from_snapshot(snapshot), has_row=False)
+    return UserLookup(None, has_row=await user_repository.aget_by_id(session, user_id) is not None)

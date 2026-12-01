@@ -312,16 +312,7 @@ class _SpendHarness:
         return False
 
 
-#: An administrator for `_validate_user_permissions`, admin under **every** config branch.
-#:
-#: `is_admin=True` alone is not enough and the failure is invisible until the suite is run in full:
-#: `User.resolve_is_admin` runs at construction and, when `ENABLE_USER_MANAGEMENT` is off and `ENV` is
-#: not `local`, **recomputes** the flag from `ADMIN_USER_ID`/roles - overwriting the `True` passed here
-#: with `False` for a user holding no roles. Alone, these tests passed only because `config.ENV` is
-#: `local` on a dev machine; in a full run an earlier test sets `ENV` elsewhere and every one of them
-#: failed with `UnauthorizedPlatformAccessError`. Carrying the admin role satisfies the legacy branch
-#: too, so all three paths resolve to admin and the fixture no longer depends on ambient config.
-ADMIN = User(id="admin-user", name="Admin", username="admin", is_admin=True, roles=[config_module.ADMIN_ROLE_NAME])
+ADMIN = User(id="admin-user", name="Admin", username="admin", is_admin=True)
 
 
 class TestTheSpendingTotalIsOneComposedReadAndNotTwoFiguresAdded(unittest.TestCase):
@@ -581,12 +572,9 @@ def _user_managed_config():
     """A config under which a `User` keeps the `is_admin` it is given.
 
     Validation makes every user an admin when `ENV` is `local` (see `ADMIN`), and the tool's model validates
-    its user again, so a non-admin caller exists only while `ENV` is not `local` and users are managed.
+    its user again, so a non-admin caller exists only while `ENV` is not `local`.
     """
-    with (
-        patch.object(config_module, "ENV", "dev"),
-        patch.object(config_module, "ENABLE_USER_MANAGEMENT", True),
-    ):
+    with patch.object(config_module, "ENV", "dev"):
         yield
 
 
@@ -663,8 +651,9 @@ class TestGetKeySpendingTool(unittest.TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
-        self.admin_user = User(id="admin-user", name="Admin", username="admin", roles=["admin"])
-        self.regular_user = User(id="regular-user", name="Regular", username="regular", roles=[])
+        self.admin_user = User(id="admin-user", name="Admin", username="admin", roles=["admin"], is_admin=True)
+        with patch("codemie.rest_api.security.user.config.ENV", "production"):
+            self.regular_user = User(id="regular-user", name="Regular", username="regular", roles=[], is_admin=False)
 
     @patch("codemie.rest_api.security.user.config.ENV", "production")
     def test_execute_admin_all_keys(self):

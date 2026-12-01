@@ -37,7 +37,9 @@ def mock_auth_header():
 
 @pytest.fixture
 def mock_authenticate():
-    with patch("codemie.rest_api.routers.tool.authenticate") as mock:
+    with patch(
+        "codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user"
+    ) as mock:
         mock.return_value = User(id="test_user", email="test@example.com")
         yield mock
 

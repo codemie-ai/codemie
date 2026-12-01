@@ -46,7 +46,6 @@ def user() -> User:
     # which makes every Ability check pass and breaks permission-failure tests.
     with patch("codemie.rest_api.security.user.config") as mock_cfg:
         mock_cfg.ENV = "prod"
-        mock_cfg.ENABLE_USER_MANAGEMENT = True
         return User(id="u-1", username="testuser", name="Test User", auth_token=None)
 
 

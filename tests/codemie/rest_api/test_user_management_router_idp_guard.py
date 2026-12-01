@@ -29,6 +29,7 @@ import pytest
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.security.idp_lock import require_no_idp_lock
+from codemie.rest_api.security.user import User
 from codemie.rest_api.routers.user_management_router import (
     add_knowledge_base_access,
     add_project_access,
@@ -164,18 +165,18 @@ def test_platform_managed_handler_has_no_idp_guard(handler):
 def test_get_endpoint_not_guarded_when_idp_managed_enabled():
     """list_users (GET) must not have require_no_idp_lock as a dependency.
 
-    When ENABLE_USER_MANAGEMENT=False it raises ExtendedHTTPException (400),
-    not HTTPException(403), proving the IDP guard is absent.
+    With IDP_MANAGED_ENABLED the handler still serves the request instead of raising
+    HTTPException(403), proving the IDP guard is absent.
     """
-    # Wiring: GET handler must NOT have the IDP lock
     assert require_no_idp_lock not in _dependency_functions(list_users)
 
-    # Behaviour: calling list_users when ENABLE_USER_MANAGEMENT=False raises a 400
-    # ExtendedHTTPException — never an HTTPException(403) from the IDP guard
     mock_config = MagicMock()
     mock_config.IDP_MANAGED_ENABLED = True
-    mock_config.ENABLE_USER_MANAGEMENT = False
-    with patch("codemie.rest_api.security.idp_lock.config", mock_config):
-        with pytest.raises(ExtendedHTTPException) as exc_info:
-            list_users(page=0, per_page=20, search=None, filters=None, user=MagicMock())
-        assert exc_info.value.code == 400
+    admin = User(id="admin-1", email="admin@example.com", username="admin", name="Admin", is_admin=True)
+    with (
+        patch("codemie.rest_api.security.idp_lock.config", mock_config),
+        patch("codemie.rest_api.routers.user_management_router.user_management_service") as service,
+    ):
+        result = list_users(page=0, per_page=20, search=None, filters=None, user=admin)
+
+    assert result is service.list_users_with_flow.return_value

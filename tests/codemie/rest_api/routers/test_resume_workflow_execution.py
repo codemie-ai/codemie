@@ -44,7 +44,7 @@ def test_resume_request_file_names_accepts_empty_list():
 
 @patch('codemie.rest_api.routers.workflow_executions.WorkflowExecutor')
 @patch('codemie.rest_api.routers.workflow_executions.Ability')
-@patch('codemie.rest_api.security.authentication.authenticate')
+@patch('codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user')
 @patch('codemie.rest_api.routers.workflow_executions.WorkflowService')
 @patch('codemie.rest_api.routers.workflow_executions.request_summary_manager_module')
 @pytest.mark.asyncio
@@ -85,7 +85,7 @@ async def test_resume_router_passes_file_names_to_executor(
 
 @patch('codemie.rest_api.routers.workflow_executions.WorkflowExecutor')
 @patch('codemie.rest_api.routers.workflow_executions.Ability')
-@patch('codemie.rest_api.security.authentication.authenticate')
+@patch('codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user')
 @patch('codemie.rest_api.routers.workflow_executions.WorkflowService')
 @patch('codemie.rest_api.routers.workflow_executions.request_summary_manager_module')
 @pytest.mark.asyncio

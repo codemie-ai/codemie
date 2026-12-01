@@ -166,11 +166,9 @@ def test_each_type_states_its_recipient_policy_and_both_are_internal_only_today(
 def test_the_generic_service_reads_the_recipient_policy_from_the_descriptor(monkeypatch):
     from dataclasses import replace
 
-    from codemie.configs import config
     from codemie.rest_api.models.user_management import UserDB
     from codemie.service.permission import named_grant_service, named_grant_types
 
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
     custom = replace(descriptor_for(ResourceType.HOSTED_APPLICATION), recipient=lambda users: users.is_auditor)
     monkeypatch.setitem(named_grant_types._cache, ResourceType.HOSTED_APPLICATION, custom)
     rid = "11111111-1111-1111-1111-111111111111"
@@ -187,11 +185,8 @@ def test_the_generic_service_reads_the_recipient_policy_from_the_descriptor(monk
         assert "users.is_auditor" in text and "users.user_type" not in text
 
 
-def test_grant_exists_term_compares_through_the_type_key(monkeypatch):
-    from codemie.configs import config
+def test_grant_exists_term_compares_through_the_type_key():
     from codemie.service.permission import named_grant_service
-
-    monkeypatch.setattr(config, "ENABLE_USER_MANAGEMENT", True)
 
     def term(resource_type):
         return _sql(

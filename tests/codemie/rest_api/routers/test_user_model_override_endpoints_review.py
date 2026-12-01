@@ -416,41 +416,6 @@ def test_batch_rejects_more_than_the_maximum_number_of_models(make_client):
     mock_batch.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "method, path, body",
-    [
-        ("put", f"{BASE}/u1", {"allowed_models": ["gpt-4"]}),
-        ("get", BASE, None),
-        ("get", f"{BASE}/u1", None),
-        ("delete", f"{BASE}/u1", None),
-        ("post", f"{BASE}/batch", {"operation": "revoke", "user_ids": ["u1"]}),
-    ],
-)
-def test_every_route_requires_user_management(make_client, method, path, body):
-    """Overrides live on the users and memberships tables, so like the other project routes they need user management."""
-    from codemie.core.exceptions import ExtendedHTTPException
-
-    client = make_client()
-    app.dependency_overrides.pop(_authorize_project_access)  # run the real dependency
-    with (
-        patch(
-            "codemie.rest_api.routers.projects._common._ensure_user_management_enabled",
-            side_effect=ExtendedHTTPException(code=400, message="User management not enabled"),
-        ),
-        patch(f"{SERVICE}.set_override") as set_override,
-        patch(f"{SERVICE}.get_overrides_by_project") as listed,
-        patch(f"{SERVICE}.get_override") as one,
-        patch(f"{SERVICE}.delete_override") as deleted,
-        patch(f"{SERVICE}.batch_set_overrides") as batch,
-    ):
-        response = client.request(method.upper(), path, json=body)
-
-    assert response.status_code == 400
-    assert response.json()["error"]["message"] == "User management not enabled"
-    for service_call in (set_override, listed, one, deleted, batch):
-        service_call.assert_not_called()
-
-
 def test_every_route_is_authorized_by_the_shared_project_dependency():
     """The routes rely on the project write check instead of a check of their own."""
     from codemie.rest_api.routers.projects.user_model_overrides import router

@@ -21,8 +21,8 @@ or a ``Config`` default, so neither the developer's shell nor ``.env`` files cha
 
 Every conditional router of ``main.py`` is on except MCP auth: ``index`` (Elasticsearch configured),
 ``budget_router`` (LiteLLM plus ``LLM_PROXY_BUDGET_CHECK_ENABLED``), the user-management group and
-``local_auth_router`` (``ENABLE_USER_MANAGEMENT`` with ``IDP_PROVIDER=local``), the provisioning router
-(``PROVISIONING_API_ENABLED`` with ``ENABLE_USER_MANAGEMENT``) and ``POST /v1/workflows/generate``.
+``local_auth_router`` (``IDP_PROVIDER=local``), the provisioning router
+(``PROVISIONING_API_ENABLED``) and ``POST /v1/workflows/generate``.
 
 Recorded gap: the ``MCP_AUTH_ENABLED`` variants of ``get_mcp_auth_router()`` and ``get_cimd_router()``
 are not guarded; the guarded app carries their 503 stubs. Those routers are registered last, outside the
@@ -51,7 +51,6 @@ _INHERITED_ENV_NAMES: Final = ("PATH", "HOME")
 # stops ``import litellm`` from downloading the model cost map.
 PROFILE_ENV: Final[dict[str, str]] = {
     "ENV": "local",
-    "ENABLE_USER_MANAGEMENT": "true",
     "PROVISIONING_API_ENABLED": "true",
     "IDP_PROVIDER": "local",
     "RETRIEVAL_BACKEND": "elasticsearch",

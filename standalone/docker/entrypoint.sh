@@ -67,7 +67,6 @@ defaults = {
     "VITE_CAN_SWITCH_DESIGN":        "",
     "VITE_SHOW_ALL_PROJECTS":        "false",
     "VITE_IS_EXTERNAL_LOGIN":        "false",
-    "VITE_ENABLE_USER_MANAGEMENT":   "true",
     "VITE_ENABLE_BUDGET_MANAGEMENT": "false",
     "VITE_IDP_PROVIDER":             "local",
     "VITE_MCP_AUTH_ORIGIN":          "http://localhost:8080",

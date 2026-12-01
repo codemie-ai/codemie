@@ -36,7 +36,7 @@ Defined in `src/codemie/configs/config.py`:
 
 **Inbound (external client to CodeMie).** The JSON-RPC endpoint always requires credentials. A private assistant's card also requires them; the card of a *global* assistant (`is_global`) is public.
 
-- `IDP_PROVIDER=local` with `ENABLE_USER_MANAGEMENT=true`: log in with `POST /v1/local-auth/login` (`{"email": ..., "password": ...}`) and send `Authorization: Bearer <access_token>`. The token lasts 24 hours.
+- `IDP_PROVIDER=local`: log in with `POST /v1/local-auth/login` (`{"email": ..., "password": ...}`) and send `Authorization: Bearer <access_token>`. The token lasts 24 hours.
 - Other identity providers: send the bearer token your IDP issues.
 - The card also advertises a `user-id` header scheme. With `IDP_PROVIDER=local` that header is accepted only when `ENV=local`; with any other `ENV` (for example `development`) a request carrying only `user-id` gets `401`. Use a bearer token.
 

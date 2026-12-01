@@ -77,7 +77,7 @@ def _cost_center():
 
 
 def _make_user(role: str) -> User:
-    # ENV=local (pytest.ini) and ENABLE_USER_MANAGEMENT=False would force/derive is_admin,
+    # ENV=local (pytest.ini) would force is_admin,
     # so User is always built under the production-like patch from the `http` fixture.
     return User(id=f"{role}-1", username=role, email=f"{role}@example.com", **ROLES[role])
 
@@ -103,7 +103,6 @@ def http():
 
     with (
         patch.object(config, "ENV", "dev"),
-        patch.object(config, "ENABLE_USER_MANAGEMENT", True),
         patch.object(cost_center_service_module, "customer_config", MagicMock(is_feature_enabled=lambda _: True)),
         patch.object(cost_centers_module, "get_session", return_value=session_cm),
         patch.object(cost_centers_module, "get_async_session", return_value=async_session_cm),

@@ -125,7 +125,6 @@ class TestCustomerConfig(unittest.TestCase):
     def test_get_enabled_components(self, mock_config, mock_es_configured, _mock_litellm):
         with patch("codemie.configs.customer_config.Path.read_text") as mock_read_text:
             mock_read_text.return_value = yaml.dump(self.valid_yaml)
-            mock_config.ENABLE_USER_MANAGEMENT = False
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -151,8 +150,9 @@ class TestCustomerConfig(unittest.TestCase):
             # + 1 mermaid (always available outside standalone)
             # + 1 core (always available outside standalone)
             # + 1 googleOauth (always available outside standalone; sharepointPkce off)
+            # + 1 userManagement (always enabled)
             # + 2 LiteLLM-gated analytics features (analyticsInsights, analyticsCLIInsights)
-            self.assertEqual(len(enabled_components), 15)
+            self.assertEqual(len(enabled_components), 16)
 
             yaml_components = [c for c in enabled_components if c.id == "component1"]
             self.assertEqual(len(yaml_components), 1)
@@ -175,7 +175,6 @@ class TestCustomerConfig(unittest.TestCase):
 
         with patch("codemie.configs.customer_config.Path.read_text") as mock_read_text:
             mock_read_text.return_value = yaml.dump(yaml_with_domains)
-            mock_config.ENABLE_USER_MANAGEMENT = False
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -354,7 +353,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     ):
         """Test runtime features when enterprise package is installed"""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -394,6 +392,20 @@ class TestRuntimeFeatures(unittest.TestCase):
         self.assertEqual(len(user_mgmt_components), 1)
         self.assertTrue(user_mgmt_components[0].settings.enabled)
 
+    @patch("codemie.configs.customer_config.Path.read_text")
+    @patch("codemie.enterprise.has_enterprise", new=lambda: False)
+    @patch("codemie.configs.customer_config.config")
+    def test_runtime_user_management_is_enabled_without_any_config_input(self, mock_config, mock_read_text):
+        mock_read_text.return_value = yaml.dump(self.valid_yaml)
+        mock_config.IDP_PROVIDER = "local"
+
+        config = CustomerConfig()
+        components = [c for c in config.get_enabled_components() if c.id == "features:userManagement"]
+
+        self.assertEqual(len(components), 1)
+        self.assertTrue(components[0].settings.enabled)
+        self.assertTrue(config.is_feature_enabled("userManagement"))
+
     @patch("codemie.configs.marketplace_management.is_marketplace_management_enabled", return_value=False)
     @patch("codemie.configs.customer_config.Path.read_text")
     @patch("codemie.configs.customer_config.config")
@@ -401,7 +413,6 @@ class TestRuntimeFeatures(unittest.TestCase):
         """The UI approval-gate flag reports the armed gate the backend enforces
         (gate flag AND management), not the raw gate flag or the console switch."""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -438,7 +449,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     def test_runtime_features_enterprise_not_installed(self, mock_config, mock_es_configured, mock_read_text):
         """Test runtime features when enterprise package is NOT installed"""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -458,22 +468,22 @@ class TestRuntimeFeatures(unittest.TestCase):
         config = CustomerConfig()
         components = config.get_enabled_components()
 
-        # 2 YAML components + 2 runtime features (idpProvider, mcpAuthOrigin)
+        # 2 YAML components + 3 runtime features (userManagement, idpProvider, mcpAuthOrigin)
         # + 3 retrieval features (knowledgeBases, datasources, codeIndexing)
         # + 1 mermaid (always available outside standalone)
         # + 2 code-execution features (dynamicCodeInterpreter, workspaceScriptRunner)
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
-        self.assertEqual(len(components), 12)
+        self.assertEqual(len(components), 13)
 
         enterprise_components = [c for c in components if c.id == "features:enterpriseEdition"]
         self.assertEqual(len(enterprise_components), 0)
 
         user_mgmt_components = [c for c in components if c.id == "features:userManagement"]
-        self.assertEqual(len(user_mgmt_components), 0)
+        self.assertEqual(len(user_mgmt_components), 1)
 
         self.assertFalse(config.is_feature_enabled("enterpriseEdition"))
-        self.assertFalse(config.is_feature_enabled("userManagement"))
+        self.assertTrue(config.is_feature_enabled("userManagement"))
 
     @patch("codemie.configs.customer_config.Path.read_text")
     @patch("codemie.enterprise.has_enterprise", new=lambda: True)
@@ -481,7 +491,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     def test_is_feature_enabled_runtime_features(self, mock_config, mock_read_text):
         """Test is_feature_enabled works for runtime-computed features"""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
 
         config = CustomerConfig()
@@ -508,7 +517,6 @@ class TestRuntimeFeatures(unittest.TestCase):
         }
 
         mock_read_text.return_value = yaml.dump(yaml_with_runtime_ids)
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -548,14 +556,13 @@ class TestRuntimeFeatures(unittest.TestCase):
     def test_is_component_enabled_runtime_features(self, mock_config, mock_read_text):
         """Test is_component_enabled works for runtime features"""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
 
         config = CustomerConfig()
 
         # Runtime features via is_component_enabled
         self.assertTrue(config.is_component_enabled("features:enterpriseEdition"))
-        self.assertFalse(config.is_component_enabled("features:userManagement"))
+        self.assertTrue(config.is_component_enabled("features:userManagement"))
 
         # YAML components should still work
         self.assertTrue(config.is_component_enabled("features:webSearch"))
@@ -563,7 +570,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     @staticmethod
     def _set_full_runtime_mock_config(mock_config) -> None:
         """Every attribute `_get_runtime_config()` reads, so the whole method can run."""
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -679,7 +685,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -699,13 +704,13 @@ class TestRuntimeFeatures(unittest.TestCase):
         config = CustomerConfig()
         components = config.get_enabled_components()
 
-        # 1 YAML component + 2 feature components (idpProvider, mcpAuthOrigin)
+        # 1 YAML component + 3 feature components (userManagement, idpProvider, mcpAuthOrigin)
         # retrieval features excluded since RETRIEVAL_BACKEND == "none"
         # + 1 mermaid (always available outside standalone)
         # + 2 code-execution features (dynamicCodeInterpreter, workspaceScriptRunner)
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
-        self.assertEqual(len(components), 8)
+        self.assertEqual(len(components), 9)
 
         yaml_components = [c for c in components if c.id == "component1"]
         self.assertEqual(len(yaml_components), 1)
@@ -716,7 +721,6 @@ class TestRuntimeFeatures(unittest.TestCase):
 
         # Verify disabled runtime features NOT in response (same behavior as YAML)
         self.assertFalse(any(c.id == "features:enterpriseEdition" for c in components))
-        self.assertFalse(any(c.id == "features:userManagement" for c in components))
 
         # Verify disabled retrieval features NOT in response
         self.assertFalse(any(c.id == "features:knowledgeBases" for c in components))
@@ -729,7 +733,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     def test_runtime_features_oauth_flags(self, mock_config, mock_read_text):
         """OAuth env flags surface as enabled-only runtime components."""
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -754,7 +757,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     @patch("codemie.configs.customer_config.config")
     def test_runtime_workflow_contracts_follows_linking_flag(self, mock_config):
         """The UI shows contract editing and Check only when the backend actually links contracts."""
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
         mock_config.CHAT_CONTEXTUAL_NAMING_ENABLED = False
@@ -786,7 +788,6 @@ class TestRuntimeFeatures(unittest.TestCase):
         not a separately-maintained YAML entry that can drift from it.
         """
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -819,7 +820,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "keycloak"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -847,7 +847,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -874,7 +873,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "https://codemie.example.com"
@@ -900,7 +898,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://host.docker.internal:8080"
@@ -928,7 +925,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -959,7 +955,6 @@ class TestRuntimeFeatures(unittest.TestCase):
             ]
         }
         mock_read_text.return_value = yaml.dump(yaml_data)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -992,7 +987,6 @@ class TestMermaidRuntimeFeature(unittest.TestCase):
             patch("codemie.configs.customer_config.config") as mock_config,
             patch("codemie.service.file_service.mermaid_service.config") as mermaid_config,
         ):
-            mock_config.ENABLE_USER_MANAGEMENT = False
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -1035,7 +1029,6 @@ class TestPublishedAvailabilityComponents(unittest.TestCase):
             patch.object(redis_client_module.config, "STANDALONE", standalone),
             patch.object(redis_client_module.config, "GOOGLE_OAUTH_ENABLED", google_oauth_enabled),
         ):
-            mock_config.ENABLE_USER_MANAGEMENT = False
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -1268,7 +1261,6 @@ class TestCapabilityHidingFlags(unittest.TestCase):
 
     def _base_mock(self, mock_config, mock_read_text):
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
@@ -1337,7 +1329,6 @@ class TestAnalyticsInsightsCliInsightsFlags(unittest.TestCase):
 
     def _base_mock(self, mock_config, mock_read_text):
         mock_read_text.return_value = yaml.dump(self.valid_yaml)
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
         mock_config.CHAT_CONTEXTUAL_NAMING_ENABLED = False
@@ -1447,7 +1438,6 @@ class TestCoreRuntimeComponent(unittest.TestCase):
                 "codemie.configs.llm_provider_availability.core_availability", return_value=availability
             ) as availability_mock,
         ):
-            mock_config.ENABLE_USER_MANAGEMENT = False
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"

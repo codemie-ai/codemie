@@ -35,7 +35,6 @@ from codemie.rest_api.models.project import (
     ProjectMember,
 )
 from codemie.rest_api.routers.projects._common import (
-    _ensure_user_management_enabled,
     _resolve_cost_center_name,
 )
 from codemie.rest_api.security.idp_lock import require_no_idp_lock
@@ -194,7 +193,6 @@ def create_project(
     __: None = Depends(require_no_idp_lock),
 ):
     """Create a new shared project."""
-    _ensure_user_management_enabled()
     cli_analytics_policy.require_write(user, payload.model_fields_set)
     create_kwargs = {
         "user": user,
@@ -283,8 +281,6 @@ async def list_projects(
     When include_spending=true, compact spending summaries are added for manageable projects
     (global admins and project admins only).
     """
-
-    _ensure_user_management_enabled()
     if has_assigned_budgets or budget_category is not None:
         _ensure_project_budget_list_supported()
 
@@ -346,9 +342,6 @@ async def get_project_detail(
     - Optional spending summary and widget breakdown (when include_spending=true,
       visible to global admins and project admins only)
     """
-
-    _ensure_user_management_enabled()
-
     project_detail = await asyncio.to_thread(
         _get_project_detail_sync,
         project_name=project_name,

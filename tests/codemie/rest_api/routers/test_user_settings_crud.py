@@ -68,6 +68,7 @@ def mock_admin_user():
         username="adminuser",
         email="admin@example.com",
         roles=["admin"],
+        is_admin=True,
     )
 
 
@@ -115,7 +116,7 @@ def sample_project_setting():
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.run')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_user_settings_paginated_list(mock_authenticate, mock_index_service, mock_user):
     """Test index_user_settings returns paginated list with filters."""
     # Arrange
@@ -151,7 +152,7 @@ async def test_index_user_settings_paginated_list(mock_authenticate, mock_index_
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.run')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_user_settings_no_filters(mock_authenticate, mock_index_service, mock_user):
     """Test index_user_settings works without filters parameter."""
     # Arrange
@@ -180,7 +181,7 @@ async def test_index_user_settings_no_filters(mock_authenticate, mock_index_serv
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_index_service.SettingsIndexService.run')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_index_user_settings_custom_pagination(mock_authenticate, mock_index_service, mock_user):
     """Test index_user_settings respects custom page and per_page parameters."""
     # Arrange
@@ -215,7 +216,7 @@ async def test_index_user_settings_custom_pagination(mock_authenticate, mock_ind
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_available_settings_regular_user(
     mock_authenticate, mock_get_settings, mock_user, sample_user_setting, sample_project_setting
 ):
@@ -238,7 +239,7 @@ async def test_get_available_settings_regular_user(
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_all_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_available_settings_admin_user(
     mock_authenticate, mock_get_settings, mock_get_all_settings, mock_admin_user, sample_user_setting
 ):
@@ -272,7 +273,7 @@ async def test_get_available_settings_admin_user(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_available_settings_app_admin_user(
     mock_authenticate, mock_get_settings, mock_app_admin_user, sample_user_setting
 ):
@@ -294,7 +295,7 @@ async def test_get_available_settings_app_admin_user(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.get_settings')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_available_settings_empty_list(mock_authenticate, mock_get_settings, mock_user):
     """Test index_settings returns empty list when no settings exist."""
     # Arrange
@@ -318,7 +319,7 @@ async def test_get_available_settings_empty_list(mock_authenticate, mock_get_set
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_success(mock_authenticate, mock_create_setting, mock_user):
     """Test create_user_setting successfully creates setting."""
     # Arrange
@@ -348,7 +349,7 @@ async def test_create_user_setting_success(mock_authenticate, mock_create_settin
 @pytest.mark.anyio
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_with_project_access_check(
     mock_authenticate, mock_create_setting, mock_project_access_check, mock_user
 ):
@@ -377,7 +378,7 @@ async def test_create_user_setting_with_project_access_check(
 @pytest.mark.anyio
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_project_access_denied(
     mock_authenticate, mock_create_setting, mock_project_access_check, mock_user
 ):
@@ -410,7 +411,7 @@ async def test_create_user_setting_project_access_denied(
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_database_error(mock_authenticate, mock_create_setting, mock_user):
     """Test create_user_setting returns 422 on database errors."""
     # Arrange
@@ -435,7 +436,7 @@ async def test_create_user_setting_database_error(mock_authenticate, mock_create
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.create_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_create_user_setting_integrity_error_non_ms_teams_not_mislabeled(
     mock_authenticate, mock_create_setting, mock_user
 ):
@@ -471,7 +472,7 @@ async def test_create_user_setting_integrity_error_non_ms_teams_not_mislabeled(
 @patch('codemie.core.ability.Ability.can')
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_success(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_can, mock_user
 ):
@@ -508,7 +509,7 @@ async def test_update_user_setting_success(
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_with_project_access_check(
     mock_authenticate,
     mock_get_setting_ability,
@@ -552,7 +553,7 @@ async def test_update_user_setting_with_project_access_check(
 @patch('codemie.rest_api.routers.user_settings.project_access_check')
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_does_not_move_when_update_settings_fails(
     mock_authenticate,
     mock_get_setting_ability,
@@ -607,7 +608,7 @@ async def test_update_user_setting_does_not_move_when_update_settings_fails(
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_database_error(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_user
 ):
@@ -639,7 +640,7 @@ async def test_update_user_setting_database_error(
 @patch('codemie.core.ability.Ability.can')
 @patch('codemie.service.settings.settings.SettingsService.update_settings')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_update_user_setting_integrity_error_non_ms_teams_not_mislabeled(
     mock_authenticate, mock_get_setting_ability, mock_update_settings, mock_can, mock_user
 ):
@@ -680,7 +681,7 @@ async def test_update_user_setting_integrity_error_non_ms_teams_not_mislabeled(
 @patch('codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch('codemie.service.settings.settings.SettingsService.delete_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_user_setting_success(
     mock_authenticate, mock_delete_setting, mock_get_setting_ability, mock_delete_bedrock, mock_can, mock_user
 ):
@@ -709,7 +710,7 @@ async def test_delete_user_setting_success(
 @patch('codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities')
 @patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
 @patch('codemie.service.settings.settings.SettingsService.delete_setting')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_delete_user_setting_not_found(
     mock_authenticate, mock_delete_setting, mock_get_setting_ability, mock_delete_bedrock, mock_can, mock_user
 ):
@@ -739,7 +740,7 @@ async def test_delete_user_setting_not_found(
 
 @pytest.mark.anyio
 @patch('codemie.rest_api.routers.user_settings.SettingsTester')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_credentials_success(mock_authenticate, mock_tester_class, mock_user):
     """Test test_setting successfully validates credentials."""
     # Arrange
@@ -765,7 +766,7 @@ async def test_test_credentials_success(mock_authenticate, mock_tester_class, mo
 
 @pytest.mark.anyio
 @patch('codemie.rest_api.routers.user_settings.SettingsTester')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_credentials_failure(mock_authenticate, mock_tester_class, mock_user):
     """Test test_setting returns 400 when credentials are invalid."""
     # Arrange
@@ -792,7 +793,7 @@ async def test_test_credentials_failure(mock_authenticate, mock_tester_class, mo
 
 @pytest.mark.anyio
 @patch('codemie.service.settings.settings_tester.SettingsTester')
-@patch("codemie.rest_api.security.idp.local.LocalIdp.authenticate")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_test_credentials_exception(mock_authenticate, mock_tester_class, mock_user):
     """Test test_setting returns 422 when tester raises exception."""
     # Arrange

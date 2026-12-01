@@ -28,7 +28,7 @@ from codemie.rest_api.security.user import User
 
 @pytest.fixture
 def auditor_user():
-    with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+    with patch.object(config, 'ENV', 'dev'):
         return User(
             id="auditor-1",
             email="auditor@example.com",
@@ -43,11 +43,9 @@ def auditor_user():
 
 
 class TestAuditorListUsers:
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_auditor_can_list_users(self, mock_service, mock_config, auditor_user):
+    def test_auditor_can_list_users(self, mock_service, auditor_user):
         """Auditor gets 200 and list_users_with_flow is called with is_project_admin=True."""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 20},
@@ -61,12 +59,10 @@ class TestAuditorListUsers:
         call_kwargs = mock_service.list_users_with_flow.call_args
         assert call_kwargs.kwargs.get("is_project_admin") is True or (call_kwargs.args and call_kwargs.args[1] is True)
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_auditor_sees_full_user_list(self, mock_service, mock_config, auditor_user):
+    def test_auditor_sees_full_user_list(self, mock_service, auditor_user):
         """EPMCDME-10930 spec 5.2: GET /v1/admin/users returns the full, non-empty user
         list for a pure auditor (not filtered down to zero results)."""
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [
                 {"id": "u1", "email": "u1@example.com", "projects": ["project-a"]},
@@ -82,11 +78,10 @@ class TestAuditorListUsers:
 
         assert len(result["data"]) == 3
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_non_auditor_regular_user_is_project_admin_false(self, mock_service, mock_config):
+    def test_non_auditor_regular_user_is_project_admin_false(self, mock_service):
         """Regular user (no admin/auditor) gets is_project_admin=False."""
-        with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+        with patch.object(config, 'ENV', 'dev'):
             regular = User(
                 id="reg-1",
                 email="reg@example.com",
@@ -96,7 +91,6 @@ class TestAuditorListUsers:
                 is_auditor=False,
                 admin_project_names=[],
             )
-        mock_config.ENABLE_USER_MANAGEMENT = True
         mock_service.list_users_with_flow.return_value = {
             "data": [],
             "pagination": {"total": 0, "page": 0, "per_page": 20},
@@ -117,10 +111,8 @@ class TestAuditorGetUserDetail:
     always got back projects=[], even though the auditor is authorized past the route guard.
     """
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_auditor_get_user_passes_is_admin_true(self, mock_service, mock_config, auditor_user):
-        mock_config.ENABLE_USER_MANAGEMENT = True
+    def test_auditor_get_user_passes_is_admin_true(self, mock_service, auditor_user):
         mock_service.get_user_detail.return_value = None
 
         get_user(user_id="target-1", user=auditor_user)
@@ -129,12 +121,10 @@ class TestAuditorGetUserDetail:
         is_admin_arg = call.args[2] if len(call.args) > 2 else call.kwargs.get("is_admin")
         assert is_admin_arg is True
 
-    @patch("codemie.rest_api.routers.user_management_router.config")
     @patch("codemie.rest_api.routers.user_management_router.user_management_service")
-    def test_non_auditor_regular_user_get_user_passes_is_admin_false(self, mock_service, mock_config):
-        mock_config.ENABLE_USER_MANAGEMENT = True
+    def test_non_auditor_regular_user_get_user_passes_is_admin_false(self, mock_service):
         mock_service.get_user_detail.return_value = None
-        with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+        with patch.object(config, 'ENV', 'dev'):
             regular = User(
                 id="reg-1",
                 email="reg@example.com",
@@ -266,7 +256,7 @@ class TestReactivateRouteGuard:
         assert admin_or_maintainer_or_auditor_access not in dependency_functions
 
     def test_reactivate_regular_user_403(self):
-        with patch.object(config, 'ENV', 'dev'), patch.object(config, 'ENABLE_USER_MANAGEMENT', True):
+        with patch.object(config, 'ENV', 'dev'):
             regular = User(
                 id="reg-1",
                 email="reg@example.com",

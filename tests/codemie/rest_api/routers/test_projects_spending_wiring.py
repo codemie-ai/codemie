@@ -39,7 +39,7 @@ PROJECT_INSTANCE_ID = UUID("4d35d8a6-99eb-4a39-8dc5-49ad1c9ee37c")
 
 def _user(user_id: str, *, is_admin: bool = False, **fields) -> User:
     """A real user; ``User`` would otherwise make everybody an admin under the test environment."""
-    with patch.object(config, "ENV", "dev"), patch.object(config, "ENABLE_USER_MANAGEMENT", True):
+    with patch.object(config, "ENV", "dev"):
         return User(id=user_id, username=user_id, email=f"{user_id}@example.com", is_admin=is_admin, **fields)
 
 
@@ -135,11 +135,9 @@ async def _get_project_detail(project: dict, user: User, include_spending: bool 
     from codemie.rest_api.routers.projects.crud import get_project_detail
 
     with (
-        patch("codemie.rest_api.routers.projects._common.config") as mock_config,
         patch("codemie.rest_api.routers.projects.crud._get_project_detail_sync", return_value=project),
         patch("codemie.rest_api.routers.projects.crud.SettingsService.get_enforce_member_spend_limits"),
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         return await get_project_detail(
             request=MagicMock(method="GET", url=SimpleNamespace(path=f"/v1/projects/{project['name']}")),
             project_name=project["name"],
@@ -153,10 +151,8 @@ async def _list_projects(projects: list[dict], user: User):
     from codemie.rest_api.routers.projects.crud import list_projects
 
     with (
-        patch("codemie.rest_api.routers.projects._common.config") as mock_config,
         patch("codemie.rest_api.routers.projects.crud._list_projects_sync", return_value=(projects, len(projects))),
     ):
-        mock_config.ENABLE_USER_MANAGEMENT = True
         return await list_projects(
             search=None,
             page=0,

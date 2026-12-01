@@ -44,7 +44,6 @@ from codemie.rest_api.routers.assistant._shared import (
     _track_assistant_management_metric,
     _validate_remote_entities_and_raise,
 )
-from codemie.rest_api.routers.user_management_router import _USER_MGMT_NOT_ENABLED
 from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
 from codemie.rest_api.security.authentication import project_access_check
 from codemie.rest_api.security.authentication import authenticate
@@ -720,12 +719,6 @@ def _track_mcp_usage_changes(old_servers: list[MCPServerDetails], new_servers: l
         logger.warning(f"Failed to track MCP usage changes: {e}", exc_info=True)
 
 
-def _require_user_management() -> None:
-    """Share routes depend on the user-management system (users, projects)."""
-    if not config.ENABLE_USER_MANAGEMENT:
-        raise ExtendedHTTPException(code=status.HTTP_400_BAD_REQUEST, message=_USER_MGMT_NOT_ENABLED)
-
-
 def _get_assistant_by_id_or_raise(assistant_id: str) -> Assistant:
     """
     Retrieves an assistant by ID or raises a standardized exception if not found
@@ -744,7 +737,6 @@ def _get_assistant_by_id_or_raise(assistant_id: str) -> Assistant:
 @router.get("/assistants/{assistant_id}/shared-with", response_model=SharedWithResponse)
 def get_shared_with(assistant_id: str, user: User = Depends(authenticate)):
     """List users that have been explicitly granted access to this assistant."""
-    _require_user_management()
     assistant = _get_assistant_by_id_or_raise(assistant_id)
     return SharedWithResponse(shared_with=AssistantShareService.list_for_owner(user, assistant))
 
@@ -752,7 +744,6 @@ def get_shared_with(assistant_id: str, user: User = Depends(authenticate)):
 @router.post("/assistants/{assistant_id}/share", response_model=SharedWithResponse)
 def share_assistant(assistant_id: str, body: ShareUsersRequest, user: User = Depends(authenticate)):
     """Grant per-user READ access to the assistant (owner only)."""
-    _require_user_management()
     assistant = _get_assistant_by_id_or_raise(assistant_id)
     shared = AssistantShareService.grant(user, assistant, body.user_ids)
     return SharedWithResponse(shared_with=shared)
@@ -761,7 +752,6 @@ def share_assistant(assistant_id: str, body: ShareUsersRequest, user: User = Dep
 @router.delete("/assistants/{assistant_id}/share", response_model=SharedWithResponse)
 def revoke_assistant_share(assistant_id: str, body: ShareUsersRequest, user: User = Depends(authenticate)):
     """Revoke per-user READ access to the assistant (owner only)."""
-    _require_user_management()
     assistant = _get_assistant_by_id_or_raise(assistant_id)
     shared = AssistantShareService.revoke(user, assistant, body.user_ids)
     return SharedWithResponse(shared_with=shared)
@@ -774,7 +764,6 @@ async def get_sharable_users(
     user: User = Depends(authenticate),
 ):
     """Search internal users that can be granted access to the assistant."""
-    _require_user_management()
     assistant = _get_assistant_by_id_or_raise(assistant_id)
     users = await AssistantShareService.search_sharable_users_for_owner(user, assistant, q)
     return SharableUsersResponse(users=users)

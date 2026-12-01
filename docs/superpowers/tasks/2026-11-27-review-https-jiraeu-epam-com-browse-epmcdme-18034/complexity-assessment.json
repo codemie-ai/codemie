@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Remove the ENABLE_USER_MANAGEMENT switch and the JWT-claims user provider from the codemie backend, making DB-backed user management the only mode (EPMCDME-18034).",
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The switch is read in about 24 src modules across config, security (provider factory, User, authentication, LocalIdp), 10+ routers plus main.py registration and lifespan helpers, analytics/budget/permission/user services, enterprise litellm and idp, and hosted-applications settings. It also removes the JWT-claims support code (legacy_jwt provider, IdpUserSnapshot service/repository/model). The work is mostly deletion of off-branches in a single repo, so it stays at XL rather than XXL." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing switch-on Persistent provider path (PersistentUserProvider, create_user_from_idp, sync_idp_user_profile), which already implements the target behavior, so the base risk is M. It is bumped to L because the change touches authentication and authorization. Unpatched tests currently run switch-off, so defaults flip semantics (User.is_admin recompute). The idp_user_snapshots table/model removal may need a migration, and the AC1 claim that the env var has no effect is unverified against the Config extra-env setting." },
+    { "dimension": "file_change_estimate", "reason": "33 src files plus 92 test files (463 references, about 31 setting the switch False, 3 dedicated to removed behavior). Also .env.example, values.yaml, hosted-applications README, the OpenAPI baseline description string, and guides/docs. This is far above the 16+ XXL threshold." },
+    { "dimension": "affected_layers", "reason": "API (routers, OpenAPI baseline), Service, DB-Persistence (IdpUserSnapshot model/repository/alembic registration, possible migration decision), and Infrastructure (config, deploy template, env example). Enterprise litellm/idp touch points are internal to the repo." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authentication and authorization (user provider selection, admin flag derivation, login seeding).",
+    "Component Scope held at XL: touches core shared utilities (config, security/user.py) and multiple workflows, but the work is single-repo deletion of off-branches, so no further bump to XXL."
+  ],
+  "split_recommendation": null
+}

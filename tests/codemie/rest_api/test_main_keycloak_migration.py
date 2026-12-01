@@ -33,7 +33,6 @@ async def test_run_keycloak_migration_disabled_returns_early(mock_config):
     # Arrange
     mock_config.KEYCLOAK_MIGRATION_ENABLED = False
     mock_config.IDP_PROVIDER = "keycloak"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     # Act
     from codemie.rest_api.main import _run_keycloak_migration
@@ -50,24 +49,6 @@ async def test_run_keycloak_migration_wrong_idp_provider_returns_early(mock_conf
     # Arrange
     mock_config.KEYCLOAK_MIGRATION_ENABLED = True
     mock_config.IDP_PROVIDER = "local"  # Not keycloak
-    mock_config.ENABLE_USER_MANAGEMENT = True
-
-    # Act
-    from codemie.rest_api.main import _run_keycloak_migration
-
-    await _run_keycloak_migration()
-
-    # Assert - no exception raised, returns early
-
-
-@pytest.mark.asyncio
-@patch("codemie.rest_api.main.config")
-async def test_run_keycloak_migration_user_management_disabled_returns_early(mock_config):
-    """User management disabled returns early without importing coordinator"""
-    # Arrange
-    mock_config.KEYCLOAK_MIGRATION_ENABLED = True
-    mock_config.IDP_PROVIDER = "keycloak"
-    mock_config.ENABLE_USER_MANAGEMENT = False
 
     # Act
     from codemie.rest_api.main import _run_keycloak_migration
@@ -85,7 +66,6 @@ async def test_run_keycloak_migration_all_conditions_met_runs_coordinator(mock_c
     # Arrange
     mock_config.KEYCLOAK_MIGRATION_ENABLED = True
     mock_config.IDP_PROVIDER = "keycloak"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     mock_run = AsyncMock()
 
@@ -108,7 +88,6 @@ async def test_run_keycloak_migration_exception_caught_and_logged(mock_config, m
     # Arrange
     mock_config.KEYCLOAK_MIGRATION_ENABLED = True
     mock_config.IDP_PROVIDER = "keycloak"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     mock_run = AsyncMock(side_effect=RuntimeError("Migration failed"))
 
@@ -133,7 +112,6 @@ async def test_run_keycloak_migration_import_error_caught(mock_config, mock_logg
     # Arrange
     mock_config.KEYCLOAK_MIGRATION_ENABLED = True
     mock_config.IDP_PROVIDER = "keycloak"
-    mock_config.ENABLE_USER_MANAGEMENT = True
 
     # Act
     with patch(

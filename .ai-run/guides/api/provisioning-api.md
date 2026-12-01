@@ -8,7 +8,7 @@
 |---|---|
 | Every route lives under `/v1/provisioning`, in a resource sub-router of `routers/provisioning/` included by the parent router | `routers/provisioning/__init__.py` (`router.include_router(...)`) |
 | The parent router applies `authenticate` then `provisioning_clients_only`; its routes are also the clients' allowlist, so a route added under it is reachable by clients and a client gets 403 anywhere else | `security/provisioning_access.py` (`provisioning_clients_only`, `set_provisioning_routes`, `enforce_provisioning_scope`) |
-| The router is mounted only when `PROVISIONING_API_ENABLED` and `ENABLE_USER_MANAGEMENT` are both true | `mount_provisioning_api` |
+| The router is mounted only when `PROVISIONING_API_ENABLED` is true | `mount_provisioning_api` |
 
 ## Client Registry
 

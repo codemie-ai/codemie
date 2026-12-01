@@ -25,7 +25,6 @@ from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.base import BaseModelWithSQLSupport, PydanticType
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.index import IndexInfo
-from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.rest_api.models.user_management import UserDB
 
@@ -211,11 +210,9 @@ def live_grants(
     """The only statement of a live USER grant: (resource_id, permission_level).
 
     Counts only for a grantee whose ``users`` row meets the type's ``recipient`` policy (its descriptor's; hosted
-    and assistants: eligible internal user) while ENABLE_USER_MANAGEMENT is on; otherwise empty.
+    and assistants: eligible internal user).
     """
     columns = sa.select(Permission.resource_id, Permission.permission_level)
-    if not config.ENABLE_USER_MANAGEMENT:
-        return columns.where(sa.false())
     return columns.join(UserDB, UserDB.id == Permission.principal_id).where(
         Permission.principal_type == PrincipalType.USER,
         Permission.resource_type == resource_type,
