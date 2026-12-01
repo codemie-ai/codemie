@@ -794,7 +794,6 @@ class TestRuntimeFeatures(unittest.TestCase):
     @patch("codemie.configs.customer_config.config")
     def test_runtime_workflow_contract_runtime_checks_follows_runtime_flag(self, mock_config):
         """The UI shows the runtime validation setting only when runs actually check contracts (AC17)."""
-        mock_config.ENABLE_USER_MANAGEMENT = False
         mock_config.IDP_PROVIDER = "local"
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
         mock_config.CHAT_CONTEXTUAL_NAMING_ENABLED = False
