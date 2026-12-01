@@ -1,0 +1,189 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-set id CR-001 resolved by targeted check"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all: CR-001 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-set id CR-001 resolved by targeted check"
+    }
+  ],
+  "reviewed_head": "d4158d84e55c70a3e44b1bf4b9477646c43edb0b",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the fix set: advisory CR-001 (str() coercion of a non-string webhook secret before encrypt) is resolved and covered by a test. The unrelated local edits to .codemie/codemie-cli.config.json and doctor.json should stay out of the commit.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/base_settings.py",
+      "line": 68,
+      "title": "Non-string webhook secret now fails on save",
+      "problem": "CredentialValues.value is typed Any (src/codemie/rest_api/models/settings.py:43), so an API client can submit github_webhook_secret or gitlab_webhook_token as a JSON number or bool. Now that both keys are in LIST_OF_SENSITIVE_FIELDS, _encrypt_fields passes the value to encrypt(), which calls .encode on it (for example Base64EncryptionService.encrypt) and raises AttributeError. Create or update now errors where it used to store the value.",
+      "impact": "Narrow trigger: only a hand-written API call sends a non-string secret, since the UI sends strings, and such a secret never verified before (GitHub HMAC needs a str key, and a GitLab header string never equals an int). Workaround: send the secret as a string. The failure comes out as an unhandled exception instead of a clear validation message.",
+      "recommendation": "Reject non-string values for the two keys at the request boundary with a 422 validation message, or coerce with str() before encrypting; add a test for a numeric secret.",
+      "status": "resolved",
+      "check_notes": "base_settings._encrypt_fields coerces non-None non-str values of DECRYPT_TOLERANT_KEYS with str() before encrypt; test_non_string_webhook_secret_is_stored_as_string",
+      "fix": {
+        "change": "_encrypt_fields coerces a non-None non-string github_webhook_secret/gitlab_webhook_token value to str before encrypting",
+        "test": "tests/codemie/service/settings/test_settings_service.py::test_non_string_webhook_secret_is_stored_as_string"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: add github_webhook_secret and gitlab_webhook_token to SettingsService.LIST_OF_SENSITIVE_FIELDS",
+      "status": "pass",
+      "notes": "both keys added in settings.py; SettingsIndexService reuses the same list (settings_index_service.py:38)"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: tolerant decrypt for the two keys only; keep value, warn with key and exception type; other keys still raise",
+      "status": "pass",
+      "notes": "DECRYPT_TOLERANT_KEYS + try/except in BaseSettingsService._decrypt_fields; non-tolerant keys decrypt unguarded"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: values stored before the change are left as stored and keep working through the tolerant decrypt",
+      "status": "pass",
+      "notes": "no code path rewrites stored values; stored-plaintext tests cover signed calls, masking and masked re-save"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: creating or saving with a newly entered value stores both keys encrypted",
+      "status": "pass",
+      "notes": "encrypt-on-save, new-value-replaces-plaintext and non-string-coercion tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: WEBHOOK secrets returned as ********** by GET /v1/settings/user/available and the other listed read paths",
+      "status": "pass",
+      "notes": "hide_sensitive_fields keyed on LIST_OF_SENSITIVE_FIELDS; test_webhook_secret_keys_are_masked over both services"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: a correctly signed GitHub HMAC call and a correct GitLab token are accepted for an integration saved after the change",
+      "status": "pass",
+      "notes": "test_webhook_secret_encryption.py stores encrypted values, loads via retrieve_setting, verifies accept/401"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: a regression test covers masking of both keys and passes in CI",
+      "status": "pending-stage-7",
+      "notes": "test_webhook_secret_keys_are_masked exists; CI pass is Stage 7 execution evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: create and update store both keys encrypted; ********** keeps stored value; blank value removes the key",
+      "status": "pass",
+      "notes": "encrypt-on-save, masked-value-keeps-secret and blank-dropped tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: decrypt failure on either key keeps raw value, warns without value, decrypts the rest; other keys still propagate",
+      "status": "pass",
+      "notes": "base_settings._decrypt_fields; tolerant, other-key-raises and index-service-inherits tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: a secret stored as plaintext before the change still passes a correctly signed call on backends that raise and on backends that return the input; wrong signature or token still 401",
+      "status": "pass",
+      "notes": "test_legacy_plaintext_github_secret_still_accepted and test_legacy_plaintext_gitlab_token_still_accepted, parametrized over both backend behaviours"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 (outside CI): MR description asks the platform team to deploy against a production copy and confirm existing webhooks still accept signed calls",
+      "status": "na",
+      "notes": "MR description is not part of the frozen diff, so this cannot be audited here; still required, confirm when the MR is opened"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests mock-based and placed as specified (settings service, webhook round-trip and stored-plaintext tests)",
+      "status": "pass",
+      "notes": "Base64EncryptionService monkeypatched; mocked backends for the stored-plaintext cases; webhook test beside its siblings"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no tolerant decrypt or other behaviour change for keys other than the two",
+      "status": "pass",
+      "notes": "non-tolerant branch is the original unguarded decrypt; test_other_key_decrypt_failure_still_raises"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no codemie-ui change",
+      "status": "pass",
+      "notes": "diff touches only backend src and tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no marked or versioned ciphertext format",
+      "status": "pass",
+      "notes": "save path stores the plain output of the current encryption service"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the _handle_no_security signature-check bypass",
+      "status": "pass",
+      "notes": "webhook.py not changed"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "commit subjects match the documented EPMCDME-####: Description format from git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new test file carries the Apache 2.0 header; base_settings.py change adds a typed frozenset[str] constant and reworks _decrypt_fields without altering its pre-existing signature; settings.py change only extends LIST_OF_SENSITIVE_FIELDS, its core responsibility, so the ~500-line cohesion rule is not engaged"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent and no ref was passed, so no documented standard to adjudicate; no concrete security defect seen: the decrypt-failure warning in base_settings.py logs the key name and exception type only, never the secret value"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "1 advisory finding (CR-001: a non-string webhook secret failed on save), resolved by coercing to str before encrypt; 0 deferred. AC8 (the MR description asks for a production-copy check) is recorded na because the diff cannot show it; it must be confirmed when the MR is opened.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

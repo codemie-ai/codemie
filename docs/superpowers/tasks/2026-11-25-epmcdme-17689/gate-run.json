@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17689_encrypt-webhook-secrets",
+  "head": "d4158d84e55c70a3e44b1bf4b9477646c43edb0b",
+  "runner": "custom",
+  "started_at": "2026-11-25T17:37:44Z",
+  "completed_at": "2026-11-25T17:44:50Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1395,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6961,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1179,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 26280,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker available; full working tree scanned, 'no leaks found'"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 316045,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "16 failed, 40943 passed, 771 skipped. Failing files are not in the branch diff: test_conversation_pagination.py (7, PDF export: 'OSError: no library called \"cairo-2\" was found' - native cairo lib missing locally), cli_analytics/postgres/test_reader_live_copilot_detail.py (8) and test_live_foreground_agent_attribution.py (1) ('LocalAnalyticsFilter.__init__() missing 1 required keyword-only argument: scope', 'too many values to unpack'). Skip-if not applied: sdlc-standard run expects tests."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: the user did not request coverage - not requested in this run"
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 165,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable by exporting SONAR_TOKEN or adding SONAR_TOKEN to .env.local"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Composite of ruff, license, gitleaks, test; each component ran individually in this pass (unit FAIL). Not re-run to avoid the license --fix mutation and a duplicate 5-minute test run"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 184540,
+      "command": "make test-harness",
+      "exit_code": 0,
+      "notes": "187 passed, 3 skipped against the local docker stack; summary must be pasted into the MR '## Test harness' section"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 46,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: 'codemie-gitleaks: skipped (CODEMIE_PRECOMMIT_ENABLED=false)'; index is also empty (all branch work committed). Committed tree is covered by the gitleaks gate. Enable with CODEMIE_PRECOMMIT_ENABLED=true and staged changes"
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 49,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: '[pre-commit] No staged Python files - skipping Ruff format/fix check.' Covered by the lint gate (make ruff reported 4031 files unchanged)"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 355,
+      "command": "for each commit in origin/main..HEAD: bash scripts/git-hooks/commit_msg.sh <message-file>",
+      "exit_code": 0,
+      "notes": "4 branch commits checked, all carry the EPMCDME-17689: prefix"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1272,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "pre-push step 0 (always on). Merge-with uses the local origin/main ref, not a fresh fetch"
+    },
+    {
+      "id": "pre-push-pytest",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "poetry run pytest tests/ --ignore=tests/enterprise/ -W ignore::DeprecationWarning --cov --cov-report=xml:coverage.xml",
+      "exit_code": null,
+      "notes": "Opt-in pre-push step (CODEMIE_PREPUSH_ENABLED); the same suite plus tests/enterprise ran in the unit gate. Pre-push sonar step is the sonar gate"
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "GitLab MR pipeline via epm-cdme/codemie-gitlab-templates@0.1.2 pre-ci-guard.yml",
+      "exit_code": null,
+      "notes": "Needs external GitLab infra: wait-ci-init waits for external contexts 'ci-pipeline' and 'compliance-report' whose jobs are not defined in this repo; only CI can settle them. Guide mismatch: quality-gates.md says no pipeline exists ('ls .gitlab-ci.yml'), but .gitlab-ci.yml is present"
+    }
+  ],
+  "failures": {
+    "unit": "tests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers0-publication_contract_missing-logs]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers0-publication_contract_missing-metrics]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers0-publication_contract_missing-traces]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers0-publication_contract_missing-event-hooks]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/rest_api/routers/cli_analytics_ingest_route.py:135: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    raise _reject_422(\"publication_contract_missing\")\n\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_parser[pairs12-expected12]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_parser[pairs13-expected13]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_parser[pairs14-expected14]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers2-consent_invalid-logs]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers2-consent_invalid-metrics]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers2-consent_invalid-traces]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers2-consent_invalid-event-hooks]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/rest_api/routers/cli_analytics_ingest_route.py:140: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    raise _reject_422(\"consent_invalid\")\n\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_parser[pairs15-expected15]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_parser[pairs16-expected16]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers3-consent_without_project-logs]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers3-consent_without_project-metrics]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers3-consent_without_project-traces]\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py::test_invalid_contract_is_422_before_body_and_size_checks[headers3-consent_without_project-event-hooks]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/rest_api/routers/cli_analytics_ingest_route.py:142: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    raise _reject_422(\"consent_without_project\")\n\ntests/codemie/rest_api/routers/test_cli_analytics_publication_contract.py: 16 warnings\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/rest_api/routers/cli_analytics_ingest_route.py:160: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    raise _reject_422(\"publication_contract_requires_session\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\n= 16 failed, 40943 passed, 771 skipped, 6 xfailed, 732 warnings in 312.03s (0:05:12) =\nmake: *** [test] Error 1"
+  }
+}

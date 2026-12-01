@@ -147,6 +147,8 @@ class SettingsService(BaseSettingsService):
         "openapi_api_key",
         PASSWORD,
         SECURE_HEADER_VALUE,
+        "github_webhook_secret",
+        "gitlab_webhook_token",
         ENV_VARS,
         AUTH_VALUE,
         "private_key",  # GitHub App private key

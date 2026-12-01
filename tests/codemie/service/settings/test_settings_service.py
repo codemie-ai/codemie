@@ -15,7 +15,10 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
+from codemie.configs import logger
+from codemie.service.encryption.base_encryption_service import Base64EncryptionService
 from codemie.service.settings.settings import SettingsService
+from codemie.service.settings.settings_index_service import SettingsIndexService
 from codemie.rest_api.models.settings import Settings, SettingType, CredentialValues
 from codemie_tools.base.models import CredentialTypes
 
@@ -710,3 +713,128 @@ class TestGetProjectsEnforcingMemberSpendLimits:
             credential_type=CredentialTypes.ENVIRONMENT_VARS,
         )
         assert decrypt.call_count == 2
+
+
+WEBHOOK_SECRET_KEYS = ["github_webhook_secret", "gitlab_webhook_token"]
+
+
+@pytest.fixture
+def base64_encryption(monkeypatch):
+    monkeypatch.setattr(SettingsService, "encryption_service", Base64EncryptionService())
+
+
+def _webhook_setting(values):
+    return Settings(
+        id="webhook-setting-id",
+        user_id="user123",
+        project_name="test_project",
+        alias="my-webhook",
+        credential_type=CredentialTypes.WEBHOOK,
+        credential_values=[CredentialValues(key=k, value=v) for k, v in values.items()],
+        setting_type=SettingType.USER,
+    )
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+def test_webhook_secret_keys_are_encrypted_on_save(base64_encryption, key):
+    creds = [CredentialValues(key=key, value="plain-secret")]
+
+    encrypted = SettingsService._encrypt_fields(creds)
+
+    assert encrypted[0].value != "plain-secret"
+    decrypted = SettingsService._decrypt_fields(encrypted)
+    assert decrypted[0].value == "plain-secret"
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+@pytest.mark.parametrize("raw, expected", [(12345, "12345"), (True, "True")])
+def test_non_string_webhook_secret_is_stored_as_string(base64_encryption, key, raw, expected):
+    creds = [CredentialValues(key=key, value=raw)]
+
+    encrypted = SettingsService._encrypt_fields(creds)
+
+    assert encrypted[0].value == Base64EncryptionService().encrypt(expected)
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+@pytest.mark.parametrize("service", [SettingsService, SettingsIndexService])
+def test_webhook_secret_keys_are_masked(key, service):
+    setting = _webhook_setting({"webhook_id": "w1", key: "stored-secret"})
+
+    result = service.hide_sensitive_fields(setting)
+
+    assert result.credential(key) == service.MASKED_VALUE
+    assert result.credential("webhook_id") == "w1"
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+def test_webhook_secret_masked_value_keeps_stored_secret(base64_encryption, key):
+    stored_value = Base64EncryptionService().encrypt("stored-secret")
+    setting = _webhook_setting({"webhook_id": "w1", key: stored_value})
+    existing = {c.key: c for c in setting.credential_values}
+
+    SettingsService._handle_new_creds(
+        existing, False, [CredentialValues(key=key, value=SettingsService.MASKED_VALUE)], setting
+    )
+    assert setting.credential(key) == stored_value
+
+    SettingsService._handle_new_creds(existing, False, [CredentialValues(key=key, value="new-secret")], setting)
+    assert setting.credential(key) == Base64EncryptionService().encrypt("new-secret")
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_webhook_secret_is_dropped(key, blank):
+    creds = [CredentialValues(key=key, value=blank), CredentialValues(key="webhook_id", value="w1")]
+
+    result = SettingsService._filter_empty_sensitive_fields(creds)
+
+    assert [c.key for c in result] == ["webhook_id"]
+
+
+def _failing_decryptor(exc_type):
+    def _decrypt(value):
+        if value == "bad":
+            raise exc_type("cannot decrypt")
+        return "dec:" + value
+
+    service = MagicMock()
+    service.decrypt.side_effect = _decrypt
+    return service
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+@pytest.mark.parametrize("exc_type", [ValueError, TypeError])
+def test_tolerant_key_decrypt_failure_keeps_raw_value(monkeypatch, key, exc_type):
+    monkeypatch.setattr(SettingsService, "encryption_service", _failing_decryptor(exc_type))
+    creds = [CredentialValues(key=key, value="bad"), CredentialValues(key="secure_header_value", value="x")]
+
+    with patch.object(logger, "warning") as warning:
+        result = SettingsService._decrypt_fields(creds)
+
+    values = {c.key: c.value for c in result}
+    assert values[key] == "bad"
+    assert values["secure_header_value"] == "dec:x"
+    warning.assert_called_once()
+    message = warning.call_args[0][0]
+    assert key in message
+    assert exc_type.__name__ in message
+    assert "bad" not in message
+
+
+def test_other_key_decrypt_failure_still_raises(monkeypatch):
+    monkeypatch.setattr(SettingsService, "encryption_service", _failing_decryptor(ValueError))
+    creds = [CredentialValues(key="secure_header_value", value="bad")]
+
+    with pytest.raises(ValueError):
+        SettingsService._decrypt_fields(creds)
+
+
+@pytest.mark.parametrize("key", WEBHOOK_SECRET_KEYS)
+def test_settings_index_service_inherits_tolerance(monkeypatch, key):
+    monkeypatch.setattr(SettingsIndexService, "encryption_service", _failing_decryptor(ValueError))
+    creds = [CredentialValues(key=key, value="bad")]
+
+    result = SettingsIndexService._decrypt_fields(creds)
+
+    assert result[0].value == "bad"

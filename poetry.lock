@@ -1716,15 +1716,15 @@ files = [
 
 [[package]]
 name = "codemie-enterprise"
-version = "2.3.49"
+version = "2.3.50"
 description = "CodeMie Enterprise Package - Closed-source enterprise features"
 optional = true
 python-versions = ">=3.12,<4.0"
 groups = ["main"]
 markers = "extra == \"enterprise\""
 files = [
-    {file = "codemie_enterprise-2.3.49-py3-none-any.whl", hash = "sha256:4b72f26677e37a0dc13df2fd3efdc2fc01e4b8011140fe172701c4d1462baeb3"},
-    {file = "codemie_enterprise-2.3.49.tar.gz", hash = "sha256:bd3dd57c9623bf2a387cdfc94dd0d8324159bb3ef625252c60adc96d47716afa"},
+    {file = "codemie_enterprise-2.3.50-py3-none-any.whl", hash = "sha256:1b7d311d571e634db77c551367a89769ea1898db6c7255080215d07184da7736"},
+    {file = "codemie_enterprise-2.3.50.tar.gz", hash = "sha256:2bf97c5e2ecb3f18a67e265543ed98b3cdb2467b3e6b59345cb39c66f203106c"},
 ]
 
 [package.dependencies]
@@ -13280,4 +13280,4 @@ pdf-svg = ["cairosvg"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "dd36bddbcf64afe8ad8f2441b3789cc3f99588d9f76134b6a7ab1cceda4691c4"
+content-hash = "6550e80769bf1075291805188ae78d4e4421155a6d6bec5e65614c58eaa4237a"

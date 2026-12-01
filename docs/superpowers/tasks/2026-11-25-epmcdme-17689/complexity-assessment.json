@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "task": "Encrypt GitHub/GitLab webhook secrets at rest via SettingsService.LIST_OF_SENSITIVE_FIELDS, mask them on all read APIs, and add tolerant decrypt for the two keys so secrets stored as plaintext keep working (EPMCDME-17689).",
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope": {
+      "score": 3,
+      "label": "M"
+    },
+    "requirements_clarity": {
+      "score": 3,
+      "label": "M"
+    },
+    "technical_risk": {
+      "score": 4,
+      "label": "L"
+    },
+    "file_change_estimate": {
+      "score": 2,
+      "label": "S"
+    },
+    "dependencies": {
+      "score": 1,
+      "label": "XS"
+    },
+    "affected_layers": {
+      "score": 2,
+      "label": "S"
+    }
+  },
+  "total": 15,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Two components in the service layer: the sensitive-key list in SettingsService and the per-key tolerant decrypt in BaseSettingsService (shared crypto/masking helpers used by every credential type and by callers without the _decrypt_credentials wrapper); webhook binding is a consumer only. Base S bumped to M for touching core shared utilities."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is secure_header_value (already sensitive, consumed decrypted by the webhook) and test_exchange_settings.py, which cover the list change end to end. Backends diverge on decrypt failure (Azure raises, base64 may return garbage, GCP/AWS/Vault return the input), and the new per-key tolerance must be reconciled with the existing whole-setting try/except in _decrypt_credentials. Base M, bumped for security to L."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Roughly 2 modified service files (settings.py, base_settings.py) and 2 test files (settings service tests, new webhook secret test). S on the file-count table."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Service (settings services); API read paths and webhook binding inherit behaviour without code changes."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (encrypting secrets at rest, masking on read APIs)",
+    "Component Scope bumped from S to M: touches core shared utilities (BaseSettingsService encrypt/decrypt/mask helpers used by all credential types)"
+  ],
+  "split_recommendation": null
+}
