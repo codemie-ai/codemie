@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 39,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New MCP rows model (mcp_rows), workflow MCP hook, resync service, access control, filter services, workflow version service, two routers and preconfigured workflows: multiple subsystems with a new projection abstraction." },
+    { "dimension": "technical_risk", "reason": "New Alembic migration (add_workflow_mcp_servers) chained after main's head, access-control changes and data resync of workflow MCP servers; rollback needs a migration downgrade." },
+    { "dimension": "file_change_estimate", "reason": "39 files changed (about 14 source, 25 test files, Makefile, pyproject, OpenAPI baseline), 2224 insertions." },
+    { "dimension": "affected_layers", "reason": "API routers, service layer, DB persistence with schema migration, plus build config; no UI." }
+  ],
+  "red_flags_applied": [
+    "Changes database schema: Technical Risk kept at L",
+    "Touches access control: Technical Risk kept at L"
+  ],
+  "split_recommendation": null
+}

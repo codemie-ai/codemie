@@ -102,7 +102,9 @@ async def ask_virtual_assistant(
     validate_model_selection(request.llm_model_type)
     llm_model_type = request.llm_model_type or llm_service.default_llm_model
 
-    assistant = Assistant.model_construct(
+    # Built through the constructor, not `model_construct`: `mcp_servers` is a property over the ORM rows relationship,
+    # which needs the instance's SQLAlchemy state (model_construct skips it and drops `mcp_servers`).
+    assistant = Assistant(
         id=None,
         name='virtual',
         description='',

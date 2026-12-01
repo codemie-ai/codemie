@@ -59,6 +59,8 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from codemie.service.activity.activity_models import ActivityEvent
 from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.models.mcp_config import MCPConfig
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.user_management import UserDB
@@ -127,7 +129,9 @@ def engine() -> Iterator[Engine]:
         test_engine,
         tables=[
             UserDB.__table__,
+            MCPConfig.__table__,
             Assistant.__table__,
+            AssistantMcpServer.__table__,  # loaded with every assistant (EPMCDME-16490)
             ActivityEvent.__table__,
             MarketplaceAuditRun.__table__,
             MarketplaceReviewDecision.__table__,

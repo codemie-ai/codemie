@@ -73,11 +73,11 @@ class BaseFilterData:
         """Base method for adding SQL filters to query"""
 
         for filter_name, filter_value in raw_filters.items():
-            if not (filter_value or filter_value is False):
-                continue
-
             filter_config = cls.FILTER_CONFIG.get(filter_name)
             if not filter_config:
+                continue
+
+            if not (filter_value or filter_value is False):
                 continue
 
             field_name = filter_config["field_name"]

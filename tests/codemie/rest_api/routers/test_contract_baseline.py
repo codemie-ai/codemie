@@ -413,7 +413,6 @@ def _assistant_update_patches(stack: ExitStack, assistant: Assistant):
         f"{ASSISTANT}._validate_remote_entities_and_raise",
         f"{ASSISTANT}.GuardrailService.sync_guardrail_assignments_for_entity",
         f"{ASSISTANT}._track_assistant_management_metric",
-        f"{ASSISTANT}._track_mcp_usage_changes",
         f"{ASSISTANT}.category_service.validate_category_ids",
     )
     compare = "codemie.service.assistant.assistant_version_compare_service.AssistantVersionCompareService"
@@ -446,7 +445,6 @@ class TestAssistantContract:
                 f"{ASSISTANT}.project_access_check",
                 f"{ASSISTANT}.ensure_application_exists",
                 f"{ASSISTANT}.GuardrailService.sync_guardrail_assignments_for_entity",
-                f"{ASSISTANT}._track_mcp_usage_on_create",
                 f"{ASSISTANT}._track_assistant_management_metric",
                 "codemie.service.assistant.assistant_version_service.AssistantVersionService.create_initial_version",
                 "codemie.service.llm.model_availability_service.ModelAvailabilityService."

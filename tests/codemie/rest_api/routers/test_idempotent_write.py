@@ -52,6 +52,8 @@ from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.guardrail import Guardrail, GuardrailAssignment
 from codemie.rest_api.models.index import IndexInfo
 from codemie.rest_api.models.permission import Permission, ShareLink
+from codemie.rest_api.models.mcp_config import MCPConfig
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer, SkillMcpServer
 from codemie.rest_api.models.settings import Settings, SettingType
 from codemie.rest_api.models.skill import Skill
 from codemie.rest_api.models.user_management import UserDB
@@ -113,6 +115,9 @@ TABLE_MODELS = (
     GuardrailAssignment,
     IndexInfo,
     Permission,
+    MCPConfig,  # target of the MCP row tables' foreign key
+    AssistantMcpServer,
+    SkillMcpServer,
     Settings,
     ShareLink,  # target of permissions.source_link_id
     Skill,
@@ -225,8 +230,6 @@ def assistant_env(db, encryption):
         f"{ASSISTANT}.check_user_can_access_assistant",
         f"{ASSISTANT}._validate_remote_entities_and_raise",
         f"{ASSISTANT}._track_assistant_management_metric",
-        f"{ASSISTANT}._track_mcp_usage_changes",
-        f"{ASSISTANT}._track_mcp_usage_on_create",
         f"{ASSISTANT}.category_service.validate_category_ids",
         "codemie.service.llm.model_availability_service.ModelAvailabilityService.validate_model_for_asset_creation",
     )

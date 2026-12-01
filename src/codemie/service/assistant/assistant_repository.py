@@ -26,8 +26,10 @@ from codemie.core.ability import Ability
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse, AssistantRequest, AssistantSortBy
 from codemie.rest_api.models.index import SortOrder
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.security.user import User
 from codemie.service.filter.filter_services import AssistantFilter
+from codemie.service.mcp.link_predicate import count_assets_using_config
 
 
 class AssistantScope(str, Enum):
@@ -483,6 +485,19 @@ class AssistantRepository:
         if filter_func:
             return filter_func(query, user)
         return query
+
+    def count_linked_by_mcp_config(self, session: Session, config_ids: list[str]) -> dict[str, int]:
+        """
+        Count the assistants that use each given MCP config, over all assistants.
+
+        Counted are `assistant_mcp_servers` rows matching `uses_catalogue_clause` (enabled, catalogue id,
+        custom copies included).
+        Version snapshots keep their servers as JSON and are not counted. One grouped query for all ids.
+
+        Returns:
+            Mapping of config id to the number of distinct assistants using it (0 when none)
+        """
+        return count_assets_using_config(session, AssistantMcpServer, AssistantMcpServer.assistant_id, config_ids)
 
     def _apply_visible_to_user_filter(self, query, user: User):
         """

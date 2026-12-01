@@ -70,7 +70,13 @@ from codemie.core.workflow_models.workflow_config import WorkflowMode
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity
 from codemie.rest_api.models.mcp_restore import DisabledMcpResponse, message_with_disabled
 from codemie.rest_api.routers.assistant._model_selection import validate_model_selection
-from codemie.rest_api.routers.utils import raise_access_denied, raise_forbidden, run_in_thread_pool, raise_not_found
+from codemie.rest_api.routers.utils import (
+    normalize_mcp_config_ids_or_400,
+    raise_access_denied,
+    raise_forbidden,
+    raise_not_found,
+    run_in_thread_pool,
+)
 from codemie.rest_api.security.authentication import authenticate, project_access_check
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.workflow_generator import (
@@ -135,7 +141,13 @@ def _wrap_validation_errors(error_format: WorkflowErrorFormat) -> Iterator[None]
     with _database_errors():
         try:
             yield
-        except (SQLAlchemyError, ValidationException, NotFoundException, ExtendedHTTPException):
+        except (
+            SQLAlchemyError,
+            ValidationException,
+            NotFoundException,
+            ExtendedHTTPException,
+            save_validation.McpCatalogReadError,
+        ):
             raise
         except Exception as e:
             details = (
@@ -270,15 +282,26 @@ def get_workflows(
     minimal_response: bool = True,
     scope: WorkflowScope | None = None,
 ):
+    """
+    List workflows. `filters` is a JSON object; besides the common keys it accepts `mcp_config_ids`: a list of
+    MCP config ids (or one string, at most 400). It keeps workflows with an enabled entry using any of them (custom
+    copies included) in an assistant or tool node; unknown ids match nothing and `[]` means no filter.
+    """
     try:
         parsed_filters = json.loads(filters) if filters else None
     except json.JSONDecodeError:
+        parsed_filters = ...  # sentinel: invalid JSON
+
+    if parsed_filters is ... or (parsed_filters is not None and not isinstance(parsed_filters, dict)):
         raise ExtendedHTTPException(
             code=status.HTTP_400_BAD_REQUEST,
             message="Invalid filters",
             details="Filters must be a valid encoded JSON object.",
             help="Please check the filters and ensure they are in the correct format. ",
         )
+
+    if isinstance(parsed_filters, dict) and "mcp_config_ids" in parsed_filters:
+        parsed_filters["mcp_config_ids"] = normalize_mcp_config_ids_or_400(parsed_filters["mcp_config_ids"])
 
     return WorkflowConfigIndexService.run(
         user=user,

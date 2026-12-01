@@ -35,8 +35,10 @@ class DisabledMcpResponse(BaseResponse):
 
 
 def message_with_disabled(message: str, disabled: list[DisabledMcpServer]) -> str:
-    """`message` plus the names of the disabled MCP servers, for clients that ignore the list field."""
+    """`message` plus the disabled MCP servers (name, and address when known), for clients that ignore the list."""
     if not disabled:
         return message
-    names = ", ".join(dict.fromkeys(item.name for item in disabled))
-    return f"{message} Disabled MCP servers that are unavailable: {names}."
+    labels = ", ".join(
+        dict.fromkeys(f"{item.name} ({item.address})" if item.address else item.name for item in disabled)
+    )
+    return f"{message} Disabled MCP servers that are unavailable: {labels}."

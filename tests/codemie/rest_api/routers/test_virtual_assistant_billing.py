@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from codemie.rest_api.models.assistant import MCPServerDetails, VirtualAssistantChatRequest
 from codemie.rest_api.security.user import User
 from codemie.service.llm_service.utils import _bills_as_asset_less
 
@@ -73,8 +74,8 @@ async def test_ide_with_a_named_project_bills_that_project():
 async def test_inline_assistant_keeps_the_credentials_project_and_bills_as_asset_less():
     from codemie.rest_api.routers.assistant import execution
 
-    # A non-empty tools_config keeps the endpoint from reading toolkits back off the unmapped model.
-    request = MagicMock(tools_config=["cfg"], mcp_servers=[], llm_model_type="m")
+    # Real request values: the assistant is now a validated ORM instance.
+    request = VirtualAssistantChatRequest(system_prompt="p", text="hi", llm_model_type="m")
     with (
         patch.object(execution.asyncio, "to_thread", new=AsyncMock(return_value="ok")) as to_thread,
         patch.object(execution.asyncio, "create_task"),
@@ -83,6 +84,25 @@ async def test_inline_assistant_keeps_the_credentials_project_and_bills_as_asset
         await execution.ask_virtual_assistant(_raw_request(), MagicMock(), request, _user())
 
     assistant = to_thread.call_args.args[1]
-    # Read the field directly: a model_construct table model has no SQLAlchemy state outside the app.
-    assert assistant.__dict__["project"] == _user().current_project
+    assert assistant.project == _user().current_project
     assert _bills_as_asset_less(assistant)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("servers", [[], [MCPServerDetails(name="srv", enabled=True)]])
+async def test_inline_assistant_reads_mcp_servers_without_orm_state_errors(servers):
+    """The inline assistant must be a real ORM instance: `mcp_servers` is a property over the rows relationship."""
+    from codemie.rest_api.routers.assistant import execution
+    from codemie.service.tools.toolkit_service import ToolkitService
+
+    request = VirtualAssistantChatRequest(system_prompt="p", text="hi", mcp_servers=servers, llm_model_type="m")
+    with (
+        patch.object(execution.asyncio, "to_thread", new=AsyncMock(return_value="ok")) as to_thread,
+        patch.object(execution.asyncio, "create_task"),
+        patch.object(execution.MCPAccessControlService, "sanitize_for_save", return_value=servers),
+    ):
+        await execution.ask_virtual_assistant(_raw_request(), MagicMock(), request, _user())
+
+    assistant = to_thread.call_args.args[1]
+    assert [s.name for s in assistant.mcp_servers] == [s.name for s in servers]
+    assert [s.name for s in ToolkitService._merge_skill_mcp_servers(assistant)] == [s.name for s in servers]

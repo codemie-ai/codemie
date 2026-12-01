@@ -29,9 +29,11 @@ from codemie.rest_api.models.guardrail import GuardrailEntity
 from codemie.rest_api.models.assistant import (
     Assistant,
     AssistantListResponse,
+    NestedAssistantResponse,
     ToolKitDetails,
     AssistantSortBy,
 )
+from codemie.service.mcp.access_control import uses_catalogue_entry
 from codemie.service.llm.model_availability_service import ModelAvailabilityService, PolicyMode, ProjectModelPolicy
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.models.prebuilt_assistants import PrebuiltAssistant
@@ -39,7 +41,11 @@ from codemie.rest_api.routers.assistant._shared import (
     _get_assistant_by_slug_or_raise,
     _validate_remote_entities_and_raise,
 )
-from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
+from codemie.rest_api.routers.utils import (
+    check_user_can_access_assistant,
+    get_assistant_by_id_or_raise,
+    normalize_mcp_config_ids_or_400,
+)
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_repository import AssistantScope, AssistantRepository
@@ -80,6 +86,13 @@ def _apply_template_filters(templates, parsed_filters):
                 or getattr(t.created_by, "username", None) == created_by_filter
             )
         ]
+    if parsed_filters.get("mcp_config_ids"):
+        wanted = set(parsed_filters["mcp_config_ids"])
+        templates = [
+            t
+            for t in templates
+            if any(uses_catalogue_entry(s) and s.mcp_config_id in wanted for s in (t.mcp_servers or []))
+        ]
     return templates
 
 
@@ -105,6 +118,11 @@ def index_assistants(
 ):
     """
     Returns all saved assistants
+
+    Supports filtering via the 'filters' parameter (JSON object):
+    - mcp_config_ids: Only assistants using (enabled, custom copies included) any of these MCP catalog
+      entries (array of strings, at most 400); unknown ids match nothing; an empty array or an absent value
+      means no filter. It only narrows the list, visibility rules do not change.
     """
     try:
         parsed_filters = json.loads(filters) if filters else None
@@ -115,6 +133,9 @@ def index_assistants(
             details="Filters must be a valid encoded JSON object.",
             help="Please check the filters and ensure they are in the correct format. ",
         )
+
+    if parsed_filters and "mcp_config_ids" in parsed_filters:
+        parsed_filters["mcp_config_ids"] = normalize_mcp_config_ids_or_400(parsed_filters["mcp_config_ids"])
 
     if scope == AssistantScope.TEMPLATES:
         all_templates = _apply_template_filters(PrebuiltAssistant.prebuilt_assistants(user), parsed_filters)
@@ -174,10 +195,13 @@ def get_assistant_users(
 
 def _enrich_nested_assistants(assistant: Assistant, user: User, tools_info) -> None:
     """Attach nested assistants and enrich their toolkits' settings_config."""
-    assistant.nested_assistants = Assistant.get_by_ids(user, assistant.assistant_ids, parent_assistant=assistant)
-    for nested_assistant in assistant.nested_assistants:
+    nested = Assistant.get_by_ids(user, assistant.assistant_ids, parent_assistant=assistant)
+    for nested_assistant in nested:
         if nested_assistant.toolkits:
             _enrich_toolkit_settings_config(nested_assistant.toolkits, tools_info)
+    # `mcp_servers` is a computed property of `Assistant`, not a column: serializing the entities against the
+    # declared `NestedAssistantResponse` would read their `__dict__` and silently leave the servers out.
+    assistant.nested_assistants = [NestedAssistantResponse.model_validate(n, from_attributes=True) for n in nested]
 
 
 def _get_skills_data(assistant: Assistant, user: User) -> list[dict]:

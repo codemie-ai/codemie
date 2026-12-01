@@ -23,7 +23,7 @@ from codemie.core.workflow_models import WorkflowAssistant, WorkflowConfig, Work
 from codemie.rest_api.models.index import SearchFields
 from codemie.rest_api.models.settings import CredentialValues
 from codemie_tools.base.models import CredentialTypes
-from codemie.service.mcp.access_control import CatalogLookupError, after_workflow_links_changed
+from codemie.service.mcp.access_control import CatalogLookupError
 from codemie.service.mcp.workflow_yaml_editor import WorkflowYamlEditError, disable_dead_links_in_yaml
 from codemie.service.settings.base_settings import CHANGEME_PROMPT, CHANGEME_URL
 from codemie.service.settings.settings import SettingsService
@@ -125,7 +125,6 @@ def create_preconfigured_workflow(slug: str, name: str, project_name: str):
     user_model = UserEntity(user_id="system", username="system", name="system")
     workflow_config.created_by = user_model
     workflow_config.save(refresh=True)
-    after_workflow_links_changed(workflow_config)
 
 
 def create_amna_workflows(slug_prefix: str):

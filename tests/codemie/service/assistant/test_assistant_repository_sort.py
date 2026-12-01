@@ -294,3 +294,31 @@ def test_marketplace_search_without_explicit_sort_still_uses_priority_ordering(m
 
     # The default MARKETPLACE sort (unique_users_count) is still present
     assert "unique_users_count" in order_by_part
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_mcp_config_filter_with_sort_preserves_order_by(mock_session_class, mock_user):
+    """EPMCDME-13980: filter + search injects ORDER BY; sort_by must not break it."""
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = []
+    mock_session.exec.return_value.one.return_value = 0
+
+    AssistantRepository().query(
+        user=mock_user,
+        scope=AssistantScope.MARKETPLACE,
+        filters={"mcp_config_ids": ["cfg-1"], "search": "jira"},
+        sort_by=AssistantSortBy.USAGE,
+        sort_order=SortOrder.DESC,
+        page=0,
+        per_page=10,
+    )
+
+    executed_query = mock_session.exec.call_args_list[-1][0][0]
+    sql = _sql(executed_query)
+
+    assert "EXISTS" in sql
+    assert "ASSISTANT_MCP_SERVERS" in sql
+    assert "CFG-1" in sql
+    assert "UNIQUE_USERS_COUNT" in sql
+    assert "ORDER BY" in sql

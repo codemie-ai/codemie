@@ -61,6 +61,7 @@ from codemie.service.skill_generator_service import SkillGeneratorService
 from codemie.service.skill_user_interaction_service import skill_user_interaction_service
 from codemie.core.models import BaseResponse, CreatedByUser
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.rest_api.routers.utils import normalize_mcp_config_ids_or_400
 
 router = APIRouter(
     tags=["Skills"],
@@ -238,6 +239,9 @@ def list_skills(
     - categories: Filter by categories (array of category values)
     - search: Search by skill name (case-insensitive)
     - created_by: Filter by creator user name
+    - mcp_config_ids: Only skills using (enabled, custom copies included) any of these MCP catalog
+      entries (array of strings, at most 400); unknown ids match nothing; an empty array or an absent value
+      means no filter. It only narrows the list, visibility rules do not change.
 
     Supports sorting via 'sort_by' parameter:
     - assistants_count: Sort by number of assistants using the skill (descending)
@@ -270,6 +274,8 @@ def list_skills(
     categories_str = parsed_filters.get("categories")
     search_query = parsed_filters.get("search")
     created_by = parsed_filters.get("created_by")
+    # 400 on a bad shape; None (absent or empty list) = no filter
+    mcp_config_ids = normalize_mcp_config_ids_or_400(parsed_filters.get("mcp_config_ids"))
 
     # Parse scope filter (handles project, marketplace, exclusions)
     project, marketplace_filter, derived_visibility = _parse_scope_filter(scope_value, user)
@@ -320,6 +326,7 @@ def list_skills(
         assistant_id=assistant_id,
         marketplace_filter=marketplace_filter,
         sort_by=sort_by,
+        mcp_config_ids=mcp_config_ids,
     )
 
 

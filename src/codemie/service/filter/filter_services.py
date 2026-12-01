@@ -88,6 +88,10 @@ class WorkflowFilter(BaseFilterData):
             "field_name": ["tools", "assistants"],
             "filter_compose_func": fltr_func.compose_workflow_integration_type_filter,
         },
+        "mcp_config_ids": {
+            "field_name": ["assistants", "tools"],
+            "filter_compose_func": fltr_func.compose_workflow_mcp_config_filter,
+        },
     }
 
 
@@ -157,6 +161,10 @@ class AssistantFilter(BaseFilterData):
         "integration_type": {
             "field_name": "toolkits",
             "filter_compose_func": fltr_func.compose_credential_type_filter,
+        },
+        "mcp_config_ids": {
+            "field_name": "mcp_servers",
+            "filter_compose_func": fltr_func.compose_mcp_config_filter,
         },
     }
 

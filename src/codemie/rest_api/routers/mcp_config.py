@@ -18,7 +18,7 @@ REST API router for MCP Server Configuration Catalog.
 Provides CRUD endpoints for managing shareable MCP server configurations.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Body, status, Depends, Query
 
 from codemie.configs.logger import logger
@@ -131,7 +131,8 @@ def get_mcp_config(
     """
     Get an MCP server configuration by ID.
 
-    Available to all authenticated users.
+    Available to all authenticated users. `linked_assistants_count`, `linked_skills_count` and
+    `linked_workflows_count` are filled for admins and maintainers only (null otherwise).
 
     **Path Parameters:**
     - **config_id**: Unique identifier of the MCP configuration
@@ -140,7 +141,7 @@ def get_mcp_config(
     - MCP configuration details
     """
     logger.info(f"Getting MCP config: {config_id} for user: {user.id}")
-    return MCPConfigService.get_by_id(config_id)
+    return MCPConfigService.get_by_id(config_id, user, include_counts=user.is_admin_or_maintainer)
 
 
 @router.get(
@@ -150,7 +151,7 @@ def get_mcp_config(
     summary="List MCP Configurations",
     description="List all MCP server configurations with filtering and pagination",
 )
-def list_mcp_configs(
+def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list endpoint
     user: User = Depends(authenticate),
     page: int = Query(0, ge=0, description="Page number (0-indexed)"),
     per_page: int = Query(20, ge=1, le=100, description="Items per page (max 100)"),
@@ -158,13 +159,22 @@ def list_mcp_configs(
     search: Optional[str] = Query(None, description="Search in name and description"),
     is_public: Optional[bool] = Query(None, description="Filter by public/private status"),
     active_only: bool = Query(True, description="Only return active configurations"),
+    sort_by_usage: Literal["asc", "desc"] | None = Query(
+        None,
+        description=(
+            "Admins and maintainers only: order by linked assistants + skills + workflows, descending or ascending "
+            "(ties by name). Ignored for other users; the default is name order."
+        ),
+    ),
 ) -> MCPConfigListResponse:
     """
     List MCP server configurations with filtering and pagination.
 
     Available to all authenticated users. Returns all MCP configurations with optional filters.
 
-    Results are sorted by usage count (most used first) and then alphabetically by name.
+    Results are sorted alphabetically by name, or by the sum of linked assistants, skills and workflows when an admin or
+    maintainer passes `sort_by_usage`. `linked_assistants_count`, `linked_skills_count` and `linked_workflows_count`
+    are filled for admins and maintainers only (null otherwise).
 
     **Query Parameters:**
     - **page**: Page number, starting from 0 (default: 0)
@@ -173,6 +183,8 @@ def list_mcp_configs(
     - **search**: Search text to filter by name or description (optional)
     - **is_public**: Filter by public/private status (optional, None = all)
     - **active_only**: Only return active configurations (default: true)
+    - **sort_by_usage**: `desc` / `asc` by linked assistants + skills + workflows (admins and maintainers;
+      default: name order)
 
     **Returns:**
     - Paginated list of MCP configurations with total count
@@ -182,12 +194,15 @@ def list_mcp_configs(
         f"category: {category}, search: {search}"
     )
     return MCPConfigService.list_configs(
+        user=user,
         page=page,
         per_page=per_page,
         category=category,
         search=search,
         is_public=is_public,
         active_only=active_only,
+        include_counts=user.is_admin_or_maintainer,
+        sort_by_usage=sort_by_usage,
     )
 
 
@@ -277,7 +292,9 @@ def delete_mcp_config(
     """
     Delete an MCP server configuration.
 
-    **Admin only.** System configurations cannot be deleted.
+    **Admin only.** Refused with 409 (and per-type counts) while any assistant, skill or workflow has an enabled
+    entry using the configuration, custom copies included.
+    Disabled entries referencing it are removed and disabled custom copies lose only the id.
 
     **Path Parameters:**
     - **config_id**: Unique identifier of the MCP configuration to delete

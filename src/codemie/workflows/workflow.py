@@ -20,6 +20,7 @@ import uuid
 
 from codemie.core.constants import MermaidContentType
 from codemie.service.file_service.mermaid_service import MermaidService
+from codemie.service.mcp.access_control import UnavailableLink
 from typing import List, Callable, Any
 
 from langchain_core.messages import HumanMessage
@@ -237,7 +238,12 @@ class WorkflowExecutor:
         raise ValueError(string_error)
 
     @staticmethod
-    def validate_workflow(workflow_config: WorkflowConfig, user: User, error_format: str = "string"):
+    def validate_workflow(
+        workflow_config: WorkflowConfig,
+        user: User,
+        error_format: str = "string",
+        unavailable_mcp: list[UnavailableLink] | None = None,
+    ):
         """
         Validate workflow configuration and return the compiled graph.
 
@@ -248,19 +254,24 @@ class WorkflowExecutor:
             workflow_config: The workflow configuration to validate
             user: The user performing the validation
             error_format: Error format - "string" (default, HTML <br> tags) or "json" (structured dict)
+            unavailable_mcp: Unavailable MCP catalogue links found by the caller; reported with the other
+                resource problems
 
         Raises:
             ValueError: With either string message (error_format="string") or dict (error_format="json")
         """
-        return WorkflowExecutor.validate_workflow_with_report(workflow_config, user, error_format)[0]
+        return WorkflowExecutor.validate_workflow_with_report(
+            workflow_config, user, error_format, unavailable_mcp=unavailable_mcp
+        )[0]
 
     @staticmethod
-    def validate_workflow_with_report(
+    def validate_workflow_with_report(  # noqa: PLR0913 - options of the single validation entry point; a parameter object would add indirection without clarity
         workflow_config: WorkflowConfig,
         user: User,
         error_format: str = "string",
         link_contracts: bool = False,
         source_context: ValidationSourceContext | None = None,
+        unavailable_mcp: list[UnavailableLink] | None = None,
     ) -> tuple[CompiledStateGraph, ContractLinkReport]:
         """
         Validate workflow configuration; the single stage sequence behind every validation entry point.
@@ -274,6 +285,8 @@ class WorkflowExecutor:
             user: The user performing the validation
             error_format: Error format - "string" (default, HTML <br> tags) or "json" (structured dict)
             link_contracts: Run the contract linker after the graph compiled (default off)
+            unavailable_mcp: Unavailable MCP catalogue links found by the caller; reported with the other
+                resource problems
 
         Returns:
             The compiled graph and the contract report.
@@ -333,7 +346,10 @@ class WorkflowExecutor:
         resolver = SaveTimeToolSchemaResolver() if link_contracts else None
         try:
             validate_workflow_config_resources_availability(
-                workflow_config, user, schema_sink=resolver.record_mcp_args_schema if resolver else None
+                workflow_config,
+                user,
+                schema_sink=resolver.record_mcp_args_schema if resolver else None,
+                unavailable_mcp=unavailable_mcp,
             )
         except WorkflowConfigResourcesValidationError as e:
             error_dict = e.to_dict()

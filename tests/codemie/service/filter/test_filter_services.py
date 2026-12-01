@@ -423,3 +423,99 @@ class TestSearchRelevanceFilterConfig:
         entry = WorkflowFilter.FILTER_CONFIG["name"]
         assert entry["filter_compose_func"] is compose_multi_field_wildcard_filter
         assert entry["field_name"] == ["name.keyword", "description", ID_KEYWORD]
+
+
+class TestComposeMcpConfigFilter:
+    """compose_mcp_config_filter: correlated EXISTS on assistant_mcp_servers (EPMCDME-16490)."""
+
+    @staticmethod
+    def _compose(value):
+        from codemie.service.filter.compose_filter_functions import compose_mcp_config_filter
+
+        return compose_mcp_config_filter(select(Assistant), Assistant, "mcp_servers", value)
+
+    def test_semi_join_on_the_row_table_with_the_uses_catalogue_predicate(self):
+        sql = _compile_sql(self._compose(["cfg-1"]))
+
+        assert "EXISTS" in sql
+        assert "assistant_mcp_servers" in sql
+        assert "assistant_mcp_servers.assistant_id = assistants.id" in sql
+        assert "assistant_mcp_servers.mcp_config_id IN ('cfg-1')" in sql
+        assert "assistant_mcp_servers.enabled IS true" in sql
+        assert "use_custom_config" not in sql
+        assert "jsonb" not in sql.lower()
+
+    def test_ids_are_stripped_and_blanks_dropped_and_or_matched(self):
+        sql = _compile_sql(self._compose([" cfg-1 ", "", "cfg-2"]))
+
+        assert "IN ('cfg-1', 'cfg-2')" in sql
+
+    def test_unknown_id_compiles(self):
+        assert "unknown-id-xyz" in _compile_sql(self._compose(["unknown-id-xyz"]))
+
+    def test_none_is_no_filter(self):
+        base = select(Assistant)
+
+        assert self._compose(None).whereclause is base.whereclause
+
+    def test_bare_string_is_one_id_not_characters(self):
+        sql = _compile_sql(self._compose("cfg-1"))
+
+        assert "mcp_config_id IN ('cfg-1')" in sql
+
+    def test_more_than_400_ids_raise(self):
+        with pytest.raises(ValidationException):
+            self._compose([f"cfg-{i}" for i in range(401)])
+
+    def test_non_string_items_raise(self):
+        with pytest.raises(ValidationException):
+            self._compose(["cfg-1", 5])
+
+    def test_empty_list_is_no_filter(self):
+        sql = _compile_sql(self._compose([]))
+
+        assert "WHERE" not in sql
+        assert "EXISTS" not in sql
+
+    @pytest.mark.parametrize("value", [[""], ["  "]])
+    def test_list_of_only_blanks_matches_nothing(self, value):
+        sql = _compile_sql(self._compose(value))
+
+        assert "EXISTS" in sql
+
+    def test_filter_is_a_where_that_narrows_never_an_or(self):
+        from codemie.service.filter.compose_filter_functions import compose_mcp_config_filter
+
+        query = select(Assistant).where(Assistant.project == "p")
+
+        sql = _compile_sql(compose_mcp_config_filter(query, Assistant, "mcp_servers", ["cfg-1"]))
+
+        where = sql.split("WHERE", 1)[1]
+        assert " OR " not in where
+        assert "assistants.project = 'p' AND (EXISTS" in where
+
+    def test_filter_config_registers_the_plural_key_only(self):
+        from codemie.service.filter.filter_services import AssistantFilter
+
+        assert "mcp_config_id" not in AssistantFilter.FILTER_CONFIG
+        config = AssistantFilter.FILTER_CONFIG["mcp_config_ids"]
+        assert config["field_name"] == "mcp_servers"
+
+        result = AssistantFilter.add_sql_filters(select(Assistant), Assistant, {"mcp_config_ids": ["cfg-1"]})
+
+        assert "assistant_mcp_servers" in _compile_sql(result)
+
+    def test_empty_list_is_skipped_by_add_sql_filters(self):
+        """[] means no filter, like every other list filter: the UI sends it when nothing is selected."""
+        from codemie.service.filter.filter_services import AssistantFilter
+
+        result = AssistantFilter.add_sql_filters(select(Assistant), Assistant, {"mcp_config_ids": []})
+
+        assert result.whereclause is None
+
+    def test_other_falsy_filters_are_still_skipped(self):
+        from codemie.service.filter.filter_services import AssistantFilter
+
+        result = AssistantFilter.add_sql_filters(select(Assistant), Assistant, {"categories": []})
+
+        assert result.whereclause is None

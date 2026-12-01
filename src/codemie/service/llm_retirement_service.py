@@ -191,12 +191,18 @@ class LLMRetirementService:
                 changed = LLMRetirementService._update_assistants_field(workflow, deprecated_model, replacement_model)
                 changed |= LLMRetirementService._update_yaml_config_field(workflow, deprecated_model, replacement_model)
                 if changed:
+                    # Derive the parsed columns here, per workflow: the MCP rows hook would otherwise do it at
+                    # flush, where one stored YAML that no longer validates would roll back the whole retirement.
+                    workflow.derive_columns_from_yaml_if_stale()
                     # session.add() (not .update()) so SQLAlchemy only flushes actually-changed attributes,
                     # excluding update_date which we never assign.
                     session.add(workflow)
                     updated_count += 1
-            except yaml.YAMLError as e:
-                logger.warning(f"Skipping workflow id={workflow.id} name='{workflow.name}': YAML parse error: {e}")
+            except (yaml.YAMLError, ValueError, TypeError, AttributeError) as e:
+                # YAML that does not parse, or parses but no longer validates as an execution config
+                # Only the YAML error text is logged: a validation error would echo stored values.
+                reason = str(e) if isinstance(e, yaml.YAMLError) else type(e).__name__
+                logger.warning(f"Skipping workflow id={workflow.id} name='{workflow.name}': {reason}")
                 session.expunge(workflow)
                 skipped_count += 1
 

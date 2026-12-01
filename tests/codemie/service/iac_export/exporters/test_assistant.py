@@ -94,6 +94,13 @@ def _assistant() -> Assistant:
     )
 
 
+def _edit_servers(assistant, edit) -> None:
+    """`Assistant.mcp_servers` is row-backed and returns a copy on every read, so edit a copy and write it back."""
+    servers = assistant.mcp_servers
+    edit(servers)
+    assistant.mcp_servers = servers
+
+
 def _resolver() -> NameResolver:
     names = {
         "category": [NameEntry("cat-id-1", "Support")],
@@ -224,8 +231,13 @@ def test_toolkit_and_tool_auto_credentials_lookup_and_mcp_oauth_fields_are_expor
         toolkit.auto_credentials_lookup = False
         for tool in toolkit.tools:
             tool.auto_credentials_lookup = False
-    assistant.mcp_servers[0].config = MCPServerConfig(
-        command="npx", audience="api://x", auth_config={"type": "oauth2", "scopes": ["read"]}
+    _edit_servers(
+        assistant,
+        lambda servers: setattr(
+            servers[0],
+            "config",
+            MCPServerConfig(command="npx", audience="api://x", auth_config={"type": "oauth2", "scopes": ["read"]}),
+        ),
     )
     document = json.loads(to_canonical_bytes(_export(assistant)))
     spec = document["spec"]
@@ -238,7 +250,12 @@ def test_toolkit_and_tool_auto_credentials_lookup_and_mcp_oauth_fields_are_expor
 
 def test_mcp_auth_config_holding_a_credential_is_refused():
     assistant = _assistant()
-    assistant.mcp_servers[0].config = MCPServerConfig(command="npx", auth_config={"client_secret": "LEAK-AUTH"})
+    _edit_servers(
+        assistant,
+        lambda servers: setattr(
+            servers[0], "config", MCPServerConfig(command="npx", auth_config={"client_secret": "LEAK-AUTH"})
+        ),
+    )
     with pytest.raises(ExportError, match="auth_config") as exc:
         _export(assistant)
     assert "LEAK-AUTH" not in exc.value.message
@@ -338,12 +355,11 @@ def test_mcp_url_userinfo_and_command_args_secrets_are_redacted():
 
 def test_duplicate_or_empty_mcp_server_names_are_export_errors():
     assistant = _assistant()
-    twin = assistant.mcp_servers[0].model_copy(deep=True)
-    assistant.mcp_servers.append(twin)
+    _edit_servers(assistant, lambda servers: servers.append(servers[0].model_copy(deep=True)))
     with pytest.raises(ExportError, match="docs"):
         _export(assistant)
     assistant = _assistant()
-    assistant.mcp_servers[0].name = ""
+    _edit_servers(assistant, lambda servers: setattr(servers[0], "name", ""))
     with pytest.raises(ExportError, match="name"):
         _export(assistant)
 
@@ -399,13 +415,16 @@ def test_default_resolver_checks_read_access_of_every_reference():
 
 def test_enabled_catalog_only_mcp_server_is_an_export_error():
     assistant = _assistant()
-    server = assistant.mcp_servers[0]
-    server.mcp_connect_url = None
-    server.config = None
-    server.command = None
+
+    def link_only(servers):
+        servers[0].mcp_connect_url = None
+        servers[0].config = None
+        servers[0].command = None
+
+    _edit_servers(assistant, link_only)
     with pytest.raises(ExportError, match="catalog link"):
         _export(assistant)
-    server.enabled = False
+    _edit_servers(assistant, lambda servers: setattr(servers[0], "enabled", False))
     _export(assistant)  # a disabled link carries no behaviour
 
 

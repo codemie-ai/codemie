@@ -60,7 +60,6 @@ def _make_source(*, is_public: bool = True, is_system: bool = True, **config_ove
         is_public=is_public,
         is_system=is_system,
         created_by=CreatedByUser(id="admin-0", name="Admin", username="admin"),
-        usage_count=7,
         is_active=False,
     )
 

@@ -14,13 +14,16 @@
 
 import json
 from datetime import date
-from sqlalchemy import func, false, true, select as sa_select, cast
+from sqlalchemy import func, false, true, select as sa_select, cast, exists
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import case, or_
 
 from codemie.core.db_utils import escape_like_wildcards
 from codemie.core.exceptions import ValidationException
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer, WorkflowMcpServer
 from codemie.service.filter.filter_models import START_DATE_DEFAULT, IndexInfoStatus
+from codemie.service.filter.mcp_config_ids import normalize_mcp_config_ids
+from codemie.service.mcp.link_predicate import uses_catalogue_clause
 
 
 def compose_combined_date_range_filter(query, model_class, field_name, filter_value):
@@ -234,6 +237,37 @@ def compose_workflow_integration_type_filter(query, model_class, field_name, fil
     return query.where(or_(standalone_exists, embedded_exists))
 
 
+def compose_mcp_config_filter(query, model_class, field_name, filter_value):  # noqa: ARG001 # NOSONAR - fixed filter signature
+    """
+    Keep assistants that use any of the given MCP configs (custom copies included).
+
+    A correlated EXISTS on ``assistant_mcp_servers`` (``assistant_id = assistants.id``, ``mcp_config_id IN ids``,
+    ``uses_catalogue_clause``). It is always a ``where`` that narrows the query, never an OR branch, so it cannot
+    add an assistant the list would not show. The ids match any one of them.
+
+    Args:
+        query: The SQLModel query object
+        model_class: The model class (Assistant)
+        field_name: Unused; kept for the filter-function signature ("mcp_servers" in the config)
+        filter_value: Ids as accepted by ``normalize_mcp_config_ids`` (a list or one bare string). None or an empty
+            list means no filter; a list of only blanks matches nothing.
+            More than 400 distinct ids raise ``ValidationException``.
+
+    Returns:
+        The query with the filter applied
+    """
+    # Normalised here as well as in the router: the repository is also reached from callers that do not
+    # go through the router, and a bare string must not be iterated character by character.
+    ids = normalize_mcp_config_ids(filter_value)
+    if not ids:
+        return query
+
+    row = AssistantMcpServer
+    return query.where(
+        exists().where(row.assistant_id == model_class.id, row.mcp_config_id.in_(ids), uses_catalogue_clause(row))
+    )
+
+
 def compose_comparison_filter(query, model_class, field_name, filter_value):
     """
     Filter for comparison operations (>=, <=, >, <, etc.).
@@ -271,3 +305,32 @@ def compose_comparison_filter(query, model_class, field_name, filter_value):
         query = query.where(field_expr == filter_value)
 
     return query
+
+
+def compose_workflow_mcp_config_filter(query, model_class, field_name, filter_value):  # noqa: ARG001 # NOSONAR - fixed filter signature
+    """
+    Keep workflows that use any of the given MCP configs (custom copies included).
+
+    A correlated EXISTS on ``workflow_mcp_servers`` (``workflow_id = workflows.id``, ``mcp_config_id IN ids``,
+    ``uses_catalogue_clause``). Assistant-node and tool-node entries both count. It is always a ``where`` that
+    narrows the query. Unknown ids never raise: they simply match nothing.
+
+    Args:
+        query: The SQLModel query object
+        model_class: The model class (WorkflowConfig)
+        field_name: Unused; kept for the filter-function signature (["assistants", "tools"] in the config)
+        filter_value: Ids as accepted by ``normalize_mcp_config_ids`` (a list or one bare string). None or an empty
+            list means no filter; a list of only blanks matches nothing.
+            More than 400 distinct ids raise ``ValidationException``.
+
+    Returns:
+        The query with the filter applied
+    """
+    ids = normalize_mcp_config_ids(filter_value)
+    if not ids:
+        return query
+
+    row = WorkflowMcpServer
+    return query.where(
+        exists().where(row.workflow_id == model_class.id, row.mcp_config_id.in_(ids), uses_catalogue_clause(row))
+    )

@@ -53,6 +53,8 @@ from codemie.rest_api.models.base import (
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity
 from codemie.rest_api.models.hedging import HedgingConfig
 from codemie.rest_api.models.index import IndexInfo, IndexTypeByContextTypeMapping
+from codemie.rest_api.models.mcp_rows import McpRowsMixin, apply_delete_rule, attach_mcp_rows
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.rest_api.models.standard import PostResponse
 from codemie.core.models import BaseResponse
@@ -281,6 +283,15 @@ class MCPServerDetails(BaseModel):
                 },
             ]
         }
+
+
+class McpServersFieldMixin(BaseModel):
+    """Plain `mcp_servers` field for the non-persisted assistants (virtual, IDE, prebuilt).
+
+    The table class `Assistant` keeps its servers as rows (see `McpRowsMixin`) instead.
+    """
+
+    mcp_servers: list[MCPServerDetails] = Field(default_factory=list)
 
 
 # PromptVariable model for defining variables in system prompts
@@ -764,9 +775,6 @@ class AssistantBase(CommonBaseModel, Owned):
     hide_tool_outputs: bool = SQLField(default=False, sa_column_kwargs={"server_default": "false"})
     context: list[Context] = SQLField(default_factory=list, sa_column=Column(PydanticListType(Context)))
     user_abilities: Optional[list[Action]] = SQLField(default=None, sa_column=Column(JSONB))
-    mcp_servers: list[MCPServerDetails] = SQLField(
-        default_factory=list, sa_column=Column(PydanticListType(MCPServerDetails))
-    )
     assistant_ids: list[str] = SQLField(default_factory=list, sa_column=Column(JSONB))
     enabled_builtin_subagents: list[BuiltinSubagent] = SQLField(
         default_factory=list,
@@ -1199,13 +1207,23 @@ MARKETPLACE_COLUMNS = (
 )
 
 
-class Assistant(BaseModelWithSQLSupport, AssistantBase, table=True):
+class Assistant(BaseModelWithSQLSupport, AssistantBase, McpRowsMixin, table=True):
     """SQLModel version of Assistant for PostgreSQL storage"""
 
     __tablename__ = "assistants"
 
     # Version tracking field
     version_count: int = SQLField(default=1, index=True, sa_column_kwargs={"server_default": "1"})
+
+    # Same property as McpRowsMixin, re-declared only to give the API schema a typed list.
+    @computed_field(return_type=list[MCPServerDetails])
+    @property
+    def mcp_servers(self) -> list[MCPServerDetails]:
+        return self._read_mcp_servers()
+
+    @mcp_servers.setter
+    def mcp_servers(self, entries: list[MCPServerDetails] | list[dict] | None) -> None:
+        self._write_mcp_servers(entries)
 
     @classmethod
     def get_by_id(cls, id_: str) -> "Assistant":
@@ -1481,6 +1499,9 @@ class Assistant(BaseModelWithSQLSupport, AssistantBase, table=True):
 # ============================================================================
 
 
+attach_mcp_rows(Assistant, AssistantMcpServer, on_flush=apply_delete_rule)
+
+
 class AssistantConfiguration(BaseModelWithSQLSupport, table=True):
     """
     Version configuration record for an assistant.
@@ -1633,14 +1654,14 @@ class AssistantRollbackRequest(BaseModel):
     change_notes: Optional[str] = Field(default=None, description="Notes explaining why this rollback was performed")
 
 
-class VirtualAssistant(AssistantBase):
+class VirtualAssistant(AssistantBase, McpServersFieldMixin):
     execution_id: Optional[str] = None
     # True only for the temporary assistant of a workflow tool step; set by trusted workflow code, never from a
     # request. A tool step has no model that wrote the script, so its script runs get no savings estimate.
     is_tool_step: bool = False
 
 
-class VirtualIdeAssistant(AssistantBase):
+class VirtualIdeAssistant(AssistantBase, McpServersFieldMixin):
     def save(self, refresh=False, validate=True) -> PostResponse:
         # NOOP, Virtual IDE assistant should not persist
         pass

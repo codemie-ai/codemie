@@ -808,10 +808,7 @@ class TestRollbackDisablesUnavailableMcpLinks:
         mock_user = MagicMock()
         mock_user.as_user_model.return_value = user_entity
 
-        with (
-            patch.object(WorkflowConfig, "update", return_value=None) as mock_update,
-            patch("codemie.service.workflow.workflow_version_service.after_workflow_links_changed") as seam,
-        ):
+        with patch.object(WorkflowConfig, "update", return_value=None) as mock_update:
             result, disabled = WorkflowVersionService.rollback_to_version(workflow, 0, mock_user)
 
         assert result is workflow
@@ -824,7 +821,6 @@ class TestRollbackDisablesUnavailableMcpLinks:
         assert len(history) == 2
         assert history[0].yaml_config == "assistants: []\ntools: []\nstates: []\n"
         assert history[1].yaml_config == _DEAD_LINK_YAML
-        seam.assert_called_once_with(workflow)
 
     def test_editor_failure_leaves_workflow_untouched(self, user_entity):
         from codemie.core.exceptions import ExtendedHTTPException

@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
+from collections.abc import Callable
 
+import sqlalchemy as sa
 from fastapi import status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -50,10 +52,12 @@ from codemie.rest_api.models.mcp_config import (
     MCPTestStatus,
 )
 from codemie.rest_api.models.assistant import MCPServerCheckRequest, MCPServerDetails
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer, SkillMcpServer, WorkflowMcpServer
 from codemie.rest_api.security.user import User
 from codemie.service.encryption.base_encryption_service import BaseEncryptionService
 from codemie.service.encryption.encryption_factory import EncryptionFactory
 from codemie.service.mcp.access_control import MCPAccessControlService
+from codemie.service.mcp.link_predicate import count_assets_using_config, uses_catalogue_clause
 from codemie.service.mcp.mcp_tester import (
     MISSING_CREDENTIALS_CATEGORY,
     RESTRICTED_MODE_CATEGORY,
@@ -75,6 +79,40 @@ _AUTH_CONFIG_ID_IMMUTABLE_MESSAGE = "auth_config.id cannot be changed after cred
 _AUTH_CONFIG_ID_IN_USE_MESSAGE = "auth_config.id already in use"
 _AUTH_CONFIG_ID_IN_USE_DETAILS = "Another MCP configuration already uses this auth_config.id value"
 _TOKEN_INVALIDATION_FAILED_MESSAGE = "Token invalidation failed. Configuration not saved. Please retry."
+
+
+def _assistant_link_counter() -> Callable[[Session, list[str]], dict[str, int]]:
+    # Deferred import: assistant_repository -> ... -> mcp_config_service (circular).
+    from codemie.service.assistant.assistant_repository import AssistantRepository
+
+    return AssistantRepository().count_linked_by_mcp_config
+
+
+def _skill_link_counter() -> Callable[[Session, list[str]], dict[str, int]]:
+    from codemie.repository.skill_repository import SkillRepository
+
+    return SkillRepository.count_linked_by_mcp_config
+
+
+def _count_workflow_links(session: Session, config_ids: list[str]) -> dict[str, int]:
+    """Distinct workflows using each config, over all workflows (autonomous included), from the projection table."""
+    return count_assets_using_config(session, WorkflowMcpServer, WorkflowMcpServer.workflow_id, config_ids)
+
+
+def _workflow_link_counter() -> Callable[[Session, list[str]], dict[str, int]]:
+    return _count_workflow_links
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkedAssetType:
+    """An asset type whose MCP servers live in a row table and can link a catalogue config."""
+
+    asset_type: str
+    row_table: str
+    response_field: str
+    counter: Callable[[], Callable[[Session, list[str]], dict[str, int]]]
+    row_model: type
+    asset_fk: str
 
 
 def _is_auth_config_id_conflict(e: IntegrityError) -> bool:
@@ -315,7 +353,6 @@ class MCPConfigService:
                 name=user.name,
                 username=user.username,
             ),
-            usage_count=0,
             is_active=True,
         )
 
@@ -333,8 +370,9 @@ class MCPConfigService:
             raise
         logger.info(f"MCP config created: {save_response}")
 
-        # Return response
-        return cls._to_response(mcp_config)
+        response = cls._to_response(mcp_config)
+        cls._apply_linked_counts([response])
+        return response
 
     @classmethod
     def clone_from_form(cls, config_id: str, request: MCPConfigCloneRequest, user: User) -> MCPConfigResponse:
@@ -413,7 +451,6 @@ class MCPConfigService:
                 name=user.name,
                 username=user.username,
             ),
-            usage_count=0,
             is_active=True,
         )
 
@@ -431,15 +468,26 @@ class MCPConfigService:
             raise
         logger.info(f"MCP config cloned: source_id={config_id} clone_id={mcp_config.id} save_response={save_response}")
 
-        return cls._to_response(mcp_config)
+        response = cls._to_response(mcp_config)
+        cls._apply_linked_counts([response])
+        return response
 
     @classmethod
-    def get_by_id(cls, config_id: str) -> MCPConfigResponse:
+    def get_by_id(
+        cls,
+        config_id: str,
+        user: User | None = None,  # noqa: ARG003 - kept for call-site stability
+        *,
+        include_counts: bool,
+    ) -> MCPConfigResponse:
         """
         Get MCP configuration by ID.
 
         Args:
             config_id: MCP configuration ID
+            user: Requesting user
+            include_counts: Fill the linked assets counts; pass True only after an admin / maintainer
+                check. Required on purpose: counts stay null unless the caller asks for them.
 
         Returns:
             MCP configuration
@@ -451,7 +499,10 @@ class MCPConfigService:
         if not mcp_config:
             raise cls._not_found(config_id)
 
-        return cls._to_response(mcp_config)
+        response = cls._to_response(mcp_config)
+        if include_counts:
+            cls._apply_linked_counts([response])
+        return response
 
     @classmethod
     def _not_found(cls, config_id: str) -> ExtendedHTTPException:
@@ -626,7 +677,9 @@ class MCPConfigService:
             raise
         logger.info(f"MCP config updated: {config_id}")
 
-        return cls._to_response(mcp_config)
+        response = cls._to_response(mcp_config)
+        cls._apply_linked_counts([response])
+        return response
 
     @classmethod
     def _apply_config_field_update(
@@ -699,40 +752,118 @@ class MCPConfigService:
         """
         logger.info(f"Deleting MCP config: {config_id}")
 
-        # Get existing config
-        mcp_config = MCPConfig.find_by_id(config_id)
-        if not mcp_config:
-            raise cls._not_found(config_id)
+        try:
+            with Session(MCPConfig.get_engine()) as session:
+                # The row lock makes the check atomic with the delete: writers that add a reference take a
+                # share lock on this row, so they either finish first and are counted, or wait for us.
+                mcp_config = session.exec(select(MCPConfig).where(MCPConfig.id == config_id).with_for_update()).first()
+                if not mcp_config:
+                    raise cls._not_found(config_id)
 
-        # Prevent deletion if config is in use
-        if mcp_config.usage_count > 0:
+                linked = cls._locked_link_counts(session, config_id)
+                if any(linked.values()):
+                    raise ExtendedHTTPException(
+                        code=status.HTTP_409_CONFLICT,
+                        message=f"Cannot delete MCP configuration in use: {cls._linked_summary(linked)}",
+                        details=linked,
+                        help=f"Remove this MCP server from all {cls._asset_names()} before deleting",
+                    )
+
+                cls._clear_unused_rows(session, config_id)
+                session.delete(mcp_config)
+                session.commit()
+        except IntegrityError as exc:
+            # RESTRICT on a row that appeared after the count: the transaction rolled back, nothing is deleted.
+            logger.warning(f"MCP config {config_id} delete refused by a foreign key: {type(exc.orig).__name__}")
             raise ExtendedHTTPException(
                 code=status.HTTP_409_CONFLICT,
                 message="Cannot delete MCP configuration in use",
-                details=f"This configuration is currently used by {mcp_config.usage_count} assistant(s)",
-                help="Remove this MCP server from all assistants before deleting",
-            )
+                details=f"{cls._asset_names().capitalize()} reference this configuration",
+                help=f"Remove this MCP server from all {cls._asset_names()} before deleting",
+            ) from exc
 
-        # Delete
-        mcp_config.delete()
         logger.info(f"MCP config deleted: {config_id}")
-
         return {"status": "deleted", "id": config_id}
 
     @classmethod
-    def list_configs(
+    def _asset_names(cls) -> str:
+        """The linked asset types in prose: "assistants, skills and workflows"."""
+        names = [asset.asset_type for asset in cls.LINKED_ASSET_TYPES]
+        return f"{', '.join(names[:-1])} and {names[-1]}" if len(names) > 1 else names[0]
+
+    @classmethod
+    def _linked_summary(cls, linked: dict[str, int]) -> str:
+        """Per-type counts as "Assistants 2, Skills 1, Workflows 0", keyed by each type's response field."""
+        return ", ".join(
+            f"{asset.asset_type.capitalize()} {linked.get(asset.response_field, 0)}" for asset in cls.LINKED_ASSET_TYPES
+        )
+
+    @classmethod
+    def _locked_link_counts(cls, session: Session, config_id: str) -> dict[str, int]:
+        """Distinct linked assets per type for one config, counted inside the caller's locking transaction."""
+        return {
+            asset.response_field: asset.counter()(session, [config_id]).get(config_id, 0)
+            for asset in cls.LINKED_ASSET_TYPES
+        }
+
+    @classmethod
+    def _clear_unused_rows(cls, session: Session, config_id: str) -> None:
+        """Strip the config from the rows that reference it without using it (`uses_catalogue_clause`).
+
+        Disabled custom copies keep their row and lose the id; other disabled rows are removed. A row that
+        does use the config is never touched: the foreign key then refuses the delete.
+        Logs asset and config ids, never row content.
+        """
+        for asset in cls.LINKED_ASSET_TYPES:
+            row = asset.row_model
+            asset_id_column = getattr(row, asset.asset_fk)
+            unused = sa.and_(row.mcp_config_id == config_id, sa.not_(uses_catalogue_clause(row)))
+            nulled = session.execute(
+                sa.update(row)
+                .where(unused, row.use_custom_config.is_(True))
+                .values(mcp_config_id=None)
+                .returning(asset_id_column),
+                execution_options={"synchronize_session": False},
+            ).scalars()
+            for asset_id in nulled:
+                logger.info(
+                    f"MCP config delete: custom copy in {asset.row_table} of {asset.asset_type} {asset_id} "
+                    f"lost config id {config_id}"
+                )
+            removed = session.execute(
+                sa.delete(row).where(unused).returning(asset_id_column),
+                execution_options={"synchronize_session": False},
+            ).scalars()
+            for asset_id in removed:
+                logger.info(
+                    f"MCP config delete: removed unused row in {asset.row_table} of {asset.asset_type} "
+                    f"{asset_id} for config {config_id}"
+                )
+
+    @classmethod
+    def list_configs(  # noqa: PLR0913 - filters and sort of the list endpoint
         cls,
+        user: User,  # noqa: ARG003 - `user` is kept for call-site stability
         page: int = 0,
         per_page: int = 20,
         category: Optional[str] = None,
         search: Optional[str] = None,
         is_public: Optional[bool] = None,
         active_only: bool = True,
+        *,
+        include_counts: bool,
+        sort_by_usage: Optional[Literal["asc", "desc"]] = None,
     ) -> MCPConfigListResponse:
         """
         List MCP configurations with filtering and pagination.
 
         Args:
+            user: Requesting user
+            include_counts: Fill the linked assets counts of the page; pass True only after an admin /
+                maintainer check. Required on purpose: counts stay null unless the caller asks for them.
+            sort_by_usage: "desc" / "asc" orders by the sum of the linked asset counts (ties by name), computed for
+                all matching configs before pagination. Honoured only with include_counts; without counts,
+                or when a count fails, the order is by name.
             page: Page number (0-indexed)
             per_page: Items per page
             category: Filter by category
@@ -773,8 +904,11 @@ class MCPConfigService:
                 )
             ]
 
-        # Sort by usage count (most used first) and then by name
-        all_configs.sort(key=lambda x: (-x.usage_count, x.name))
+        # Name order first: the default, the tie-break and the fallback when counts are unavailable
+        all_configs.sort(key=lambda x: x.name)
+        counts: dict[str, dict[str, int] | None] | None = None
+        if include_counts and sort_by_usage and all_configs:
+            counts = cls._sort_by_usage(all_configs, sort_by_usage)
 
         # Apply pagination
         total = len(all_configs)
@@ -784,6 +918,8 @@ class MCPConfigService:
 
         # Convert to response models
         config_responses = [cls._to_response(config) for config in paginated_configs]
+        if include_counts:
+            cls._apply_linked_counts(config_responses, counts)
 
         return MCPConfigListResponse(
             total=total,
@@ -793,63 +929,23 @@ class MCPConfigService:
         )
 
     @classmethod
-    def increment_usage(cls, config_id: str) -> None:
-        """
-        Increment usage count for an MCP configuration.
+    def _sort_by_usage(
+        cls, configs: list[MCPConfig], direction: Literal["asc", "desc"]
+    ) -> dict[str, dict[str, int] | None]:
+        """Order `configs` in place by the sum of their linked asset counts (ties by name); return the counts.
 
-        Args:
-            config_id: MCP configuration ID
+        When a count is unavailable the order is left as it is (by name) and a warning is logged.
         """
-        mcp_config = MCPConfig.find_by_id(config_id)
-        if mcp_config:
-            mcp_config.usage_count += 1
-            mcp_config.update()
-            logger.debug(f"Incremented usage count for MCP config: {config_id}")
+        counts = cls._linked_counts([config.id for config in configs])
+        if any(by_id is None for by_id in counts.values()):
+            logger.warning("Linked counts unavailable, MCP configs listed in name order")
+            return counts
+        sign = -1 if direction == "desc" else 1
+        configs.sort(key=lambda x: (sign * sum(by_id.get(x.id, 0) for by_id in counts.values()), x.name))
+        return counts
 
     @classmethod
-    def decrement_usage(cls, config_id: str) -> None:
-        """
-        Decrement usage count for an MCP configuration.
-
-        Args:
-            config_id: MCP configuration ID
-        """
-        mcp_config = MCPConfig.find_by_id(config_id)
-        if mcp_config and mcp_config.usage_count > 0:
-            mcp_config.usage_count -= 1
-            mcp_config.update()
-            logger.debug(f"Decremented usage count for MCP config: {config_id}")
-
-    @classmethod
-    def adjust_usage(cls, increments: set[str], decrements: set[str]) -> None:
-        """Bulk-adjust usage counts atomically using SELECT FOR UPDATE to prevent race conditions.
-
-        Args:
-            increments: config IDs whose usage_count should be incremented
-            decrements: config IDs whose usage_count should be decremented
-        """
-        all_ids = list(increments | decrements)
-        if not all_ids:
-            return
-
-        with Session(MCPConfig.get_engine()) as session:
-            stmt = select(MCPConfig).where(MCPConfig.id.in_(all_ids)).with_for_update()
-            configs = {c.id: c for c in session.exec(stmt).all() if c.id}
-
-            for config_id in increments:
-                if cfg := configs.get(config_id):
-                    cfg.usage_count += 1
-                    logger.debug(f"Incremented usage count for MCP config: {config_id}")
-
-            for config_id in decrements:
-                if cfg := configs.get(config_id):
-                    cfg.usage_count = max(0, cfg.usage_count - 1)
-                    logger.debug(f"Decremented usage count for MCP config: {config_id}")
-
-            session.commit()
-
-    @classmethod
-    def find_by_name(cls, name: str, user_id: str) -> Optional[MCPConfig]:
+    def find_by_name(cls, name: str, user_id: str) -> MCPConfig | None:
         """
         Find MCP configuration by name and user ID.
 
@@ -862,6 +958,72 @@ class MCPConfigService:
         """
         configs = MCPConfig.get_all_by_fields({"name": name, "user_id": user_id})
         return configs[0] if configs else None
+
+    LINKED_ASSET_TYPES: tuple[LinkedAssetType, ...] = (
+        LinkedAssetType(
+            "assistants",
+            "assistant_mcp_servers",
+            "linked_assistants_count",
+            _assistant_link_counter,
+            AssistantMcpServer,
+            "assistant_id",
+        ),
+        LinkedAssetType(
+            "skills", "skill_mcp_servers", "linked_skills_count", _skill_link_counter, SkillMcpServer, "skill_id"
+        ),
+        LinkedAssetType(
+            "workflows",
+            "workflow_mcp_servers",
+            "linked_workflows_count",
+            _workflow_link_counter,
+            WorkflowMcpServer,
+            "workflow_id",
+        ),
+    )
+
+    @classmethod
+    def _linked_counts(cls, config_ids: list[str]) -> dict[str, dict[str, int] | None]:
+        """Link counts per asset type (keyed by response field); None for a type whose count failed.
+
+        One grouped query per type, all in one session of their own, each in a SAVEPOINT, so a failed
+        count neither breaks the other type nor touches the caller's transaction.
+        """
+        counts: dict[str, dict[str, int] | None] = dict.fromkeys(
+            (asset.response_field for asset in cls.LINKED_ASSET_TYPES), None
+        )
+        try:
+            with Session(MCPConfig.get_engine()) as session:
+                for asset in cls.LINKED_ASSET_TYPES:
+                    try:
+                        with session.begin_nested():
+                            counts[asset.response_field] = asset.counter()(session, config_ids)
+                    except Exception as exc:
+                        logger.warning(
+                            f"Linked {asset.asset_type} count on {asset.row_table} failed, counts left null: {exc}"
+                        )
+        except Exception as exc:
+            logger.warning(f"Linked assets count session failed, counts left null: {exc}")
+        return counts
+
+    @classmethod
+    def _apply_linked_counts(
+        cls,
+        responses: list[MCPConfigResponse],
+        counts: dict[str, dict[str, int] | None] | None = None,
+    ) -> None:
+        """Fill the global linked assistants/skills/workflows counts, one grouped query per asset type.
+
+        `counts` are reused when the caller already computed them for these ids (the sorted list does).
+        """
+        config_ids = [response.id for response in responses]
+        if not config_ids:
+            return
+
+        if counts is None:
+            counts = cls._linked_counts(config_ids)
+        for response in responses:
+            for field, by_id in counts.items():
+                setattr(response, field, None if by_id is None else by_id.get(response.id, 0))
 
     @classmethod
     def _to_response(cls, mcp_config: MCPConfig) -> MCPConfigResponse:

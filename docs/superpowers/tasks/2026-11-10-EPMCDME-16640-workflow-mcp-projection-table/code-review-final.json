@@ -1,0 +1,206 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User requested the fix-up for CR-001..CR-005"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round"
+    }
+  ],
+  "reviewed_head": "0ea38a2d09a6b29e2e7519d73f13dc70a312fb17",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 prior blocking findings verified resolved in current source; no deferred findings re-checked; this round discovers no new findings.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "public-api",
+    "breaking-change",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_config.py",
+      "line": 485,
+      "title": "MCP-row hook breaks Module Cohesion standard",
+      "problem": "code-quality.md Module Cohesion: a file of about 500 lines or more (587) received a new concern (before_flush hook plus helpers _field_changed, _mcp_rebuild_needed, _parse_yaml_if_columns_not_derived, _candidate_config_ids, _stored_mcp_rows, _plan_workflow_mcp_rows, _write_workflow_mcp_rows) appended in place rather than extracted.",
+      "impact": "Documented code-quality standard is blocking for the review gate; the model file now mixes persistence model and projection-sync logic.",
+      "recommendation": "Move the MCP-row hook and its helpers into a new module next to workflow_mcp_resync.py (for example under service/mcp) and import or register it from workflow_config.py.",
+      "status": "resolved",
+      "check_notes": "Hook and helpers moved to core/workflow_models/workflow_mcp_hook.py; workflow_config.py only imports it.",
+      "fix": {
+        "change": "Moved MCP-row before_flush/after_flush hook and helpers to core/workflow_models/workflow_mcp_hook.py; workflow_config imports it last",
+        "test": "tests/codemie/rest_api/models/test_workflow_mcp_wiring_guard.py"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/workflow.py",
+      "line": 329,
+      "title": "Non-object filters JSON causes 500 instead of 400",
+      "problem": "get_workflows checks `parsed_filters and \"mcp_config_ids\" in parsed_filters` after json.loads; when filters is valid JSON but not an object (e.g. 5 or a string), `in` raises TypeError (or does a substring test for strings and then subscripts, raising TypeError). Reachability confirmed by reading the router.",
+      "impact": "Malformed client input returns HTTP 500 instead of the 400 used for invalid filters.",
+      "recommendation": "if parsed_filters is not None and not isinstance(parsed_filters, dict): raise the existing 400 ExtendedHTTPException; then use isinstance(parsed_filters, dict) and 'mcp_config_ids' in parsed_filters.",
+      "status": "resolved",
+      "check_notes": "Router returns 400 for non-dict filters and guards mcp_config_ids with isinstance.",
+      "fix": {
+        "change": "Non-object filters JSON now raises the existing 400",
+        "test": "tests/codemie/rest_api/routers/test_workflow.py::test_list_workflows_rejects_non_object_filters_with_400"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/mcp/access_control.py",
+      "line": 466,
+      "title": "Unhashable mcp_config_id aborts rebuild and backfill",
+      "problem": "entry_row_decision/rebuild_workflow_rows use the stored mcp_config_id in set membership; a list/dict value in raw workflow JSON raises TypeError. Reachability unconfirmed.",
+      "impact": "One malformed workflow aborts the whole migration backfill or re-sync, and fails that workflow's save through the hook.",
+      "recommendation": "config_id = _get(entry, 'mcp_config_id'); config_id = config_id if isinstance(config_id, str) and config_id else None",
+      "status": "resolved",
+      "check_notes": "access_control coerces non-string mcp_config_id to None before set membership; migration test covers it.",
+      "fix": {
+        "change": "Non-string mcp_config_id coerced to None in _entry_row",
+        "test": "tests/codemie/service/mcp/test_workflow_mcp_rebuild.py::test_rebuild_ignores_non_string_config_ids_instead_of_raising"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/c3a9f1e5b7d2_add_workflow_mcp_servers.py",
+      "line": 91,
+      "title": "Backfill batch takes no workflow row lock",
+      "problem": "The batch is read with a plain SELECT (no FOR UPDATE), though the comment and spec say workflow rows are locked first; it then locks every mcp_configs row FOR KEY SHARE per 200-workflow batch instead of only the batch's referenced ids. Confirmed in the source.",
+      "impact": "A concurrent save between the read and the delete/insert can be overwritten with stale rows; locking the whole catalogue per batch blocks config deletes/key updates for the whole backfill.",
+      "recommendation": "Select the batch with FOR UPDATE ordered by id, and lock only the sorted config ids referenced by the batch (id = ANY(:ids) ORDER BY id FOR KEY SHARE).",
+      "status": "resolved",
+      "check_notes": "Migration batch SELECT uses FOR UPDATE and locks only the batch's sorted ids FOR KEY SHARE.",
+      "fix": {
+        "change": "Backfill batch SELECT ... FOR UPDATE; FOR KEY SHARE only on the batch's sorted referenced config ids",
+        "test": "tests/external/alembic/test_workflow_mcp_migration_postgres.py::test_backfill_survives_non_string_config_ids"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/external/alembic/test_workflow_mcp_migration_postgres.py",
+      "line": 2857,
+      "title": "Missing backfill-versus-save parity test",
+      "problem": "AC13 requires backfill vs a normal save on the same fixtures to give equal rows; _expected() recomputes via rebuild_workflow_rows, so migration and hook paths are not compared against each other.",
+      "impact": "A divergence between the migration path and the hook path would go undetected.",
+      "recommendation": "Save the same dirty-data fixtures through a real session (hook path) and assert the rows equal those produced by the migration backfill.",
+      "status": "resolved",
+      "check_notes": "Parity test runs migration backfill_rows against hook-saved rows in test_workflow_mcp_hook_postgres.py.",
+      "fix": {
+        "change": "Added parity test: rows from real saves equal rows after migration backfill",
+        "test": "tests/codemie/rest_api/models/test_workflow_mcp_hook_postgres.py::test_backfill_gives_the_same_rows_as_a_normal_save"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Migration: shared rebuild, keyset batches, idempotent per workflow, row lock",
+      "status": "partial",
+      "notes": "Backfill does not lock workflow rows FOR UPDATE and locks all mcp_configs."
+    },
+    {
+      "kind": "spec",
+      "item": "usage_count removed from API, four MCP test files, baseline",
+      "status": "partial",
+      "notes": "test_mcp_rows_migration_postgres.py not in diff; unconfirmed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 migration backfill via same rule, idempotent, batched",
+      "status": "partial",
+      "notes": "See locking gap."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11 usage_count gone from every MCP config API model, code, tests, baseline",
+      "status": "partial",
+      "notes": "Fourth test file unconfirmed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13 backfill versus a normal save on same fixtures giving equal rows",
+      "status": "partial",
+      "notes": "Test compares against rebuild_workflow_rows, not rows from a real save."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14 post-migration audit comparison (129 pairs, 102 workflows)",
+      "status": "pending-stage-7",
+      "notes": "Needs production-copy run."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 7 commit subjects match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion broken: workflow_config.py (587 lines) gained the before_flush MCP-row rebuild concern with 7 helpers instead of a separate module; mcp_config_service.py grew ~46 lines."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No concrete security issue seen in changed source; logs interpolate only ids and counts."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "5 blocking findings: a standards Module Cohesion violation, migration backfill missing the workflow row lock, a 500 on non-object filters, an unhashable-id crash risk in the shared rule, and a missing backfill-vs-save parity test. Reachability was confirmed for the router and migration findings and left unconfirmed for the rest (capped at major). Roughly 11 lens concerns were dismissed as noise or intended (usage_count removal is ticket-mandated); 0 deferred.",
+    "confidence": "medium",
+    "risk_flags": [
+      "migration",
+      "public-api",
+      "breaking-change",
+      "data-contract"
+    ]
+  }
+}

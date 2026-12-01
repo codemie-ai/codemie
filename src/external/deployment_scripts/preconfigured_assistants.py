@@ -27,7 +27,6 @@ from codemie.service.assistant.assistant_service import assistant_service
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.mcp.access_control import CatalogLookupError, MCPAccessControlService
-from codemie.service.mcp_config_service import MCPConfigService
 from external.deployment_scripts.index_util import create_index_from_dump
 
 
@@ -203,22 +202,12 @@ def update_assistant_content(
         updates['context'] = context
 
     if updates:
-        if 'mcp_servers' in updates:
-            old_ids = {s.mcp_config_id for s in (existing_assistant.mcp_servers or []) if s.enabled and s.mcp_config_id}
-            new_ids = {s.mcp_config_id for s in (validated_mcp_servers or []) if s.enabled and s.mcp_config_id}
-
         for field, value in updates.items():
             logger.info(f"Updating {field} for assistant '{existing_assistant.slug}'")
             setattr(existing_assistant, field, value)
 
         existing_assistant.save()
         logger.info(f"Assistant '{existing_assistant.slug}' updated successfully.")
-
-        if 'mcp_servers' in updates:
-            try:
-                MCPConfigService.adjust_usage(increments=new_ids - old_ids, decrements=old_ids - new_ids)
-            except Exception as e:
-                logger.warning(f"Failed to track MCP usage changes for '{existing_assistant.slug}': {e}", exc_info=True)
 
         return True
 
@@ -288,10 +277,3 @@ def create_preconfigured_assistant(assistant_slug: str, project_name: str = CODE
     preconfigured_assistant.save(refresh=True)
     preconfigured_assistant_ids[assistant_slug] = preconfigured_assistant.id
     logger.info(f"Assistant '{assistant_slug}' created successfully.")
-
-    if validated_mcp_servers:
-        config_ids = {s.mcp_config_id for s in validated_mcp_servers if s.enabled and s.mcp_config_id}
-        try:
-            MCPConfigService.adjust_usage(increments=config_ids, decrements=set())
-        except Exception as e:
-            logger.warning(f"Failed to track MCP usage on create for '{assistant_slug}': {e}", exc_info=True)

@@ -754,7 +754,7 @@ def test_validate_workflow_returns_the_graph_element_of_the_report_call():
         result = WorkflowExecutor.validate_workflow("config", "user", "json")
 
     assert result is sentinel_graph
-    with_report.assert_called_once_with("config", "user", "json")
+    with_report.assert_called_once_with("config", "user", "json", unavailable_mcp=None)
 
 
 def test_validate_workflow_keeps_its_return_type_and_never_links():

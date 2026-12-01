@@ -34,6 +34,7 @@ from codemie.rest_api.models.assistant import (
     AssistantRequest,
     MCPServerDetails,
     PromptVariable,
+    VirtualAssistantChatRequest,
 )
 from codemie.rest_api.routers.assistant.catalog import (
     _enrich_nested_assistants,
@@ -347,7 +348,6 @@ def update_flow():
             patch(f"{MANAGEMENT}._validate_remote_entities_and_raise"),
             patch(f"{MANAGEMENT}._validate_updated_assistant_models"),
             patch(f"{MANAGEMENT}.category_service"),
-            patch(f"{MANAGEMENT}._track_mcp_usage_changes"),
             patch(f"{MANAGEMENT}.GuardrailService.sync_guardrail_assignments_for_entity"),
             patch(f"{MANAGEMENT}._track_assistant_management_metric"),
             patch(f"{MANAGEMENT}.is_approval_gate_armed", return_value=True),
@@ -440,7 +440,6 @@ def create_flow():
             patch(f"{MANAGEMENT}.project_access_check"),
             patch(f"{MANAGEMENT}.ensure_application_exists"),
             patch(f"{MANAGEMENT}.GuardrailService.sync_guardrail_assignments_for_entity"),
-            patch(f"{MANAGEMENT}._track_mcp_usage_on_create"),
             patch(f"{MANAGEMENT}._track_assistant_management_metric"),
             patch(f"{MANAGEMENT}.AssistantIconService.localize_icon", return_value=None),
             patch(f"{MANAGEMENT}.Assistant.find_by_id", return_value=None),
@@ -513,7 +512,8 @@ class TestVirtualModelRouteRejectsMaskedSecrets:
 
         raw = MagicMock()
         raw.state = SimpleNamespace(uuid="req-1", wait_for_disconnect=AsyncMock())
-        request = MagicMock(tools_config=["cfg"], mcp_servers=servers, llm_model_type="m")
+        # A real request: `ask_virtual_assistant` builds an `Assistant` through its constructor, which validates.
+        request = VirtualAssistantChatRequest(mcp_servers=servers, llm_model_type="m")
         user = MagicMock(spec=User)
         user.current_project = "demo"
         user.name = "Creator"

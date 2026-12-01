@@ -557,3 +557,60 @@ def test_admin_default_routes_use_admin_access_only():
             route for route in router.routes if route.path == "/v1/admin/llm/default" and method in route.methods
         )
         assert admin_access_only in [dependency.call for dependency in route.dependant.dependencies]
+
+
+class TestResyncWorkflowMcpRows:
+    PATH = "/v1/admin/workflows/resync-mcp-rows"
+
+    def _route(self):
+        return next(r for r in router.routes if getattr(r, "path", None) == self.PATH)
+
+    def test_route_is_a_post_guarded_by_admin_access_only(self):
+        route = self._route()
+
+        assert route.methods == {"POST"}
+        assert admin_access_only in [d.call for d in route.dependant.dependencies]
+
+    def test_response_carries_the_counts_the_audit_and_ok(self):
+        from codemie.rest_api.routers.admin import resync_workflow_mcp_rows
+        from codemie.service.mcp.workflow_mcp_resync import ResyncReport, ResyncResult, VerificationResult
+
+        report = ResyncReport(
+            dry_run=True,
+            result=ResyncResult(rewritten=2, unchanged=5, skipped=0),
+            verification=VerificationResult(pairs=7, workflows=4, mismatches=[("cfg-1", 3, 2)]),
+        )
+        admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+
+        with patch("codemie.service.mcp.workflow_mcp_resync.run_workflow_mcp_resync", return_value=report) as run:
+            response = resync_workflow_mcp_rows(dry_run=True, admin=admin)
+
+        run.assert_called_once_with(dry_run=True)
+        assert (response.rewritten, response.unchanged, response.skipped) == (2, 5, 0)
+        assert (response.audit_pairs, response.audit_workflows) == (7, 4)
+        assert response.audit_mismatches[0].model_dump() == {"config_id": "cfg-1", "json_count": 3, "table_count": 2}
+        assert response.dry_run is True
+        assert response.ok is False  # a mismatch
+
+    def test_ok_when_nothing_is_skipped_and_the_audit_is_clean(self):
+        from codemie.rest_api.routers.admin import resync_workflow_mcp_rows
+        from codemie.service.mcp.workflow_mcp_resync import ResyncReport, ResyncResult, VerificationResult
+
+        report = ResyncReport(False, ResyncResult(0, 9, 0), VerificationResult(pairs=9, workflows=3))
+        admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+
+        with patch("codemie.service.mcp.workflow_mcp_resync.run_workflow_mcp_resync", return_value=report):
+            assert resync_workflow_mcp_rows(dry_run=False, admin=admin).ok is True
+
+    def test_a_second_run_is_a_409(self):
+        from codemie.core.exceptions import ExtendedHTTPException
+        from codemie.rest_api.routers.admin import resync_workflow_mcp_rows
+        from codemie.service.mcp.workflow_mcp_resync import ResyncAlreadyRunning
+
+        admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+
+        with patch("codemie.service.mcp.workflow_mcp_resync.run_workflow_mcp_resync", side_effect=ResyncAlreadyRunning):
+            with pytest.raises(ExtendedHTTPException) as raised:
+                resync_workflow_mcp_rows(dry_run=False, admin=admin)
+
+        assert raised.value.code == 409

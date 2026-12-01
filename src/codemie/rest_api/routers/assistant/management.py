@@ -34,7 +34,6 @@ from codemie.rest_api.models.assistant import (
     AssistantCreateResponse,
     AssistantUpdateResponse,
     CreatedByUser,
-    MCPServerDetails,
     AssistantOrigin,
     IntegrationValidationResult,
 )
@@ -62,7 +61,6 @@ from codemie.service.assistant.sensitive_prompt_variables import (
 from codemie.service.assistant_service import AssistantService
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.llm_service.llm_service import llm_service
-from codemie.service.mcp_config_service import MCPConfigService
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.service.assistant.assistant_version_compare_service import AssistantVersionCompareService
 from typing import Optional
@@ -249,8 +247,6 @@ def _save_new_assistant(assistant: Assistant, request: AssistantRequest, user: U
             guardrail_assignments=request.guardrail_assignments,
         )
 
-        _track_mcp_usage_on_create(assistant.mcp_servers)
-
         if request.source_assistant_id:
             # str(None) is "None", and that string would be persisted as a
             # provenance edge pointing at an assistant that does not exist —
@@ -335,7 +331,7 @@ def create_assistant(request: AssistantRequest, user: User = Depends(authenticat
     if validation_response:
         return validation_response
 
-    request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers)
+    request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers, include_location_hint=True)
 
     assistant = _build_assistant_from_create_request(request, user)
 
@@ -462,7 +458,6 @@ def _commit_assistant_update(
     request: AssistantRequest,
     user: User,
     was_global: bool,
-    old_mcp_servers: list,
 ) -> None:
     """Commit the assistant content update, mapping failures to HTTP errors."""
     try:
@@ -472,7 +467,6 @@ def _commit_assistant_update(
         _validate_updated_assistant_models(request, assistant)
 
         AssistantRepository().update(assistant, request, user)
-        _track_mcp_usage_changes(old_mcp_servers, list(assistant.mcp_servers or []))
 
         # Filter out datasources that don't exist in the target project
         # This handles cases like editing an assistant and changing its project
@@ -519,7 +513,7 @@ def update_assistant(
     if validation_response:
         return validation_response
 
-    request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers)
+    request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers, include_location_hint=True)
     if request.mcp_servers:
         request.mcp_servers = restore_masked_secrets(request.mcp_servers, assistant.mcp_servers)
 
@@ -527,8 +521,6 @@ def update_assistant(
     # Only when the request names an icon: assigning the field would mark it as set and clear the stored one.
     if "icon_url" in request.model_fields_set:
         request.icon_url = AssistantIconService.localize_icon(assistant_id, request.icon_url, assistant.icon_url, user)
-
-    old_mcp_servers = list(assistant.mcp_servers or [])
 
     # Encrypt new plain-text sensitive values first (masked "********" values are skipped).
     if request.prompt_variables:
@@ -567,7 +559,7 @@ def update_assistant(
     # repository.update() and assistant.update() each commit independently.
     # Once this block exits successfully the edit is durable; the RE_SUBMIT
     # transition that follows is a separate, distinct operation.
-    _commit_assistant_update(assistant, request, user, was_global, old_mcp_servers)
+    _commit_assistant_update(assistant, request, user, was_global)
 
     # --- Phase 2: RE_SUBMIT transition (content already committed) ---
     # Isolated from Phase 1 so that a transition failure surfaces as a 5xx
@@ -626,9 +618,6 @@ def delete_assistant(assistant_id: str, user: User = Depends(authenticate)):
 
     was_global = bool(getattr(assistant, "is_global", False))
     assistant_name = getattr(assistant, "name", assistant_id)
-
-    # Track MCP usage before deletion
-    _track_mcp_usage_on_delete(assistant.mcp_servers)
 
     Assistant.delete_assistant(assistant_id, user=user)
 
@@ -691,38 +680,6 @@ def _filter_invalid_datasources(assistant: Assistant):
             f"Filtered out {len(dropped)} invalid datasource(s) for assistant "
             f"'{assistant.name}' in project '{assistant.project}'"
         )
-
-
-def _track_mcp_usage_on_create(mcp_servers: list[MCPServerDetails]) -> None:
-    """Increment usage counts for all enabled catalog-ref servers on assistant create."""
-    if not mcp_servers:
-        return
-    config_ids = {s.mcp_config_id for s in mcp_servers if s.enabled and s.mcp_config_id}
-    try:
-        MCPConfigService.adjust_usage(increments=config_ids, decrements=set())
-    except Exception as e:
-        logger.warning(f"Failed to track MCP usage on create: {e}", exc_info=True)
-
-
-def _track_mcp_usage_on_delete(mcp_servers: list[MCPServerDetails]) -> None:
-    """Decrement usage counts for all catalog-ref servers on assistant delete."""
-    if not mcp_servers:
-        return
-    config_ids = {s.mcp_config_id for s in mcp_servers if s.mcp_config_id}
-    try:
-        MCPConfigService.adjust_usage(increments=set(), decrements=config_ids)
-    except Exception as e:
-        logger.warning(f"Failed to track MCP usage on delete: {e}", exc_info=True)
-
-
-def _track_mcp_usage_changes(old_servers: list[MCPServerDetails], new_servers: list[MCPServerDetails]) -> None:
-    """Track usage count delta when assistant MCP servers are updated (BR-8.2)."""
-    old_ids = {s.mcp_config_id for s in old_servers if s.enabled and s.mcp_config_id}
-    new_ids = {s.mcp_config_id for s in new_servers if s.enabled and s.mcp_config_id}
-    try:
-        MCPConfigService.adjust_usage(increments=new_ids - old_ids, decrements=old_ids - new_ids)
-    except Exception as e:
-        logger.warning(f"Failed to track MCP usage changes: {e}", exc_info=True)
 
 
 def _get_assistant_by_id_or_raise(assistant_id: str) -> Assistant:

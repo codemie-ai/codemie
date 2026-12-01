@@ -15,12 +15,13 @@
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks
+from pydantic import BaseModel
 
 from codemie.clients.postgres import get_session
 from codemie.rest_api.dependencies.core import require_core
 from codemie.configs import config
 from codemie.configs.llm_config import ModelStatus
-from codemie.core.exceptions import ModelNotSelectableError, ValidationException
+from codemie.core.exceptions import ExtendedHTTPException, ModelNotSelectableError, ValidationException
 from codemie.core.models import (
     Application,
     ApplicationInfo,
@@ -583,4 +584,68 @@ def bulk_update_llm_model_status(
             "failed": failed,
             "results": results,
         },
+    )
+
+
+class WorkflowMcpAuditMismatch(BaseModel):
+    config_id: str
+    json_count: int
+    table_count: int
+
+
+class WorkflowMcpRowsResyncResponse(BaseModel):
+    dry_run: bool
+    rewritten: int
+    unchanged: int
+    skipped: int
+    audit_pairs: int
+    audit_workflows: int
+    audit_mismatches: list[WorkflowMcpAuditMismatch]
+    ok: bool
+
+
+@router.post(
+    "/admin/workflows/resync-mcp-rows",
+    status_code=status.HTTP_200_OK,
+    response_model=WorkflowMcpRowsResyncResponse,
+    dependencies=[Depends(admin_access_only)],
+)
+def resync_workflow_mcp_rows(
+    dry_run: bool = False,
+    admin: User = Depends(authenticate),  # noqa: B008 - FastAPI dependency injection
+) -> WorkflowMcpRowsResyncResponse:
+    """
+    Rebuild the `workflow_mcp_servers` rows of every stored workflow and audit the table.
+
+    Run once after a rolling deploy, when no pod of the old version is left: old pods save workflows without
+    writing the rows. Only workflows whose rows differ from the stored YAML-derived data are rewritten, so a
+    repeated call is harmless. With `dry_run=true` nothing is written; `rewritten` is then the number of workflows
+    a real run would rewrite.
+
+    `ok` is true when no workflow was skipped and the audit finds no per-config difference between the stored
+    workflows and the table. Refused with 409 while another re-sync is running.
+    """
+    from codemie.service.mcp.workflow_mcp_resync import ResyncAlreadyRunning, run_workflow_mcp_resync
+
+    logger.info(f"Workflow MCP rows re-sync requested by admin '{admin.name or admin.id}' dry_run={dry_run}")
+    try:
+        report = run_workflow_mcp_resync(dry_run=dry_run)
+    except ResyncAlreadyRunning as exc:
+        raise ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message="A workflow MCP rows re-sync is already running",
+            help="Wait for it to finish and call again.",
+        ) from exc
+    result, audit = report.result, report.verification
+    return WorkflowMcpRowsResyncResponse(
+        dry_run=report.dry_run,
+        rewritten=result.rewritten,
+        unchanged=result.unchanged,
+        skipped=result.skipped,
+        audit_pairs=audit.pairs,
+        audit_workflows=audit.workflows,
+        audit_mismatches=[
+            WorkflowMcpAuditMismatch(config_id=c, json_count=j, table_count=t) for c, j, t in audit.mismatches
+        ],
+        ok=not audit.mismatches and result.skipped == 0,
     )

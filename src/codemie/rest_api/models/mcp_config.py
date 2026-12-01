@@ -249,9 +249,6 @@ class MCPConfig(BaseModelWithSQLSupport, table=True):
         description="Information about who created this config",
     )
 
-    # Usage tracking
-    usage_count: int = SQLField(default=0, description="Number of times this config has been used")
-
     # Status
     is_active: bool = SQLField(default=True, description="Whether this config is active")
 
@@ -376,7 +373,27 @@ class MCPConfigResponse(BaseModel):
     is_public: bool
     is_system: bool
     created_by: CreatedByUser | None
-    usage_count: int
+    linked_assistants_count: int | None = Field(
+        default=None,
+        description=(
+            "Assistants using this configuration (enabled, custom copies included), counted over all assistants. "
+            "Null for non-admins and when the count could not be computed."
+        ),
+    )
+    linked_skills_count: int | None = Field(
+        default=None,
+        description=(
+            "Skills using this configuration (enabled, custom copies included), counted over all skills. "
+            "Null for non-admins and when the count could not be computed."
+        ),
+    )
+    linked_workflows_count: int | None = Field(
+        default=None,
+        description=(
+            "Workflows using this configuration (enabled, custom copies included) in any node, autonomous workflows "
+            "included, counted over all workflows. Null for non-admins and when the count could not be computed."
+        ),
+    )
     is_active: bool
     warnings: list[ConfigWarning] = Field(default_factory=list)
     date: datetime | None

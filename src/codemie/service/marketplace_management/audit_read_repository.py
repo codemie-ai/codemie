@@ -72,10 +72,11 @@ from codemie.service.marketplace_management.models import CleanupOrderBy
 # published. `is_global` is what says that.
 _CATALOGUE_SCOPE = "(a.is_global IS TRUE OR a.marketplace_status IN ('PENDING_REVIEW', 'REJECTED'))"
 
-# The MCP identifier `entity_adapter._extract_mcp_ids` derives from each element
-# of the `mcp_servers` JSONB array, expressed in SQL so the facet the dropdown
-# offers and the filter the table applies are the same string.
-_MCP_ID = "COALESCE(e->>'id', e->>'name', e->>'server_name', e->>'url')"
+# The MCP identifier `entity_adapter._extract_mcp_ids` derives from each MCP server
+# entry of an assistant, expressed in SQL over `assistant_mcp_servers` (alias `m`) so
+# the facet the dropdown offers and the filter the table applies are the same string.
+# `id`, `server_name` and `url` are not dedicated columns, they live in `options`.
+_MCP_ID = "COALESCE(m.options->>'id', m.name, m.options->>'server_name', m.options->>'url')"
 
 _BUCKET_SKELETON = {"VERIFIED": 0, "COMMUNITY": 0, "DELETE": 0}
 
@@ -194,8 +195,8 @@ def _cleanup_filters(
         params["rule"] = rule
     if mcp:
         clauses.append(
-            f"EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(a.mcp_servers, '[]'::jsonb)) e "
-            f"         WHERE {_MCP_ID} = :mcp)"
+            f"EXISTS (SELECT 1 FROM assistant_mcp_servers m "
+            f"         WHERE m.assistant_id = a.id AND {_MCP_ID} = :mcp)"
         )
         params["mcp"] = mcp
     if category:
@@ -431,7 +432,7 @@ def catalogue_facet(session, field: str, *, limit: Optional[int] = None) -> list
     if field == "mcps":
         expand = (
             f"SELECT {_MCP_ID} AS value, COALESCE(a.unique_users_count, 0) AS users "
-            f"  FROM assistants a, jsonb_array_elements(COALESCE(a.mcp_servers, '[]'::jsonb)) e "
+            f"  FROM assistants a JOIN assistant_mcp_servers m ON m.assistant_id = a.id "
             f" WHERE {_CATALOGUE_SCOPE}"
         )
     elif field == "categories":

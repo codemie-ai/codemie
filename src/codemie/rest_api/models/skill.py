@@ -44,6 +44,8 @@ from codemie.service.file_service.workspace_path_rules import (
 # ToolKitDetails and MCPServerDetails are imported here to avoid duplication; assistant.py does not
 # import skill.py so there is no circular dependency.
 from codemie.rest_api.models.assistant import MCPServerDetails, ToolKitDetails
+from codemie.rest_api.models.mcp_rows import McpRowsMixin, apply_delete_rule, attach_mcp_rows
+from codemie.rest_api.models.mcp_server_rows import SkillMcpServer
 
 from codemie.service.subagents.builtin_subagents import BuiltinSubagent
 from codemie.core.utils import dedupe_preserve_order
@@ -595,12 +597,6 @@ class SkillBase(CommonBaseModel, Owned):
         sa_column=Column(PydanticListType(ToolKitDetails), nullable=False, server_default="[]"),
     )
 
-    # Required MCP servers for this skill (optional)
-    mcp_servers: list[MCPServerDetails] = SQLField(
-        default_factory=list,
-        sa_column=Column(PydanticListType(MCPServerDetails), nullable=False, server_default="[]"),
-    )
-
     # Optional bundled files for the skill (references, assets)
     companion_files: list[dict] = SQLField(
         default_factory=list,
@@ -658,10 +654,20 @@ class SkillBase(CommonBaseModel, Owned):
         return False
 
 
-class Skill(BaseModelWithSQLSupport, SkillBase, table=True):
+class Skill(BaseModelWithSQLSupport, SkillBase, McpRowsMixin, table=True):
     """SQLModel version of Skill for PostgreSQL storage"""
 
     __tablename__ = "skills"
+
+    # Same property as McpRowsMixin, re-declared only to give the API schema a typed list.
+    @computed_field(return_type=list[MCPServerDetails])
+    @property
+    def mcp_servers(self) -> list[MCPServerDetails]:
+        return self._read_mcp_servers()
+
+    @mcp_servers.setter
+    def mcp_servers(self, entries: list[MCPServerDetails] | list[dict] | None) -> None:
+        self._write_mcp_servers(entries)
 
     @computed_field(return_type=Optional[str])
     @property
@@ -771,3 +777,6 @@ class Skill(BaseModelWithSQLSupport, SkillBase, table=True):
             name=self.name,
             description=self.description,
         )
+
+
+attach_mcp_rows(Skill, SkillMcpServer, on_flush=apply_delete_rule)

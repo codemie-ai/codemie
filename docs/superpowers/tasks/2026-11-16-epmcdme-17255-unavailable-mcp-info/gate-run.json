@@ -1,0 +1,11 @@
+{"schema":1,"branch":"EPMCDME-17255_unavailable-mcp-info","head":"dd7290fb93b7ff98a2b9731477533cb1bebf9f99","runner":"poetry","started_at":"2026-11-16T16:50:00Z","completed_at":"2026-11-16T17:05:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":10000,"command":"make ruff","exit_code":0},
+{"id":"build","source":"guide","status":"PASS","duration_ms":321000,"command":"make build","exit_code":0},
+{"id":"license-check","source":"guide","status":"PASS","duration_ms":51000,"command":"make license-check","exit_code":0,"notes":"First run failed (4 files missing headers); make license-fix added headers, rerun passed. Modified uncommitted: src/codemie/service/workflow_mcp_links.py and 3 test files."},
+{"id":"gitleaks","source":"guide","status":"PASS","duration_ms":27000,"command":"make gitleaks","exit_code":0,"notes":"make target fails on Git Bash (docker path); ran same docker command with MSYS_NO_PATHCONV=1, no leaks found."},
+{"id":"alembic-heads","source":"hook","status":"PASS","duration_ms":1000,"command":"poetry run python scripts/check_alembic_heads.py --merge-with origin/main","exit_code":0,"notes":"make check-alembic needs `python` (absent in WSL); ran via poetry."},
+{"id":"unit","source":"guide","status":"PASS","duration_ms":57000,"command":"poetry run pytest --skip-enterprise -q (8 affected files)","exit_code":0,"notes":"398 passed, 3 skipped. Scoped, not full make test; Postgres tests not run. sonar-local, test-harness, pre-push full pytest not run."},
+{"id":"sonar-local","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make sonar-local","exit_code":null,"notes":"Sonar credentials/network not available; only CI-side/opt-in."},
+{"id":"test-harness","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make test-harness","exit_code":null,"notes":"Needs docker stack up and fixtures; owed before MR."}
+],"failures":{}}

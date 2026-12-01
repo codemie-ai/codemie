@@ -1,0 +1,236 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round: CR-001..004 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "4 blocking findings (CR-001..CR-004); one fix-up round"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round: CR-001..004 resolved"
+    }
+  ],
+  "reviewed_head": "dd7290fb93b7ff98a2b9731477533cb1bebf9f99",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four prior blocking findings are resolved on current source: router-level hint tests exist, the finder moved to workflow_mcp_links.py, extra-candidate links keep kind/node id with stable dedupe, and new line_lookup signatures use int | None. No new findings are discovered on this round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/assistant/management.py",
+      "line": 329,
+      "title": "No router-level test for assistant location hint",
+      "problem": "create_assistant (management.py:329), update_assistant (:511) and _publish_sub_assistants (_sub_assistants.py:320) opt in to include_location_hint=True, but only service-level tests exercise the flag; the marketplace test patches sanitize_for_save with a lambda that ignores kwargs.",
+      "impact": "Dropping or inverting the flag at any call site ships assistant save refusals without the where-to-look hint and no test fails (AC12 regression gap).",
+      "recommendation": "Add router-level tests for create/update assistant and sub-assistant publish with an unavailable catalogue link asserting the 400 message ends with ASSISTANT_MCP_LOCATION_HINT, or asserting include_location_hint=True is passed.",
+      "status": "resolved",
+      "check_notes": "test_assistant_mcp_location_hint.py asserts include_location_hint=True for create/update and hint suffix for sub-assistant publish",
+      "fix": {
+        "change": "Added router-level tests for create, update and sub-assistant publish asserting the location hint is opted in",
+        "test": "tests/codemie/rest_api/routers/test_assistant_mcp_location_hint.py"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_service.py",
+      "line": 148,
+      "title": "Unavailable-MCP finder bloats workflow_service.py",
+      "problem": "find_unavailable_mcp_links is a new concern added to a 1210-line module where it is not the core responsibility, violating code-quality.md Module Cohesion.",
+      "impact": "Documented standard blocking the workflow is not met; module grows further.",
+      "recommendation": "Move the finder into its own module and import it from workflow_service.py and routers/workflow.py.",
+      "status": "resolved",
+      "check_notes": "finder now in service/workflow_mcp_links.py, imported by workflow_service.py and routers/workflow.py",
+      "fix": {
+        "change": "Moved find_unavailable_mcp_links into service/workflow_mcp_links.py; workflow_service and the workflow router import it",
+        "test": "tests/codemie/service/test_workflow_mcp_links.py"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_service.py",
+      "line": 171,
+      "title": "Raw-only MCP link loses node kind and address",
+      "problem": "Links found only on an extra candidate are rebuilt as UnavailableLink(None, server); _build_unavailable_mcp_errors then emits path='name' for them, wrong for tool nodes (should be 'mcp_server.name'), and drops state_id, config_line and meta. The dedupe key (kind, node id or index, server index) may also fail to collapse raw and parsed copies of one link when ids are missing or order differs, giving two issues. Reachability limited to requests that send assistants/tools directly alongside YAML; not fully confirmed.",
+      "impact": "AC1 only partially met for such requests: clients get inconsistent issue shape/path for the same problem depending on the candidate that surfaced it.",
+      "recommendation": "Keep the address (or at least kind) for extra-candidate links so path and meta are right for tool vs assistant nodes, and key dedupe on stable identity (kind, node id or name, server config id).",
+      "status": "resolved",
+      "check_notes": "extra-candidate links retain address; dedupe keyed on (kind, node id or index, mcp_config_id)",
+      "fix": {
+        "change": "Extra-candidate links keep their address (kind, node id); dedupe keyed on (kind, node id or index, catalogue entry id)",
+        "test": "tests/codemie/service/test_workflow_mcp_links.py"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/validation/line_lookup.py",
+      "line": 239,
+      "title": "Optional used instead of X | None",
+      "problem": "New find-line methods (lines ~155-345, e.g. find_line_for_mcp_server) annotate with typing.Optional, while code-quality.md Types And Imports prefers X | None in new code.",
+      "impact": "Documented code-quality rule is not met by new code.",
+      "recommendation": "Annotate the new methods with int | None and str | None.",
+      "status": "resolved",
+      "check_notes": "new find_line_for_mcp_server signatures use int | None; remaining Optional is on pre-existing methods",
+      "fix": {
+        "change": "New find_line_for_mcp_server signatures use int | None and str | None",
+        "test": "n/a"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1 json: one resource_validation issue per unavailable-link occurrence with message, state_id, config_line, path",
+      "status": "partial",
+      "notes": "raw-only entries get address None so path is forced to 'name' even for tool-node entries"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2 same server in two nodes gives two issues; assistant and tool nodes; block and flow YAML",
+      "status": "pass",
+      "notes": "covered by tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3 shared node gives one issue with first using state; unused node has no state_id",
+      "status": "pass",
+      "notes": "_first_state_using; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4 disabled entries and custom copies produce no issue",
+      "status": "pass",
+      "notes": "is_link filter; test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5 meta.mcp_name set on assistant-node issues (none on tool nodes)",
+      "status": "pass",
+      "notes": "MCPMeta only for assistant kind"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6 create, update and POST /validate refuse an MCP-only problem and report it with other resource issues",
+      "status": "pass",
+      "notes": "wired in create and validate_for_update; router tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7 on create, an entry present on both candidates is reported once",
+      "status": "pass",
+      "notes": "dedupe by (kind, node id or index, server index)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8 catalogue read failure keeps its current error and is not a config error",
+      "status": "pass",
+      "notes": "read outside generic try; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9 config_line refers to the submitted YAML",
+      "status": "pass",
+      "notes": "tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10 text format and generator behave and read as today",
+      "status": "pass",
+      "notes": "defaults preserved; test_text_output_unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11 missing, inactive, not_public yield one identical message",
+      "status": "pass",
+      "notes": "single constant"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12 assistant create/update and sub-assistant refusal contain hint; skill/preconfigured do not",
+      "status": "pass",
+      "notes": "service-level tests only; no router-level assertion (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13 message_with_disabled names each disabled server's location",
+      "status": "pass",
+      "notes": "mcp_restore.py; tests updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14 test proves parsed-to-YAML correspondence incl. mismatched id fallback and model rewrite",
+      "status": "pass",
+      "notes": "test_config_yaml_validation.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15 OpenAPI baseline regenerated if a model changes; lint and tests pass",
+      "status": "pending-stage-7",
+      "notes": "no API model changed; execution evidence is Stage 7"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 commit subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new methods in line_lookup.py use typing.Optional instead of X | None; find_unavailable_mcp_links added to the 1210-line workflow_service.py as a new concern instead of its own module (Module Cohesion rule)"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide .ai-run/guides/security/security-practices.md is absent from the repo; no concrete security issue seen in the changed-source grep"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All lenses and standards ran; 4 blocking findings remain (raw-only link loses node kind, missing router-level hint test, two code-quality standard violations). 9 candidates dismissed as noise or handled (e.g. parse-failure None case is not reachable, parsed_from_yaml is always a WorkflowConfig); 0 deferred; no code-review-deferred file written.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

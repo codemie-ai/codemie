@@ -23,11 +23,12 @@ from starlette.responses import StreamingResponse
 
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.rest_api.models.assistant import Assistant, MCPServerDetails
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.skill import Skill
 from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
+from codemie.service.filter.mcp_config_ids import normalize_mcp_config_ids
 
 if TYPE_CHECKING:
     from codemie.core.models import AssistantChatRequest
@@ -340,3 +341,16 @@ def _serve_workflow_stream(workflow: "WorkflowExecutor", generator_queue: Thread
             )
             yield f"{final_message.model_dump_json()}\n"
             break
+
+
+def normalize_mcp_config_ids_or_400(value) -> list[str] | None:
+    """Normalise the ``mcp_config_ids`` list filter; a bad shape or too many ids is a 400."""
+    try:
+        return normalize_mcp_config_ids(value)
+    except ValidationException as exc:
+        raise ExtendedHTTPException(
+            code=status.HTTP_400_BAD_REQUEST,
+            message="Invalid mcp_config_ids format",
+            details="mcp_config_ids must be a list of strings",
+            help="Check the mcp_config_ids filter format",
+        ) from exc

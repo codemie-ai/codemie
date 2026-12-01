@@ -398,6 +398,36 @@ class TestApplySkillFilters:
         filtered_sql = str(filtered_query.compile(compile_kwargs={"literal_binds": True}))
         assert base_sql == filtered_sql
 
+    @staticmethod
+    def _mcp_sql(**kwargs) -> str:
+        from sqlalchemy.dialects import postgresql
+        from sqlmodel import select
+
+        query = SkillRepository._apply_skill_filters(select(Skill), **kwargs)
+        return str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+    def test_mcp_config_ids_semi_join_on_the_skill_row_table(self):
+        sql = self._mcp_sql(mcp_config_ids=["cfg-a"])
+
+        assert "EXISTS" in sql
+        assert "skill_mcp_servers.skill_id = skills.id" in sql
+        assert "skill_mcp_servers.mcp_config_id IN ('cfg-a')" in sql
+        assert "skill_mcp_servers.enabled IS true" in sql
+        assert "jsonb_array_elements" not in sql
+
+    def test_mcp_config_ids_multi_id_list_is_one_semi_join_with_in(self):
+        sql = self._mcp_sql(mcp_config_ids=["cfg-a", "cfg-b"])
+
+        assert "mcp_config_id IN ('cfg-a', 'cfg-b')" in sql
+        assert sql.count("EXISTS") == 1
+
+    def test_mcp_config_ids_empty_list_adds_no_predicate(self):
+        assert self._mcp_sql(mcp_config_ids=[]) == self._mcp_sql()
+
+    def test_mcp_config_ids_none_adds_no_predicate(self):
+        assert self._mcp_sql(mcp_config_ids=None) == self._mcp_sql()
+        assert "skill_mcp_servers" not in self._mcp_sql(mcp_config_ids=None)
+
 
 # =============================================================================
 # Tests: get_assistants_count_for_skills (Aggregation Logic)
@@ -919,6 +949,46 @@ class TestListAccessibleToUser:
         assert "project" in sql_str.lower()  # Project filter
         assert "visibility" in sql_str.lower()  # Visibility filter
         assert "categories" in sql_str.lower()  # Categories filter
+
+    @patch("codemie.repository.skill_repository.Session")
+    def test_mcp_config_ids_filter_reaches_count_and_page_queries(self, mock_session_cls, user_id):
+        from sqlalchemy.dialects import postgresql
+
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.return_value.one.return_value = 0
+        mock_session.exec.return_value.all.return_value = []
+
+        SkillRepository.list_accessible_to_user(user_id, [], mcp_config_ids=["cfg-1", "cfg-2"])
+
+        for call in mock_session.exec.call_args_list[:2]:
+            sql = str(call[0][0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            assert "EXISTS" in sql
+            assert "skill_mcp_servers" in sql
+            assert "IN ('cfg-1', 'cfg-2')" in sql
+
+    @patch("codemie.repository.skill_repository.Session")
+    def test_no_mcp_config_ids_adds_no_link_predicate(self, mock_session_cls, user_id):
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.return_value.one.return_value = 0
+        mock_session.exec.return_value.all.return_value = []
+
+        SkillRepository.list_accessible_to_user(user_id, [])
+
+        assert "skill_mcp_servers" not in str(mock_session.exec.call_args_list[0][0][0].compile())
+
+    @patch("codemie.repository.skill_repository.Session")
+    def test_mcp_config_ids_narrows_pagination_total(self, mock_session_cls, user_id):
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.return_value.one.return_value = 2
+        mock_session.exec.return_value.all.return_value = []
+
+        result = SkillRepository.list_accessible_to_user(user_id, [], mcp_config_ids=["cfg-1"])
+
+        assert result.total == 2
+        assert "skill_mcp_servers" in str(mock_session.exec.call_args_list[0][0][0].compile())
 
     @patch("codemie.repository.skill_repository.Session")
     def test_empty_results_edge_case(self, mock_session_cls, user_id):

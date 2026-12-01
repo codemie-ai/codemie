@@ -16,10 +16,8 @@
 version comparison, version creation, rollback, and migration — exactly like
 `context`/`toolkits` already are at every one of these sites."""
 
-from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 
-from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import (
     Assistant,
     AssistantConfiguration,
@@ -27,7 +25,6 @@ from codemie.rest_api.models.assistant import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_version_compare_service import AssistantVersionCompareService
-from codemie.service.assistant.assistant_version_migration_service import AssistantVersionMigrationService
 from codemie.service.assistant.assistant_version_service import AssistantVersionService
 
 
@@ -196,64 +193,3 @@ class TestRollbackRestoresDeselectedTools:
         AssistantVersionService.update_assistant_config_fields(assistant, config)
 
         assert assistant.disabled_context_tools == ["search_code_repo"]
-
-
-class TestMigrationCarriesDeselectedTools:
-    """All three migration _create_* methods must copy disabled_context_tools from assistant."""
-
-    @patch('codemie.service.assistant.assistant_version_migration_service.AssistantConfiguration')
-    def test_migration_carries_deselected_tools_from_assistant(self, mock_config_class):
-        assistant = MagicMock(spec=Assistant)
-        assistant.id = "assistant-123"
-        assistant.system_prompt_history = []
-        assistant.disabled_context_tools = ["search_code_repo"]
-        assistant.created_date = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
-        assistant.updated_date = None
-        assistant.created_by = CreatedByUser(id="user-1", username="user1", name="User One")
-
-        mock_config_instance = MagicMock()
-        mock_config_class.return_value = mock_config_instance
-
-        AssistantVersionMigrationService._create_single_version_from_current(assistant)
-
-        call_kwargs = mock_config_class.call_args[1]
-        assert call_kwargs['disabled_context_tools'] == ["search_code_repo"]
-
-    @patch('codemie.service.assistant.assistant_version_migration_service.AssistantConfiguration')
-    def test_create_version_from_history_carries_deselected_tools(self, mock_config_class):
-        from codemie.rest_api.models.assistant import SystemPromptHistory
-
-        assistant = MagicMock(spec=Assistant)
-        assistant.id = "assistant-123"
-        assistant.disabled_context_tools = ["search_code_repo"]
-        history_entry = SystemPromptHistory(
-            system_prompt="Old Prompt",
-            date=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
-            created_by=CreatedByUser(id="user-1", username="user1", name="User One"),
-        )
-
-        mock_config_instance = MagicMock()
-        mock_config_class.return_value = mock_config_instance
-
-        AssistantVersionMigrationService._create_version_from_history(
-            assistant=assistant, version_number=1, history_entry=history_entry
-        )
-
-        call_kwargs = mock_config_class.call_args[1]
-        assert call_kwargs['disabled_context_tools'] == ["search_code_repo"]
-
-    @patch('codemie.service.assistant.assistant_version_migration_service.AssistantConfiguration')
-    def test_create_version_from_current_carries_deselected_tools(self, mock_config_class):
-        assistant = MagicMock(spec=Assistant)
-        assistant.id = "assistant-123"
-        assistant.disabled_context_tools = ["search_code_repo"]
-        assistant.updated_date = datetime(2024, 6, 1, 12, 0, 0, tzinfo=UTC)
-        assistant.created_date = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
-
-        mock_config_instance = MagicMock()
-        mock_config_class.return_value = mock_config_instance
-
-        AssistantVersionMigrationService._create_version_from_current(assistant=assistant, version_number=2)
-
-        call_kwargs = mock_config_class.call_args[1]
-        assert call_kwargs['disabled_context_tools'] == ["search_code_repo"]

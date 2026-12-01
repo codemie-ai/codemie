@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-11-06T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 70,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New row models (mcp_rows, mcp_server_rows), assistant/skill models, repositories, filter services, MCP access control and link predicate, mcp_config service/router, leaderboard collector and audit read repository all touched; new abstractions (relationship sync with delete-rule listener)." },
+    { "dimension": "technical_risk", "reason": "JSON-column to row-table Alembic migration with backfill and downgrade, raw-SQL migration of readers, atomic delete guard and usage-count sorting; data migration with limited rollback." },
+    { "dimension": "file_change_estimate", "reason": "70 files changed (6113 insertions, 1087 deletions), including ~45 test files and OpenAPI baseline." },
+    { "dimension": "affected_layers", "reason": "API routers, services, repositories/models, DB schema migration (Alembic env and revision), and deployment script for preconfigured assistants." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: database schema change with data backfill/migration",
+    "Affected Layers bumped: schema change across API, service and persistence",
+    "File Changes bumped: data migration requires extensive reader and test updates",
+    "Multiple workflows affected: assistants, skills, MCP configs, leaderboard, marketplace audit"
+  ],
+  "split_recommendation": null
+}

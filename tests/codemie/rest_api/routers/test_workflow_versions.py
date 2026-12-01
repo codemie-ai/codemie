@@ -300,7 +300,7 @@ class TestRollbackWorkflowVersion:
         )
 
         assert result.disabled_mcp_servers == report
-        assert result.message.endswith("Disabled MCP servers that are unavailable: m.")
+        assert result.message.endswith("Disabled MCP servers that are unavailable: m (tools[0].mcp_server).")
 
     @patch("codemie.rest_api.routers.workflow.WorkflowVersionService")
     @patch("codemie.rest_api.routers.workflow.Ability")

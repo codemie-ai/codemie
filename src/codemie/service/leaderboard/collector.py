@@ -134,6 +134,11 @@ def _creator_user_id_sql(column: str) -> str:
     return f"COALESCE({col}->>'user_id', {col}->>'id', {col}->>'username')"
 
 
+def _has_mcp_servers_sql(schema: str) -> str:
+    """Predicate: the assistant `a` has at least one MCP server entry (any row, enabled or not)."""
+    return f"EXISTS (SELECT 1 FROM {schema}.assistant_mcp_servers m WHERE m.assistant_id = a.id)"  # noqa: S608 - schema is checked against _VALID_SCHEMA_PATTERN in __init__
+
+
 def _creator_name_sql(column: str) -> str:
     col = _validate_column(column)
     return f"NULLIF(COALESCE({col}->>'name', {col}->>'username', ''), '')"
@@ -577,7 +582,7 @@ class LeaderboardCollector:
                        WHERE COALESCE(jsonb_array_length(a.toolkits), 0) > 0
                    )::int AS assistants_with_tools,
                    COUNT(*) FILTER (
-                       WHERE COALESCE(jsonb_array_length(a.mcp_servers), 0) > 0
+                       WHERE {_has_mcp_servers_sql(s)}
                    )::int AS assistants_with_mcps,
                    COUNT(*) FILTER (
                        WHERE COALESCE(jsonb_array_length(a.skill_ids), 0) > 0

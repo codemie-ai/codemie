@@ -1,0 +1,270 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved, 4/4 findings resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001..CR-004 in one fix-up round"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved, 4/4 findings resolved"
+    }
+  ],
+  "reviewed_head": "242ef7457d14a6f7c678893a78b299bce8e36f36",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four prior blocking findings are resolved with kind-appropriate proof: CR-001..CR-003 confirmed in current source (Optional removed, templates mcp_config_ids filter plus tests, downgrade recomputes usage_count), CR-004 backed by an exit-0 PG run record bound to the current head.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "data-contract",
+    "public-api",
+    "security",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/models/mcp_server_rows.py",
+      "line": 60,
+      "title": "New module uses Optional[] instead of X | None",
+      "problem": "code-quality.md says to use X | None unions rather than typing.Optional[X] in new code; the new module uses Optional[str]/Optional[dict[str, Any]] at lines 60, 65, 104 and 117.",
+      "impact": "Documented code-quality standard broken in a newly added module.",
+      "recommendation": "Replace Optional[T] with T | None in the new module, if SQLModel field resolution permits it.",
+      "status": "resolved",
+      "check_notes": "Optional[] replaced by X | None; no Optional remains in mcp_server_rows.py.",
+      "fix": {
+        "change": "Optional[T] replaced by T | None in mcp_server_rows.py",
+        "test": "tests/codemie/rest_api/models (PG-less) pass"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/assistant/catalog.py",
+      "line": 64,
+      "title": "Templates scope ignores mcp_config_ids filter",
+      "problem": "The list handler normalises and validates parsed_filters['mcp_config_ids'] (line ~120) but _apply_template_filters handles only search/name, categories and created_by, so for scope=templates the filter is accepted and silently not applied.",
+      "impact": "Templates scope returns the unfiltered list for an mcp_config_ids request, contradicting the AC12 filter contract. Path is live: PrebuiltAssistant templates go through _apply_template_filters.",
+      "recommendation": "In _apply_template_filters, when mcp_config_ids is not None keep templates whose mcp_servers contain a link entry whose mcp_config_id is in the ids (an empty list matches nothing), reusing the shared link predicate.",
+      "status": "resolved",
+      "check_notes": "_apply_template_filters applies mcp_config_ids via is_link; new test file covers filter, empty and None.",
+      "fix": {
+        "change": "_apply_template_filters applies mcp_config_ids via is_link",
+        "test": "tests/codemie/rest_api/routers/assistant/test_catalog_template_mcp_filter.py"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/e4c1a7b9d2f6_move_assistant_and_skill_mcp_servers_to_rows.py",
+      "line": 242,
+      "title": "Downgrade resets usage_count to 0 without recompute",
+      "problem": "downgrade re-adds mcp_configs.usage_count NOT NULL DEFAULT 0 and never recomputes it from the row tables before they are dropped.",
+      "impact": "After a rollback the old image sees usage_count 0 everywhere, so its delete guard lets in-use MCP configs be deleted.",
+      "recommendation": "After add_column, UPDATE mcp_configs SET usage_count = count of distinct assistants/skills with an enabled link row to the config (matching the old counting rule), before dropping the row tables.",
+      "status": "resolved",
+      "check_notes": "downgrade recomputes usage_count from link rows before dropping tables; test asserts [2, 1].",
+      "fix": {
+        "change": "downgrade recomputes mcp_configs.usage_count from link rows before dropping tables",
+        "test": "test_upgrade_drops_the_three_columns_and_downgrade_restores_their_shape (updated)"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/models/mcp_rows_pg_support.py",
+      "line": 42,
+      "title": "Destructive migration and delete guard tests skip by default",
+      "problem": "requires_pg skips unless TEST_LOCAL_PG_URL is set; the backfill, delete guard, sort_by_usage and mcp_config_ids filter tests are all PG-gated and no repo config sets the variable, so the default run does not exercise them.",
+      "impact": "A broken backfill (data loss before the column drop) or inverted 409 branch could ship green.",
+      "recommendation": "Export TEST_LOCAL_PG_URL in the CI/Makefile test target or record a passing PG run of these suites as evidence in the MR.",
+      "status": "resolved",
+      "check_notes": "Mapped PG run exit_code 0; evidence reviewed_head matches git HEAD.",
+      "fix": {
+        "change": "Ran PG-gated migration, backfill and delete-rule suites against local Postgres, all green",
+        "test": "tests/external/alembic + rows postgres tests"
+      },
+      "evidence": {
+        "commands": [
+          {
+            "command": "TEST_LOCAL_PG_URL=postgresql://postgres:password@localhost:5432/mcp16490_scratch poetry run pytest tests/external/alembic tests/codemie/rest_api/models/test_mcp_rows_delete_rule_postgres.py tests/codemie/rest_api/models/test_mcp_server_rows_postgres.py --skip-enterprise -q -p no:warnings",
+            "exit_code": 0
+          }
+        ]
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: both tables, FKs and indexes exist; models imported in env.py; assistant_configurations unchanged",
+      "status": "pass",
+      "notes": "migration e4c1a7b9d2f6; env.py import added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: lossless backfill, non-array/deleted ids/duplicates, delete rule, logged and counted, idempotent",
+      "status": "pass",
+      "notes": "backfill SQL and rerun test; test is PG-gated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: columns dropped last under lock_timeout; downgrade rebuilds; round trip tested",
+      "status": "pass",
+      "notes": "round-trip test present; downgrade does not recompute usage_count"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: every MCPServerDetails field round-trips through rows",
+      "status": "pass",
+      "notes": "from_entry/to_entry"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: every writer stores rows in the asset's transaction",
+      "status": "pass",
+      "notes": "attach_mcp_rows; writer tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: apply_version_to_assistant and _ask copies write no rows; rollback writes rows",
+      "status": "pass",
+      "notes": "tests listed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: delete rule on every write",
+      "status": "pass",
+      "notes": "apply_delete_rule before_flush hook"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: writers touching other columns leave rows unchanged",
+      "status": "pass",
+      "notes": "without_mcp_rows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: readers and raw SQL consumers return same results; golden tests",
+      "status": "pass",
+      "notes": "audit and leaderboard rewritten"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: snapshot behaviour stays on JSON",
+      "status": "pass",
+      "notes": "snapshot code untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: counts per type from one grouped query, link rows only",
+      "status": "pass",
+      "notes": "count_linked_by_mcp_config"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: mcp_config_ids filter, normaliser, 400 from both routers, OpenAPI regenerated",
+      "status": "partial",
+      "notes": "templates scope validates mcp_config_ids but never applies it (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: delete returns 409 with per-type counts, atomic, non-link rows removed",
+      "status": "pass",
+      "notes": "MCPConfigService.delete; tests PG-gated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: sort by sum before pagination, name tie-break",
+      "status": "pass",
+      "notes": "list_configs sort_by_usage"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: no code reads or writes mcp_configs.usage_count",
+      "status": "pass",
+      "notes": "column and trackers removed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: usage_count API field present, deprecated, always null",
+      "status": "pass",
+      "notes": "validator and schema test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: spike checks run as permanent test suite",
+      "status": "pass",
+      "notes": "eight tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: production-snapshot run recorded in MR; downgrade procedure in release notes",
+      "status": "na",
+      "notes": "release gate, not checkable from the diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 12 subjects in diff_base..HEAD match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md prefers X | None over typing.Optional[X] in new code; new module mcp_server_rows.py uses Optional[...] at lines 60, 65, 104, 117. New source files all carry license headers"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security-patterns.md has no rule broken by the change; raw SQL in audit/leaderboard not opened in depth"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Diff is oversized, so coverage is partial and reachability was verified for only a subset of candidates; 4 blocking findings survive (templates filter silently ignored, Optional[] standard breach, downgrade leaves usage_count at 0, destructive migration/delete guard tests skipped without TEST_LOCAL_PG_URL). 0 deferred; about 22 lens candidates dismissed as noise or already handled.",
+    "confidence": "low",
+    "risk_flags": [
+      "migration",
+      "data-contract",
+      "public-api",
+      "security",
+      "breaking-change"
+    ]
+  }
+}

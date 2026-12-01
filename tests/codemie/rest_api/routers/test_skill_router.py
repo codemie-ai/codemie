@@ -293,6 +293,90 @@ class TestSkillEndpoints:
         assert call_kwargs["page"] == 0
         assert call_kwargs["per_page"] == 20
 
+    @pytest.mark.parametrize(
+        "value",
+        [None, "", [], ["a"], "a", ["a", "a", " "], ["known", "unknown"]],
+    )
+    @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
+    def test_list_skills_valid_mcp_config_ids_shapes_are_accepted(self, mock_list_skills, value, mock_user):
+        from codemie.rest_api.routers.skill import list_skills
+
+        mock_list_skills.return_value = MagicMock(skills=[], total=0, page=0, per_page=20, pages=0)
+
+        list_skills(
+            user=mock_user, filters=json.dumps({"mcp_config_ids": value}), assistant_id=None, page=0, per_page=20
+        )
+
+        mock_list_skills.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (["a", "b"], ["a", "b"]),
+            (["a", " a ", "", "b"], ["a", "b"]),
+            ("a", ["a"]),
+            ([], None),
+            (["  "], [""]),  # only blanks: a filter value that matches nothing, not "no filter"
+            (None, None),
+            ("", None),
+        ],
+    )
+    @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
+    def test_list_skills_forwards_normalised_mcp_config_ids(self, mock_list_skills, value, expected, mock_user):
+        from codemie.rest_api.routers.skill import list_skills
+
+        mock_list_skills.return_value = MagicMock(skills=[], total=0, page=0, per_page=20, pages=0)
+
+        list_skills(
+            user=mock_user, filters=json.dumps({"mcp_config_ids": value}), assistant_id=None, page=0, per_page=20
+        )
+
+        assert mock_list_skills.call_args.kwargs["mcp_config_ids"] == expected
+
+    @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
+    def test_list_skills_without_the_filter_forwards_none(self, mock_list_skills, mock_user):
+        from codemie.rest_api.routers.skill import list_skills
+
+        mock_list_skills.return_value = MagicMock(skills=[], total=0, page=0, per_page=20, pages=0)
+
+        list_skills(user=mock_user, filters=None, assistant_id=None, page=0, per_page=20)
+
+        assert mock_list_skills.call_args.kwargs["mcp_config_ids"] is None
+
+    @pytest.mark.parametrize(
+        "filters",
+        [None, json.dumps({}), json.dumps({"mcp_config_id": ["a"]})],  # old singular key is ignored
+    )
+    @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
+    def test_list_skills_absent_mcp_config_ids_is_accepted(self, mock_list_skills, filters, mock_user):
+        from codemie.rest_api.routers.skill import list_skills
+
+        mock_list_skills.return_value = MagicMock(skills=[], total=0, page=0, per_page=20, pages=0)
+
+        list_skills(user=mock_user, filters=filters, assistant_id=None, page=0, per_page=20)
+
+        mock_list_skills.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "bad",
+        [5, {"a": 1}, ["a", 1], [None], [f"id-{i}" for i in range(401)]],
+        ids=["int", "object", "non-string-item", "null-item", "over-400"],
+    )
+    @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
+    def test_list_skills_invalid_mcp_config_ids_returns_400(self, mock_list_skills, bad, mock_user):
+        from codemie.rest_api.routers.skill import list_skills
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            list_skills(
+                user=mock_user, filters=json.dumps({"mcp_config_ids": bad}), assistant_id=None, page=0, per_page=20
+            )
+
+        assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
+        assert exc_info.value.message == "Invalid mcp_config_ids format"
+        assert exc_info.value.details == "mcp_config_ids must be a list of strings"
+        assert exc_info.value.help == "Check the mcp_config_ids filter format"
+        mock_list_skills.assert_not_called()
+
     @patch("codemie.rest_api.routers.skill.SkillService.list_skills")
     def test_list_skills_with_created_by_filter(self, mock_list_skills, mock_user):
         """Test list_skills endpoint with created_by filter"""

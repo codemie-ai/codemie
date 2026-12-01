@@ -611,7 +611,6 @@ def _assistant_persistence(assistant: Any) -> Iterator[None]:
         patch(f"{mod}.project_access_check"),
         patch(f"{mod}._validate_remote_entities_and_raise"),
         patch(f"{mod}._track_assistant_management_metric"),
-        patch(f"{mod}._track_mcp_usage_changes"),
         patch(f"{mod}._filter_invalid_datasources"),
         patch(f"{mod}.category_service.validate_category_ids"),
         patch(f"{mod}.GuardrailService.sync_guardrail_assignments_for_entity"),

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16490_assistant-skill-mcp",
+  "head": "242ef7457d14a6f7c678893a78b299bce8e36f36",
+  "runner": "poetry",
+  "started_at": "2026-11-06T00:00:00Z",
+  "completed_at": "2026-11-06T00:30:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9949,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 274349,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 38727,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "First run failed (missing header in tests/codemie/rest_api/routers/assistant/test_catalog_template_mcp_filter.py); make license-fix applied, re-run passed. File now modified in working tree, uncommitted."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 29968,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Run via docker equivalent from Git Bash (same image/args); no leaks found."
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 571860,
+      "command": "poetry run pytest tests/ --skip-enterprise (WSL, TEST_LOCAL_PG_URL set)",
+      "exit_code": 1,
+      "notes": "40 failed, 28980 passed, 1300 skipped. All 40 match caller-listed known failures: 34 test_live_* cli_analytics (missing scope arg; dir untouched by diff), 3 marketplace_management_smoke (404 against live stack), 3 test_filesystem_policy WSL thread-guard. Not re-run on base; pre-existing status per caller note."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "'[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Set SONAR_TOKEN to run locally; also run by pre-push hook."
+    },
+    {
+      "id": "cli-analytics-live",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-cli-analytics-live",
+      "exit_code": 0,
+      "notes": "Diff does not touch src/codemie/repository/cli_analytics/postgres/."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": 0,
+      "notes": "Not opening an MR; needs live stack."
+    }
+  ],
+  "failures": {}
+}

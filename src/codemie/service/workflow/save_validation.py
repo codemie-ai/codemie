@@ -38,8 +38,9 @@ from codemie.core.workflow_models import WorkflowConfig, WorkflowErrorFormat
 from codemie.repository.application_repository import application_repository
 from codemie.rest_api.security.user import User
 from codemie.service.llm_service.llm_service import llm_service
-from codemie.service.mcp.access_control import MCPAccessControlService
+from codemie.service.mcp.access_control import MCPAccessControlService, UnavailableLink
 from codemie.service.workflow_config.workflow_marketplace_service import WorkflowMarketplaceService
+from codemie.service.workflow_mcp_links import find_unavailable_mcp_links
 from codemie.workflows.validation.contract_issues import build_contract_issues, contract_line_finder
 from codemie.workflows.validation.line_lookup import ValidationSourceContext
 from codemie.workflows.validation.resources import collect_consumer_slot_integration_warnings
@@ -49,6 +50,13 @@ from codemie.workflows.workflow import WorkflowExecutor
 WORKFLOW_CONFIGURATION_ERROR = "Workflow Configuration error"
 
 _marketplace_service = WorkflowMarketplaceService()
+
+
+class McpCatalogReadError(Exception):
+    """The MCP catalogue could not be read while looking for unavailable links.
+
+    It is not a configuration problem of the submitted workflow, so routers let it through unwrapped.
+    """
 
 
 class SaveValidationResult(NamedTuple):
@@ -172,13 +180,13 @@ def validate(  # noqa: PLR0913 - keyword-only builder/internal helper; a paramet
     """
     linked = contract_linking_enabled() if link_contracts is None else link_contracts
 
-    _gate_mcp_servers(candidate, request_dump)
+    unavailable_mcp = _gate_mcp_servers(candidate, request_dump, error_format)
     if stored_workflow and stored_workflow.is_global:
         _marketplace_service.validate(candidate, user)
 
     source_context = ValidationSourceContext()
     _, report = WorkflowExecutor.validate_workflow_with_report(
-        candidate, user, error_format, linked, source_context=source_context
+        candidate, user, error_format, linked, source_context=source_context, unavailable_mcp=unavailable_mcp
     )
 
     if request_dump is None:
@@ -200,11 +208,24 @@ def validate(  # noqa: PLR0913 - keyword-only builder/internal helper; a paramet
     return SaveValidationResult(warnings, coverage, truncated)
 
 
-def _gate_mcp_servers(candidate: WorkflowConfig, request_dump: dict[str, Any] | None) -> None:
-    """MCP governance on the raw request and a freshly parsed copy, then strip the candidate's servers in-place."""
+def _gate_mcp_servers(
+    candidate: WorkflowConfig, request_dump: dict[str, Any] | None, error_format: WorkflowErrorFormat
+) -> list[UnavailableLink] | None:
+    """MCP governance on the raw request and a freshly parsed copy, then strip the candidate's servers in-place.
+
+    With the json format the restricted-mode and duplicate checks stay early while unavailable catalogue links are
+    returned for resource validation, so each comes back with state_id, config_line and path. The catalogue is read
+    once, outside the generic error wrapping. The text format keeps the early plain-text refusal (returns None).
+    """
+    is_json = error_format == WorkflowErrorFormat.JSON
     if request_dump is None:
-        MCPAccessControlService.validate_and_strip_workflow_mcp_servers(candidate)
-        return
+        if not is_json:
+            MCPAccessControlService.validate_and_strip_workflow_mcp_servers(candidate)
+            return None
+        MCPAccessControlService.validate_workflow_mcp(candidate, include_catalog=False)
+        unavailable_mcp = _find_unavailable_links(candidate)
+        MCPAccessControlService.strip_workflow_mcp_servers(candidate)
+        return unavailable_mcp
     # `candidate` was parsed from yaml_config, which overwrites assistants/tools and would hide a server hand-written
     # directly on the request's own fields. Check those as submitted, and a freshly parsed copy for clients
     # (UI/SDK) that send only yaml_config; a parse failure there is left to the executor to report.
@@ -215,8 +236,21 @@ def _gate_mcp_servers(candidate: WorkflowConfig, request_dump: dict[str, Any] | 
     except Exception as e:
         logger.warning(f"Could not parse workflow yaml_config before MCP validation: {e}")
     for checked in (raw_from_request, parsed_from_yaml):
-        MCPAccessControlService.validate_workflow_mcp(checked)
+        # json: the catalogue part is reported by resource validation, together with the other issues
+        MCPAccessControlService.validate_workflow_mcp(checked, include_catalog=not is_json)
+    unavailable_mcp = _find_unavailable_links(parsed_from_yaml, raw_from_request) if is_json else None
     MCPAccessControlService.strip_workflow_mcp_servers(candidate)
+    return unavailable_mcp
+
+
+def _find_unavailable_links(workflow: WorkflowConfig, *extra_candidates: WorkflowConfig) -> list[UnavailableLink]:
+    """`find_unavailable_mcp_links`, with a catalogue read failure kept apart from configuration errors."""
+    try:
+        return find_unavailable_mcp_links(workflow, *extra_candidates)
+    except SQLAlchemyError:
+        raise
+    except Exception as e:
+        raise McpCatalogReadError(str(e)) from e
 
 
 def collect_advisory_warnings(

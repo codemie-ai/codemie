@@ -1,0 +1,108 @@
+# EPMCDME-16490: Assistant and skill MCP servers as rows
+
+Inputs: `ticket-description-draft.md` (30 criteria, normative for everything this spec does not refine), `handoff.md`, `technical-analysis.md` (TA). Delivered in one run (user decision), although the complexity assessment says XL / split-required; internal order is storage, then readers, then the config read layer. The slicing risk is carried in the plan, not by cutting scope.
+
+## Goal
+
+Replace `assistants.mcp_servers` and `skills.mcp_servers` (JSON) with tables `assistant_mcp_servers` and `skill_mcp_servers` (one row per entry, FK to `mcp_configs`). Counts, the `mcp_config_ids` filter, the delete guard and the sort read the rows. `mcp_configs.usage_count` and its bookkeeping are removed; the API field stays, deprecated (see Read layer). API shape of `mcp_servers` (`MCPServerDetails` list, in order) does not change. `assistant_configurations` snapshots stay JSON and are untouched.
+
+## Design
+
+**Row shape.** Columns as in the ticket (id varchar(36) uuid4 string, asset id FK CASCADE with the same type as `assistants.id` / `skills.id`, `position`, `mcp_config_id` FK RESTRICT nullable, `enabled`, `use_custom_config`, `name`, `options` jsonb, `config` jsonb). No uniqueness on (asset, config) is enforced; duplicates are legal and counted once per asset.
+
+**Link predicate (user decision, AR-2).** Link = `enabled AND mcp_config_id IS NOT NULL AND NOT use_custom_config`, as the ticket says. Enabled custom copies that still carry a catalogue id are not counted and do not block deleting the config; deleting it strips the id from them. This replaces the older reading in the `is_link` docstring (`management.py:582-603`), which goes away; the docstring is updated to point at the shared expression. The predicate is defined once as a shared SQL expression used by counts, filter, delete guard and sort, with a truth-table test against `is_link`. Every per-row removal or nulling is logged (asset id, config id). The number change versus the old counters is noted in the usage_count deprecation text and the MR.
+
+**Options/config split.** Dedicated columns: `name`, `enabled`, `use_custom_config`, `mcp_config_id`. `config` = `MCPServerDetails.config` (empty object stored as NULL, matching the model validator, `assistant.py:182`). `options` = every other key of the entry, as a complement rule, not a field list. This covers fields the handoff did not name: `description`, `allow_user_context`, `mcp_connect_url`, `tools_tokens_size_limit`, `command`, `arguments`, `settings`, `integration_alias`, `mcp_connect_auth_token`, `resolve_dynamic_values_in_arguments`, `tools` (TA section 2). The backfill computes it in SQL as `elem - 'name' - 'enabled' - 'use_custom_config' - 'mcp_config_id' - 'config'`, so unknown legacy keys survive, and the reader rebuilds the entry as `options || dedicated columns || config` and validates it through `MCPServerDetails`. Nested secret-bearing `SettingsBase` values are serialised exactly as `PydanticListType` does today (`base.py:296`); no new masking or encryption is introduced.
+
+**Attribute on the shared models.** `mcp_servers` is removed from `AssistantBase`. A non-table mixin carries the plain pydantic field for `VirtualAssistant`, `VirtualIdeAssistant` and `PrebuiltAssistant`. On the table classes `Assistant` and `Skill`, the rows are an ORM relationship (`lazy="selectin"`, `cascade="all, delete-orphan"`, `passive_deletes=True`, ordered by `position`), and `mcp_servers` is a computed property (included in `model_dump`) with a setter. The table class `__init__` accepts `mcp_servers=` and routes it to the setter, so `Assistant(**request.model_dump())` and `Assistant(**assistant.model_dump())` keep working. The setter is a no-op when the new list equals the current one and otherwise replaces the row collection, assigning `position` from list index.
+
+Why a relationship and not an explicit sync call: the TA lists more than 15 `select(Assistant)` / `session.get(Skill)` loaders and at least 10 writers (create, `session.merge` update, `SkillRepository` dict create/update, datasource cleanup, detach-skill, rollback, sub-assistant publish, preconfigured script). A relationship hydrates on every load and persists on every `add` / `merge` / `delete` by construction, including cascade delete. An explicit call needs each reader and writer changed and re-verified, and a missed one silently loses data. `SkillRepository.update` filters keys with `hasattr` and then `setattr` (`skill_repository.py:404`), so a property passes both. A dirty-flag design was rejected: detached instances loaded in a closed session and merged elsewhere (`base.py:540-545`) make "was it assigned" unreliable. The mechanism (relationship, property, constructor shim, listener) lives in one reusable helper, so EPMCDME-16640 reuses it rather than copying it. Accepted weak spot, bounded by the spike gate: `update()` merges a detached full copy (`base.py:532-546`).
+
+**Unsaved instances write nothing.** Rows reach the database only when the parent is added to or merged into a session. `apply_version_to_assistant` (`assistant_version_service.py:425`) and `_ask.py:111` build copies that are never added, so assigning snapshot servers through `update_assistant_config_fields` writes nothing, while rollback calls the same function and then `assistant.update()`, which writes the rows in the same transaction as the asset.
+
+**Delete rule on every write.** A `before_flush` listener, registered from the models module and filtered to the two row classes, handles new and changed rows. In one query it checks their `mcp_config_id` values against the catalog, taking a share lock on the matching `mcp_configs` rows with ids locked in sorted order (no lock-order cycles between batch writers). A custom copy with a missing id is stored with `mcp_config_id` NULL; a non-link row with a missing config is dropped from the flush; each case is logged with asset id and config id. The check does not rely on `validate_on_save`. A failure in the listener or in the row insert fails the asset write, since both are in one commit. This is the repo's first ORM hook (TA section 2); the guardrail table pattern was rejected because it syncs by explicit call after the asset write, in a separate commit (one line in the MR says why guardrails keep the older model).
+
+**Spike gate (first plan task, kept as a permanent test).** Before any other code, prove on SQLModel 0.0.38 against Postgres: (1) computed property plus relationship coexist on a `table=True` class; (2) `Assistant(**x.model_dump())` round trips and writes nothing when not added; (3) `save()` (`add`, `commit`, `refresh`), `update()` (`get` then `merge`) and `delete()` persist, replace and cascade rows; (4) a detached instance read after the session closes still has `mcp_servers`; (5) stale detached copy: a copy loaded earlier and merged after another writer changed the rows either wins whole or is rejected, never half-merges, and a writer touching only other columns (datasource cleanup) leaves rows unchanged; (6) the joined session of `transactional_session` (whose commit does nothing): rows and the delete rule apply at the outer commit; (7) a bare script that saves through the model gets the delete rule; (8) two batch writers with overlapping config ids do not deadlock. Required behaviour for the stale-copy case: last full-copy write wins, as `update()` already does for every other column; this is stated in the MR. If any check fails, fall back to explicit sync inside overridden `save` / `update` / `delete` on `Assistant` and `Skill` and in `SkillRepository.create` / `update`, with the same delete rule, and record this in the MR.
+
+**Migration.** One revision on the current head (re-check `b7e2d4f6a8c1` before commit): create tables and indexes (`mcp_config_id`; asset id + position), set-based idempotent `INSERT ... SELECT` using `jsonb_array_elements WITH ORDINALITY`, tolerant of non-array JSON, missing `enabled` (= true), the delete rule for ids absent from `mcp_configs`, counts logged; then drop the three columns last in the revision, after `SET LOCAL lock_timeout`. Downgrade re-adds the columns (`usage_count` NOT NULL default 0) and rebuilds the JSON in `position` order with identical fields. `env.py` imports the new models.
+
+**Readers and writers.** All consumers in TA Purposes B and C move to the property or the rows: toolkit and assistant service, response mapping, version service (`create_new_version`, `update_assistant_config_fields`), inline credentials, monitoring, conversation analysis, skill contributions, marketplace adapter and the raw SQL in `audit_read_repository.py:197,434` and `leaderboard/collector.py:580` (rewritten as joins / EXISTS on the rows with the same results, with golden-result tests written first). Loaders that never read the servers opt out of eager loading; statement-count assertions cover the others. Snapshot readers (version get, history, compare, `has_configuration_changes`, pinned-version chat) keep reading JSON. `AssistantVersionMigrationService` and its test are deleted (dead code, TA section 2). The list of writers (assistants, skills, templates, scripts) and readers is recorded in the MR.
+
+**Read layer in `MCPConfigService`.** A registry of (asset type, row table). One grouped count per type for all config ids at once, counting distinct assets with a link row, run in its own session or SAVEPOINT so a failure cannot poison the caller's transaction. The service's count parameter is required and fail-closed: when absent, counts are null. Each handler passes true only when its own admin / maintainer check passes, and each has a non-admin test. `linked_*_count` fields are nullable; a count failure yields null and a log line. `usage_count` (user decision, SR-001): the API field stays, marked deprecated in OpenAPI, and always returns null; no sum, no equality work. EPMCDME-16640 removes it entirely. Filter: `mcp_config_ids` on the Assistants list (and assistant templates) and the Skills list via an EXISTS semi-join with the link predicate, always narrowing visibility and never an OR branch (tested); one normaliser (`service/filter/mcp_config_ids.py`: None, `""`, `[]` or a list of only blanks = no filter (as every other list filter: the UI sends `[]` when nothing is selected), string = one-element list, more than 400 ids = 400; a value that is neither a string nor a list of strings = 400; items stripped, blanks dropped, duplicates removed in order). An unknown or inaccessible config id returns an empty result; each list's visibility rules are unchanged. Delete: in one transaction lock the config row, count link rows per type, answer 409 with per-type counts if any link exists, otherwise delete non-link rows referencing it, null `mcp_config_id` on custom copies, delete the config; an FK violation maps to 409; any error deletes nothing. Sort: admins / maintainers by sum of counts descending or ascending per request, ties by name ascending, before pagination; others by name; on count failure by name.
+
+**Reuse of the on-hold branch** `EPMCDME-15629_mcp-assets-count` (exists locally and on origin; user decision at the plan gate; facts in `branch-15629-reuse.md`). Its filter logic is ported by diff (`git show` / `git diff main...`), not merged or cherry-picked.
+- Taken with its structure: the `mcp_config_ids` normaliser and the router parsing with its 400 (shape and messages); the `compose_mcp_config_filter` skeleton; the `count_linked_by_mcp_config` shape in both repositories (empty guard, one grouped query, distinct asset ids, zero-seeded dict); the `MCPConfigResponse` count fields (nullable here); `list_configs(user=...)` with `_apply_linked_counts`; the test structure, including the filter-equals-badge-count parity pattern.
+- Replaced: every JSONB query (`jsonb_array_elements`, `astext`, `mcp_server_link_columns`, `_mcp_link_elements`) becomes a correlated EXISTS semi-join on `assistant_mcp_servers` / `skill_mcp_servers` using the shared link predicate.
+- Changed against the branch: counts are global, not viewer-scoped; a count failure gives null, not zero; the count parameter is required and fail-closed; `list_accessible_to_user` gains `mcp_config_ids` without the `SkillAdminScope` signature refactor unless the parameter count forces it; `_parse_mcp_config_ids` and the inline parsing in `compose_mcp_config_filter` move into the shared normaliser (ticket text), so there is no router-to-router import; the OpenAPI baseline is regenerated, not merged; every caller of `list_configs` is updated for the new `user` parameter.
+- Not ported: workflow pieces, viewer-scoped count semantics, `_guarded_array`, OpenAPI baseline hunks. The branch has no sort and no delete guard; those are new work.
+- Normaliser conflict, resolved for the ticket text: the branch rejects a bare string and treats an all-blank list as no filter; this spec accepts a bare string as a one-element list and, like the branch, treats a blank list as no filter, with the 400-id cap. The branch's 400 for a non-list / non-string value is kept, since the ticket does not contradict it.
+
+## Acceptance criteria
+
+1. Both tables, FKs and indexes exist; models are imported in `env.py`; `assistant_configurations` is unchanged by upgrade and downgrade.
+2. Backfill copies every entry losslessly (order, `enabled` default true, `use_custom_config`, `name`, `options`, `config`), survives non-array JSON, deleted config ids and duplicates, applies the delete rule, logs and counts each case, and is idempotent.
+3. The three columns are dropped last in the revision under `lock_timeout`; downgrade rebuilds them equal to the pre-upgrade values (round trip upgrade, downgrade, upgrade tested on Postgres).
+4. Every `MCPServerDetails` field round-trips through rows (assert on a fully populated entry including `settings`, `mcp_connect_auth_token`, `tools`).
+5. Create, update, clone, import, delete (cascade), rollback, sub-assistant publish, preconfigured assistants, skills and templates, skill create / update / dict path / delete: each has a test showing rows equal the submitted list, written in the asset's transaction; a row failure fails the asset write. The list of writers is recorded in the MR.
+6. `apply_version_to_assistant` and `_ask.py` copies write no rows; rollback writes rows with the live assistant.
+7. Delete rule on every write: for rollback, import, stale-editor update and the skill dict path, a deleted id on a link, a disabled and a custom entry yields no 500 and the rows described above.
+8. Writers that only touch other columns (datasource cleanup, detach-skill, clone_count) leave the rows unchanged.
+9. Every reader and raw SQL consumer on the list in the MR returns the same results as before (golden-result tests for audit and leaderboard); list of readers recorded in the MR.
+10. Snapshot behaviour (get, history, compare, `has_configuration_changes`, pinned-version chat) works on JSON; deleting a config mentioned in a snapshot neither fails nor creates a version.
+11. Counts per type come from one grouped query each, ignore viewer visibility, exclude snapshots, disabled and custom rows; null for non-admins, when the service parameter is absent, and on failure (non-admin test per handler); list and details agree.
+12. `mcp_config_ids` filters, normaliser rules hold (None, `[]` and blank-only list no filter, bare string one-element list, over 400 ids or a non-string / non-list value gives 400 from both routers, no router-to-router import); the filter never widens visibility; unknown or inaccessible config ids return an empty result and each list's visibility rules are unchanged; it combines with other filters and search, with consistent paging and totals; OpenAPI baseline regenerated.
+13. Delete: 409 with per-type counts for any link; atomic with the check; FK violation gives 409; non-link rows removed and custom copies (enabled or not) lose only the id and do not block deletion; removals logged; no version created.
+14. Sort: sum before pagination, name tie-break, name order for non-admins and on count failure.
+15. No code reads or writes the `usage_count` column on `mcp_configs`; `_track_mcp_usage_*` and the preconfigured-script updates are removed.
+16. The API field `usage_count` is still present, marked deprecated in OpenAPI, and returns null.
+17. The spike checks (1)-(8) run as a permanent test suite.
+18. Production-snapshot run (upgrade, downgrade, upgrade with times, row counts, dropped and cleared cases, lock-wait time, per-config comparison with the audit numbers) is recorded in the MR before merge; the release notes carry the downgrade procedure: run the downgrade with the NEW image, then deploy the old one. This is a release gate, not a code deliverable.
+
+## Non-goals
+
+- Workflows (projection table, counts, filter, guard), EPMCDME-16640.
+- Removing the `usage_count` API field (EPMCDME-16640 does it); supporting it with any real value; any UI change.
+- Moving `assistant_configurations.mcp_servers` to rows; merging live-row and snapshot saves into one transaction.
+- Link predicate and save / restore validation (EPMCDME-16489).
+- Counting or guarding enabled custom copies that carry a catalogue id.
+- Per-tab project / marketplace counts, `include_linked_counts`, statement timeout.
+- Dual-write, re-sync job, or any compatibility shim for old pods.
+- Wholesale merge or cherry-pick of branch `EPMCDME-15629_mcp-assets-count`; its workflow pieces, OpenAPI baseline hunks and viewer-scoped counts are excluded (the filter logic is ported by diff).
+
+## Decisions
+
+- Relationship plus computed property for `mcp_servers` on `Assistant` / `Skill` over explicit sync calls in each writer.
+- Plain pydantic field in a mixin for non-table classes over keeping it on `AssistantBase`.
+- Delete rule applied in a session `before_flush` listener over the guardrail-style explicit sync after the asset write.
+- Listener registered from the models module, filtered to the two row classes, config ids locked in sorted order over a global unfiltered hook.
+- Mechanism in one reusable helper over per-asset copies.
+- Spike extended with stale-copy, joined-session, bare-script and lock-order cases and kept as a permanent test over the four-check spike.
+- Stale full-copy update: last write wins over rejecting it.
+- Complement rule for `options` (everything except the four dedicated columns and `config`) over an explicit field list.
+- `config` NULL for an empty config object over storing `{}`.
+- Setter replaces rows only when the list differs over rewriting on every assignment.
+- Counts are distinct assets per config over raw row counts.
+- Link = enabled AND mcp_config_id AND NOT use_custom_config; custom copies neither counted nor guarded; config delete allowed and strips the id from copies; the `is_link` docstring reading goes away — user, answers AR-2.
+- One shared SQL expression for the link predicate with a truth-table test over a fourth copy of the rule.
+- `usage_count` API field kept, deprecated in OpenAPI, constant null over a sum of counts — user.
+- Count parameter required and fail-closed in the service over a permissive default — user, answers AR-4.
+- Grouped counts in their own session or SAVEPOINT over the request session.
+- No compatibility shim; a few minutes of old-pod errors accepted (rolling update); drops last in the revision under `lock_timeout` — user, answers AR-3.
+- Share lock on referenced configs at write, row lock on the config at delete, for the atomic guard.
+- Filter logic ported by diff from branch `EPMCDME-15629_mcp-assets-count`, JSONB queries replaced by row-table EXISTS semi-joins, over writing it fresh or merging the branch — user.
+- Normaliser follows the ticket text (bare string accepted, cap 400) over the branch behaviour (bare string rejected); a blank list stays no filter, as on the branch; the branch's 400 for non-list / non-string input is kept.
+- Delete `AssistantVersionMigrationService` and its test over porting it.
+- Whole ticket in one run over the assessed two-slice split — user.
+- Raw SQL consumers rewritten as joins / EXISTS on the rows over reading from the property.
+
+## Risks and assumptions
+
+- The relationship design is unproven in this repo; the spike gate and the fallback bound it.
+- Rollout window (accepted by the code owners, user decision): from the migration commit until old pods are replaced, old pods error on assistants, skills and chat, since their model still selects the dropped columns. Valid for a rolling update. With blue-green or a long startup probe the window lasts until promotion, so promote at once. The drops come last and run under `lock_timeout`, so a long open transaction fails the migration rather than stalling reads behind `DROP COLUMN`.
+- Rollback procedure: run the migration downgrade with the NEW image first (it rebuilds the JSON columns), then deploy the old image. Never start old pods before the downgrade. The procedure goes in the release notes and is rehearsed in the production-snapshot run.
+- Owner of the removal of the `usage_count` API field: EPMCDME-16640. Snapshot-to-rows follow-up has no owner.
+- Assumption: `PydanticListType` serialisation is reusable for `options`; unverified.
+- Assumption: the leaderboard and audit raw SQL semantics are reproducible with joins; neither has tests today (golden tests first).
+- Counts change against the old counters because the predicate is now one rule (see Link predicate).
+- Production figures (12.6k assistant entries, 421 skill entries, audit numbers) are from the ticket and unverified here.
+- XL size in one run: review load and MR size are high.

@@ -331,7 +331,7 @@ class SkillService:
     # ============================================================================
 
     @staticmethod
-    def list_skills(
+    def list_skills(  # noqa: PLR0913 - mcp_config_ids joins a signature that was already over the limit
         user: User,
         project: list[str] | None = None,
         visibility: SkillVisibility | None = None,
@@ -343,6 +343,7 @@ class SkillService:
         assistant_id: str | None = None,
         marketplace_filter: MarketplaceFilter = MarketplaceFilter.DEFAULT,
         sort_by: SkillSortBy = SkillSortBy.CREATED_DATE,
+        mcp_config_ids: list[str] | None = None,
     ) -> SkillListPaginatedResponse:
         """
         List skills accessible to user with optional filters.
@@ -359,6 +360,8 @@ class SkillService:
             assistant_id: If provided, marks which skills are attached to this assistant
             marketplace_filter: Controls marketplace skill inclusion (DEFAULT/EXCLUDE/INCLUDE)
             sort_by: Sort field (CREATED_DATE, ASSISTANTS_COUNT, or RELEVANCE)
+            mcp_config_ids: Keep only skills with a link to any of these MCP configs
+                (None = no filter, empty list = nothing)
 
         Returns:
             Paginated list of skills with metadata
@@ -383,6 +386,7 @@ class SkillService:
             per_page=per_page,
             marketplace_filter=marketplace_filter,
             sort_by=sort_by,
+            mcp_config_ids=mcp_config_ids,
         )
 
         # Get attached skill IDs if assistant_id provided

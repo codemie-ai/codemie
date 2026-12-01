@@ -84,7 +84,6 @@ def _build_response_payload(auth_config: dict[str, Any] | None) -> dict[str, Any
         "is_public": True,
         "is_system": True,
         "created_by": None,
-        "usage_count": 0,
         "is_active": True,
         "date": None,
         "update_date": None,

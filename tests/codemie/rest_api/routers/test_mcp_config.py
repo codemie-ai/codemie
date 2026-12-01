@@ -77,7 +77,6 @@ def _clone_response(**overrides) -> MCPConfigResponse:
         "is_public": True,
         "is_system": False,
         "created_by": None,
-        "usage_count": 0,
         "is_active": True,
         "date": None,
         "update_date": None,

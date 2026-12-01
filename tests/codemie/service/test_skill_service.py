@@ -1435,7 +1435,21 @@ class TestListSkills:
             per_page=10,
             marketplace_filter=MarketplaceFilter.DEFAULT,
             sort_by=SkillSortBy.CREATED_DATE,
+            mcp_config_ids=None,
         )
+
+    def test_list_skills_forwards_mcp_config_ids_to_the_repository(self, mock_repository, owner_user):
+        mock_repository.list_accessible_to_user.return_value = SkillListResult(
+            skills=[], assistants_count_map={}, page=0, per_page=20, total=0, pages=0
+        )
+
+        with patch.object(SkillRepository, "list_accessible_to_user", mock_repository.list_accessible_to_user):
+            SkillService.list_skills(owner_user, mcp_config_ids=["cfg-1", "cfg-2"])
+            SkillService.list_skills(owner_user, mcp_config_ids=[])
+            SkillService.list_skills(owner_user)
+
+        forwarded = [c.kwargs["mcp_config_ids"] for c in mock_repository.list_accessible_to_user.call_args_list]
+        assert forwarded == [["cfg-1", "cfg-2"], [], None]
 
     def test_list_skills_with_multi_project_filter(self, mock_repository, owner_user):
         # Arrange

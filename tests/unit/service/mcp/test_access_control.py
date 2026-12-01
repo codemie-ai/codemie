@@ -28,6 +28,9 @@ from codemie.service.mcp.access_control import (
     CatalogLookupError,
     MCPAccessControlService,
     NodeAddress,
+    UnavailableLink,
+    UNAVAILABLE_WORKFLOW_MCP_MESSAGE,
+    build_catalog_map,
     is_enabled,
     is_link,
     unavailable_reason,
@@ -785,3 +788,121 @@ class TestRestoreMcpServers:
                 [_server("a", mcp_config_id="ok")], strict_lookup=True
             )
         assert report[0].reason == "inactive" and new[0].enabled is False
+
+
+# ── find_unavailable_links ───────────────────────────────────────────
+
+
+class TestFindUnavailableLinks:
+    def test_reports_missing_inactive_and_not_public_with_addresses(self):
+        nodes = [
+            (NodeAddress("assistant", 0, 0, "a1"), _server("m", mcp_config_id="gone")),
+            (NodeAddress("assistant", 0, 1, "a1"), _server("i", mcp_config_id="inact")),
+            (NodeAddress("tool", 2, None, "t1"), _server("p", mcp_config_id="priv")),
+        ]
+        catalog = {
+            "inact": _catalog_entry("inact", is_active=False),
+            "priv": _catalog_entry("priv", is_public=False),
+        }
+        result = MCPAccessControlService.find_unavailable_links(nodes, catalog)
+        assert [r.server.name for r in result] == ["m", "i", "p"]
+        assert [r.address for r in result] == [n[0] for n in nodes]
+        assert all(isinstance(r, UnavailableLink) for r in result)
+
+    def test_skips_disabled_and_custom_copy_and_available(self):
+        nodes = [
+            (NodeAddress("assistant", 0, 0), _server("off", mcp_config_id="gone", enabled=False)),
+            (NodeAddress("assistant", 0, 1), _server("custom", mcp_config_id="gone", use_custom_config=True)),
+            (NodeAddress("assistant", 0, 2), _server("ok", mcp_config_id="ok")),
+            (NodeAddress("assistant", 0, 3), _server("inline", command="npx")),
+        ]
+        assert MCPAccessControlService.find_unavailable_links(nodes, {"ok": _catalog_entry("ok")}) == []
+
+    def test_same_server_in_two_nodes_gives_two_results(self):
+        server = _server("dup", mcp_config_id="gone")
+        nodes = [(NodeAddress("assistant", 0, 0), server), (NodeAddress("tool", 1), server)]
+        result = MCPAccessControlService.find_unavailable_links(nodes, {})
+        assert len(result) == 2 and result[0].address != result[1].address
+
+    def test_builds_catalog_map_when_not_given(self):
+        nodes = [(NodeAddress("tool", 0), _server("m", mcp_config_id="gone"))]
+        with patch(_GET_BY_IDS, return_value=[]):
+            assert len(MCPAccessControlService.find_unavailable_links(nodes)) == 1
+
+    def test_accepts_bare_servers_without_address(self):
+        with patch(_GET_BY_IDS, return_value=[]):
+            result = MCPAccessControlService.find_unavailable_links([(None, _server("m", mcp_config_id="gone"))])
+        assert result[0].address is None
+
+    def test_logs_reason_only_in_log(self):
+        nodes = [(NodeAddress("tool", 0), _server("m", mcp_config_id="inact"))]
+        with patch("codemie.service.mcp.access_control.logger") as log:
+            MCPAccessControlService.find_unavailable_links(nodes, {"inact": _catalog_entry("inact", is_active=False)})
+        assert "inactive" in log.warning.call_args[0][0]
+
+    def test_message_constant_and_public_catalog_map(self):
+        assert UNAVAILABLE_WORKFLOW_MCP_MESSAGE.format(name="X") == (
+            "MCP server 'X' is not available. Remove it, choose another server, or set `enabled: false`."
+        )
+        with patch(_GET_BY_IDS, return_value=[_catalog_entry("a")]):
+            assert list(build_catalog_map([_server("s", mcp_config_id="a")])) == ["a"]
+
+    def test_collect_workflow_mcp_nodes_sets_node_id(self):
+        wf = SimpleNamespace(
+            assistants=[SimpleNamespace(id="a1", mcp_servers=[_server("s", mcp_config_id="x")])],
+            tools=[SimpleNamespace(id="t1", mcp_server=_server("t", mcp_config_id="y"))],
+        )
+        nodes = MCPAccessControlService.collect_workflow_mcp_nodes(wf)
+        assert [n[0].node_id for n in nodes] == ["a1", "t1"]
+
+
+class TestCheckCatalogMessage:
+    def test_text_output_unchanged(self):
+        links = [_server("a b", mcp_config_id="g1"), _server("c", mcp_config_id="g2")]
+        with patch(_GET_BY_IDS, return_value=[]):
+            with pytest.raises(ValidationException) as exc:
+                MCPAccessControlService.check_catalog(links)
+        assert str(exc.value) == (
+            "MCP server not available in the catalogue: 'a b', 'c'. "
+            "Choose another MCP server or ask your administrator."
+        )
+
+    def test_location_hint_is_opt_in(self):
+        hint = "Open the assistant's MCP servers section and remove the server or switch it off."
+        links = [_server("a", mcp_config_id="g1")]
+        with patch(_GET_BY_IDS, return_value=[]):
+            with pytest.raises(ValidationException) as with_hint:
+                MCPAccessControlService.check_catalog(links, include_location_hint=True)
+            with pytest.raises(ValidationException) as default:
+                MCPAccessControlService.check_catalog(links)
+            with pytest.raises(ValidationException) as on_save:
+                MCPAccessControlService.validate_on_save(links, include_location_hint=True)
+            with pytest.raises(ValidationException) as sanitized:
+                MCPAccessControlService.sanitize_for_save(links, include_location_hint=True)
+            with pytest.raises(ValidationException) as plain_sanitized:
+                MCPAccessControlService.sanitize_for_save(links)
+        assert str(with_hint.value).endswith(hint)
+        assert hint in str(on_save.value) and hint in str(sanitized.value)
+        assert hint not in str(default.value) and hint not in str(plain_sanitized.value)
+
+
+# ── Custom copies are not checked against the catalogue (EPMCDME-16490) ──
+
+
+@pytest.mark.parametrize("entry", [None, _catalog_entry(is_active=False)], ids=["missing", "inactive"])
+def test_custom_copy_with_unavailable_catalogue_entry_saves(entry):
+    copy = _server("copy", mcp_config_id="cat-1", command="uvx", use_custom_config=True)
+
+    with _open_mode(), patch(_GET_BY_IDS, return_value=[entry] if entry else []):
+        MCPAccessControlService.validate_on_save([copy])
+
+
+def test_custom_copy_with_inactive_catalogue_entry_restores_enabled():
+    copy = _server("copy", mcp_config_id="cat-1", command="uvx", use_custom_config=True)
+
+    with patch(_GET_BY_IDS, return_value=[_catalog_entry(is_active=False)]):
+        restored, report = MCPAccessControlService.restore_mcp_servers([copy], strict_lookup=True)
+
+    assert restored == [copy]
+    assert restored[0].enabled is True
+    assert report == []

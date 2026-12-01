@@ -333,7 +333,7 @@ def _publish_sub_assistants(
         settings = settings_map.get(sub_id)
         if settings is not None and settings.mcp_servers is not None:
             settings.mcp_servers = _restore_sub_assistant_masked_secrets(sub_id, sub_assistant, settings.mcp_servers)
-            MCPAccessControlService.validate_on_save(settings.mcp_servers)
+            MCPAccessControlService.validate_on_save(settings.mcp_servers, include_location_hint=True)
 
     # Reviewed sub-assistants cannot be reconfigured through the parent's publish
     if gate_armed:

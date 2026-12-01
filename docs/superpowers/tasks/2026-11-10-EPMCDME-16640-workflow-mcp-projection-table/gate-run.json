@@ -1,0 +1,73 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-16640_workflow-mcp-projection-table",
+ "head": "8495929c2aafc54831a9eca09fbf1d83a9ce7b02",
+ "runner": "poetry",
+ "started_at": "2026-11-10T18:57:37.676195+00:00",
+ "completed_at": "2026-11-10T18:57:37.676195+00:00",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 4328,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 12438,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2076,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 25559,
+   "command": "docker run ghcr.io/gitleaks/gitleaks:v8.30.1 dir ... (make gitleaks equivalent)",
+   "exit_code": 0,
+   "notes": "make cannot find docker under cygwin; identical docker command run directly: no leaks found"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "poetry run pytest tests/ --skip-enterprise --deselect tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py (WSL, run by user)",
+   "exit_code": 0,
+   "notes": "User ran the full suite at HEAD: 31616 passed, 1728 skipped, 5 xfailed, 0 failed in 150.8s (unit-test3.log)."
+  },
+  {
+   "id": "alembic-heads",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 682,
+   "command": "make check-alembic",
+   "exit_code": 0,
+   "notes": "single head c3a9f1e5b7d2 after rebase onto origin/main"
+  },
+  {
+   "id": "sonar",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make sonar-local",
+   "exit_code": null,
+   "notes": "Not run: Sonar credentials/network not verified"
+  }
+ ],
+ "passed": true
+}

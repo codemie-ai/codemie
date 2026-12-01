@@ -123,6 +123,16 @@ class YamlLineFinderBase(ABC):
         """Exact typed lookup; null finders have no source metadata."""
         return None
 
+    @abstractmethod
+    def find_line_for_mcp_server(
+        self, kind: str, index: int, server_index: int | None, node_id: str | None
+    ) -> int | None:
+        """Find the line of an MCP server entry: assistants[i].mcp_servers[j] or tools[k].mcp_server.
+
+        Falls back to the node's own line when the entry is absent or the item at that position has another id.
+        """
+        pass
+
 
 class YamlLineFinder(YamlLineFinderBase):
     """Finds YAML line numbers for validation errors with fallback support."""
@@ -202,6 +212,34 @@ class YamlLineFinder(YamlLineFinderBase):
     def find_line_for_top_level_field(self, field_path: str) -> int | None:
         """Find line number for top-level field."""
         return self.line_number_map.get(field_path)
+
+    def find_line_for_mcp_server(
+        self, kind: str, index: int, server_index: int | None, node_id: str | None
+    ) -> int | None:
+        """Find the line of an MCP server entry, or of its node when the entry cannot be located."""
+        if not self.workflow_config or not self.line_number_map:
+            return None
+
+        section = SECTIONS["ASSISTANTS"] if kind == "assistant" else SECTIONS["TOOLS"]
+        items = self.workflow_config.get(section) or []
+        item = items[index] if 0 <= index < len(items) else None
+        if kind == "assistant":
+            entry_path = f"{section}[{index}].mcp_servers[{server_index}]"
+        else:
+            entry_path = f"{section}[{index}].mcp_server"
+
+        position_matches = node_id is None or (isinstance(item, dict) and item.get(FIELDS["ID"]) == node_id)
+        if position_matches:
+            line = self.line_number_map.get(entry_path)
+            if line:
+                return line
+        if node_id is None:
+            return None
+
+        node_index = self._find_item_index(section, node_id)
+        if node_index is None:
+            return None
+        return self.line_number_map.get(f"{section}[{node_index}]")
 
     def _find_line_for_section_field(
         self,
@@ -299,6 +337,9 @@ class NullYamlLineFinder(YamlLineFinderBase):
         return None
 
     def find_line_for_top_level_field(self, field_path: str) -> None:
+        return None
+
+    def find_line_for_mcp_server(self, kind: str, index: int, server_index: int | None, node_id: str | None) -> None:  # noqa: ARG002 - no-op lookup
         return None
 
 

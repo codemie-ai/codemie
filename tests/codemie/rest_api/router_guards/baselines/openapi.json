@@ -2291,6 +2291,7 @@
             "items": {
               "$ref": "#/components/schemas/MCPServerDetails-Output"
             },
+            "readOnly": true,
             "title": "Mcp Servers",
             "type": "array"
           },
@@ -2543,6 +2544,7 @@
           "name",
           "description",
           "system_prompt",
+          "mcp_servers",
           "guardrail_assignments",
           "version",
           "display_name"
@@ -19309,6 +19311,42 @@
             "title": "Is System",
             "type": "boolean"
           },
+          "linked_assistants_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Assistants using this configuration (enabled, custom copies included), counted over all assistants. Null for non-admins and when the count could not be computed.",
+            "title": "Linked Assistants Count"
+          },
+          "linked_skills_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Skills using this configuration (enabled, custom copies included), counted over all skills. Null for non-admins and when the count could not be computed.",
+            "title": "Linked Skills Count"
+          },
+          "linked_workflows_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workflows using this configuration (enabled, custom copies included) in any node, autonomous workflows included, counted over all workflows. Null for non-admins and when the count could not be computed.",
+            "title": "Linked Workflows Count"
+          },
           "logo_url": {
             "anyOf": [
               {
@@ -19365,10 +19403,6 @@
             ],
             "title": "Update Date"
           },
-          "usage_count": {
-            "title": "Usage Count",
-            "type": "integer"
-          },
           "user_id": {
             "title": "User Id",
             "type": "string"
@@ -19395,7 +19429,6 @@
           "is_public",
           "is_system",
           "created_by",
-          "usage_count",
           "is_active",
           "date",
           "update_date"
@@ -38237,6 +38270,80 @@
         "title": "WorkflowListResponse",
         "type": "object"
       },
+      "WorkflowMcpAuditMismatch": {
+        "properties": {
+          "config_id": {
+            "title": "Config Id",
+            "type": "string"
+          },
+          "json_count": {
+            "title": "Json Count",
+            "type": "integer"
+          },
+          "table_count": {
+            "title": "Table Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "config_id",
+          "json_count",
+          "table_count"
+        ],
+        "title": "WorkflowMcpAuditMismatch",
+        "type": "object"
+      },
+      "WorkflowMcpRowsResyncResponse": {
+        "properties": {
+          "audit_mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowMcpAuditMismatch"
+            },
+            "title": "Audit Mismatches",
+            "type": "array"
+          },
+          "audit_pairs": {
+            "title": "Audit Pairs",
+            "type": "integer"
+          },
+          "audit_workflows": {
+            "title": "Audit Workflows",
+            "type": "integer"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "rewritten": {
+            "title": "Rewritten",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "unchanged": {
+            "title": "Unchanged",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dry_run",
+          "rewritten",
+          "unchanged",
+          "skipped",
+          "audit_pairs",
+          "audit_workflows",
+          "audit_mismatches",
+          "ok"
+        ],
+        "title": "WorkflowMcpRowsResyncResponse",
+        "type": "object"
+      },
       "WorkflowMode": {
         "enum": [
           "Autonomous",
@@ -44737,6 +44844,58 @@
         "summary": "Reactivate User",
         "tags": [
           "user-management"
+        ]
+      }
+    },
+    "/v1/admin/workflows/resync-mcp-rows": {
+      "post": {
+        "description": "Rebuild the `workflow_mcp_servers` rows of every stored workflow and audit the table.\n\nRun once after a rolling deploy, when no pod of the old version is left: old pods save workflows without\nwriting the rows. Only workflows whose rows differ from the stored YAML-derived data are rewritten, so a\nrepeated call is harmless. With `dry_run=true` nothing is written; `rewritten` is then the number of workflows\na real run would rewrite.\n\n`ok` is true when no workflow was skipped and the audit finds no per-config difference between the stored\nworkflows and the table. Refused with 409 while another re-sync is running.",
+        "operationId": "resync_workflow_mcp_rows_v1_admin_workflows_resync_mcp_rows_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowMcpRowsResyncResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Resync Workflow Mcp Rows",
+        "tags": [
+          "Admin"
         ]
       }
     },
@@ -62861,7 +63020,7 @@
     },
     "/v1/assistants": {
       "get": {
-        "description": "Returns all saved assistants",
+        "description": "Returns all saved assistants\n\nSupports filtering via the 'filters' parameter (JSON object):\n- mcp_config_ids: Only assistants using (enabled, custom copies included) any of these MCP catalog\n  entries (array of strings, at most 400); unknown ids match nothing; an empty array or an absent value\n  means no filter. It only narrows the list, visibility rules do not change.",
         "operationId": "index_assistants_v1_assistants_get",
         "parameters": [
           {
@@ -77907,6 +78066,28 @@
               "title": "Active Only",
               "type": "boolean"
             }
+          },
+          {
+            "description": "Admins and maintainers only: order by linked assistants + skills + workflows, descending or ascending (ties by name). Ignored for other users; the default is name order.",
+            "in": "query",
+            "name": "sort_by_usage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Admins and maintainers only: order by linked assistants + skills + workflows, descending or ascending (ties by name). Ignored for other users; the default is name order.",
+              "title": "Sort By Usage"
+            }
           }
         ],
         "responses": {
@@ -83807,7 +83988,7 @@
     },
     "/v1/skills": {
       "get": {
-        "description": "List skills accessible to the current user.\n\nReturns skills that the user can access based on visibility rules:\n- Own skills (any visibility)\n- Project skills where user has project access\n- Public skills\n\nSupports filtering via the 'filters' parameter (JSON object):\n- scope: Filter by access scope:\n  - \"marketplace\": Only PUBLIC skills\n  - \"project\": Only non-marketplace skills (PROJECT and PRIVATE)\n  - \"project_with_marketplace\": Both project-specific AND marketplace skills\n    (requires 'project' filter)\n  - <project-name>: Specific project skills (excludes PUBLIC)\n- project: Filter by project name (string or array). Required when scope=\"project_with_marketplace\"\n- visibility: Filter by visibility level (private, project, public)\n- categories: Filter by categories (array of category values)\n- search: Search by skill name (case-insensitive)\n- created_by: Filter by creator user name\n\nSupports sorting via 'sort_by' parameter:\n- assistants_count: Sort by number of assistants using the skill (descending)\n- created_date: Sort by creation date (descending)\n- relevance: Sort by relevance with context-aware 4-priority ranking\n\n  WITHOUT project filter (chat with assistant):\n    1. User's own non-marketplace skills (all projects)\n    2. User's own marketplace skills (PUBLIC)\n    3. Other users' non-marketplace skills (all accessible projects)\n    4. Other users' marketplace skills (PUBLIC)\n  Example: ?assistant_id=X&sort_by=relevance\n\n  WITH project filter (assistant editing):\n    1. User's own non-marketplace skills (all projects)\n    2. User's own marketplace skills (PUBLIC)\n    3. Other users' non-marketplace skills from specified project only\n    4. Other users' marketplace skills (PUBLIC)\n  Example: ?filters={\"project\":\"demo\",\"scope\":\"project_with_marketplace\"}&sort_by=relevance\n- Default: relevance when assistant_id OR single project provided, otherwise\n  created_date (non-marketplace) or assistants_count (marketplace)",
+        "description": "List skills accessible to the current user.\n\nReturns skills that the user can access based on visibility rules:\n- Own skills (any visibility)\n- Project skills where user has project access\n- Public skills\n\nSupports filtering via the 'filters' parameter (JSON object):\n- scope: Filter by access scope:\n  - \"marketplace\": Only PUBLIC skills\n  - \"project\": Only non-marketplace skills (PROJECT and PRIVATE)\n  - \"project_with_marketplace\": Both project-specific AND marketplace skills\n    (requires 'project' filter)\n  - <project-name>: Specific project skills (excludes PUBLIC)\n- project: Filter by project name (string or array). Required when scope=\"project_with_marketplace\"\n- visibility: Filter by visibility level (private, project, public)\n- categories: Filter by categories (array of category values)\n- search: Search by skill name (case-insensitive)\n- created_by: Filter by creator user name\n- mcp_config_ids: Only skills using (enabled, custom copies included) any of these MCP catalog\n  entries (array of strings, at most 400); unknown ids match nothing; an empty array or an absent value\n  means no filter. It only narrows the list, visibility rules do not change.\n\nSupports sorting via 'sort_by' parameter:\n- assistants_count: Sort by number of assistants using the skill (descending)\n- created_date: Sort by creation date (descending)\n- relevance: Sort by relevance with context-aware 4-priority ranking\n\n  WITHOUT project filter (chat with assistant):\n    1. User's own non-marketplace skills (all projects)\n    2. User's own marketplace skills (PUBLIC)\n    3. Other users' non-marketplace skills (all accessible projects)\n    4. Other users' marketplace skills (PUBLIC)\n  Example: ?assistant_id=X&sort_by=relevance\n\n  WITH project filter (assistant editing):\n    1. User's own non-marketplace skills (all projects)\n    2. User's own marketplace skills (PUBLIC)\n    3. Other users' non-marketplace skills from specified project only\n    4. Other users' marketplace skills (PUBLIC)\n  Example: ?filters={\"project\":\"demo\",\"scope\":\"project_with_marketplace\"}&sort_by=relevance\n- Default: relevance when assistant_id OR single project provided, otherwise\n  created_date (non-marketplace) or assistants_count (marketplace)",
         "operationId": "list_skills_v1_skills_get",
         "parameters": [
           {
@@ -86868,6 +87049,7 @@
     },
     "/v1/workflows": {
       "get": {
+        "description": "List workflows. `filters` is a JSON object; besides the common keys it accepts `mcp_config_ids`: a list of\nMCP config ids (or one string, at most 400). It keeps workflows with an enabled entry using any of them (custom\ncopies included) in an assistant or tool node; unknown ids match nothing and `[]` means no filter.",
         "operationId": "get_workflows_v1_workflows_get",
         "parameters": [
           {

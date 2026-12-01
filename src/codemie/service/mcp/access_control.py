@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from codemie.configs import logger
 from codemie.configs.customer_config import customer_config
@@ -79,6 +80,7 @@ class NodeAddress:
     kind: Literal["assistant", "tool"]
     index: int
     server_index: int | None = None
+    node_id: str | None = None
 
     def render(self) -> str:
         if self.kind == "assistant":
@@ -86,10 +88,24 @@ class NodeAddress:
         return f"tools[{self.index}].mcp_server"
 
 
+ASSISTANT_MCP_LOCATION_HINT = "Open the assistant's MCP servers section and remove the server or switch it off."
+
 UnavailableReason = Literal["missing", "inactive", "not_public"]
 
 
 _REASON_TEXT: dict[str, str] = {"missing": "not found", "inactive": "inactive", "not_public": "not public"}
+
+# One message for every reason, so users cannot probe which catalogue entries exist; the reason goes to the log.
+UNAVAILABLE_WORKFLOW_MCP_MESSAGE = (
+    "MCP server '{name}' is not available. Remove it, choose another server, or set `enabled: false`."
+)
+
+
+class UnavailableLink(NamedTuple):
+    """An enabled catalogue link whose entry cannot be used, with where it sits (None when unknown)."""
+
+    address: NodeAddress | None
+    server: MCPServerDetails
 
 
 def is_enabled(server: MCPServerDetails) -> bool:
@@ -97,13 +113,98 @@ def is_enabled(server: MCPServerDetails) -> bool:
     return getattr(server, "enabled", True) is not False
 
 
+def uses_catalogue_entry(server: MCPServerDetails) -> bool:
+    """An enabled entry that points at a catalogue entry, custom copies included.
+
+    Answers "who uses this entry" (counts, filters, sort, delete guard): a custom copy runs from its own
+    configuration, but its sign-in is read from the entry. The SQL twin is `uses_catalogue_clause` in
+    `service/mcp/link_predicate.py`.
+    """
+    return is_enabled(server) and bool(server.mcp_config_id)
+
+
 def is_link(server: MCPServerDetails) -> bool:
     """An enabled entry that points at a catalogue entry and does not use its own configuration.
 
-    Note: an enabled custom-config entry (use_custom_config) carrying an id is not a link here, while
-    management.py:582-603 counts it as one. EPMCDME-16490 decides which reading wins.
+    Answers "must this entry be valid in the catalogue" (save, restore, workflow checks): custom copies are
+    not checked. The SQL twin of this predicate is `link_clause` in `service/mcp/link_predicate.py`.
     """
-    return is_enabled(server) and bool(server.mcp_config_id) and not server.use_custom_config
+    return uses_catalogue_entry(server) and not server.use_custom_config
+
+
+EntryDecision = Literal["keep", "keep_without_id", "drop"]
+
+
+def entry_row_decision(
+    enabled: bool,  # noqa: ARG001 # NOSONAR - part of the entry shape; `enabled` does not change the outcome
+    use_custom_config: bool,
+    mcp_config_id: str | None,
+    existing_ids: set[str] | frozenset[str],
+) -> EntryDecision:
+    """What to do with one stored MCP entry given the ids that still exist in the `mcp_configs` catalogue.
+
+    An entry without an id is kept. A custom copy whose config is gone keeps its entry without the id; any
+    other entry (link or disabled) whose config is gone is dropped. `enabled` does not change the outcome.
+    """
+    if not mcp_config_id or mcp_config_id in existing_ids:
+        return "keep"
+    return "keep_without_id" if use_custom_config else "drop"
+
+
+class WorkflowMcpRowValues(TypedDict):
+    node_kind: Literal["assistant", "tool"]
+    node_id: str | None
+    position: int
+    mcp_config_id: str | None
+    enabled: bool
+    use_custom_config: bool
+
+
+def _get(obj: Any, name: str, default: Any = None) -> Any:
+    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+def _entry_row(
+    kind: Literal["assistant", "tool"], node_id: str | None, position: int, entry: Any, existing_ids: set[str]
+) -> WorkflowMcpRowValues | None:
+    if entry is None:
+        return None
+    enabled = _get(entry, "enabled", True) is not False
+    custom = bool(_get(entry, "use_custom_config", False))
+    config_id = _get(entry, "mcp_config_id")
+    config_id = config_id if isinstance(config_id, str) and config_id else None  # raw JSON may hold anything
+    decision = entry_row_decision(enabled, custom, config_id, existing_ids)
+    if decision == "drop":
+        return None
+    return WorkflowMcpRowValues(
+        node_kind=kind,
+        node_id=node_id,
+        position=position,
+        mcp_config_id=None if decision == "keep_without_id" else config_id,
+        enabled=enabled,
+        use_custom_config=custom,
+    )
+
+
+def rebuild_workflow_rows(assistants: Any, tools: Any, existing_config_ids: set[str]) -> list[WorkflowMcpRowValues]:
+    """Projection rows for a workflow's MCP entries: `assistants[].mcp_servers[]` and `tools[].mcp_server`.
+
+    Pure: no session. Entries (dicts or models) are judged by `entry_row_decision`; `assistant_id` references
+    are never followed. Non-list input yields no rows.
+    """
+    rows: list[WorkflowMcpRowValues] = []
+    for node in assistants if isinstance(assistants, list) else []:
+        servers = _get(node, "mcp_servers")
+        node_id = _get(node, "id") or None
+        for position, entry in enumerate(servers if isinstance(servers, list) else []):
+            row = _entry_row("assistant", node_id, position, entry, existing_config_ids)
+            if row:
+                rows.append(row)
+    for node in tools if isinstance(tools, list) else []:
+        row = _entry_row("tool", _get(node, "id") or None, 0, _get(node, "mcp_server"), existing_config_ids)
+        if row:
+            rows.append(row)
+    return rows
 
 
 def unavailable_reason(entry: MCPConfig | None) -> UnavailableReason | None:
@@ -144,14 +245,9 @@ def _build_catalog_map(mcp_servers: list[MCPServerDetails]) -> dict[str, MCPConf
     return result
 
 
-def after_workflow_links_changed(workflow: WorkflowConfig) -> None:
-    """Seam called after a workflow was saved with MCP links that may differ from the stored ones. A no-op here.
-
-    Called today by workflow rollback and by preconfigured workflows (always after the save, not only when a link
-    was disabled). NOT called by workflow create, update or the workflow generator, and the MCP check
-    (`validate_workflow_mcp`) is likewise made by each caller itself. EPMCDME-16640 fills the seam in and must
-    cover those write paths too; it must not assume the seam already sees every workflow write.
-    """
+def build_catalog_map(mcp_servers: list[MCPServerDetails]) -> dict[str, MCPConfig]:
+    """Catalogue entries keyed by id for the given servers."""
+    return _build_catalog_map(mcp_servers)
 
 
 class CatalogLookupError(Exception):
@@ -196,25 +292,47 @@ class MCPAccessControlService:
             )
 
     @staticmethod
-    def _validate_catalog_entries(
-        catalog_refs: list[MCPServerDetails],
-        catalog_map: dict[str, MCPConfig],
-    ) -> None:
-        unavailable: list[MCPServerDetails] = []
-        for server in catalog_refs:
+    def find_unavailable_links(
+        nodes: Iterable[tuple[NodeAddress | None, MCPServerDetails]],
+        catalog_map: dict[str, MCPConfig] | None = None,
+    ) -> list[UnavailableLink]:
+        """Links (see is_link) whose catalogue entry is missing, inactive or not public. Never raises.
+
+        Each node is reported on its own, so one server in two nodes gives two results. The exact reason is
+        logged here and nowhere else.
+        """
+        links = [(address, server) for address, server in nodes if is_link(server)]
+        if not links:
+            return []
+        if catalog_map is None:
+            catalog_map = _build_catalog_map([server for _, server in links])
+        result: list[UnavailableLink] = []
+        for address, server in links:
             config_id = server.mcp_config_id
-            if not config_id:
-                continue
             reason = unavailable_reason(catalog_map.get(config_id))
             if reason is None:
                 continue
-            # The exact reason stays in the log; users get one message, so they cannot probe which entries exist.
             logger.warning(f"MCP server {server.name!r} refused: catalog entry {config_id!r} is {_REASON_TEXT[reason]}")
-            unavailable.append(server)
+            result.append(UnavailableLink(address, server))
+        return result
+
+    @staticmethod
+    def _validate_catalog_entries(
+        catalog_refs: list[MCPServerDetails],
+        catalog_map: dict[str, MCPConfig],
+        include_location_hint: bool = False,
+    ) -> None:
+        unavailable = [
+            link.server
+            for link in MCPAccessControlService.find_unavailable_links(
+                ((None, s) for s in catalog_refs if s.mcp_config_id), catalog_map
+            )
+        ]
         if unavailable:
             raise ValidationException(
                 f"MCP server not available in the catalogue: {_labels(unavailable)}. "
                 f"Choose another MCP server or ask your administrator."
+                + (f" {ASSISTANT_MCP_LOCATION_HINT}" if include_location_hint else "")
             )
 
     @staticmethod
@@ -231,12 +349,12 @@ class MCPAccessControlService:
             MCPAccessControlService._validate_restricted_mode(mcp_servers)
 
     @staticmethod
-    def check_catalog(links: list[MCPServerDetails]) -> None:
+    def check_catalog(links: list[MCPServerDetails], include_location_hint: bool = False) -> None:
         if links:
-            MCPAccessControlService._validate_catalog_entries(links, _build_catalog_map(links))
+            MCPAccessControlService._validate_catalog_entries(links, _build_catalog_map(links), include_location_hint)
 
     @staticmethod
-    def validate_on_save(mcp_servers: list[MCPServerDetails]) -> None:
+    def validate_on_save(mcp_servers: list[MCPServerDetails], include_location_hint: bool = False) -> None:
         """Validate MCP servers before persisting. Raises ValidationException on violation.
 
         Duplicates and catalogue availability are checked over links only, so a disabled entry always saves.
@@ -246,7 +364,7 @@ class MCPAccessControlService:
         MCPAccessControlService.check_restricted(mcp_servers)
         links = [s for s in mcp_servers if is_link(s)]
         MCPAccessControlService.check_duplicates(links)
-        MCPAccessControlService.check_catalog(links)
+        MCPAccessControlService.check_catalog(links, include_location_hint)
 
     @staticmethod
     def validate_on_restore(mcp_servers: list[MCPServerDetails] | None) -> None:
@@ -324,10 +442,12 @@ class MCPAccessControlService:
         return list(mcp_servers)
 
     @classmethod
-    def sanitize_for_save(cls, mcp_servers: list[MCPServerDetails] | None) -> list[MCPServerDetails]:
+    def sanitize_for_save(
+        cls, mcp_servers: list[MCPServerDetails] | None, include_location_hint: bool = False
+    ) -> list[MCPServerDetails]:
         """Validate; inline overrides are preserved and win over the catalog at runtime."""
         servers = mcp_servers or []
-        cls.validate_on_save(servers)
+        cls.validate_on_save(servers, include_location_hint)
         return list(servers)
 
     @staticmethod
@@ -336,10 +456,10 @@ class MCPAccessControlService:
         nodes: list[tuple[NodeAddress, MCPServerDetails]] = []
         for i, assistant in enumerate(workflow.assistants or []):
             for j, server in enumerate(assistant.mcp_servers or []):
-                nodes.append((NodeAddress("assistant", i, j), server))
+                nodes.append((NodeAddress("assistant", i, j, getattr(assistant, "id", None) or None), server))
         for k, tool in enumerate(workflow.tools or []):
             if tool.mcp_server:
-                nodes.append((NodeAddress("tool", k), tool.mcp_server))
+                nodes.append((NodeAddress("tool", k, None, getattr(tool, "id", None) or None), tool.mcp_server))
         return nodes
 
     @classmethod
@@ -348,10 +468,11 @@ class MCPAccessControlService:
         return [server for _, server in cls.collect_workflow_mcp_nodes(workflow)]
 
     @classmethod
-    def validate_workflow_mcp(cls, workflow: WorkflowConfig) -> None:
+    def validate_workflow_mcp(cls, workflow: WorkflowConfig, *, include_catalog: bool = True) -> None:
         """Validate a workflow's MCP servers: duplicates per node, restricted mode and catalogue over all nodes.
 
         The same catalogue entry may be used by several nodes; only a repeat inside one node is refused.
+        With include_catalog=False the catalogue check is left to the caller (structured resource validation).
         """
         nodes = cls.collect_workflow_mcp_nodes(workflow)
         if not nodes:
@@ -364,7 +485,8 @@ class MCPAccessControlService:
                 per_node.setdefault((address.kind, address.index), []).append(server)
         for links in per_node.values():
             cls.check_duplicates(links)
-        cls.check_catalog([s for s in servers if is_link(s)])
+        if include_catalog:
+            cls.check_catalog([s for s in servers if is_link(s)])
 
     @classmethod
     def validate_and_strip_workflow_mcp_servers(cls, workflow: WorkflowConfig) -> None:

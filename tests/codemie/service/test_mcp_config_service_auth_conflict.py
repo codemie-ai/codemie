@@ -153,7 +153,6 @@ class TestMCPConfigServiceCreateAuthConfigConflict:
             "is_public": True,
             "is_system": True,
             "created_by": None,
-            "usage_count": 0,
             "is_active": True,
             "date": None,
             "update_date": None,

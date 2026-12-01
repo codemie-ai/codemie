@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Add workflow_mcp_servers projection table with migration/backfill, re-sync and replace-on-save in all workflow save paths, plus workflow counts, mcp_config_ids filter, delete guard, sort, and usage_count removal from the MCP API (EPMCDME-16640).",
+  "generated": "2026-11-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New WorkflowMcpServer model, Alembic migration with backfill, re-sync command, MCPConfigService (LINKED_ASSET_TYPES third entry drives counts/guard/sort), WorkflowService, WorkflowVersionService, WorkflowGeneratorService, preconfigured_workflows, access_control seam, compose filter, WorkflowFilter and routers. Reuses link_clause and count_links_by_config, but the workflow projection differs: YAML is the source and the parent is not attached to the rows mixin." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the assistant/skill MCP rows (e4c1a7b9d2f6, apply_delete_rule). It does not cover the workflow-specific replace-on-save outside the flush hook. Risks: backfill over possibly malformed JSON, rolling deploy with old pods not writing the table, RESTRICT FK vs delete guard, and writers not named in the ticket (bedrock save, llm_retirement, schema_url update)." },
+    { "dimension": "file_change_estimate", "reason": "About 15 or more production files (model, migration, env.py, five save paths, three further writers, filter, router, mcp_config service/model/router) plus tests and an OpenAPI baseline regeneration." },
+    { "dimension": "affected_layers", "reason": "Model/DB with a schema migration, service, repository/filter and API layers, plus deployment scripts." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped to XL: touches multiple workflow writers and shared MCP counts/guard",
+    "Affected Layers L: schema change with migration and backfill",
+    "Technical Risk L: data migration, and the delete guard touches shared MCP config deletion"
+  ],
+  "split_recommendation": null
+}

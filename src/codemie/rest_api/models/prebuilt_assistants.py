@@ -47,7 +47,7 @@ from codemie_tools.git.github.tools_vars import (
 from codemie.enterprise.plugin import get_plugin_toolkit_ui_info
 from codemie_tools.core.project_management.confluence.tools_vars import GENERIC_CONFLUENCE_TOOL
 from codemie_tools.core.project_management.jira.tools_vars import GENERIC_JIRA_TOOL
-from codemie.rest_api.models.assistant import AssistantBase, ToolKitDetails
+from codemie.rest_api.models.assistant import AssistantBase, McpServersFieldMixin, ToolKitDetails
 from codemie.rest_api.security.user import User
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.configs import logger
@@ -239,7 +239,7 @@ def cast_to_toolkit_details(toolkits: List[ToolKit]) -> List[ToolKitDetails]:
     return result
 
 
-class PrebuiltAssistant(AssistantBase):
+class PrebuiltAssistant(AssistantBase, McpServersFieldMixin):
     slug: str
     video_link: Optional[str] = None
 

@@ -23,13 +23,16 @@ from datetime import datetime, UTC
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, or_, and_, delete, literal_column, cast, String, case
+from sqlalchemy import func, or_, and_, delete, literal_column, cast, String, case, exists
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlmodel import Session, select
 
 from codemie.core.search_ranking import search_ranking
+from codemie.rest_api.models.mcp_rows import without_mcp_rows
+from codemie.rest_api.models.mcp_server_rows import SkillMcpServer
 from codemie.rest_api.models.skill import MarketplaceFilter, Skill, SkillSortBy, SkillVisibility, SkillCategory
 from codemie.rest_api.models.usage.skill_user_interaction import SkillUserInteraction
+from codemie.service.mcp.link_predicate import count_assets_using_config, uses_catalogue_clause
 
 
 @dataclass
@@ -258,13 +261,14 @@ class SkillRepository:
     # ============================================================================
 
     @staticmethod
-    def _apply_skill_filters(
+    def _apply_skill_filters(  # noqa: PLR0913 - mcp_config_ids joins a signature that was already over the limit
         query,
         project: list[str] | None = None,
         visibility: SkillVisibility | None = None,
         categories: list[SkillCategory] | None = None,
         search_query: str | None = None,
         created_by: str | None = None,
+        mcp_config_ids: list[str] | None = None,
     ):
         """
         Apply optional filters to skill query.
@@ -276,6 +280,8 @@ class SkillRepository:
             categories: Filter by categories (any match)
             search_query: Case-insensitive name or description search
             created_by: Filter by creator user name
+            mcp_config_ids: Keep only skills using any of these MCP configs (semi-join on
+                ``skill_mcp_servers``). None or an empty list means no filter.
 
         Returns:
             Filtered query
@@ -303,7 +309,16 @@ class SkillRepository:
             # Filter by creator user name (consistent with AssistantFilter)
             query = query.where(Skill.created_by["name"].astext == created_by)
 
+        if mcp_config_ids:
+            query = query.where(SkillRepository._mcp_link_exists(mcp_config_ids))
+
         return query
+
+    @staticmethod
+    def _mcp_link_exists(config_ids: list[str]):
+        """Narrowing predicate: the skill has a row using one of the config ids (`uses_catalogue_clause`)."""
+        row = SkillMcpServer
+        return exists().where(row.skill_id == Skill.id, row.mcp_config_id.in_(config_ids), uses_catalogue_clause(row))
 
     @staticmethod
     def get_assistants_count_for_skills(session: Session, skill_ids: list[str]) -> dict[str, int]:
@@ -341,6 +356,20 @@ class SkillRepository:
 
         # Filter to only requested skill_ids (in case assistant has other skills)
         return {row.skill_id: row.count for row in results if row.skill_id in skill_ids}
+
+    @staticmethod
+    def count_linked_by_mcp_config(session: Session, config_ids: list[str]) -> dict[str, int]:
+        """
+        Count the skills that use each given MCP config, over all skills.
+
+        Counted are `skill_mcp_servers` rows matching `uses_catalogue_clause` (enabled, catalogue id,
+        custom copies included).
+        One grouped query for all ids.
+
+        Returns:
+            Mapping of config id to the number of distinct skills using it (0 when none)
+        """
+        return count_assets_using_config(session, SkillMcpServer, SkillMcpServer.skill_id, config_ids)
 
     # ============================================================================
     # Core CRUD Operations
@@ -415,7 +444,8 @@ class SkillRepository:
     def delete(skill_id: str) -> bool:
         """Delete skill and cascade delete related interactions"""
         with Session(Skill.get_engine()) as session:
-            skill = session.get(Skill, skill_id)
+            # The MCP server rows go with the skill through the foreign key cascade: no need to load them.
+            skill = session.get(Skill, skill_id, options=[without_mcp_rows(Skill)])
             if not skill:
                 return False
 
@@ -431,8 +461,8 @@ class SkillRepository:
     # ============================================================================
 
     @staticmethod
-    def list_accessible_to_user(
-        user_id: str,
+    def list_accessible_to_user(  # noqa: PLR0913 # NOSONAR - mcp_config_ids joins a signature that was already over the limit
+        user_id: str,  # NOSONAR - S107, same reason
         user_applications: list[str],
         user_is_global_admin: bool = False,
         user_admin_projects: list[str] | None = None,
@@ -445,6 +475,7 @@ class SkillRepository:
         per_page: int = 20,
         marketplace_filter: MarketplaceFilter = MarketplaceFilter.DEFAULT,
         sort_by: SkillSortBy = SkillSortBy.CREATED_DATE,
+        mcp_config_ids: list[str] | None = None,
     ) -> SkillListResult:
         """
         List skills user can access with pagination.
@@ -475,6 +506,8 @@ class SkillRepository:
             page: Page number (0-indexed)
             per_page: Items per page
             marketplace_filter: Controls marketplace skill inclusion (DEFAULT/EXCLUDE/INCLUDE)
+            mcp_config_ids: Optional MCP config ids; keeps skills using any of them
+                (None = no filter, empty list = nothing)
             sort_by: Sort field (CREATED_DATE, ASSISTANTS_COUNT, or RELEVANCE)
                 Context-aware 4-priority sorting for RELEVANCE:
                 - WITHOUT project filter: 1) User non-PUBLIC, 2) User PUBLIC,
@@ -510,6 +543,7 @@ class SkillRepository:
                 categories=categories,
                 search_query=search_query,
                 created_by=created_by,
+                mcp_config_ids=mcp_config_ids,
             )
 
             # Get total count before pagination
@@ -686,7 +720,7 @@ class SkillRepository:
     def update_reaction_counts(skill_id: str, like_count: int, dislike_count: int) -> bool:
         """Update skill reaction counts"""
         with Session(Skill.get_engine()) as session:
-            skill = session.get(Skill, skill_id)
+            skill = session.get(Skill, skill_id, options=[without_mcp_rows(Skill)])
             if not skill:
                 return False
 
@@ -710,7 +744,10 @@ class SkillRepository:
         from codemie.rest_api.models.assistant import Assistant
 
         with Session(Skill.get_engine()) as session:
-            statement = select(Assistant).where(Assistant.skill_ids.contains([skill_id]))
+            # Only skill_ids changes: the MCP server rows are not loaded, so the save leaves them untouched.
+            statement = (
+                select(Assistant).where(Assistant.skill_ids.contains([skill_id])).options(without_mcp_rows(Assistant))
+            )
             assistants = session.exec(statement).all()
 
             for assistant in assistants:

@@ -22,6 +22,7 @@ from sqlmodel import Session, and_, select
 
 from codemie.rest_api.models.assistant import Assistant, Context, ContextType
 from codemie.rest_api.models.index import IndexInfo
+from codemie.rest_api.models.mcp_rows import without_mcp_rows
 
 
 def _same_key_still_exists(project: str, repo_name: str, context_type: ContextType) -> bool:
@@ -44,13 +45,18 @@ def detach_datasource_from_assistants(datasource: IndexInfo) -> int:
     target = Context(context_type=context_type, name=datasource.repo_name)
     updated = 0
     with Session(Assistant.get_engine()) as session:
-        statement = select(Assistant).where(
-            and_(
-                Assistant.project == datasource.project_name,
-                Assistant.context.cast(JSONB).contains(  # type: ignore[attr-defined]
-                    [{"name": datasource.repo_name, "context_type": context_type}]
-                ),
+        # Only the context changes: the MCP server rows are not loaded, so the save leaves them untouched.
+        statement = (
+            select(Assistant)
+            .where(
+                and_(
+                    Assistant.project == datasource.project_name,
+                    Assistant.context.cast(JSONB).contains(  # type: ignore[attr-defined]
+                        [{"name": datasource.repo_name, "context_type": context_type}]
+                    ),
+                )
             )
+            .options(without_mcp_rows(Assistant))
         )
         for assistant in session.exec(statement).all():
             if assistant.project != datasource.project_name:

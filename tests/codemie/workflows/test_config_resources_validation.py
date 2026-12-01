@@ -1194,3 +1194,201 @@ def test_resource_validation_accepts_workflow_loaded_from_db(mock_user):
         patch(f"{_RES}.validate_tool_access", return_value=[]),
     ):
         validate_workflow_config_resources_availability(config, mock_user)
+
+
+# --- Unavailable MCP links -------------------------------------------------------------------------------------
+
+_MCP_YAML = """\
+assistants:
+  - id: asst_a
+    model: gpt-4o
+    mcp_servers:
+      - name: srv-a
+        enabled: true
+  - id: asst_b
+    model: gpt-4o
+    mcp_servers:
+      - name: srv-a
+        enabled: true
+tools:
+  - id: tool_a
+    tool: mcp
+    mcp_server:
+      name: srv-t
+      enabled: true
+  - id: tool_unused
+    tool: mcp
+    mcp_server:
+      name: srv-u
+      enabled: true
+states:
+  - id: s1
+    assistant_id: asst_b
+    next: {state_id: s2}
+  - id: s2
+    assistant_id: asst_a
+    next: {state_id: s3}
+  - id: s3
+    assistant_id: asst_a
+    next: {state_id: end}
+  - id: s4
+    tool_id: tool_a
+    next: {state_id: end}
+"""
+
+
+def _link(kind, index, server_index, node_id, name):
+    from codemie.rest_api.models.assistant import MCPServerDetails
+    from codemie.service.mcp.access_control import NodeAddress, UnavailableLink
+
+    return UnavailableLink(NodeAddress(kind, index, server_index, node_id), MCPServerDetails(name=name, enabled=True))
+
+
+def _mcp_error(links, yaml_text=_MCP_YAML, **kwargs):
+    from codemie.workflows.validation.line_lookup import extract_line_numbers
+
+    return WorkflowConfigResourcesValidationError(
+        [],
+        [],
+        [],
+        [],
+        yaml.safe_load(yaml_text),
+        extract_line_numbers(yaml_text),
+        unavailable_mcp=links,
+        **kwargs,
+    )
+
+
+def test_mcp_only_problem_renders_message_and_text():
+    from codemie.service.mcp.access_control import UNAVAILABLE_WORKFLOW_MCP_MESSAGE
+
+    exc = _mcp_error([_link("assistant", 0, 0, "asst_a", "srv-a")])
+    errors = exc.to_dict()["errors"]
+    assert len(errors) == 1
+    assert errors[0]["message"] == UNAVAILABLE_WORKFLOW_MCP_MESSAGE.format(name="srv-a")
+    assert errors[0]["message"] in str(exc)
+
+
+def test_mcp_issue_per_occurrence_two_nodes_two_issues():
+    exc = _mcp_error([_link("assistant", 0, 0, "asst_a", "srv-a"), _link("assistant", 1, 0, "asst_b", "srv-a")])
+    errors = exc.to_dict()["errors"]
+    assert len(errors) == 2
+    assert len({e["id"] for e in errors}) == 2
+    assert [e["state_id"] for e in errors] == ["s2", "s1"]
+
+
+def test_mcp_shared_node_reports_first_using_state():
+    exc = _mcp_error([_link("assistant", 0, 0, "asst_a", "srv-a")])
+    assert exc.to_dict()["errors"][0]["state_id"] == "s2"
+
+
+def test_mcp_unused_node_has_no_state_id():
+    exc = _mcp_error([_link("tool", 1, None, "tool_unused", "srv-u")])
+    assert "state_id" not in exc.to_dict()["errors"][0]
+
+
+def test_mcp_assistant_and_tool_issues_both_carry_mcp_name_meta():
+    exc = _mcp_error([_link("assistant", 0, 0, "asst_a", "srv-a"), _link("tool", 0, None, "tool_a", "srv-t")])
+    assistant_issue, tool_issue = exc.to_dict()["errors"]
+    assert assistant_issue["path"] == "name"
+    assert assistant_issue["meta"] == {"mcp_name": "srv-a"}
+    assert tool_issue["path"] == "mcp_server.name"
+    assert tool_issue["meta"] == {"mcp_name": "srv-t"}
+    assert tool_issue["state_id"] == "s4"
+
+
+def test_mcp_config_line_points_to_entry_and_none_when_unresolved():
+    exc = _mcp_error([_link("assistant", 0, 0, "asst_a", "srv-a")])
+    assert exc.to_dict()["errors"][0]["config_line"] == 5
+    bare = WorkflowConfigResourcesValidationError(
+        [], [], [], [], unavailable_mcp=[_link("assistant", 0, 0, "asst_a", "srv-a")]
+    )
+    assert "config_line" not in bare.to_dict()["errors"][0]
+
+
+def test_mcp_combined_with_other_resource_issue_in_one_error():
+    exc = WorkflowConfigResourcesValidationError(
+        [("asst_ref_1", "asst_1", "state_1")],
+        [],
+        [],
+        [],
+        unavailable_mcp=[_link("assistant", 0, 0, "asst_a", "srv-a")],
+    )
+    assert len(exc.to_dict()["errors"]) == 2
+    assert "Assistants do not exist" in str(exc)
+    assert "srv-a" in str(exc)
+
+
+def test_mcp_default_is_empty():
+    exc = WorkflowConfigResourcesValidationError([], [], [], [])
+    assert exc.unavailable_mcp == []
+    assert exc.to_dict()["errors"] == []
+
+
+@patch("codemie.workflows.validation.resources._is_tool_available", side_effect=AssertionError("must not probe"))
+def test_tool_with_unavailable_mcp_is_not_probed_by_id(mock_is_tool_available, mock_workflow_config, mock_user):
+    mock_workflow_config.tools = [MagicMock(id="tool_a", tool="jira_search")]
+    mock_workflow_config.states = [MagicMock(id="s1", tool_id="tool_a")]
+    unavailable = _validate_tools_avaiability(
+        mock_workflow_config, mock_user, unavailable_mcp=[_link("tool", 0, None, "tool_a", "srv-t")]
+    )
+    assert unavailable == []
+    mock_is_tool_available.assert_not_called()
+
+
+@patch("codemie.workflows.validation.resources._is_tool_available", return_value=True)
+def test_tool_without_id_is_skipped_by_position_only(mock_is_tool_available, mock_workflow_config, mock_user):
+    mock_workflow_config.tools = [MagicMock(id=None, tool="a"), MagicMock(id=None, tool="b")]
+    mock_workflow_config.states = []
+    _validate_tools_avaiability(
+        mock_workflow_config, mock_user, unavailable_mcp=[_link("tool", 1, None, None, "srv-t")]
+    )
+    assert [c.args[1].tool for c in mock_is_tool_available.call_args_list] == ["a"]
+
+
+@patch("codemie.workflows.validation.resources._is_assistant_available", return_value=True)
+@patch("codemie.workflows.validation.resources._is_tool_available", side_effect=AssertionError("must not probe"))
+@patch("codemie.workflows.validation.resources._is_datasource_available", return_value=True)
+@patch("codemie.workflows.validation.resources._validate_referenced_assistants_integrations", return_value=[])
+def test_validate_reports_tool_node_mcp_issue_without_probing_the_server(
+    mock_ref_integrations, mock_ds, mock_tool, mock_asst, mock_workflow_config, mock_user
+):
+    mock_workflow_config.assistants = []
+    mock_workflow_config.tools = [MagicMock(id="tool_a", tool="jira_search")]
+    mock_workflow_config.states = [MagicMock(id="s4", tool_id="tool_a")]
+    mock_workflow_config.yaml_config = "normalized: true\n"
+    mock_workflow_config._source_yaml_config = _MCP_YAML
+    with pytest.raises(WorkflowConfigResourcesValidationError) as exc_info:
+        validate_workflow_config_resources_availability(
+            mock_workflow_config,
+            mock_user,
+            unavailable_mcp=[_link("tool", 0, None, "tool_a", "srv-t")],
+        )
+    errors = exc_info.value.to_dict()["errors"]
+    assert len(errors) == 1
+    assert errors[0]["path"] == "mcp_server.name"
+    assert errors[0]["meta"] == {"mcp_name": "srv-t"}
+    mock_tool.assert_not_called()
+
+
+@patch("codemie.workflows.validation.resources._is_assistant_available", return_value=True)
+@patch("codemie.workflows.validation.resources._is_tool_available", return_value=True)
+@patch("codemie.workflows.validation.resources._is_datasource_available", return_value=True)
+@patch("codemie.workflows.validation.resources._validate_referenced_assistants_integrations", return_value=[])
+def test_validate_raises_for_only_mcp_problems_with_source_yaml_lines(
+    mock_ref_integrations, mock_ds, mock_tool, mock_asst, mock_workflow_config, mock_user
+):
+    mock_workflow_config.assistants = []
+    mock_workflow_config.tools = []
+    mock_workflow_config.states = []
+    mock_workflow_config.yaml_config = "normalized: true\n"
+    mock_workflow_config._source_yaml_config = _MCP_YAML
+    with pytest.raises(WorkflowConfigResourcesValidationError) as exc_info:
+        validate_workflow_config_resources_availability(
+            mock_workflow_config,
+            mock_user,
+            unavailable_mcp=[_link("assistant", 0, 0, "asst_a", "srv-a")],
+        )
+    error = exc_info.value.to_dict()["errors"][0]
+    assert error["config_line"] == 5
+    assert error["state_id"] == "s2"

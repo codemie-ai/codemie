@@ -598,7 +598,7 @@ def _mcp_workflow(states: list[dict]) -> WorkflowConfig:
 def _stage_that_records(schema):
     """A stand-in resource stage: like the real one it hands the schema of the MCP tool it selected to the sink."""
 
-    def stage(workflow_config, user, schema_sink=None):
+    def stage(workflow_config, user, schema_sink=None, unavailable_mcp=None):
         if schema_sink is not None:
             schema_sink("mcp-1", schema)
 
@@ -646,7 +646,7 @@ def test_a_stage_that_reports_no_schema_leaves_the_tool_unverified():
 def test_the_resolver_answers_unknown_while_the_stage_is_still_running():
     seen = {}
 
-    def stage(workflow_config, user, schema_sink=None):
+    def stage(workflow_config, user, schema_sink=None, unavailable_mcp=None):
         resolver = schema_sink.__self__
         resolver.record_mcp_args_schema("mcp-1", _model({"query": True}))
         seen["during"] = resolver.mandatory_params(_mcp_tool("mcp-1"))
@@ -662,7 +662,7 @@ def test_the_resolver_answers_unknown_while_the_stage_is_still_running():
 def test_a_stage_that_raises_never_enables_the_lookup_and_the_linker_does_not_run():
     seen = {}
 
-    def stage(workflow_config, user, schema_sink=None):
+    def stage(workflow_config, user, schema_sink=None, unavailable_mcp=None):
         seen["resolver"] = schema_sink.__self__
         raise ValueError("resources are missing")
 

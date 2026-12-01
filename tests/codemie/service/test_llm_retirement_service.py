@@ -240,6 +240,20 @@ class TestRetireWorkflows:
         assert session.add.call_count == exp_updated
         assert session.expunge.call_count == exp_skipped
 
+    def test_workflow_whose_parsed_columns_cannot_be_derived_is_skipped_not_fatal(self):
+        """A YAML that parses but no longer validates must skip that workflow, not fail the whole retirement."""
+        wf_invalid = self._make_workflow(1, "invalid", _VALID_YAML)
+        wf_invalid.derive_columns_from_yaml_if_stale.side_effect = ValueError("no longer validates")
+        wf_valid = self._make_workflow(2, "valid", _VALID_YAML)
+        session = self._make_session([wf_invalid, wf_valid])
+
+        updated, skipped = LLMRetirementService._retire_workflows(session, "deprecated-gpt-4", "gpt-4.1")
+
+        assert (updated, skipped) == (1, 1)
+        session.expunge.assert_called_once_with(wf_invalid)
+        session.add.assert_called_once_with(wf_valid)
+        wf_valid.derive_columns_from_yaml_if_stale.assert_called_once_with()
+
     def test_broken_workflow_is_expunged_before_valid_workflow_is_added(self):
         """expunge(broken) must happen so the broken workflow's dirty state is never flushed."""
         wf_broken = self._make_workflow(1, "broken", _BROKEN_YAML)

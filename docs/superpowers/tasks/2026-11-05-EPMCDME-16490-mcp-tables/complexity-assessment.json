@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "task": "Move assistant and skill mcp_servers JSON columns into two FK tables with Alembic backfill/downgrade, a sync mechanism across all writers, migrated readers and raw-SQL consumers, and a count/filter/delete-guard/sort read layer on MCP configs (EPMCDME-16490).",
+  "generated": "2026-11-06T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New child tables, shared AssistantBase (5 classes), BaseModelWithSQLSupport CRUD, SkillRepository, ~20 readers, 3 raw-SQL consumers, preconfigured-assistants script, and MCPConfigService read layer; new sync abstraction." },
+    { "dimension": "requirements_clarity", "reason": "30 acceptance criteria exist, but the sync mechanism, the mcp_servers attribute design on shared models, the lossless split of MCPServerDetails fields (settings, tools, auth token) and the filter plumbing from an unmerged branch are still open." },
+    { "dimension": "technical_risk", "reason": "No Relationship or ORM hook precedent, detached-merge pattern, two transient copies that must not write, lossless backfill with downgrade during rolling update, raw SQL breaking at migration time with no tests. Closest pattern (guardrail assignment table synced by explicit calls) does not cover hydration on load or nested secret-bearing settings." },
+    { "dimension": "file_change_estimate", "reason": "Estimated 16+ modified source files plus new model/migration/test files, and many of the 56 test files referencing mcp_servers need updates." },
+    { "dimension": "affected_layers", "reason": "API routers, services, repositories, DB schema migration, raw SQL analytics, and deployment script; schema migration with data backfill." }
+  ],
+  "red_flags_applied": [
+    "Borderline 26->27 with Technical Risk and Component Scope at XL: leaned higher to XL",
+    "Changes database schema significantly and requires data migration: reflected in Technical Risk XL, Affected Layers XL, File Change XXL",
+    "Touches core shared utilities (BaseModelWithSQLSupport, AssistantBase): reflected in Component Scope XL",
+    "Enumerated edge cases (dirty-data backfill, link rule, delete rule) with no existing migration test harness: Technical Risk kept at XL"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": null,
+    "ordering_note": "Storage and migration first; the MCP config read layer depends on the new tables.",
+    "slices": [
+      {
+        "title": "MCP server rows: tables, migration, sync, reader/writer migration",
+        "slice_slug": "mcp-rows-storage",
+        "component": "codemie",
+        "feature": "mcp-tables",
+        "scope": "Create assistant_mcp_servers and skill_mcp_servers, lossless Alembic backfill and tested downgrade, drop of the JSON columns, the sync mechanism across all writers, and migration of readers and the three raw-SQL consumers.",
+        "depends_on": null
+      },
+      {
+        "title": "MCP config count, filter, delete guard and sort from tables",
+        "slice_slug": "mcp-config-read-layer",
+        "component": "codemie",
+        "feature": "mcp-tables",
+        "scope": "Replace usage_count bookkeeping with counts derived from the new tables: mcp_config_ids filters, linked counts, atomic delete guard and sort before pagination, then drop mcp_configs.usage_count.",
+        "depends_on": "MCP server rows: tables, migration, sync, reader/writer migration"
+      }
+    ]
+  }
+}

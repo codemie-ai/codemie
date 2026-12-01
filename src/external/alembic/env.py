@@ -81,6 +81,7 @@ for p in patches:
 # target_metadata = mymodel.Base.metadata
 from codemie.rest_api.models.assistant import Assistant, AssistantConfiguration
 from codemie.rest_api.models.skill import Skill
+from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer, SkillMcpServer, WorkflowMcpServer  # noqa: F401
 from codemie.rest_api.models.usage.skill_user_interaction import SkillUserInteraction
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.user import UserData

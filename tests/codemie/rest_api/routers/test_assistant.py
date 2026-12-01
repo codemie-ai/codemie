@@ -686,7 +686,6 @@ class TestCreateAssistantSlug:
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
-            patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_on_create"),
             patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
             patch.object(Application, "get_by_id", return_value=mock_app),
         ]
@@ -911,7 +910,6 @@ class TestAssistantMcpGovernance:
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
-            patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_on_create"),
             patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
         ]
         for p in patches:
@@ -968,7 +966,6 @@ class TestCreateAssistantCloneTracking:
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
-            patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_on_create"),
             patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
             patch.object(Application, "get_by_id", return_value=mock_app),
         ]
@@ -1234,6 +1231,7 @@ class TestAskVirtualAssistantSingleUserInvariant:
         from codemie.rest_api.routers.assistant.execution import ask_virtual_assistant
         from codemie.rest_api.models.assistant import VirtualAssistantChatRequest
 
+        mock_user.current_project = "caller-project"
         mock_to_thread.return_value = {"response": "ok"}
 
         async def _noop():
@@ -1732,7 +1730,6 @@ class TestUpdateAssistantReReview:
             patch(f"{_ASSISTANT_MOD}._validate_remote_entities_and_raise"),
             patch(f"{_ASSISTANT_MOD}.MCPAccessControlService"),
             patch(f"{_ASSISTANT_MOD}.category_service"),
-            patch(f"{_ASSISTANT_MOD}._track_mcp_usage_changes"),
             patch(f"{_ASSISTANT_MOD}.GuardrailService"),
             patch(f"{_ASSISTANT_MOD}._track_assistant_management_metric"),
             patch(f"{_ASSISTANT_MOD}.AssistantRepository"),
@@ -2244,7 +2241,6 @@ class TestAssistantIconLocalizationWiring:
                 side_effect=lambda **kw: calls.create_initial_version(kw["request"].icon_url),
             ),
             patch(f"{self._MGMT}.GuardrailService.sync_guardrail_assignments_for_entity"),
-            patch(f"{self._MGMT}._track_mcp_usage_on_create"),
             patch(f"{self._MGMT}._track_assistant_management_metric"),
             patch.object(Application, "get_by_id", return_value=app),
             patch.object(Assistant, "save", new=fake_save),
@@ -2340,7 +2336,6 @@ class TestAssistantIconLocalizationWiring:
             patch(f"{self._MGMT}.AssistantRepository", return_value=repo),
             patch(f"{self._MGMT}.category_service"),
             patch(f"{self._MGMT}._filter_invalid_datasources"),
-            patch(f"{self._MGMT}._track_mcp_usage_changes"),
             patch(f"{self._MGMT}.GuardrailService.sync_guardrail_assignments_for_entity"),
             patch(f"{self._MGMT}._track_assistant_management_metric"),
             patch(f"{self._MGMT}.AssistantIconService.localize_icon", side_effect=localize) as mock_localize,
@@ -2416,7 +2411,6 @@ class TestCreateAssistantModelSelectability:
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
-            patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_on_create"),
             patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
         ]
 
@@ -2528,7 +2522,6 @@ class TestUpdateAssistantModelSelectability:
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
-            patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_changes"),
             patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
         ]
 
@@ -2643,7 +2636,6 @@ class TestUpdateAssistantModelSelectability:
                 patch(
                     "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
                 ),
-                patch("codemie.rest_api.routers.assistant.management._track_mcp_usage_changes"),
                 patch("codemie.rest_api.routers.assistant.management._track_assistant_management_metric"),
             ]
             for cm in ctx_managers:
@@ -2679,3 +2671,68 @@ class TestUpdateAssistantModelSelectability:
 
         mock_assert.assert_not_called()
         assert response.message == "Specified assistant updated"
+
+
+def _mcp_user():
+    from codemie.rest_api.security.user import User
+
+    user = MagicMock(spec=User)
+    user.is_admin = False
+    user.is_external_user = False
+    user.project_names = ["demo"]
+    return user
+
+
+def _call_index(filters_value, mock_repo_class):
+    from codemie.rest_api.routers.assistant.catalog import index_assistants
+
+    mock_repo = MagicMock()
+    mock_repo_class.return_value = mock_repo
+    mock_repo.query.return_value = {"data": [], "pagination": {"total": 0}}
+    index_assistants(filters=filters_value, user=_mcp_user())
+    return mock_repo
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ('["a", "b"]', ["a", "b"]),
+        ('["a", "a", " ", "b"]', ["a", "b"]),
+        ('"a"', ["a"]),  # a bare string is one id
+        ('[]', None),  # an empty list is no filter (the UI sends it)
+        ('["  ", ""]', [""]),  # a list of only blanks is a filter that matches nothing
+        ('["known", "unknown"]', ["known", "unknown"]),  # unknown ids are kept, never checked
+    ],
+)
+@patch("codemie.rest_api.models.mcp_config.MCPConfig.find_by_id")
+@patch("codemie.rest_api.routers.assistant.catalog.AssistantRepository")
+def test_index_assistants_normalises_mcp_config_ids(mock_repo_class, mock_find_by_id, raw, expected):
+    mock_repo = _call_index('{"mcp_config_ids": %s}' % raw, mock_repo_class)
+
+    assert mock_repo.query.call_args[1]["filters"]["mcp_config_ids"] == expected
+    mock_find_by_id.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "filters_value",
+    [None, "{}", '{"mcp_config_ids": ""}', '{"mcp_config_ids": null}', '{"mcp_config_id": ["a"]}'],
+)
+@patch("codemie.rest_api.routers.assistant.catalog.AssistantRepository")
+def test_index_assistants_absent_mcp_config_ids_means_no_filter(mock_repo_class, filters_value):
+    mock_repo = _call_index(filters_value, mock_repo_class)
+
+    filters = mock_repo.query.call_args[1]["filters"] or {}
+    assert filters.get("mcp_config_ids") is None
+
+
+@pytest.mark.parametrize("bad", ["5", '["a", 1]', "{}", json.dumps([f"id-{i}" for i in range(401)])])
+@patch("codemie.rest_api.routers.assistant.catalog.AssistantRepository")
+def test_index_assistants_invalid_mcp_config_ids_returns_400(mock_repo_class, bad):
+    from codemie.core.exceptions import ExtendedHTTPException
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        _call_index('{"mcp_config_ids": %s}' % bad, mock_repo_class)
+
+    assert exc_info.value.code == 400
+    assert exc_info.value.message == "Invalid mcp_config_ids format"
+    mock_repo_class.return_value.query.assert_not_called()

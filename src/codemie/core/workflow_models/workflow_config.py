@@ -18,7 +18,7 @@ import yaml
 from datetime import datetime
 from typing import Any, List, Optional, cast
 
-from sqlalchemy import ColumnElement
+from sqlalchemy import ColumnElement, inspect as sa_inspect
 
 from langgraph.pregel._retry import RetryPolicy
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError, computed_field, model_validator
@@ -238,6 +238,31 @@ class WorkflowConfigBase(CommonBaseModel, Owned):
         except yaml.YAMLError:
             logger.error(f"Error parsing YAML codemie.core.workflow. Yaml: {yaml_obj}", exc_info=True)
             return None
+
+    def derive_columns_from_yaml_if_stale(self, is_new: bool = False) -> bool:
+        """Re-derive `assistants`, `tools` and the other parsed columns from `yaml_config` when they are stale.
+
+        The parsed columns are stale when the YAML is new or has changed and the writer did not set
+        `assistants` or `tools` itself (a writer that parsed, or sent parsed lists, has already changed them,
+        so they are left alone). Returns True when the columns were re-derived. Raises whatever
+        `parse_execution_config` raises when the stored YAML parses but no longer validates: a caller that
+        writes many workflows in one transaction must catch it per workflow.
+        """
+        if not self.yaml_config:
+            return False
+        if is_new:
+            if self.assistants or self.tools:
+                return False
+        else:
+            attrs = sa_inspect(self).attrs
+            if (
+                not attrs["yaml_config"].history.has_changes()
+                or attrs["assistants"].history.has_changes()
+                or attrs["tools"].history.has_changes()
+            ):
+                return False
+        self.parse_execution_config()
+        return True
 
     def parse_execution_config(self):
         if not self.yaml_config:
@@ -529,3 +554,7 @@ class WorkflowListResponse(BaseModel):
 
     data: list[WorkflowConfigBase] | list[WorkflowConfigListResponse]
     pagination: Pagination
+
+
+# Registers the MCP projection-row listeners on every session (EPMCDME-16640).
+from codemie.core.workflow_models import workflow_mcp_hook  # noqa: E402,F401

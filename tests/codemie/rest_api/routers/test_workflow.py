@@ -278,6 +278,41 @@ async def test_list_workflows_with_id_filter(mock_index_workflows, projects, req
 
 
 @pytest.mark.asyncio
+@patch("codemie.service.workflow_config.workflow_config_index_service.WorkflowConfigIndexService.run")
+async def test_list_workflows_normalises_mcp_config_ids_filter(mock_index_workflows, request_header):
+    mock_index_workflows.return_value = {"data": [], "pagination": {"page": 0, "pages": 0, "total": 0, "per_page": 10}}
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get(
+            "/v1/workflows",
+            params={"filters": json.dumps({"mcp_config_ids": " cfg-1 "})},
+            headers=request_header,
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert mock_index_workflows.call_args.kwargs["filters"] == {"mcp_config_ids": ["cfg-1"]}
+
+
+@pytest.mark.asyncio
+@patch("codemie.service.workflow_config.workflow_config_index_service.WorkflowConfigIndexService.run")
+@pytest.mark.parametrize("bad_value", [5, {"a": 1}, [1, 2], [f"cfg-{i}" for i in range(401)]])
+async def test_list_workflows_rejects_malformed_mcp_config_ids_with_400(
+    mock_index_workflows, request_header, bad_value
+):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get(
+            "/v1/workflows",
+            params={"filters": json.dumps({"mcp_config_ids": bad_value})},
+            headers=request_header,
+        )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    mock_index_workflows.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_get_workflow_by_id(workflow_config, request_header):
     with (
         patch(
@@ -3996,3 +4031,161 @@ async def test_post_workflow_malformed_headroom_defers_to_validation(create_work
     validate.assert_called_once()
     assert validate.call_args.args[0].yaml_config == malformed_headroom_yaml_config
     create_workflow.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("codemie.service.workflow_config.workflow_config_index_service.WorkflowConfigIndexService.run")
+@pytest.mark.parametrize("raw_filters", ["5", '"text"', "[1, 2]", "true"])
+async def test_list_workflows_rejects_non_object_filters_with_400(mock_index_workflows, request_header, raw_filters):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get("/v1/workflows", params={"filters": raw_filters}, headers=request_header)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    mock_index_workflows.assert_not_called()
+
+
+_YAML_WITH_UNAVAILABLE_LINK = """
+assistants:
+  - id: va
+    model: gpt-4.1
+    system_prompt: test
+    mcp_servers:
+      - name: gone
+        enabled: true
+        mcp_config_id: cfg-missing
+states:
+  - id: va
+    assistant_id: va
+    task: say ok
+    next:
+      state_id: end
+"""
+
+
+def _unavailable_link_request(assistants=None):
+    from codemie.core.workflow_models import CreateWorkflowRequest
+
+    return CreateWorkflowRequest(
+        name="Unavailable Link",
+        description="d",
+        project="demo",
+        icon_url="i",
+        yaml_config=_YAML_WITH_UNAVAILABLE_LINK,
+        mode=WorkflowMode.SEQUENTIAL,
+        assistants=assistants or [],
+        states=[],
+    )
+
+
+async def _post_unavailable_link_workflow(request_header, error_format, *, assistants=None, catalog_error=None):
+    """POST /v1/workflows with a catalogue link whose entry is missing; returns (response, create_spy)."""
+    request = _unavailable_link_request(assistants)
+    mode = MagicMock()
+    mode.is_component_enabled.return_value = False
+    catalog = {"side_effect": catalog_error} if catalog_error else {"return_value": []}
+    with (
+        patch("codemie.service.mcp.access_control.customer_config", mode),
+        patch("codemie.service.mcp.access_control.MCPConfig.get_by_ids", **catalog),
+        patch("codemie.rest_api.routers.workflow.project_access_check"),
+        patch("codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments"),
+        patch("codemie.service.workflow_service.WorkflowService.create_workflow") as create_spy,
+        patch("codemie.workflows.workflow.WorkflowExecutor.create_executor"),
+    ):
+        create_spy.return_value = workflow_config_data
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post(
+                f"/v1/workflows?error_format={error_format}", json=request.model_dump(), headers=request_header
+            )
+    return response, create_spy
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_json_reports_unavailable_link_as_resource_validation(request_header):
+    response, create_spy = await _post_unavailable_link_workflow(request_header, "json")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    details = response.json()["error"]["details"]
+    assert details["error_type"] == "resource_validation"
+    errors = [e for e in details["errors"] if e.get("path") == "name"]
+    assert len(errors) == 1
+    assert errors[0]["state_id"] == "va"
+    assert errors[0]["config_line"] == 7
+    assert errors[0]["message"] == (
+        "MCP server 'gone' is not available. Remove it, choose another server, or set `enabled: false`."
+    )
+    create_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_json_reports_entry_on_raw_and_parsed_candidates_once(request_header):
+    from codemie.rest_api.models.assistant import MCPServerDetails
+
+    raw = [
+        WorkflowAssistant(
+            id="va", mcp_servers=[MCPServerDetails(name="gone", enabled=True, mcp_config_id="cfg-missing")]
+        )
+    ]
+    response, create_spy = await _post_unavailable_link_workflow(request_header, "json", assistants=raw)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    errors = response.json()["error"]["details"]["errors"]
+    assert len([e for e in errors if e.get("path") == "name"]) == 1
+    create_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_text_keeps_early_plain_catalogue_message(request_header):
+    response, create_spy = await _post_unavailable_link_workflow(request_header, "string")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "MCP server not available in the catalogue: 'gone'" in response.json()["error"]["message"]
+    create_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_json_catalogue_read_failure_is_not_a_config_error(request_header):
+    response, create_spy = await _post_unavailable_link_workflow(
+        request_header, "json", catalog_error=RuntimeError("db down")
+    )
+
+    assert "resource_validation" not in response.text
+    assert "Workflow Configuration error" not in response.text
+    create_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_validate_endpoint_json_reports_unavailable_link(request_header, workflow_config):
+    from codemie.core.workflow_models import UpdateWorkflowRequest
+
+    request = UpdateWorkflowRequest(
+        name="Updated",
+        description="d",
+        project="demo",
+        icon_url="i",
+        yaml_config=_YAML_WITH_UNAVAILABLE_LINK,
+        mode=WorkflowMode.SEQUENTIAL,
+    )
+    mode = MagicMock()
+    mode.is_component_enabled.return_value = False
+    with (
+        patch("codemie.service.workflow_service.WorkflowService.get_workflow", return_value=workflow_config),
+        patch("codemie.core.ability.Ability.can", return_value=True),
+        patch("codemie.service.mcp.access_control.customer_config", mode),
+        patch("codemie.service.mcp.access_control.MCPConfig.get_by_ids", return_value=[]),
+        patch("codemie.workflows.workflow.WorkflowExecutor.create_executor"),
+        patch("codemie.rest_api.routers.workflow.GuardrailService.sync_guardrail_assignments_for_entity"),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post(
+                f"/v1/workflows/{workflow_config.id}/validate?error_format=json",
+                json=request.model_dump(),
+                headers=request_header,
+            )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    details = response.json()["error"]["details"]
+    assert details["error_type"] == "resource_validation"
+    assert [e["path"] for e in details["errors"] if e.get("path") == "name"] == ["name"]

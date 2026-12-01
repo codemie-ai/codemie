@@ -30,11 +30,7 @@ from codemie.rest_api.models.workflow_version import (
     WorkflowVersionHistoryResponse,
 )
 from codemie.rest_api.security.user import User
-from codemie.service.mcp.access_control import (
-    CatalogLookupError,
-    after_workflow_links_changed,
-    catalog_unavailable_error,
-)
+from codemie.service.mcp.access_control import CatalogLookupError, catalog_unavailable_error
 from codemie.service.mcp.workflow_yaml_editor import WorkflowYamlEditError, disable_dead_links_in_yaml
 from codemie.service.workflow.save_validation import WORKFLOW_CONFIGURATION_ERROR, validate
 
@@ -139,7 +135,6 @@ class WorkflowVersionService:
                 help="",
             ) from exc
         workflow.update(yaml_config_history=[new_entry, *history])
-        after_workflow_links_changed(workflow)
         return workflow, disabled_mcp
 
     @staticmethod
