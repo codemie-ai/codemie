@@ -10201,6 +10201,7 @@
           "agent_network_error",
           "agent_configuration_error",
           "agent_internal_error",
+          "agent_empty_answer",
           "tool_authentication",
           "tool_authorization",
           "tool_not_found",

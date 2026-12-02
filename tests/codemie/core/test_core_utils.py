@@ -148,8 +148,76 @@ def test_list_of_dicts():
     # Test with dictionary missing 'text' key
     assert extract_text_from_llm_output([{"other": "value"}]) == ""
 
-    # Test with multiple dictionaries - should only use first one
-    assert extract_text_from_llm_output([{"text": "first"}, {"text": "second"}]) == "first"
+    # Test with multiple text blocks - joined in order
+    assert extract_text_from_llm_output([{"text": "first"}, {"text": "second"}]) == "firstsecond"
+
+
+def test_thinking_block_first_returns_text_block():
+    """EPMCDME-17346: a leading non-text block must not hide the answer."""
+    blocks = [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "The answer"}]
+    assert extract_text_from_llm_output(blocks) == "The answer"
+
+
+def test_multiple_typed_text_blocks_are_joined():
+    blocks = [{"type": "text", "text": "Hello "}, {"type": "text", "text": "world"}]
+    assert extract_text_from_llm_output(blocks) == "Hello world"
+
+
+def test_only_non_text_blocks_returns_empty():
+    assert extract_text_from_llm_output([{"type": "tool_use", "name": "t", "input": {}}]) == ""
+    assert extract_text_from_llm_output([{"type": "thinking", "thinking": "hm"}]) == ""
+
+
+def test_single_typed_text_block_unchanged():
+    assert extract_text_from_llm_output([{"type": "text", "text": "hello"}]) == "hello"
+
+
+def test_return_last_selects_last_text_block():
+    blocks = [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
+    assert extract_text_from_llm_output(blocks, return_last=True) == "b"
+
+
+def test_return_last_skips_trailing_non_text_block():
+    blocks = [{"type": "text", "text": "a"}, {"type": "tool_use", "name": "t", "input": {}}]
+    assert extract_text_from_llm_output(blocks, return_last=True) == "a"
+
+
+def test_mixed_list_leading_string_is_text():
+    assert extract_text_from_llm_output(["Hello ", {"type": "text", "text": "world"}]) == "Hello world"
+
+
+def test_mixed_list_trailing_non_dict_return_last():
+    blocks = [{"type": "text", "text": "a"}, "b"]
+    assert extract_text_from_llm_output(blocks, return_last=True) == "b"
+
+
+def test_all_string_list_falls_through_to_str_of_list():
+    assert extract_text_from_llm_output(["a", "b"]) == "['a', 'b']"
+
+
+def test_return_last_with_only_non_text_blocks_returns_empty():
+    assert extract_text_from_llm_output([{"type": "thinking", "text": "x"}], return_last=True) == ""
+
+
+def test_other_text_bearing_block_type_is_kept():
+    assert extract_text_from_llm_output([{"type": "output_text", "text": "answer"}]) == "answer"
+
+
+@pytest.mark.parametrize(
+    "llm_output, expected",
+    [
+        ([{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "hi"}], "hi"),
+        ([{"type": "tool_use", "name": "t"}, {"type": "text", "text": "a"}, {"type": "text", "text": "b"}], "ab"),
+        ([{"type": "thinking", "thinking": "hmm"}], ""),
+        ([], ""),
+        ([{"type": "text"}], ""),
+        ([{"text": "hello"}], "hello"),
+        ("plain", "plain"),
+        ([1, 2], "[1, 2]"),
+    ],
+)
+def test_extract_text_multi_block(llm_output, expected):
+    assert extract_text_from_llm_output(llm_output) == expected
 
 
 def test_empty_list():

@@ -26,6 +26,7 @@ from codemie.clients.postgres import get_session
 from codemie.configs import config, logger
 from codemie.core.ability import Owned, Action
 from codemie.core.db_utils import escape_like_wildcards
+from codemie.core.empty_answer import is_empty_answer_failure
 from codemie.core.exceptions import ValidationException
 from codemie.core.headroom_savings import HeadroomSavings
 from codemie.core.models import CodeIndexType, ChatMessage, ChatRole, ConfiguredModel, ToolCallPolicy
@@ -245,6 +246,10 @@ class GeneratedMessage(ChatMessage):
             if file_name and isinstance(file_name, str) and file_name.strip():
                 values["file_names"] = [file_name]
         return values
+
+    def is_empty_answer_failure(self) -> bool:
+        """True for a stored assistant message recorded as an empty-answer failure (EPMCDME-17344)."""
+        return self.role == ChatRole.ASSISTANT.value and is_empty_answer_failure(self.status, self.message)
 
     def model_dump(self, **kwargs):
         """Custom model_dump method to include file_name if file_names has a single item."""
@@ -918,6 +923,51 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         ai_message = messages[message_index * 2 + 1]
         return user_message, ai_message
 
+    def empty_answer_failure_indexes(self) -> set[int]:
+        """History indexes whose latest assistant message is an empty-answer failure.
+
+        Such a turn carries nothing worth replaying to the model, so history builders skip its
+        user and assistant messages and a retry at the same index replaces it (EPMCDME-17344).
+        """
+        latest_assistant: dict[int, GeneratedMessage] = {}
+        for message in self.history or []:
+            if (
+                isinstance(message, GeneratedMessage)
+                and message.history_index is not None
+                and message.role == ChatRole.ASSISTANT.value
+            ):
+                latest_assistant[message.history_index] = message
+        return {index for index, message in latest_assistant.items() if message.is_empty_answer_failure()}
+
+    def _dedupe_history_messages(self, failed_indexes: set[int]) -> dict[tuple, GeneratedMessage]:
+        """Keep one message per (role, history_index); the last write wins, first-seen order is kept."""
+        unique_messages: dict[tuple, GeneratedMessage] = {}
+        for message in self.history or []:
+            if not isinstance(message, GeneratedMessage):
+                continue
+            if message.history_index is None or message.history_index in failed_indexes:
+                continue
+            unique_messages[(message.role, message.history_index)] = message
+        return unique_messages
+
+    @staticmethod
+    def _user_chat_message(message: GeneratedMessage) -> ChatMessage:
+        user_text = message.message or ""
+        if message.a2ui_action is not None:
+            from codemie.service.conversation.a2ui_intake import materialize_a2ui_action_text
+
+            user_text = materialize_a2ui_action_text(user_text, message.a2ui_action, message.a2ui_data_model)
+        return ChatMessage(role=ChatRole.USER, message=user_text)
+
+    @staticmethod
+    def _assistant_chat_message(message: GeneratedMessage) -> ChatMessage:
+        assistant_text = message.message or ""
+        if message.a2ui_envelopes:
+            from codemie.service.conversation.a2ui_intake import materialize_a2ui_request_text
+
+            assistant_text = materialize_a2ui_request_text(assistant_text, message.a2ui_envelopes)
+        return ChatMessage(role=ChatRole.ASSISTANT, message=assistant_text)
+
     def to_chat_history(self) -> List[ChatMessage]:
         """
         Convert conversation history to ChatMessage list.
@@ -929,40 +979,15 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         if not self.history:
             return []
 
-        unique_messages = {}
-
-        for message in self.history:
-            if not isinstance(message, GeneratedMessage):
-                continue
-
-            if message.history_index is None:
-                continue
-
-            # Use tuple of (role, history_index) as the key
-            key = (message.role, message.history_index)
-            unique_messages[key] = message
+        unique_messages = self._dedupe_history_messages(self.empty_answer_failure_indexes())
 
         chat_messages: List[ChatMessage] = []
         for (role, _), message in unique_messages.items():
             match role:
                 case ChatRole.USER.value:
-                    user_text = message.message or ""
-                    if message.a2ui_action is not None:
-                        from codemie.service.conversation.a2ui_intake import materialize_a2ui_action_text
-
-                        user_text = materialize_a2ui_action_text(
-                            user_text, message.a2ui_action, message.a2ui_data_model
-                        )
-                    chat_message = ChatMessage(role=ChatRole.USER, message=user_text)
-                    chat_messages.append(chat_message)
+                    chat_messages.append(self._user_chat_message(message))
                 case ChatRole.ASSISTANT.value:
-                    assistant_text = message.message or ""
-                    if message.a2ui_envelopes:
-                        from codemie.service.conversation.a2ui_intake import materialize_a2ui_request_text
-
-                        assistant_text = materialize_a2ui_request_text(assistant_text, message.a2ui_envelopes)
-                    chat_message = ChatMessage(role=ChatRole.ASSISTANT, message=assistant_text)
-                    chat_messages.append(chat_message)
+                    chat_messages.append(self._assistant_chat_message(message))
                 case _:
                     # Skip messages with unknown roles
                     logger.debug(f"Skipping message with unknown role: {role}")

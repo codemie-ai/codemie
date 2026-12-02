@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 21,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New shared core/empty_answer module consumed by assistant_agent, langgraph_agent, assistant/hedged handlers, conversation service, history projection and monitoring; core utils extractor changed." },
+    { "dimension": "technical_risk", "reason": "Changes how failed turns are recorded in chat history and projected, plus content-block extraction used across LLM responses; no exact precedent, many edge cases (thinking/tool blocks, finish reasons)." },
+    { "dimension": "file_change_estimate", "reason": "21 files changed (13 source, 8 test), 1343 insertions; diffstat maps to XXL, though about 40 percent is tests." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

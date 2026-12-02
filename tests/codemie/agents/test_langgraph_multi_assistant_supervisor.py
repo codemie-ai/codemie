@@ -334,6 +334,22 @@ class TestLangGraphMultiAssistantSupervisor:
 
         assert result == "The workspace contains no files (Total files: 0)."
 
+    def test_stream_graph_stays_empty_when_primary_and_subassistant_answer_are_empty(self, supervisor_agent):
+        # EPMCDME-17346 characterization: with no sub-agent answer to fall back on, an empty
+        # supervisor final turn stays empty (no new signals until EPMCDME-17344).
+        mock_stream = [
+            ("supervisor", "updates", {"supervisor": {"messages": [AIMessage(content="")]}}),
+        ]
+
+        supervisor_agent.agent_executor = MagicMock()
+        supervisor_agent.agent_executor.stream.return_value = iter(mock_stream)
+        supervisor_agent.process_chunk = MagicMock()
+        supervisor_agent._on_chain_end = MagicMock()
+        supervisor_agent._get_last_ai_message_content = MagicMock(return_value="")
+        supervisor_agent._last_subassistant_answer = ""
+
+        assert supervisor_agent._stream_graph({"input": "test"}) == ""
+
     def test_stream_graph_prefers_own_final_message_over_subassistant_fallback(self, supervisor_agent):
         mock_stream = [
             ("supervisor", "updates", {"supervisor": {"messages": [AIMessage(content="own synthesis")]}}),

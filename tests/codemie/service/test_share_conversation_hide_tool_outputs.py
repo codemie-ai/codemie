@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from codemie.chains.base import Thought
+from codemie.rest_api.models.assistant import AssistantType
 from codemie.rest_api.models.conversation import Conversation, GeneratedMessage
 from codemie.rest_api.models.share.shared_conversation import SharedConversation
 from codemie.rest_api.security.user import User
@@ -80,6 +81,7 @@ def test_shared_conversation_exposes_flag_in_assistant_data():
         id=HIDDEN, icon_url=None, context=[], conversation_starters=[], toolkits=[], hide_tool_outputs=True
     )
     assistant.name = "A"
+    assistant.type = AssistantType.CODEMIE
     with (
         patch(f"{SVC}.SharedConversation.get_by_fields", return_value=shared),
         patch(f"{SVC}.Conversation.find_by_id", return_value=conversation),

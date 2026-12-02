@@ -108,6 +108,7 @@ class ShareConversationService:
         conversation.assistant_data = [
             AssistantDetails(
                 assistant_id=a.id,
+                assistant_type=a.type,
                 assistant_name=a.name,
                 assistant_icon=a.icon_url,
                 context=a.context,

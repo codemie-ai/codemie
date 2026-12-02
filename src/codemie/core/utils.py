@@ -76,13 +76,35 @@ def sanitize_string(input_string: str) -> str:
     return sanitized_string
 
 
+_NON_TEXT_BLOCK_TYPES = frozenset(
+    {"thinking", "reasoning", "redacted_thinking", "tool_use", "tool_call", "function_call"}
+)
+
+
+def _is_text_block_list(items: list) -> bool:
+    """True when every element is a dict or str and at least one is a dict."""
+    return all(isinstance(block, (dict, str)) for block in items) and any(isinstance(block, dict) for block in items)
+
+
+def _text_block_values(items: list) -> list[str]:
+    """Collect the text of str elements and of dict blocks whose type is not a non-text type."""
+    return [
+        block if isinstance(block, str) else (block.get('text') or '')
+        for block in items
+        if isinstance(block, str) or (isinstance(block, dict) and block.get('type') not in _NON_TEXT_BLOCK_TYPES)
+    ]
+
+
 def extract_text_from_llm_output(llm_output: Any, return_last: bool = False) -> str:
     """
     Extracts text from various input formats.
 
     This function handles different input types and converts them to a string format:
     - If input is a string, returns it as-is
-    - If input is a list of dictionaries, returns the 'text' value from the first dictionary
+    - If input is a list of content blocks (dictionaries), returns the concatenated 'text' of its text
+      blocks; thinking, reasoning and tool blocks are skipped, so a leading non-text block no
+      longer hides the answer (EPMCDME-17346). String elements count as text. With
+      return_last=True only the last text block is returned.
     - If input is an empty list, returns an empty string
     - For all other cases, converts the input to string
 
@@ -101,14 +123,15 @@ def extract_text_from_llm_output(llm_output: Any, return_last: bool = False) -> 
         >>> extract_text_from_llm_output([])
         ''
     """
-    needed_index = -1 if return_last else 0
-
     if isinstance(llm_output, str):
         return llm_output
 
     if isinstance(llm_output, list):
-        if len(llm_output) > 0 and isinstance(llm_output[needed_index], dict):
-            return llm_output[needed_index].get('text', '')
+        if _is_text_block_list(llm_output):
+            text_blocks = _text_block_values(llm_output)
+            if return_last:
+                return text_blocks[-1] if text_blocks else ''
+            return ''.join(text_blocks)
         if len(llm_output) == 0:
             return ''
 
@@ -182,7 +205,7 @@ def unpack_json_strings(obj):
         try:
             parsed = json.loads(obj)
             # Avoid parsing plain numbers/bools/null
-            if isinstance(parsed, (dict, list)):
+            if isinstance(parsed, dict | list):
                 return unpack_json_strings(parsed)
         except Exception:
             pass

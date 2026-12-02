@@ -563,6 +563,11 @@ class ConversationService:
             logger.exception(f"Could not list the files published in turn {params.request_id}")
             return []
 
+    @staticmethod
+    def _latest_pair_is_empty_answer_failure(conversation: Conversation, history_index: int) -> bool:
+        """A retry at the index of an empty-answer failure replaces that pair instead of appending (EPMCDME-17344)."""
+        return history_index in conversation.empty_answer_failure_indexes()
+
     @classmethod
     def upsert_chat_history(
         cls,
@@ -592,7 +597,9 @@ class ConversationService:
         request.history_index = cls._resolve_history_index(request, conversation)
         history_index = request.history_index
 
-        replace_latest_variant = request.has_persisted_history_variant()
+        replace_latest_variant = request.has_persisted_history_variant() or cls._latest_pair_is_empty_answer_failure(
+            conversation, history_index
+        )
         status = cls._resolve_turn_status(conversation, params.status, in_progress)
         workspace_service = AgentWorkspaceService()
 

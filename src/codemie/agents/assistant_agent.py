@@ -48,6 +48,7 @@ from codemie.agents.agent_runtime_utils import (
 )
 from codemie.agents.agent_callback_factory import build_tool_callbacks
 from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
+from codemie.agents.callbacks.last_model_message_callback import LastModelMessageCallback
 from codemie.agents.callbacks.tool_error_capture_callback import ToolErrorCaptureCallback
 from codemie.agents.structured_tool_agent import create_structured_tool_calling_agent
 from codemie.agents.tools.agent import WorkspaceAwareAgent
@@ -72,6 +73,15 @@ from codemie.core.constants import (
     OUTPUT_FORMAT,
 )
 from codemie.core.dependecies import get_llm_by_credentials
+from codemie.core.empty_answer import (
+    EMPTY_ANSWER_ERROR_CODE,
+    EmptyAnswerInfo,
+    describe_final_message,
+    is_empty_answer,
+    record_empty_answer,
+)
+from codemie.core.error_constants import ErrorCode
+from codemie.core.errors import AgentErrorDetails
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
 from codemie.service.monitoring.run_ids import run_id_metadata
 from codemie.core.exceptions import MCPAuthenticationRequiredException
@@ -113,7 +123,7 @@ class TaskResult(BaseModel):
     def from_agent_response(cls, response, truncated: bool = False):
         if isinstance(response, GenerationResult):
             result = response.generated
-            # Serialize objects from structured outputs as strings to pass to the next step.
+            # Serialize objects from structured outputs as  strings to pass to the next step.
             if isinstance(response.generated, dict):
                 result = json.dumps(response.generated)
             elif isinstance(response.generated, BaseModel):
@@ -214,6 +224,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
         self.tool_error_callback = (
             ToolErrorCaptureCallback(agent_name=agent_name) if self._is_conversation_replay_v2_enabled() else None
         )
+        self.last_model_message_callback = LastModelMessageCallback()
 
         set_logging_info(
             uuid=request_uuid,
@@ -242,6 +253,8 @@ class AIToolsAgent(WorkspaceAwareAgent):
             stream_steps=self.stream_steps,
             tool_error_callback=self.tool_error_callback,
         )
+        if self._is_unique_callback(callbacks, self.last_model_message_callback):
+            callbacks.append(self.last_model_message_callback)
 
         # Update LLM callbacks
         if hasattr(llm, 'callbacks') and llm.callbacks is not None:
@@ -456,6 +469,10 @@ class AIToolsAgent(WorkspaceAwareAgent):
     def is_pure_chain(self) -> bool:
         return isinstance(self.agent_executor, PureChatChain)
 
+    def _reports_empty_answer(self) -> bool:
+        """Pure-chain and Bedrock/AgentCore turns keep their original chunks and status when the answer is empty."""
+        return not isinstance(self.agent_executor, PureChatChain | BedrockAgentExecutor | AgentCoreExecutor)
+
     def get_thoughts_from_callback(self):
         if self.is_pure_chain():
             return []
@@ -621,14 +638,31 @@ class AIToolsAgent(WorkspaceAwareAgent):
             else:
                 response = self._invoke_agent(self._get_inputs())
                 output = response.get('output', '')
-                # For Bedrock LLMs for background task output is a list of dict. The actual output is stored in the text
-                # key. So this fix takes the first dict item in the output list and returns value for 'text' key
+                # Some LLMs (Bedrock, Anthropic with thinking) return a list of content blocks; keep the text blocks
                 if isinstance(output, list) and len(output) > 0:
-                    output = output[0].get('text', '')
+                    output = extract_text_from_llm_output(output)
 
                 token_used = calculate_tokens(output)
 
             time_elapsed = time() - start_time
+            if self._reports_empty_answer() and is_empty_answer(output) and not self._turn_cancelled():
+                # EPMCDME-17344: an empty final answer is a failed turn with its own error text.
+                record_empty_answer(self.llm_model, self._empty_answer_info())
+                if background_task_id:
+                    BackgroundTasksService().update(
+                        task_id=background_task_id,
+                        status=BackgroundTaskStatus.FAILED,
+                        final_output=config.AGENT_MSG_EMPTY_ANSWER,
+                    )
+                return GenerationResult(
+                    generated=config.AGENT_MSG_EMPTY_ANSWER,
+                    time_elapsed=time_elapsed,
+                    input_tokens_used=None,
+                    tokens_used=None,
+                    success=False,
+                    agent_error=self._empty_answer_error_details(),
+                    tool_errors=self._get_tool_errors(),
+                )
             if background_task_id:
                 BackgroundTasksService().update(
                     task_id=background_task_id, status=BackgroundTaskStatus.COMPLETED, final_output=output
@@ -693,6 +727,15 @@ class AIToolsAgent(WorkspaceAwareAgent):
             logger.info(f"Finish {self.agent_name} agent. request_uuid={self.request_uuid}")
             time_elapsed = time() - execution_start
 
+            if (
+                self._reports_empty_answer()
+                and is_empty_answer("".join(chunks_collector))
+                and not self._turn_cancelled()
+            ):
+                record_empty_answer(self.llm_model, self._empty_answer_info())
+                self.thread_generator.send(self._build_empty_answer_result(time_elapsed).model_dump_json())
+                return None
+
             self.thread_generator.send(
                 StreamedGenerationResult(
                     generated="".join(chunks_collector),
@@ -715,6 +758,33 @@ class AIToolsAgent(WorkspaceAwareAgent):
         finally:
             if auth_required_error is None:
                 self.thread_generator.close()
+
+    def _turn_cancelled(self) -> bool:
+        """True when the turn was stopped by the user or cancelled by hedging; such a turn is not a failure."""
+        generator = self.thread_generator
+        if generator is None:
+            return False
+        return bool(generator.is_closed() or generator.cancellation_reason)
+
+    def _empty_answer_info(self) -> EmptyAnswerInfo:
+        message = self.last_model_message_callback.last_message
+        return describe_final_message(message) if message is not None else EmptyAnswerInfo()
+
+    @staticmethod
+    def _empty_answer_error_details() -> AgentErrorDetails:
+        return AgentErrorDetails(error_code=ErrorCode.AGENT_EMPTY_ANSWER, message=config.AGENT_MSG_EMPTY_ANSWER)
+
+    def _build_empty_answer_result(self, time_elapsed: float) -> StreamedGenerationResult:
+        return StreamedGenerationResult(
+            generated=config.AGENT_MSG_EMPTY_ANSWER,
+            generated_chunk="",
+            last=True,
+            time_elapsed=time_elapsed,
+            context=self.thread_context,
+            execution_error=EMPTY_ANSWER_ERROR_CODE,
+            success=False,
+            agent_error=self._empty_answer_error_details(),
+        )
 
     def _agent_streaming(self, chunks_collector: List[str]):
         run_config = self._get_run_config()

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import contextvars
+from contextlib import ExitStack
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -24,6 +25,7 @@ from datetime import datetime
 from codemie.core.exceptions import ExtendedHTTPException, ModelNotSelectableError
 from codemie.core.models import AssistantChatRequest, UpdateConversationRequest, UpdateAiMessageRequest, TokensUsage
 from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.models.base import ConversationStatus
 from codemie.service.chat_naming_service import ChatNamingService
 from codemie.service.conversation_service import ConversationService, UpsertChatHistoryParams
 from codemie.service.llm_service.llm_service import LLMService
@@ -1997,6 +1999,187 @@ def test_the_conversation_files_endpoint_lists_uploads_not_published_files():
         ability.return_value.can.return_value = True
 
         assert set(get_conversation_files("c", MagicMock())) == {"upload"}
+
+
+def _save_turn(conversation, request, response, *, status=ConversationStatus.SUCCESS, in_progress=False):
+    """Run a real upsert_chat_history for `request` over `conversation`, with persistence mocked out."""
+    assistant = MagicMock()
+    assistant.id = "assistant-id"
+    assistant.project = "test-project"
+    assistant.llm_model_type = "test-model"
+    user = MagicMock()
+    user.id = "user-id"
+    user.name = "user-name"
+
+    with ExitStack() as stack:
+        for target in (
+            "codemie.service.monitoring.conversation_monitoring_service."
+            "ConversationMonitoringService.send_conversation_metric",
+            "codemie.rest_api.models.conversation.ConversationMetrics.calculate_metrics",
+            "codemie.rest_api.models.conversation.ConversationMetrics.save",
+            "codemie.rest_api.models.conversation.ConversationMetrics.update",
+            "codemie.rest_api.models.conversation.Conversation.update",
+            "codemie.service.conversation_service.AgentWorkspaceService.sync_uploaded_files",
+        ):
+            stack.enter_context(patch(target))
+        stack.enter_context(
+            patch("codemie.rest_api.models.conversation.Conversation.find_by_id", return_value=conversation)
+        )
+        stack.enter_context(
+            patch(
+                "codemie.rest_api.models.conversation.ConversationMetrics.get_by_conversation_id",
+                return_value=ConversationMetrics(conversation_id="test-id"),
+            )
+        )
+        ConversationService.upsert_chat_history(
+            UpsertChatHistoryParams(
+                assistant_response=response,
+                thoughts=[],
+                time_elapsed=0,
+                tokens_usage=TokensUsage(output_tokens=0, input_tokens=0, money_spent=0.0),
+                user=user,
+                assistant=assistant,
+                request=request,
+                status=status,
+                in_progress=in_progress,
+            )
+        )
+
+
+def _retry_request(text="Retry", history_index=None):
+    return AssistantChatRequest(conversation_id="test-id", text=text, history=[], history_index=history_index)
+
+
+def _upsert_at_history_index(history, history_index):
+    """Run a real upsert_chat_history at `history_index` over `history`; return the saved conversation."""
+    from codemie.configs import config as app_config
+
+    conversation = Conversation(id="test-id", conversation_id="test-id", history=history)
+    _save_turn(conversation, _retry_request(history_index=history_index), "Now an answer")
+    assert app_config.AGENT_MSG_EMPTY_ANSWER  # the constant the stored failures are matched by
+    return conversation
+
+
+def _pair_count(conversation, history_index):
+    return [m.role for m in conversation.history if m.history_index == history_index]
+
+
+def test_retry_at_empty_answer_failure_index_replaces_the_failed_pair():
+    from codemie.configs import config as app_config
+
+    history = [
+        GeneratedMessage(history_index=0, message="Hello", role="User"),
+        GeneratedMessage(history_index=0, message="Hi", role="Assistant", status="success"),
+        GeneratedMessage(history_index=1, message="Question", role="User"),
+        GeneratedMessage(history_index=1, message=app_config.AGENT_MSG_EMPTY_ANSWER, role="Assistant", status="error"),
+    ]
+
+    conversation = _upsert_at_history_index(history, 1)
+
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+    assert conversation.history[-1].message == "Now an answer"
+
+
+def test_retry_at_a_successful_turn_index_still_appends():
+    history = [
+        GeneratedMessage(history_index=0, message="Hello", role="User"),
+        GeneratedMessage(history_index=0, message="Hi", role="Assistant", status="success"),
+    ]
+
+    conversation = _upsert_at_history_index(history, 0)
+
+    assert _pair_count(conversation, 0) == ["User", "Assistant", "User", "Assistant"]
+
+
+def test_retry_at_other_error_turn_index_still_appends():
+    history = [
+        GeneratedMessage(history_index=0, message="Hello", role="User"),
+        GeneratedMessage(history_index=0, message="The agent request timed out.", role="Assistant", status="error"),
+    ]
+
+    conversation = _upsert_at_history_index(history, 0)
+
+    assert _pair_count(conversation, 0) == ["User", "Assistant", "User", "Assistant"]
+
+
+def _failed_turn_history():
+    from codemie.configs import config as app_config
+
+    return [
+        GeneratedMessage(history_index=0, message="Hello", role="User"),
+        GeneratedMessage(history_index=0, message="Hi", role="Assistant", status="success"),
+        GeneratedMessage(history_index=1, message="Question", role="User"),
+        GeneratedMessage(history_index=1, message=app_config.AGENT_MSG_EMPTY_ANSWER, role="Assistant", status="error"),
+    ]
+
+
+def test_retry_without_history_index_appends_and_keeps_the_failed_pair_stored():
+    """Contract for the UI: replacing the failed turn needs its history_index; without it the pair stays stored."""
+    conversation = _upsert_at_history_index(_failed_turn_history(), None)
+
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+    assert conversation.history[3].status == "error"
+    assert _pair_count(conversation, 2) == ["User", "Assistant"]
+    assert conversation.history[-1].message == "Now an answer"
+
+
+def test_failed_turn_stays_out_of_model_history_after_a_retry_without_history_index():
+    conversation = _upsert_at_history_index(_failed_turn_history(), None)
+
+    assert [m.message for m in conversation.to_chat_history()] == ["Hello", "Hi", "Retry", "Now an answer"]
+
+
+def test_failure_is_recognised_by_the_current_error_text_only():
+    """Pins a known limit: no error code is stored, so a stored failure is matched on status plus text."""
+    conversation = Conversation(id="test-id", conversation_id="test-id", history=_failed_turn_history())
+    assert conversation.empty_answer_failure_indexes() == {1}
+
+    with patch("codemie.core.empty_answer.config.AGENT_MSG_EMPTY_ANSWER", "A reworded empty-answer message."):
+        assert conversation.empty_answer_failure_indexes() == set()
+        assert len(conversation.to_chat_history()) == 4
+
+
+def test_retry_saves_placeholder_then_final_on_the_same_request_without_duplicating_the_pair():
+    """The streaming handler saves an in-progress turn first and the finished turn after, on one request object."""
+    conversation = Conversation(id="test-id", conversation_id="test-id", history=_failed_turn_history())
+    request = _retry_request(text="Question", history_index=1)
+
+    _save_turn(conversation, request, "", in_progress=True)
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+
+    _save_turn(conversation, request, "Now an answer")
+
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+    assert [m.message for m in conversation.history if m.history_index == 1] == ["Question", "Now an answer"]
+    assert conversation.history[-1].status == "success"
+
+
+def test_failed_turn_lifecycle_save_reload_retry_and_second_failure():
+    """Save a failed turn, replay history, retry it twice (fail again, then succeed); one pair stays at the index."""
+    from codemie.configs import config as app_config
+
+    failure_text = app_config.AGENT_MSG_EMPTY_ANSWER
+    conversation = Conversation(id="test-id", conversation_id="test-id", history=_failed_turn_history()[:2])
+
+    _save_turn(conversation, _retry_request(text="Question"), failure_text, status=ConversationStatus.ERROR)
+    saved = conversation.history[-1]
+    assert (saved.history_index, saved.role, saved.status) == (1, "Assistant", "error")
+    assert [m.message for m in conversation.to_chat_history()] == ["Hello", "Hi"]
+
+    _save_turn(
+        conversation,
+        _retry_request(text="Question", history_index=1),
+        failure_text,
+        status=ConversationStatus.ERROR,
+    )
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+    assert [m.message for m in conversation.to_chat_history()] == ["Hello", "Hi"]
+
+    _save_turn(conversation, _retry_request(text="Question", history_index=1), "Now an answer")
+
+    assert _pair_count(conversation, 1) == ["User", "Assistant"]
+    assert [m.message for m in conversation.history if m.history_index == 1] == ["Question", "Now an answer"]
+    assert [m.message for m in conversation.to_chat_history()] == ["Hello", "Hi", "Question", "Now an answer"]
 
 
 @patch("codemie.service.monitoring.headroom_monitoring_service.HeadroomMonitoringService.send_compaction_metric")

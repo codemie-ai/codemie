@@ -85,6 +85,7 @@ class ErrorCode(str, Enum):
     AGENT_NETWORK_ERROR = "agent_network_error"
     AGENT_CONFIGURATION_ERROR = "agent_configuration_error"
     AGENT_INTERNAL_ERROR = "agent_internal_error"
+    AGENT_EMPTY_ANSWER = "agent_empty_answer"
 
     # Tool errors - external service/integration errors
     TOOL_AUTHENTICATION = "tool_authentication"  # 401 Unauthorized
@@ -291,6 +292,7 @@ AGENT_ERROR_FRIENDLY_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.AGENT_NETWORK_ERROR: config.AGENT_MSG_NETWORK_ERROR,
     ErrorCode.AGENT_CONFIGURATION_ERROR: config.AGENT_MSG_CONFIGURATION_ERROR,
     ErrorCode.AGENT_INTERNAL_ERROR: config.AGENT_MSG_INTERNAL_ERROR,
+    ErrorCode.AGENT_EMPTY_ANSWER: config.AGENT_MSG_EMPTY_ANSWER,
 }
 
 LITELLM_ERROR_FRIENDLY_MESSAGES: dict[ErrorCode, str] = {

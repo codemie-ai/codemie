@@ -296,3 +296,48 @@ class TestGenerateWithBackgroundTask:
             status=BackgroundTaskStatus.COMPLETED,
             final_output="This is a Bedrock model response",
         )
+
+    @patch('codemie.agents.assistant_agent.time')
+    @patch('codemie.agents.assistant_agent.calculate_tokens')
+    def test_generate_and_process_output_agree_on_multi_block_output(
+        self,
+        mock_calculate_tokens,
+        mock_time,
+        mock_thread_generator,
+        mock_request,
+        mock_user,
+        mock_background_task_service,
+    ):
+        mock_time.side_effect = [100.0, 108.0]
+        mock_calculate_tokens.return_value = 5
+
+        with patch.object(AIToolsAgent, 'init_agent', return_value=MagicMock()):
+            agent = AIToolsAgent(
+                agent_name="TestAgent",
+                description="A test agent",
+                tools=[MockTool()],
+                request=mock_request,
+                system_prompt="Test system prompt",
+                request_uuid="test-uuid-123",
+                user=mock_user,
+                llm_model="anthropic.claude-3-sonnet-20240229-v1:0",
+                thread_generator=mock_thread_generator,
+            )
+
+        multi_block = [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "ans"}]
+        agent.is_pure_chain = MagicMock(return_value=False)
+        agent._invoke_agent = MagicMock(return_value={"output": multi_block})
+        agent._get_inputs = MagicMock(return_value={})
+
+        result = agent.generate(background_task_id="")
+
+        collected: list = []
+        AIToolsAgent.process_output(multi_block, collected)
+
+        assert result.generated == "ans"
+        assert collected == ["ans"]
+
+    def test_process_output_string_unchanged(self):
+        collected: list = []
+        AIToolsAgent.process_output("plain", collected)
+        assert collected == ["plain"]

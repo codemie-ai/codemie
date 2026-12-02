@@ -184,7 +184,9 @@ class TestHandleStreamFastPathWins:
     """Coordinator yields the fast-path chunk and cancels the agent."""
 
     def _run_stream(self, handler, request_, raw_request):
-        from codemie.core.thread import ThreadedGenerator  # lazy: avoids circular import at module level
+        from codemie.core.thread import (
+            ThreadedGenerator,
+        )  # lazy: avoids circular import at module level
 
         real_tg = ThreadedGenerator(request_uuid="req-uuid", user_id="user-1", conversation_id="")
         cancellation = threading.Event()
@@ -1621,6 +1623,7 @@ class TestStreamAgentPathQueueEmpty:
         "last_chunk, expected_status",
         [
             ({"success": False, "execution_error": "agent_token_limit"}, ConversationStatus.ERROR),
+            ({"success": False, "execution_error": "agent_empty_answer"}, ConversationStatus.ERROR),
             ({"success": True}, ConversationStatus.SUCCESS),
             ({}, ConversationStatus.SUCCESS),
         ],
@@ -1648,6 +1651,32 @@ class TestStreamAgentPathQueueEmpty:
 
         mock_save.assert_called_once()
         assert mock_save.call_args.args[0].status == expected_status
+
+    def test_stream_agent_path_stopped_empty_answer_saves_interrupted(self, handler, request_):
+        from codemie.core.thread import CancellationReason  # lazy: avoids circular import at module level
+
+        agent_queue = Mock()
+        agent_queue.cancellation_reason = CancellationReason.ABORTED_BY_USER
+        payload = json.dumps(
+            {"generated": "x", "last": True, "success": False, "execution_error": "agent_empty_answer"}
+        )
+        items = iter([payload, StopIteration])
+        agent_queue.get = Mock(side_effect=lambda timeout=None: next(items))
+        agent_queue.thoughts = []
+
+        with patch.object(handler, "save_chat_history") as mock_save:
+            list(
+                handler._stream_agent_path(
+                    agent=Mock(),
+                    agent_queue=agent_queue,
+                    execution_start=time(),
+                    request=request_,
+                    include_tool_errors=False,
+                    error_detail_level=ErrorDetailLevel.STANDARD,
+                )
+            )
+
+        assert mock_save.call_args.args[0].status == ConversationStatus.INTERRUPTED
 
     def test_respects_include_tool_errors_false(self, handler, request_):
         agent_queue = Mock()

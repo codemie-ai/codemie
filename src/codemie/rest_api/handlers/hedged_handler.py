@@ -40,6 +40,7 @@ from codemie.rest_api.handlers.assistant_handlers import (
     NDJSON_MEDIA_TYPE,
     ChatHistoryData,
     StandardAssistantHandler,
+    _resolve_turn_status_from_result,
 )
 from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.utils.request_utils import extract_custom_headers
@@ -428,10 +429,8 @@ class HedgedAssistantHandler(StandardAssistantHandler):
                         f"elapsed={time() - execution_start:.3f}s assistant_id={self.assistant.id}"
                     )
                     # Same rule as _handle_serve_success: a last chunk reporting a failed run is stored as ERROR.
-                    status = (
-                        ConversationStatus.ERROR
-                        if getattr(response, "success", None) is False
-                        else ConversationStatus.SUCCESS
+                    status = _resolve_turn_status_from_result(
+                        response, agent_queue.cancellation_reason, any_failure=True
                     )
                     self.save_chat_history(
                         ChatHistoryData(

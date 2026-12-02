@@ -23,7 +23,7 @@ from codemie.rest_api.models.feedback import MarkEnum
 from codemie.rest_api.utils.client_context import ClientSource
 from codemie.rest_api.security.user import User
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
-from codemie.service.monitoring.metrics_constants import MetricsAttributes
+from codemie.service.monitoring.metrics_constants import EMPTY_ANSWER_TOTAL_METRIC, MetricsAttributes
 
 
 class ConversationMonitoringService(BaseMonitoringService):
@@ -90,6 +90,18 @@ class ConversationMonitoringService(BaseMonitoringService):
             name=cls.CONVERSATION_BASE_METRIC + "_assistant_usage",
             attributes=attributes,
             extra_log_fields=build_record_fields(run_attributes),
+        )
+
+    @classmethod
+    def send_empty_answer_metric(cls, model: str, content_kind: str, finish_reason: str) -> None:
+        """Count a turn whose final answer was empty (EPMCDME-17344). Label values are bounded."""
+        cls.send_count_metric(
+            name=EMPTY_ANSWER_TOTAL_METRIC,
+            attributes={
+                MetricsAttributes.LLM_MODEL: model,
+                "content_kind": content_kind,
+                "finish_reason": finish_reason,
+            },
         )
 
     @classmethod

@@ -80,6 +80,7 @@ SPEND_LEDGER_CONNECTION_WAIT_METRIC = "codemie_spend_ledger_connection_wait_seco
 EVENT_LOOP_LAG_METRIC = "codemie_event_loop_lag_seconds"
 MODEL_AVAILABILITY_VALIDATIONS_TOTAL_METRIC = "codemie_model_availability_validations_total"
 MODEL_AVAILABILITY_FALLBACKS_TOTAL_METRIC = "codemie_model_availability_fallbacks_total"
+EMPTY_ANSWER_TOTAL_METRIC = "codemie_empty_answer_total"
 
 
 class ScriptCallKind:

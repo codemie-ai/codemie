@@ -18,7 +18,7 @@ from datetime import datetime
 
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.conversation import Conversation
-from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.share.shared_conversation import SharedConversation
 from codemie.service.share_conversation_service import ShareConversationService
 
@@ -62,6 +62,7 @@ class TestShareConversationService:
         mock_assistant = MagicMock(spec=Assistant)
         mock_assistant.id = "test_assistant_id"
         mock_assistant.name = "Test Assistant"
+        mock_assistant.type = AssistantType.CODEMIE
         mock_assistant.icon_url = "test_icon_url"
         mock_assistant.context = ["Test context"]  # Context should be a list, not a string
         mock_assistant.conversation_starters = ["Test starter"]

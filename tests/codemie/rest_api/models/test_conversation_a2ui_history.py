@@ -120,6 +120,18 @@ def test_to_chat_history_leaves_plain_messages_untouched():
     assert [m.message for m in chat_messages] == ["hi", "hello"]
 
 
+def test_to_chat_history_skips_unknown_role_and_last_duplicate_wins():
+    history = [
+        GeneratedMessage(role="User", message="first", history_index=0),
+        GeneratedMessage.model_construct(role="system", message="ignored", history_index=0),
+        GeneratedMessage(role="Assistant", message="hello", history_index=0),
+        GeneratedMessage(role="User", message="second", history_index=0),
+    ]
+    conversation = Conversation(id="c1", conversation_id="c1", user_id="u1", history=history, assistant_ids=["a1"])
+    chat_messages = conversation.to_chat_history()
+    assert [(m.role.value, m.message) for m in chat_messages] == [("User", "second"), ("Assistant", "hello")]
+
+
 def test_generated_message_a2ui_round_trip_with_camel_case_aliases():
     envelopes = _surface_envelopes()
     message = GeneratedMessage(

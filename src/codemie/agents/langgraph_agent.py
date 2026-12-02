@@ -60,6 +60,13 @@ from codemie.agents.tools.agent import WorkspaceAwareAgent
 from codemie.agents.truncation_report import build_status_report
 from codemie.agents.truncation_run_log import checkpoint_messages, merge_turn_messages
 from codemie.core.models import ToolCallPolicy
+from codemie.core.empty_answer import (
+    EMPTY_ANSWER_ERROR_CODE,
+    describe_final_message,
+    is_empty_answer,
+    record_empty_answer,
+)
+from codemie.core.error_constants import ErrorCode
 from codemie.core.errors import AgentErrorDetails, ErrorCategory, ErrorDetailLevel, ErrorResponse
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
 from codemie_tools.base.file_object import FileObject
@@ -845,6 +852,23 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
                     )
                 return self._build_generation_result(output, success=False, time_elapsed=time_elapsed)
 
+            if self._is_empty_final_answer(output):
+                # EPMCDME-17344: an empty final answer is a failed turn with its own error text.
+                self._record_empty_answer()
+                time_elapsed = time() - start_time
+                if background_task_id:
+                    BackgroundTasksService().update(
+                        task_id=background_task_id,
+                        status=BackgroundTaskStatus.FAILED,
+                        final_output=config.AGENT_MSG_EMPTY_ANSWER,
+                    )
+                return self._build_generation_result(
+                    config.AGENT_MSG_EMPTY_ANSWER,
+                    success=False,
+                    time_elapsed=time_elapsed,
+                    agent_error=self._empty_answer_error_details(),
+                )
+
             self._persist_generated_workspace_files(
                 response=output,
                 conversation_id=self.conversation_id,
@@ -929,6 +953,11 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
 
                 if self._pending_tool_confirmation:
                     return
+                if self._is_empty_final_answer(result, chunks_collector):
+                    # EPMCDME-17344: same failure-chunk shape as _send_error_to_thread
+                    self._record_empty_answer()
+                    self.thread_generator.send(self._build_empty_answer_result(time_elapsed).model_dump_json())
+                    return
                 result = json.dumps(result) if isinstance(result, (dict, BaseModel)) else result
 
                 _summary = request_summary_manager.get_summary(self.request_uuid)
@@ -994,6 +1023,44 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             return cfg.CUSTOM_STACKTRACE_MESSAGE, ExecutionErrorEnum.STACKTRACE.value
 
         return "".join(chunks_collector), None
+
+    @staticmethod
+    def _empty_answer_error_details() -> AgentErrorDetails:
+        return AgentErrorDetails(
+            error_code=ErrorCode.AGENT_EMPTY_ANSWER,
+            message=config.AGENT_MSG_EMPTY_ANSWER,
+        )
+
+    def _is_empty_final_answer(self, answer: Any, chunks_collector: list[str] | None = None) -> bool:
+        """True when the turn ended without an answer and nobody stopped it (EPMCDME-17344).
+
+        Text that was already streamed to the user counts as an answer, and a stop request
+        (user disconnect, hedging cancellation) is never reported as an empty answer.
+        """
+        if not is_empty_answer(answer):
+            return False
+        if chunks_collector is not None and not is_empty_answer("".join(chunks_collector)):
+            return False
+        return not self._should_stop_streaming()
+
+    def _record_empty_answer(self) -> None:
+        """Log and count one empty answer, describing the last AI message produced by this run."""
+        run_messages = getattr(self, "_run_messages", None) or []
+        new_messages = run_messages[getattr(self, "_run_input_count", 0) :]
+        last_ai = next((m for m in reversed(new_messages) if isinstance(m, AIMessage)), None)
+        record_empty_answer(self.llm_model, describe_final_message(last_ai))
+
+    def _build_empty_answer_result(self, time_elapsed: float) -> StreamedGenerationResult:
+        return StreamedGenerationResult(
+            generated=config.AGENT_MSG_EMPTY_ANSWER,
+            generated_chunk="",
+            last=True,
+            time_elapsed=time_elapsed,
+            context=self.thread_context,
+            execution_error=EMPTY_ANSWER_ERROR_CODE,
+            success=False,
+            agent_error=self._empty_answer_error_details(),
+        )
 
     def _send_error_to_thread(
         self,
@@ -1291,11 +1358,11 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         self._on_chain_end(last_message)
         logger.debug(f"Final result is: {last_message}")
 
-        if not last_message:
-            message = (
+        if is_empty_answer(last_message):
+            # The one user-visible warning is record_empty_answer's; this stays for debugging only
+            logger.debug(
                 f"Last AIMessage of agent is empty. Assistant: {self.agent_name}, request_uuid: {self.request_uuid}"
             )
-            logger.warning(message)
 
     ###### Helpers ######
 
@@ -1366,6 +1433,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         success: bool,
         time_elapsed: float | None = None,
         tokens_used: int | None = None,
+        agent_error: AgentErrorDetails | None = None,
     ) -> GenerationResult:
         return GenerationResult(
             generated=generated,
@@ -1373,7 +1441,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             input_tokens_used=None,
             tokens_used=tokens_used,
             success=success,
-            agent_error=None,
+            agent_error=agent_error,
             tool_errors=self._get_tool_errors(),
         )
 
@@ -1476,6 +1544,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         # The log keeps a reference to every message, so the id() of a logged object is never reused
         self._run_object_ids = {id(m) for m in self._run_messages}
         self._run_message_ids = {m.id for m in self._run_messages if m.id}
+        self._run_input_count = len(self._run_messages)
 
     def _checkpointed_messages(self, config: dict[str, Any] | None) -> list[BaseMessage] | None:
         """The messages of the checkpoint a resume continues; None when they cannot be read.

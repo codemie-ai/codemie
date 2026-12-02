@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-12260_empty-answer-failed-turn",
+  "head": "52d92ceaadef45afeb0a6080cf6c386d2a501ed0",
+  "runner": "poetry",
+  "started_at": "2026-11-23T00:00:00Z",
+  "completed_at": "2026-11-23T01:00:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 3000, "command": "ruff format; ruff check --fix; ruff check (project venv python -m ruff; poetry venv lacks dev tools)", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 96000, "command": "poetry build", "exit_code": 0},
+    {"id": "license", "source": "guide", "status": "PASS", "duration_ms": 3000, "command": "python scripts/license_headers/check_license_headers.py --check --quiet", "exit_code": 0, "notes": "3560 files, 0 missing headers"},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 581000, "command": "make gitleaks (docker run gitleaks dir)", "exit_code": 124, "notes": "Timed out after ~580s scanning the full working tree via Docker Desktop on Windows; no result produced. Scan still owed."},
+    {"id": "unit", "source": "guide", "status": "FAIL", "duration_ms": 2352000, "command": "pytest tests/ --ignore=tests/enterprise/ -n 4 -W ignore::DeprecationWarning", "exit_code": 1, "notes": "238 failed, 33826 passed, 601 skipped, 210 errors. tests/enterprise excluded. Failures are in modules unrelated to the diff and look Windows/environmental (e.g. No module named 'fcntl' at router test collection, shell hook script tests, Pandoc docx permission denied). The 8 test files changed on this branch: 313 passed with -n0. Not compared against a base-commit run."},
+    {"id": "alembic", "source": "hook", "status": "PASS", "duration_ms": 2000, "command": "python scripts/check_alembic_heads.py --merge-with origin/main", "exit_code": 0, "notes": "pre-push hook"},
+    {"id": "sonar", "source": "hook", "status": "N/A", "command": "make sonar-local", "notes": "pre-push hook, gated by CODEMIE_PREPUSH_ENABLED; needs Sonar credentials/network"},
+    {"id": "test-harness", "source": "guide", "status": "N/A", "command": "make test-harness", "notes": "MR-only gate; needs docker stack and fixtures"}
+  ],
+  "failures": {
+    "unit": "238 failed / 210 errors in unrelated modules. Top: tests/codemie/core/hosted_applications/test_settings.py (70 failed), marketplace_management routers (84 errors, fcntl ModuleNotFoundError), cli_analytics postgres test_dirty.py (17), test_validator_server.py (17), tests/scripts hook tests (24), test_message_exporter docx (Pandoc permission denied, known). Also tests/codemie/service/monitoring/test_event_loop_monitor.py and test_tool_execution_monitoring_service.py failed."
+  }
+}

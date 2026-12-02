@@ -226,9 +226,13 @@ class ConversationHistoryProjectionService:
     @classmethod
     def _group_turns(cls, conversation: Conversation) -> list[ProjectedTurn]:
         grouped: dict[int, ProjectedTurn] = {}
+        failed_indexes = conversation.empty_answer_failure_indexes()
 
         for item in conversation.history or []:
             if not isinstance(item, GeneratedMessage) or item.history_index is None:
+                continue
+            if item.history_index in failed_indexes:
+                # EPMCDME-17344: a stored empty-answer failure is not replayed, user message included
                 continue
 
             turn = grouped.setdefault(item.history_index, ProjectedTurn(index=item.history_index))

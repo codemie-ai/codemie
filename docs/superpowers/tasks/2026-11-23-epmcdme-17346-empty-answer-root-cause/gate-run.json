@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17346_empty-answer-root-cause",
+  "head": "20c7016d5d35e99b872a73fa7005d1d3d44259b8",
+  "runner": "poetry",
+  "started_at": "2026-11-23T19:05:18.279043",
+  "completed_at": "2026-11-23T19:05:18.279043",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 15269,
+      "command": "poetry run ruff format && poetry run ruff check --fix && poetry run ruff check",
+      "exit_code": 0,
+      "notes": "`make` not installed in this shell; ran the Makefile recipe directly. make ruff"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 37338,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "`make` not installed in this shell; ran the Makefile recipe directly. make build"
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7464,
+      "command": "poetry run python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "`make` not installed in this shell; ran the Makefile recipe directly. make license-check"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 91200,
+      "command": "docker run --rm -v <repo>:/workspace ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 0,
+      "notes": "no leaks found; make unavailable, recipe run directly with Windows path mapping"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 789890,
+      "command": "poetry run pytest tests/",
+      "exit_code": 2,
+      "notes": "`make` not installed in this shell; ran the Makefile recipe directly. make test. 94 collection errors: ModuleNotFoundError: No module named 'fcntl' (Windows host, unrelated to the change). The 4 test files touched by the diff, run separately: 405 passed. Needs Linux/WSL/CI to settle."
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "notes": "pre-push hook runs pytest + sonar-local; needs Sonar credentials/network and make; not run locally. Only CI/reviewer can settle."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "notes": "MR compliance gate; needs docker stack and fixtures, not opening MR now"
+    },
+    {
+      "id": "ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml pre-ci-guard",
+      "notes": "MR-only wait-for-contexts guard; no runnable checks locally"
+    }
+  ],
+  "failures": {
+    "test": "ERROR tests/codemie/rest_api/routers/test_kata_feature_gate.py\nERROR tests/codemie/rest_api/routers/test_llm_models.py\nERROR tests/codemie/rest_api/routers/test_logs.py\nERROR tests/codemie/rest_api/routers/test_mcp_config.py\nERROR tests/codemie/rest_api/routers/test_mcp_config_test_endpoint.py\nERROR tests/codemie/rest_api/routers/test_mcp_managed.py\nERROR tests/codemie/rest_api/routers/test_project_budget_router.py\nERROR tests/codemie/rest_api/routers/test_project_settings_project_change.py\nERROR tests/codemie/rest_api/routers/test_provider.py\nERROR tests/codemie/rest_api/routers/test_provisioning_budgets_router.py\nERROR tests/codemie/rest_api/routers/test_provisioning_router.py\nERROR tests/codemie/rest_api/routers/test_resume_workflow_execution.py\nERROR tests/codemie/rest_api/routers/test_share.py\nERROR tests/codemie/rest_api/routers/test_system_prompt_validation.py\nERROR tests/codemie/rest_api/routers/test_tool.py\nERROR tests/codemie/rest_api/routers/test_tool_call_resume.py\nERROR tests/codemie/rest_api/routers/test_usage_attribution.py\nERROR tests/codemie/rest_api/routers/test_user_kata_progress.py\nERROR tests/codemie/rest_api/routers/test_user_model_override_endpoints.py\nERROR tests/codemie/rest_api/routers/test_user_model_override_endpoints_review.py\nERROR tests/codemie/rest_api/routers/test_workflow.py\nERROR tests/codemie/rest_api/routers/test_workflow_execution_transitions.py\nERROR tests/codemie/rest_api/routers/test_workflow_executions.py\nERROR tests/codemie/rest_api/routers/test_workflow_executions_marketplace.py\nERROR tests/codemie/rest_api/routers/test_workflow_marketplace_router.py\nERROR tests/codemie/rest_api/routers/test_workflow_selectable.py\nERROR tests/codemie/rest_api/routers/test_workflow_versions.py\nERROR tests/codemie/rest_api/test_core_gating.py\nERROR tests/codemie/rest_api/test_customer_config_warmup.py\nERROR tests/codemie/rest_api/test_event_loop_lag_monitor_scheduling.py\nERROR tests/codemie/rest_api/test_litellm_model_recovery.py\nERROR tests/codemie/rest_api/test_main_exception_handler.py\nERROR tests/codemie/rest_api/test_main_hsts_header.py\nERROR tests/codemie/rest_api/test_main_validation_handler.py\nERROR tests/codemie/rest_api/test_mcp_auth_required_handler.py\nERROR tests/codemie/rest_api/test_standalone_startup.py\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/usage_attribution/test_framework_wiring.py\nERROR tests/codemie/service/usage_attribution/test_worker.py\nERROR tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\nERROR tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py\nERROR tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py\nERROR tests/enterprise/mcp_auth/test_saml_initiate_bridge.py\nERROR tests/enterprise/mcp_auth/test_saml_metadata_bridge.py\nERROR gw2\n1 skipped, 33 warnings, 94 errors in 789.89s (0:13:09)"
+  }
+}

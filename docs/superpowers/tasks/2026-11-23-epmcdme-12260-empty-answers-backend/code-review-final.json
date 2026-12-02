@@ -1,0 +1,197 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User checked fix-up diff (commit 52d92ceaa) and judged CR-001..004 closed; fix agent sent no report"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted recommended actions: fix CR-001..004, defer CR-005..007"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User checked fix-up diff (commit 52d92ceaa) and judged CR-001..004 closed; fix agent sent no report"
+    }
+  ],
+  "reviewed_head": "52d92ceaadef45afeb0a6080cf6c386d2a501ed0",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Acceptance did not run (no spec), so confidence is low. Four blocking findings: cancellation can be recorded as an empty-answer failure, the new module breaks a documented standard, and extract_text_from_llm_output mishandles non-dict elements and non-'text' typed blocks; reachability for the last three was not fully confirmed. 3 advisory (inside the findings total), 0 deferred, 11 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "data-contract"
+  ],
+  "open": 4,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/agents/assistant_agent.py",
+      "line": 640,
+      "title": "Stopped or hedged turn may be recorded as empty failure",
+      "problem": "AIToolsAgent.generate checks only is_empty_answer(output) and not is_pure_chain(); stream() (line 723) checks only thread_generator.is_closed(). Neither consults _should_stop_streaming() or cancellation_reason, so a user-stopped or hedge-cancelled turn with empty output can be recorded as an empty-answer failure.",
+      "impact": "False metric increment and ERROR status instead of INTERRUPTED on cancelled turns. Reachability of cancellation without a closed generator was not confirmed.",
+      "recommendation": "Skip the empty-answer failure when the generator is closed, _should_stop_streaming() is true, or cancellation_reason is set, in both generate and stream.",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/empty_answer.py",
+      "line": 1,
+      "title": "New module lacks future annotations import",
+      "problem": "code-quality.md Types And Imports says new modules add `from __future__ import annotations`; the new module does not.",
+      "impact": "Documented code-quality rule that blocks the workflow is not met.",
+      "recommendation": "Add `from __future__ import annotations` after the module docstring.",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/utils.py",
+      "line": 113,
+      "title": "Non-dict leading or trailing element bypasses block extraction",
+      "problem": "extract_text_from_llm_output only runs the new block filtering when llm_output[needed_index] is a dict. A list with a leading string (default) or trailing non-dict (return_last) falls through to str(list).",
+      "impact": "Mixed lists yield a list repr rather than the answer text, which is the failure family EPMCDME-17346 targets. Whether providers emit such mixed lists was not confirmed.",
+      "recommendation": "Gate on any(isinstance(b, dict) for b in llm_output) and treat str elements as text blocks.",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/utils.py",
+      "line": 111,
+      "title": "Text-bearing non-'text' block types now yield empty",
+      "problem": "Only blocks with type == 'text' (or untyped with 'text') are kept. Other typed blocks carrying a string 'text' (for example output_text) now return '' where the old code returned the first block's text.",
+      "impact": "A real answer in such a block would be reported as an empty-answer failure. No such type is referenced in src, so provider emission was not confirmed.",
+      "recommendation": "Exclude known non-text types (thinking, reasoning, redacted_thinking, tool_use) instead of requiring type == 'text'.",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/agents/assistant_agent.py",
+      "line": 643,
+      "title": "Token usage discarded on empty-answer return",
+      "problem": "The empty-answer return in generate passes None token counts, discarding the computed usage.",
+      "impact": "Usage for an executed turn goes unreported; no functional breakage, trigger is only empty-answer turns.",
+      "recommendation": "Pass the computed token usage into the empty-answer result.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/empty_answer.py",
+      "line": 60,
+      "title": "Failure detected by message text equality",
+      "problem": "is_empty_answer_failure matches status 'error' and message == config.AGENT_MSG_EMPTY_ANSWER, a configurable string.",
+      "impact": "If the setting is reworded, older stored failures are replayed to the model; narrow trigger (config change).",
+      "recommendation": "Match on a persisted error code marker instead of message text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/agents/test_assistant_agent/test_empty_answer.py",
+      "title": "No test for pure-chain with empty output",
+      "problem": "The generate helper forces is_pure_chain to False, so the pure-chain guard is untested.",
+      "impact": "The guard could be removed without a test failing.",
+      "recommendation": "Add a test with is_pure_chain True and empty output asserting no failure and no record_empty_answer call.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 commit subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new concern placed in its own module (core/empty_answer.py), meeting Module Cohesion; but guide says to add from __future__ import annotations in new modules and src/codemie/core/empty_answer.py has no such import"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in repo; no concrete security issue seen in the changed-file list or the sampled new module"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance did not run (no spec), so confidence is low. Four blocking findings: cancellation can be recorded as an empty-answer failure, the new module breaks a documented standard, and extract_text_from_llm_output mishandles non-dict elements and non-'text' typed blocks; reachability for the last three was not fully confirmed. 3 advisory (inside the findings total), 0 deferred, 11 dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "data-contract"
+    ]
+  }
+}

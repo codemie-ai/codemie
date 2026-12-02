@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 13,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 7,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "7 files per diffstat (2 source, 4 test, 1 findings doc) maps to L, though most are small test additions." },
+    { "dimension": "component_scope", "reason": "Shared utility extract_text_from_llm_output in core/utils.py plus AIToolsAgent.generate in assistant_agent.py; shared utility touched so M." }
+  ],
+  "red_flags_applied": ["Component Scope M: touches core shared utility (core/utils.py)"],
+  "split_recommendation": null
+}

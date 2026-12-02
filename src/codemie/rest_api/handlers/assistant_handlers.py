@@ -40,6 +40,7 @@ from codemie.configs import config, logger
 from codemie.configs.customer_config import customer_config
 from codemie.core.ability import Ability, Action
 from codemie.core.dependecies import set_disable_prompt_cache
+from codemie.core.empty_answer import EMPTY_ANSWER_ERROR_CODE
 from codemie.core.errors import AgentErrorDetails, ErrorDetailLevel
 from codemie.core.exceptions import ExtendedHTTPException, MCPAuthenticationRequiredException
 from codemie.core.models import (
@@ -113,6 +114,41 @@ from codemie.configs.pyroscope_config import pyroscope_profile
 
 # Constants
 ACCESS_DENIED_MESSAGE = "Access denied"
+
+
+def _is_empty_answer_result(result: Any) -> bool:
+    """True for a failed final result that carries the empty-answer error code (EPMCDME-17344).
+
+    Reads both result shapes: the streamed chunk (execution_error) and the sync/background
+    GenerationResult (agent_error.error_code).
+    """
+    if result is None or getattr(result, "success", None) is not False:
+        return False
+    if getattr(result, "execution_error", None) == EMPTY_ANSWER_ERROR_CODE:
+        return True
+    code = getattr(getattr(result, "agent_error", None), "error_code", None)
+    return getattr(code, "value", code) == EMPTY_ANSWER_ERROR_CODE
+
+
+def _resolve_turn_status_from_result(
+    response: Any,
+    cancellation_reason: CancellationReason | None,
+    *,
+    any_failure: bool = False,
+) -> ConversationStatus:
+    """Stored status of a finished turn.
+
+    A user stop wins over everything else. A failed final result is stored as ERROR when
+    ``any_failure`` is set (streaming and hedged paths); otherwise only the empty-answer
+    failure is, so other failure kinds keep the status those paths store today.
+    """
+    if cancellation_reason == CancellationReason.ABORTED_BY_USER:
+        return ConversationStatus.INTERRUPTED
+    if any_failure and getattr(response, "success", None) is False:
+        return ConversationStatus.ERROR
+    if _is_empty_answer_result(response):
+        return ConversationStatus.ERROR
+    return ConversationStatus.SUCCESS
 
 
 @dataclass
@@ -862,13 +898,8 @@ class StandardAssistantHandler(AssistantRequestHandler):
         generator_queue: ThreadedGenerator,
         agent,
     ) -> None:
-        if generator_queue.cancellation_reason == CancellationReason.ABORTED_BY_USER:
-            status = ConversationStatus.INTERRUPTED
-        elif getattr(response, "success", None) is False:
-            # The stream ended normally, but its last chunk reported a failed run (see _send_error_to_thread).
-            status = ConversationStatus.ERROR
-        else:
-            status = ConversationStatus.SUCCESS
+        # The stream ended normally, but its last chunk may report a failed run (see _send_error_to_thread).
+        status = _resolve_turn_status_from_result(response, generator_queue.cancellation_reason, any_failure=True)
         self.save_chat_history(
             ChatHistoryData(
                 execution_start=execution_start,
@@ -1054,11 +1085,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
             response = self._drain_queue_items(generator_queue, last_response, a2ui_envelopes)
 
             logger.debug(f"Background drainer completed for conversation_id={request.conversation_id}, saving history.")
-            status = (
-                ConversationStatus.INTERRUPTED
-                if generator_queue.cancellation_reason == CancellationReason.ABORTED_BY_USER
-                else ConversationStatus.SUCCESS
-            )
+            status = _resolve_turn_status_from_result(response, generator_queue.cancellation_reason)
             self.save_chat_history(
                 ChatHistoryData(
                     execution_start=execution_start,
@@ -1253,6 +1280,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
                 request=request,
                 response=response,
                 thoughts=thoughts,
+                status=_resolve_turn_status_from_result(generation_result, None),
                 user_message_received_at=user_message_received_at,
             )
         )
@@ -1305,6 +1333,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
                 request=request,
                 response=string_response,
                 thoughts=thoughts,
+                status=_resolve_turn_status_from_result(generation_result, None),
                 user_message_received_at=user_message_received_at,
             )
         )

@@ -1228,6 +1228,9 @@ class Config(BaseSettings):
     AGENT_MSG_NETWORK_ERROR: str = "A network error occurred during agent execution. Please try again."
     AGENT_MSG_CONFIGURATION_ERROR: str = "Agent configuration is invalid. Please contact support."
     AGENT_MSG_INTERNAL_ERROR: str = "An internal agent error occurred. Please try again or contact support."
+    AGENT_MSG_EMPTY_ANSWER: str = (
+        "The assistant finished without producing an answer. Please try again or rephrase your request."
+    )
     AGENT_MSG_FALLBACK: str = "An agent error occurred. Please try again or contact support."
 
     # MDDA-AIAD feature flags

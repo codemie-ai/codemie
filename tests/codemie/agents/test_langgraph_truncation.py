@@ -1292,3 +1292,54 @@ class TestTruncationAbortPreModelHook:
         hook = _build_truncation_abort_pre_model_hook(agent)
 
         assert hook(state) is None
+
+
+class TestFinalMessageExtractionOrigins:
+    """Characterization of empty-answer origins in _get_last_ai_message_content (EPMCDME-17346)."""
+
+    @staticmethod
+    def _agent():
+        agent = create_mock_agent()
+        agent.subagents = []
+        return agent
+
+    def test_tool_call_ending_final_message_stays_empty_despite_earlier_preamble(self):
+        """AC5/NG4: a final AIMessage with tool_calls is not an answer; earlier preamble is not recovered."""
+        agent = self._agent()
+        earlier = AIMessage(content="Let me look into that.")
+        final = AIMessage(content="Calling a tool now.")
+        final.tool_calls = [{"name": "search", "args": {"q": "x"}, "id": "call-1", "type": "tool_call"}]
+        chunk = ("updates", {"agent": {"messages": [earlier, final]}})
+
+        assert agent._get_last_ai_message_content(chunk) == ""
+
+    def test_provider_empty_content_with_finish_reason_stop_stays_empty(self):
+        agent = self._agent()
+        message = AIMessage(content="", response_metadata={"finish_reason": "stop"})
+        chunk = ("updates", {"agent": {"messages": [message]}})
+
+        assert agent._get_last_ai_message_content(chunk) == ""
+
+    def test_thinking_only_content_stays_empty(self):
+        agent = self._agent()
+        message = AIMessage(content=[{"type": "thinking", "thinking": "hmm"}])
+        chunk = ("updates", {"agent": {"messages": [message]}})
+
+        assert agent._get_last_ai_message_content(chunk) == ""
+
+    def test_multi_block_final_message_yields_text(self):
+        agent = self._agent()
+        message = AIMessage(content=[{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "answer"}])
+        chunk = ("updates", {"agent": {"messages": [message]}})
+
+        assert agent._get_last_ai_message_content(chunk) == "answer"
+
+    def test_structured_response_passes_through_and_falsy_is_ignored_by_updater(self):
+        agent = self._agent()
+        structured = {"k": "v"}
+        chunk = ("updates", {"generate_structured_response": {"structured_response": structured}})
+        assert agent._get_last_ai_message_content(chunk) == structured
+
+        falsy_chunk = ("updates", {"generate_structured_response": {"structured_response": None}})
+        current = agent._get_last_ai_message_content(falsy_chunk)
+        assert agent._update_last_message_if_needed(current, "kept", False) == ("kept", False)

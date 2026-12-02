@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-12260_empty-answer-failed-turn",
+  "head": "b35031bbfcf75579488c3258c63c505c0c54fade",
+  "runner": "poetry",
+  "started_at": "2026-11-25T15:36:16Z",
+  "completed_at": "2026-11-25T18:20:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 24000,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4000,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 122000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Needed MSYS_NO_PATHCONV=1 under Git Bash (path mangling of ./:/workspace mount); first attempt failed on that."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 2507000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "342 failed, 224 errors, 37294 passed; failures dominated by Windows host issues (fcntl missing, charmap UnicodeDecodeError) in files unrelated to the diff; still FAIL."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "'[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Set SONAR_TOKEN to run locally; CI/server will run it."
+    }
+  ],
+  "failures": {
+    "unit": "[environment note: 212 errors 'No module named fcntl', 72 UnicodeDecodeError charmap (Windows host)]\n"
+  }
+}

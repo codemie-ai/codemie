@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Investigate and fix backend causes of empty assistant answers (non-first content blocks, tool-call-ending final message, other candidates) in codemie, and record findings plus CDK redeploy verdict on EPMCDME-12260.",
+  "generated": "2026-11-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Likely touches the shared extract_text_from_llm_output util (core/utils.py), LangGraphAgent final-message selection and finalize path, the legacy AIToolsAgent generate/process_output, and the assistant_handlers save/drainer paths. Shared utility with many callers, across Service and API layers." },
+    { "dimension": "requirements_clarity", "reason": "Task is investigation-first: the set of root causes is unknown until logs and a reproduction are analysed, and the fixes are 'those found'. Several causes remain speculative or unverified (CDK hypothesis, persistence after N turns, related Jira tickets). Open design decision: whether an empty final answer becomes success=False/visible error or is recovered. Findings and CDK verdict must be recorded on Jira. Discovery is part of the task." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing is_valid_ai_message/_get_last_ai_message_content flow and test_core_utils coverage of extract_text_from_llm_output. It does not cover multi-block content, tool-call-ending turns or alternate candidates. The AC enumerates these edge cases, so an edge-case test table is needed (bump applied). Changes to terminal-chunk semantics reach many producers and consumers (workflows, A2A, AgentCore). Quiet-exit behaviour from EPMCDME-16233 must be preserved. CDK is an external repo that cannot be examined here." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: acceptance criteria enumerate specific edge cases (non-first content block, tool-call-ending final message, other candidates) and the existing extract_text tests do not cover them",
+    "Component Scope: touches core shared utility extract_text_from_llm_output used across agents"
+  ],
+  "split_recommendation": null
+}
