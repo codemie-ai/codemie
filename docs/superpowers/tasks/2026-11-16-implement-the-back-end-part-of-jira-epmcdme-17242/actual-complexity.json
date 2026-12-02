@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-11-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 39,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New usage repository, usage_scope module, usage service/events, analytics handler and router, plus launch, catalog, projections and maintenance changes: 4+ components across subsystems with a new scoping abstraction." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for per-app scoped aggregate-only APIs; authorization scoping, a new table with seed migration, and purge cleanup add security and rollback concerns." },
+    { "dimension": "file_change_estimate", "reason": "39 files changed (about 19 source, 20 test files); 16+ is XXL, though roughly half are tests." },
+    { "dimension": "affected_layers", "reason": "API, Service, DB-Persistence (new table and Alembic migration) and a log-only Elasticsearch event; no UI." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security-scoped analytics access (usage_scope) and schema migration with seed data"
+  ],
+  "split_recommendation": null
+}

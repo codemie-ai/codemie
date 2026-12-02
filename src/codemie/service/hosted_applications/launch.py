@@ -29,9 +29,11 @@ from sqlalchemy import DateTime, Text, and_, bindparam, case, func, select, upda
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
+from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import ABSOLUTE_AUTH_SECONDS
 from codemie.core.hosted_applications.paths import local_target
+from codemie.repository.hosted_applications import usage_repository
 from codemie.repository.hosted_applications.repository import as_uuid, not_found
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationViewSessions as Credential,
@@ -42,6 +44,7 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplicationOperations as Operation,
 )
 from codemie.core.hosted_applications.access import manageable, readable
+from codemie.service.hosted_applications import usage_events
 from codemie.service.hosted_applications.projections import timestamp
 
 
@@ -52,6 +55,8 @@ def access_condition(purpose, user_id_expr):
 
 # The longest page a launch may name: path, query and fragment together.
 MAX_LAUNCH_TARGET = 4096
+# Recording an open is best-effort: it waits this long for a lock (reconcile may hold one), then is dropped.
+USAGE_LOCK_TIMEOUT_MS = 200
 
 
 def invalid_launch():
@@ -168,35 +173,44 @@ class HostedApplicationLaunchService:
         await tx.session.flush()
         return context
 
+    @staticmethod
+    async def _launchable_app(tx, identity, app_id, purpose):
+        # No exclusive lock on the shared app row, so viewer launches never serialize on it (the
+        # ticket/audit foreign keys only take KEY SHARE). The ticket records this access revision,
+        # which only delete and purge bump; every consume/authorize re-evaluates the access rule itself.
+        app = (
+            await tx.session.execute(
+                select(App).where(
+                    App.id == as_uuid(app_id),
+                    App.lifecycle_state == "active",
+                    access_condition(purpose, bindparam("viewer_id", identity.principal_id, type_=Text)),
+                )
+            )
+        ).scalar_one_or_none()
+        if app is None:
+            raise not_found()
+        return app
+
+    @staticmethod
+    def _target_version_id(app, purpose, version_id):
+        if purpose == "owner_preview":
+            return as_uuid(version_id) if version_id else app.selected_version_id
+        if app.active_version_id is None:
+            raise HostedApplicationError("NO_ACTIVE_VERSION", "This application has no active version", 409)
+        if version_id and as_uuid(version_id) != app.active_version_id:
+            raise not_found()
+        return app.active_version_id
+
     async def issue(self, identity, app_id, *, purpose, version_id=None, path=None):
+        """Issue a launch ticket; a published view also records the open and, once committed, emits its event."""
         target_path = launch_target(path)
         if purpose not in ("owner_preview", "published_view"):
             raise invalid_launch()
         async with self.repository.transaction(*identity, write=True) as tx:
             # The caller's quota row serializes this launch with a concurrent sign-out, as before.
             await tx.lock_quota(identity.principal_id)
-            # No exclusive lock on the shared app row, so viewer launches never serialize on it (the
-            # ticket/audit foreign keys only take KEY SHARE). The ticket records this access revision,
-            # which only delete and purge bump; every consume/authorize re-evaluates the access rule itself.
-            app = (
-                await tx.session.execute(
-                    select(App).where(
-                        App.id == as_uuid(app_id),
-                        App.lifecycle_state == "active",
-                        access_condition(purpose, bindparam("viewer_id", identity.principal_id, type_=Text)),
-                    )
-                )
-            ).scalar_one_or_none()
-            if app is None:
-                raise not_found()
-            if purpose == "owner_preview":
-                target = as_uuid(version_id) if version_id else app.selected_version_id
-            else:
-                if app.active_version_id is None:
-                    raise HostedApplicationError("NO_ACTIVE_VERSION", "This application has no active version", 409)
-                if version_id and as_uuid(version_id) != app.active_version_id:
-                    raise not_found()
-                target = app.active_version_id
+            app = await self._launchable_app(tx, identity, app_id, purpose)
+            target = self._target_version_id(app, purpose, version_id)
             version = await self.catalog._eligible_version(tx, app, target)
             if version is None:
                 raise HostedApplicationError("VERSION_NOT_ACCEPTED", "This version is no longer available", 422)
@@ -239,8 +253,12 @@ class HostedApplicationLaunchService:
                     completed_at=tx.now,
                 )
             )
+            if purpose == "published_view" and identity.principal_id:
+                await self._record_open(tx, app.id, identity.principal_id)
             origin = ("http" if self.settings.local else "https") + "://" + self.host(version.id)
-            return {
+            # The session expires its instances on commit: keep what the event needs as plain values.
+            opened = SimpleNamespace(id=app.id, project=app.project, is_global=app.is_global), version.id
+            launched = {
                 "method": "POST",
                 "version_id": str(version.id),
                 "policy_version": "origin-policy-1",
@@ -250,8 +268,25 @@ class HostedApplicationLaunchService:
                 "issued_at": timestamp(tx.now),
                 "expires_at": timestamp(expiry),
             }
+        # Past the commit: a rolled-back launch emits nothing.
+        if purpose == "published_view":
+            usage_events.emit_open(identity.user, *opened, purpose)
+        return launched
 
-    async def _load(self, session, token, kind, *, lock=False, version_id=None, host=None):
+    @staticmethod
+    async def _record_open(tx, app_id, user_id):
+        """Upsert the viewer's open in a savepoint: a failed write never costs the viewer the launch."""
+        # Flush the ticket and audit rows first: the savepoint opens with a flush, and its failure is not ours to hide.
+        await tx.session.flush()
+        try:
+            async with tx.session.begin_nested():
+                await usage_repository.record_open(
+                    tx.session, app_id, user_id, tx.now, lock_timeout_ms=USAGE_LOCK_TIMEOUT_MS
+                )
+        except Exception as exc:
+            logger.warning("Dropped a hosted application open record for app %s (%s)", app_id, type(exc).__name__)
+
+    async def _load(self, session, token, kind, *, lock=False, version_id=None, host=None):  # noqa: PLR0913
         """Every credential, login, logout, application and access-rule check in one statement.
 
         The access rule is the access module's, evaluated for the credential's principal against ``users`` and

@@ -186,3 +186,7 @@ class MetricsAttributes:
     SKILL_VISIBILITY = "skill_visibility"
     SKILL_CATEGORIES = "skill_categories"
     LLM_ERROR_CODE = "llm_error_code"
+    HOSTED_APP_ID = "hosted_app_id"
+    HOSTED_APP_PROJECT = "hosted_app_project"
+    HOSTED_APP_VERSION_ID = "hosted_app_version_id"
+    HOSTED_APP_PURPOSE = "hosted_app_purpose"

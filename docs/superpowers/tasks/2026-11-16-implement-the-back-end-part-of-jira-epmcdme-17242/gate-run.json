@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17242_backend",
+  "head": "8f37f8aa8554cf7d9de1f54f2d33170785f48e70",
+  "runner": "poetry",
+  "started_at": "2026-11-16T15:00:00Z",
+  "completed_at": "2026-11-16T15:12:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4000,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 500,
+      "command": "poetry run python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 17000,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 224000,
+      "command": "HOSTED_TEST_DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:55432/postgres poetry run pytest tests/ -q",
+      "exit_code": 1,
+      "notes": "282 failed, 24 errors, 35446 passed. 1 branch-caused: test_usage_service.py::test_list_query_bodies_per_shape (stale expectation padmin[2] project filter; code now filters attributes.hosted_app_id.keyword). Rest are environment/pre-existing; full output in scratchpad pytest.log"
+    }
+  ],
+  "failures": {
+    "unit": "tests/codemie/service/hosted_applications/test_usage_service.py:168 test_list_query_bodies_per_shape: assert padmin[2] == {'terms': {'attributes.hosted_app_project.keyword': ['a']}} but got {'terms': {'attributes.hosted_app_id.keyword': [two app ids]}}. Plus 281 other failures/24 errors classified as environment (see caller triage)."
+  }
+}

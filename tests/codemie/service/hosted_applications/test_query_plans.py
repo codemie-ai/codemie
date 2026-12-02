@@ -25,6 +25,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.hosted_application import HostedApplications as App
@@ -182,3 +183,41 @@ async def test_gateway_authorize_spends_at_most_two_queries_per_content_request(
     queries = [statement for statement in executed if statement.lstrip().upper().startswith("SELECT")]
     assert len(queries) <= 2, queries
     assert "user_projects" in queries[0] and "users" in queries[0], "the access rule is part of the single load"
+
+
+@pytest.mark.asyncio
+async def test_unique_user_count_by_app_id_uses_the_primary_key_index(database):
+    from uuid import uuid4
+
+    from codemie.repository.hosted_applications.usage_repository import unique_user_counts_statement
+
+    engine, _ = database
+
+    @asynccontextmanager
+    async def sessions():
+        async with AsyncSession(engine) as session:
+            yield session
+
+    lines = await plan(sessions, unique_user_counts_statement([uuid4()]))
+    index = "hosted_application_user_interactions_pkey"
+    probes = [line for line in lines if f"Index Scan on {index}" in line or f"using {index} on" in line]
+    conditions = [line for line in lines if "Index Cond:" in line and "app_id" in line]
+    assert probes and conditions, "\n".join(lines)
+
+
+@pytest.mark.asyncio
+async def test_page_details_by_app_id_uses_the_primary_key_index(database):
+    from uuid import uuid4
+
+    from codemie.repository.hosted_applications.usage_repository import page_details_statement
+
+    engine, _ = database
+
+    @asynccontextmanager
+    async def sessions():
+        async with AsyncSession(engine) as session:
+            yield session
+
+    lines = await plan(sessions, page_details_statement("viewer", [uuid4()]))
+    probes = [line for line in lines if "hosted_applications_pkey" in line]
+    assert probes, "\n".join(lines)

@@ -155,3 +155,9 @@ def test_suspension_refuses_projects_the_backend_refusal_list(state, expected):
             continue  # a suspended app is not shown to a viewer at all
         assert result["suspension_refuses"] == expected
     assert sorted(SUSPEND_GATED_ACTIONS) == ["activate", "move", "publish", "share_on"]
+
+
+def test_unique_users_count_is_always_present_and_passes_through():
+    app, user = make_app(shared=True), make_user("member")
+    assert project(app, user)["unique_users_count"] is None
+    assert project(app, user, unique_users_count=7)["unique_users_count"] == 7

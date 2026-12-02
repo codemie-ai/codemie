@@ -28,6 +28,7 @@ from codemie.rest_api.security.user import User
 
 if TYPE_CHECKING:
     from codemie.core.hosted_applications.settings import HostedSettings
+    from codemie.service.hosted_applications.runtime import HostedApplicationsRuntime
 
 UNVERIFIED_REQUEST = "The browser request could not be verified"
 
@@ -44,6 +45,14 @@ class HostedActor(NamedTuple):
     @property
     def principal_id(self) -> str:
         return self.user.id
+
+
+def hosted_runtime(request: Request) -> HostedApplicationsRuntime:
+    """The hosted runtime of this process; 403 FEATURE_DISABLED while application hosting is off."""
+    value = getattr(request.app.state, "hosted_applications", None)
+    if value is None or not value.settings.enabled:
+        raise HostedApplicationError("FEATURE_DISABLED", "Application hosting is unavailable", 403)
+    return value
 
 
 def verified_context(request: Request, user: User) -> VerifiedIdentityContext | None:

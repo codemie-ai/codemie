@@ -495,3 +495,11 @@ class TestGeneratorMetricNames:
         assert MetricName.ASSISTANT_GENERATOR_TOTAL in MetricName.SPENDING_METRICS
         assert MetricName.PROMPT_GENERATOR_TOTAL in MetricName.SPENDING_METRICS
         assert MetricName.SKILL_GENERATOR_TOTAL in MetricName.SPENDING_METRICS
+
+
+class TestHostedApplicationOpenMetric:
+    def test_value_and_activity_membership(self):
+        assert MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value == "hosted_application_open_total"
+        assert MetricName.HOSTED_APPLICATION_OPEN_TOTAL in MetricName.ACTIVITY_METRICS
+        assert MetricName.HOSTED_APPLICATION_OPEN_TOTAL not in MetricName.SPENDING_METRICS
+        assert MetricName.HOSTED_APPLICATION_OPEN_TOTAL not in MetricName.PLATFORM_METRICS

@@ -1,0 +1,94 @@
+{
+  "decision": "approve",
+  "rationale": "Flipped from request-changes to approve after two subsequent reviews. CR-001 (unbounded terms size on deep pages) is resolved: ranked() now caps size at BUCKET_SELECTOR_FETCH_SIZE (e2c9ecde, spec item 'List paging: terms sized plus cardinality total' = pass; 51f4ed24 dismissed the paging-cap concern as handled). Neither subsequent review reported any security risk flag or finding. The story/spec/plan rewrite is now covered by acceptance audits that pass. Remaining open item: OpenAPI baseline regeneration (pending-stage-7, checked by router-guard test run). Confidence is medium, not high: the later reviews cover slightly different revisions (29 vs 31 commits) and did not exhaustively trace every dismissed concern.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "2545462: story, spec and plan rewrite AC7, AC9, AC10; replace D15",
+      "status": "pass",
+      "notes": "Previously partial (no hunks in frozen diff). Subsequent reviews 51f4ed24 and e2c9ecde audited the spec ACs against the code (list endpoint, params, response contract, retention guard, ES-unavailable handling) and all passed; only the OpenAPI baseline remains pending-stage-7."
+    },
+    {
+      "kind": "spec",
+      "item": "OpenAPI baseline regenerated; docs rewritten",
+      "status": "pending-stage-7",
+      "notes": "Carried over from subsequent reviews 51f4ed24 and e2c9ecde; contract check is Stage 7."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "Run in subsequent reviews: all commit subjects (29 in 51f4ed24, 31 in e2c9ecde) match EPMCDME-####: Description."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Run in subsequent reviews: license headers present, no Optional[]/untyped violations, concerns in own modules."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Run in subsequent reviews: no credential logging, string-built SQL or hardcoded secrets; idp_sync_access fails closed."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/usage_service.py",
+      "line": 694,
+      "title": "Unbounded terms size on deep pages",
+      "problem": "list_usage passes size=(page+1)*per_page to handler.ranked; page is only ge=0 and per_page goes to 1000, so a large page requests an unbounded terms aggregation. The previous code capped by in-scope app count. Reachability confirmed via ranked in hosted_usage_handler.py, which uses size directly in the terms aggregation.",
+      "impact": "Elasticsearch rejects the request over search.max_buckets or exhausts memory, so the endpoint returns a 5xx instead of an empty page.",
+      "recommendation": "Cap size with a MAX_RANK_BUCKETS constant, and return an empty page when page*per_page >= total.",
+      "status": "resolved",
+      "resolution": {
+        "outcome": "implemented",
+        "evidence": [
+          "e2c9ecde-code-review-final.json: ranked() caps size at BUCKET_SELECTOR_FETCH_SIZE; paging item = pass",
+          "51f4ed24-code-review-final.json: paging-cap concern checked against source, dismissed as handled"
+        ],
+        "note": "Resolution is taken from the subsequent reviews' reading of the source, not from a re-run of the original frozen diff. The suggested empty-page guard (page*per_page >= total) was not separately confirmed by either review."
+      }
+    }
+  ],
+  "deferred": [],
+  "revision_history": [
+    {
+      "revision": 1,
+      "source": "c1163001-code-review-final.json (original)",
+      "decision": "request-changes",
+      "confidence": "low",
+      "risk_flags": [
+        "security"
+      ],
+      "rationale": "One blocking finding: the ranked terms size is unbounded by page. A lens reported an injection attempt in the plan-doc header (not obeyed), so security is flagged and confidence is low. 15 candidates were filtered as noise or documented behavior (approximate totals, lint order, UI-only items). The story/spec/plan rewrite is modified in the working tree but not in the frozen diff.",
+      "blocking_findings": [
+        "CR-001"
+      ]
+    },
+    {
+      "revision": 2,
+      "source": "51f4ed24-code-review-final.json (subsequent review)",
+      "decision": "approve",
+      "confidence": "medium",
+      "risk_flags": [],
+      "rationale": "No acceptance criterion failed; paging-cap and ES-503 concerns checked against source and dismissed as handled or spec-accepted. Only open item: OpenAPI baseline pending-stage-7. Blind lens did not read test files.",
+      "blocking_findings": []
+    },
+    {
+      "revision": 3,
+      "source": "e2c9ecde-code-review-final.json (subsequent review)",
+      "decision": "approve",
+      "confidence": "medium",
+      "risk_flags": [],
+      "rationale": "Unbounded terms size claim refuted: ranked() caps size at BUCKET_SELECTOR_FETCH_SIZE. 17 acceptance items pass, 1 pending-stage-7. Not every dismissed concern was exhaustively traced.",
+      "blocking_findings": []
+    }
+  ]
+}

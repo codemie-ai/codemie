@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Seven SQLModel entities for static hosted applications (EPMCDME-16001)."""
+"""Nine SQLModel entities for static hosted applications (EPMCDME-16001)."""
 
 from __future__ import annotations
 
@@ -589,6 +589,20 @@ class HostedApplicationViewSessions(SQLModel, table=True):
     revoked_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
+class HostedApplicationUserInteractions(SQLModel, table=True):
+    """One application and one user: when last the user opened the published app; no first-open date."""
+
+    __tablename__ = 'hosted_application_user_interactions'
+    __table_args__ = (
+        CheckConstraint('char_length(user_id) BETWEEN 1 AND 255'),
+        ForeignKeyConstraint(['app_id'], [APPLICATION_ID], ondelete='CASCADE'),
+    )
+
+    app_id: UUID = Field(sa_column=Column(PGUUID(as_uuid=True), nullable=False, primary_key=True))
+    user_id: str = Field(sa_column=Column(Text, nullable=False, primary_key=True))
+    last_opened_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
 HOSTED_APP_MODELS = (
     HostedApplicationUserState,
     HostedApplications,
@@ -597,4 +611,5 @@ HOSTED_APP_MODELS = (
     HostedApplicationJobs,
     HostedApplicationOperations,
     HostedApplicationViewSessions,
+    HostedApplicationUserInteractions,
 )

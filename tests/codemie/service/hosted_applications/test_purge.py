@@ -14,7 +14,8 @@
 
 import asyncio
 from uuid import UUID, uuid4
-from datetime import timedelta
+from datetime import timedelta, datetime, timezone
+from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 from codemie.core.hosted_applications.errors import HostedApplicationError
@@ -23,11 +24,13 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplicationOperations,
     HostedApplicationVersions,
     HostedApplicationStorageAttempts,
+    HostedApplicationUserInteractions,
     HostedApplicationUserState,
     HostedApplications,
 )
 from codemie.rest_api.models.hosted_application_requests import AppCreate, AppPatch
 from codemie.service.hosted_applications.maintenance import MaintenanceWorker
+from codemie.service.hosted_applications.retention import SYSTEM_ACTOR, retire_version
 from tests.codemie.service.hosted_applications.test_thumbnail import publish_to_marketplace
 from tests.codemie.service.hosted_applications.test_worker import queued
 
@@ -214,3 +217,60 @@ async def test_a_locked_managed_app_moved_to_purging_after_the_unlocked_read_ans
     assert error.value.status == 404
     async with repo.sessions() as check:
         assert len((await check.execute(select(HostedApplicationOperations))).scalars().all()) == operations
+
+
+async def _opens(repo, app_id):
+    async with repo.sessions() as session:
+        rows = (
+            await session.execute(
+                select(HostedApplicationUserInteractions.user_id).where(
+                    HostedApplicationUserInteractions.app_id == app_id
+                )
+            )
+        ).scalars()
+        return sorted(rows)
+
+
+async def _record_opens(repo, app_id, *users):
+    async with repo.sessions() as session, session.begin():
+        for user in users:
+            session.add(
+                HostedApplicationUserInteractions(
+                    app_id=UUID(str(app_id)), user_id=user, last_opened_at=datetime.now(timezone.utc)
+                )
+            )
+
+
+@pytest.mark.asyncio
+async def test_purge_deletes_the_usage_rows_of_that_application_only(processing, identity):
+    service, repo, _, worker, _ = processing
+    context = identity()
+    app, _ = await queued(service, context)
+    other, _ = await queued(service, context)
+    await worker.run_one()
+    await _record_opens(repo, app['id'], 'u1', 'u2')
+    await _record_opens(repo, other['id'], 'u1')
+    current = await service.get_app(context, app['id'])
+    await service.delete(context, app['id'], current['etag'], str(uuid4()))
+    maintenance = MaintenanceWorker(repo, service.storage)
+    while await maintenance.cleanup_one():
+        pass
+    assert await maintenance.finish_purge_one()
+    assert await _opens(repo, app['id']) == []
+    assert await _opens(repo, other['id']) == ['u1']
+
+
+@pytest.mark.asyncio
+async def test_retiring_a_version_leaves_the_usage_rows(processing, identity):
+    service, repo, _, _, _ = processing
+    context = identity()
+    app, staged = await queued(service, context)
+    await _record_opens(repo, app['id'], 'u1')
+    async with repo.sessions() as session, session.begin():
+        row = await session.get(HostedApplications, UUID(str(app['id'])))
+        version = await session.get(HostedApplicationVersions, UUID(str(staged['version_id'])))
+        for job in (await session.execute(select(HostedApplicationJobs))).scalars():
+            job.state, job.phase, job.completed_at = 'failed', 'validation_failed', datetime.now(timezone.utc)
+        tx = SimpleNamespace(session=session, now=datetime.now(timezone.utc))
+        await retire_version(tx, row, version, SYSTEM_ACTOR)
+    assert await _opens(repo, app['id']) == ['u1']

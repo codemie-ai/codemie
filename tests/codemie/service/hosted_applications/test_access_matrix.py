@@ -47,6 +47,7 @@ from codemie.repository.hosted_applications.repository import as_uuid, not_found
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationOperations as Operation,
+    HostedApplicationUserInteractions as Interactions,
     HostedApplicationVersions as Version,
     HostedApplicationStorageAttempts as Attempt,
     HostedApplicationUserState as State,
@@ -183,7 +184,7 @@ async def engine():
         )
 
     metadata = sa.MetaData()
-    for table in (State, App, Version, Attempt, Credential, Operation, Permission):
+    for table in (State, App, Version, Attempt, Credential, Operation, Interactions, Permission):
         bare_copy(table.__table__, metadata)
     async with engine.begin() as connection:
         for table in (UserDB.__table__, UserProject.__table__, Category.__table__):

@@ -18,9 +18,9 @@ from sqlalchemy.dialects import postgresql
 from codemie.rest_api.models.hosted_application import HOSTED_APP_MODELS
 
 
-def test_seven_entities_register_without_reusing_project_applications():
+def test_eight_entities_register_without_reusing_project_applications():
     names = {model.__table__.name for model in HOSTED_APP_MODELS}
-    assert len(names) == 7
+    assert len(names) == 8
     assert "applications" not in names
     assert {"hosted_application_user_state", "hosted_application_view_sessions", "hosted_applications"} <= names
 

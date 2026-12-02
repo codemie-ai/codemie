@@ -34,6 +34,7 @@ from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.policy import permits
 from codemie.core.hosted_applications.protocol import canonical_json, check_etag, decode_cursor, encode_cursor
 from codemie.core.models import CreatedByUser
+from codemie.repository.hosted_applications import usage_repository
 from codemie.repository.hosted_applications.repository import HostedTransaction, as_uuid, is_lock_timeout, not_found
 from codemie.rest_api.models.category import CATEGORY_ID_MAX_LENGTH
 from codemie.rest_api.models.permission import Action, Permission, ResourceType, ShareLink
@@ -389,7 +390,7 @@ class HostedApplicationCatalog(
             tx.grants_user_id = user.id
         return tx.grants
 
-    async def _project(self, tx, app, user):
+    async def _project(self, tx, app, user, unique_users=None):
         user = await self._platform_user(tx, user)
         grants = await self._grants(tx, user)
         target = app.selected_version_id if can_manage(app, user, grants) else app.active_version_id
@@ -402,6 +403,8 @@ class HostedApplicationCatalog(
         category_names = (
             tx.category_names if hasattr(tx, "category_names") else await categories_by_id(tx.session, app.categories)
         )
+        if unique_users is None:
+            unique_users = await self._unique_users(tx, [app])
         created_by = app.created_by
         return app_projection(
             app,
@@ -411,7 +414,14 @@ class HostedApplicationCatalog(
             artifact_kind=eligible.artifact_kind if eligible else None,
             has_cover=app.id in covered,
             category_names=category_names,
+            unique_users_count=unique_users.get(app.id),
         )
+
+    async def _unique_users(self, tx, apps):
+        """Distinct-user counts of the published apps among ``apps`` in one query; unpublished apps are absent."""
+        published = [app.id for app in apps if app.is_global]
+        counts = await usage_repository.unique_user_counts(tx.session, published)
+        return {app_id: counts.get(app_id, 0) for app_id in published}
 
     async def create_app(self, identity, request, key):
         user = identity.user
@@ -616,7 +626,8 @@ class HostedApplicationCatalog(
         )
         tx.covered = await self._covered(tx, apps)
         tx.category_names = await categories_by_id(tx.session, [i for app in apps for i in app.categories])
-        return [await self._project(tx, app, user) for app in apps]
+        unique_users = await self._unique_users(tx, apps)
+        return [await self._project(tx, app, user, unique_users) for app in apps]
 
     async def _sharing_app(
         self, tx: HostedTransaction, identity: HostedActor, app_id: UUID | str, *, lock: bool

@@ -1,0 +1,1872 @@
+diff --git a/src/codemie/repository/hosted_applications/usage_repository.py b/src/codemie/repository/hosted_applications/usage_repository.py
+new file mode 100644
+index 0000000000..6eb11ebc42
+--- /dev/null
++++ b/src/codemie/repository/hosted_applications/usage_repository.py
+@@ -0,0 +1,151 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Per-(application, user) last-open records: one upsert on write, batched GROUP BY on read."""
++
++from __future__ import annotations
++
++from collections.abc import Collection
++from datetime import datetime, timedelta
++from uuid import UUID
++
++from sqlalchemy import Row, Select, func, select, text, update
++from sqlalchemy.dialects.postgresql import insert
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from codemie.core.hosted_applications import access
++from codemie.repository.hosted_applications.repository import set_lock_timeout
++from codemie.rest_api.models.hosted_application import (
++    HostedApplications as App,
++    HostedApplicationUsageSeed,
++    HostedApplicationUserInteractions as Interactions,
++)
++
++# Old pods keep serving launches for a while after the seed cut-off and write only the audit row. The audit rows after
++# the cut-off are folded in on every maintenance run until one pass has succeeded after this window: only that pass
++# marks the marker's `reconciled_at` and stops the step, so a maintenance outage never ends the catch-up early. Each
++# run only moves `last_opened_at` forward, so repeating it is harmless, and it never reads past the cut-off.
++RECONCILE_WINDOW = timedelta(hours=24)
++# Maintenance must never hold locks long enough to starve launches or exhaust the hosted pool.
++RECONCILE_STATEMENT_TIMEOUT_MS = 60_000
++OPEN_ACTION = "app.launch"
++OPEN_PURPOSE = "published_view"
++RECONCILE_SQL = text(
++    """
++INSERT INTO hosted_application_user_interactions (app_id, user_id, last_opened_at)
++SELECT app_id, actor_id, max(created_at)
++FROM hosted_application_operations
++WHERE action = :action
++  AND audit_details->>'purpose' = :purpose
++  AND created_at >= :cutoff
++  AND app_id IN (SELECT id FROM hosted_applications WHERE lifecycle_state = 'active')
++  AND actor_id IS NOT NULL
++GROUP BY app_id, actor_id
++ON CONFLICT (app_id, user_id) DO UPDATE
++SET last_opened_at = GREATEST(hosted_application_user_interactions.last_opened_at, excluded.last_opened_at)
++"""
++)
++
++
++async def reconcile_from_audit(session: AsyncSession, now: datetime) -> bool:
++    """Fold the audited opens after the seed cut-off into the interactions; ``False`` once the catch-up is complete.
++
++    A pass that runs after the window is the final one: it records ``reconciled_at`` and later runs do nothing.
++    """
++    cutoff, reconciled_at = (
++        await session.execute(select(HostedApplicationUsageSeed.cutoff_at, HostedApplicationUsageSeed.reconciled_at))
++    ).one()
++    if reconciled_at is not None:
++        return False
++    await session.execute(text(f"SET LOCAL statement_timeout = '{RECONCILE_STATEMENT_TIMEOUT_MS}ms'"))
++    await session.execute(RECONCILE_SQL, {"cutoff": cutoff, "action": OPEN_ACTION, "purpose": OPEN_PURPOSE})
++    if now <= cutoff + RECONCILE_WINDOW:
++        return True
++    await session.execute(update(HostedApplicationUsageSeed).values(reconciled_at=now))
++    return False
++
++
++async def record_open(
++    session: AsyncSession, app_id: UUID, user_id: str, now: datetime, *, lock_timeout_ms: int | None = None
++) -> None:
++    """Create the user's record, or move ``last_opened_at`` forward (never back).
++
++    ``lock_timeout_ms`` bounds the lock wait of this write only: the caller's own transaction keeps its setting.
++    """
++    statement = insert(Interactions).values(app_id=app_id, user_id=user_id, last_opened_at=now)
++    upsert = statement.on_conflict_do_update(
++        index_elements=[Interactions.app_id, Interactions.user_id],
++        set_={"last_opened_at": func.greatest(Interactions.last_opened_at, statement.excluded.last_opened_at)},
++    )
++    if lock_timeout_ms is None:
++        await session.execute(upsert)
++        return
++    previous = (await session.execute(text("SHOW lock_timeout"))).scalar_one()
++    await set_lock_timeout(session, lock_timeout_ms)
++    await session.execute(upsert)
++    await session.execute(text("SELECT set_config('lock_timeout', :previous, true)"), {"previous": previous})
++
++
++def unique_user_counts_statement(app_ids: Collection[UUID]) -> Select:
++    return (
++        select(Interactions.app_id, func.count().label("users"))
++        .where(Interactions.app_id.in_(list(app_ids)))
++        .group_by(Interactions.app_id)
++    )
++
++
++async def unique_user_counts(session: AsyncSession, app_ids: Collection[UUID]) -> dict[UUID, int]:
++    """Unique users per application in one statement; applications without opens are absent."""
++    if not app_ids:
++        return {}
++    rows = await session.execute(unique_user_counts_statement(app_ids))
++    return dict(rows.all())
++
++
++async def all_time(session: AsyncSession, app_ids: Collection[UUID]) -> dict[UUID, tuple[int, datetime]]:
++    """All-time ``(unique users, latest open)`` per application in one statement; unopened applications are absent."""
++    if not app_ids:
++        return {}
++    statement = unique_user_counts_statement(app_ids).add_columns(func.max(Interactions.last_opened_at))
++    return {app_id: (users, last) for app_id, users, last in (await session.execute(statement)).all()}
++
++
++async def first_data_date(session: AsyncSession) -> datetime:
++    """The first date with usage data: the release seed marker's cut-off."""
++    return (await session.execute(select(HostedApplicationUsageSeed.cutoff_at))).scalar_one()
++
++
++def page_details_statement(user_id: str, app_ids: Collection[UUID]) -> Select:
++    apps = App.__table__
++    return select(
++        apps.c.id,
++        apps.c.name,
++        apps.c.project,
++        apps.c.created_by,
++        access.manageable(apps, user_id).label("manageable"),
++        access.readable(apps, user_id).label("readable"),
++    ).where(apps.c.id.in_(list(app_ids)), apps.c.lifecycle_state == "active")
++
++
++async def page_details(session: AsyncSession, user_id: str, app_ids: Collection[UUID]) -> dict[UUID, Row]:
++    """Name, project, creator and whether ``user_id`` manages each listed application, in one statement.
++
++    Only active applications are returned: a purging or purged one (or an id the metrics store still knows after
++    its row is gone) is absent. ``manageable`` is the access module's term (creator, project admin of the app's
++    project, platform admin); an auditor who manages nothing gets ``False``. ``readable`` is the access module's read
++    rule (a manager, or a viewer of an app that is not suspended): the viewer may open the app, so who it is is theirs.
++    """
++    if not app_ids:
++        return {}
++    return {row.id: row for row in (await session.execute(page_details_statement(user_id, app_ids))).all()}
+diff --git a/src/codemie/rest_api/security/idp_sync_access.py b/src/codemie/rest_api/security/idp_sync_access.py
+index 1bcd48d337..fb9ffa37a5 100644
+--- a/src/codemie/rest_api/security/idp_sync_access.py
++++ b/src/codemie/rest_api/security/idp_sync_access.py
+@@ -15,7 +15,8 @@
+ """Identity rule for the IdP-sync management API (EPMCDME-16895).
+ 
+ The configured service account (``IDP_SYNC_SERVICE_ACCOUNT_USERNAME``) may call ``/v1/idp-sync/`` and nothing
+-else. It is matched by user name only: CodeMie and Keycloak are installed together, so the id of the service
++else. It is matched by user name and must also be a service account, so a regular user cannot claim the name.
++CodeMie and Keycloak are installed together, so the id of the service
+ user is not known before the deploy, while ``service-account-<client id>`` is. An empty setting closes the
+ API for everyone.
+ 
+@@ -31,14 +32,15 @@ from codemie.configs import config
+ from codemie.configs.logger import logger
+ from codemie.core.exceptions import ExtendedHTTPException
+ from codemie.rest_api.security.user import User
++from codemie.rest_api.security.user_type_validator import is_service_account
+ 
+ IDP_SYNC_PREFIX = "/v1/idp-sync"
+ 
+ 
+ def is_idp_sync_account(user: User) -> bool:
+-    """True only for the configured account (user name matches); never when the setting is empty."""
++    """True only for the configured account that is also a service account; never when the setting is empty."""
+     username = config.IDP_SYNC_SERVICE_ACCOUNT_USERNAME
+-    return bool(username) and user.username == username
++    return bool(username) and user.username == username and is_service_account(user)
+ 
+ 
+ def _is_idp_sync_path(path: str) -> bool:
+diff --git a/src/codemie/service/agent_workspace_service.py b/src/codemie/service/agent_workspace_service.py
+index 91b5694b1d..eaac4b4df6 100644
+--- a/src/codemie/service/agent_workspace_service.py
++++ b/src/codemie/service/agent_workspace_service.py
+@@ -280,7 +280,7 @@ class AgentWorkspaceService:
+ 
+     def _user_can_open(self, file_object: FileObject, file_url: str, user: User | UserEntity) -> bool:
+         """A row grants its blob (workspace reads, share rule E), so only a blob the user may already open gets one."""
+-        requester = User(id=self._user_id(user))
++        requester = user if isinstance(user, User) else User(id=self._user_id(user))
+         if can_download(file_object, requester, None, self._normalize_file_url(file_url), self.repository):
+             return True
+         logger.warning("Skipping a file reference the user may not open")
+diff --git a/src/codemie/service/analytics/handlers/hosted_usage_handler.py b/src/codemie/service/analytics/handlers/hosted_usage_handler.py
+new file mode 100644
+index 0000000000..93d9f05abe
+--- /dev/null
++++ b/src/codemie/service/analytics/handlers/hosted_usage_handler.py
+@@ -0,0 +1,165 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Hosted application opens from Elasticsearch: period figures only (all-time figures live in PostgreSQL).
++
++The handler returns aggregates; it never selects a user field, so no response can carry an identity.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from datetime import datetime
++from typing import Any, Literal
++from uuid import UUID
++
++from fastapi import status
++
++from codemie.configs import logger
++from codemie.core.exceptions import ExtendedHTTPException
++from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
++from codemie.service.analytics.query_pipeline import BUCKET_SELECTOR_FETCH_SIZE
++from codemie.service.analytics.handlers.field_constants import METRIC_NAME_KEYWORD_FIELD, USER_ID_KEYWORD_FIELD
++from codemie.service.analytics.metric_names import MetricName
++
++APP_ID_FIELD = "attributes.hosted_app_id.keyword"
++PURPOSE_FIELD = "attributes.hosted_app_purpose.keyword"
++OPEN_PURPOSE = "published_view"
++CARDINALITY_PRECISION = 3000
++
++
++class PeriodUnavailable(Exception):
++    """Elasticsearch could not answer; the caller still has the PostgreSQL figures and marks the period unavailable."""
++
++
++@dataclass(frozen=True)
++class AppPeriodUsage:
++    opens: int = 0
++    unique_users: int = 0
++    buckets: dict[str, tuple[int, int]] = field(default_factory=dict)  # bucket start -> (opens, unique users)
++
++
++def _unique_users_agg() -> dict[str, Any]:
++    return {"cardinality": {"field": USER_ID_KEYWORD_FIELD, "precision_threshold": CARDINALITY_PRECISION}}
++
++
++def _base_filters(start: datetime, end: datetime) -> list[dict[str, Any]]:
++    return [
++        {"term": {METRIC_NAME_KEYWORD_FIELD: MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value}},
++        {"term": {PURPOSE_FIELD: OPEN_PURPOSE}},
++        {"range": {"@timestamp": {"gte": start.isoformat(), "lte": end.isoformat()}}},
++    ]
++
++
++@dataclass(frozen=True)
++class RankedApps:
++    """One page-worth of ranked applications as ``(app id, opens, unique users)`` and the count of all of them."""
++
++    rows: list[tuple[UUID, int, int]] = field(default_factory=list)
++    total: int = 0
++
++
++class HostedUsageHandler:
++    def __init__(self, repository: Any | None = None):
++        self._repository = repository
++
++    @property
++    def repository(self) -> Any:
++        if self._repository is None:
++            self._repository = MetricsElasticRepository()
++        return self._repository
++
++    async def _aggregate(self, body: dict[str, Any]) -> dict[str, Any]:
++        try:
++            return await self.repository.execute_aggregation_query(body)
++        except ExtendedHTTPException as exc:
++            if exc.code != status.HTTP_503_SERVICE_UNAVAILABLE:
++                raise
++            raise PeriodUnavailable from exc
++
++    async def ranked(  # noqa: PLR0913 - the pipeline, the window, the filters, the sort and the size
++        self, pipeline: Any, start: datetime, end: datetime, filters: Any, sort: str, *, size: int
++    ) -> RankedApps:
++        """The top ``size`` applications by opens or unique users within the caller's filters, best first.
++
++        The query is the pipeline's secure query (role-based project scope, time, metric, users, projects), so the
++        list behaves like every other Insights table. ``sort`` is ``opens`` or ``unique_users``; ties rank by
++        application id. ``total`` is the (approximate) number of applications with opens. At most
++        ``BUCKET_SELECTOR_FETCH_SIZE`` applications are ranked, as in the other top-N analytics queries.
++        """
++        if size <= 0:
++            return RankedApps()
++        if size > BUCKET_SELECTOR_FETCH_SIZE:
++            # Like the other top-N analytics queries: the bucket count Elasticsearch is asked for is capped, so a deep
++            # page cannot ask for an unbounded aggregation. Pages past the cap come back empty; the total stays exact.
++            logger.warning(
++                f"analytics_bucket_selector_capped group_by_field={APP_ID_FIELD!r} "
++                f"window=({start.isoformat()}, {end.isoformat()}) cap={BUCKET_SELECTOR_FETCH_SIZE} requested={size}"
++            )
++            size = BUCKET_SELECTOR_FETCH_SIZE
++        by = {"unique_users": "desc"} if sort == "unique_users" else {"_count": "desc"}
++        query = await pipeline.secure_query(start, end, filters)
++        query["bool"]["filter"].append({"term": {PURPOSE_FIELD: OPEN_PURPOSE}})
++        body = {
++            "query": query,
++            "size": 0,
++            "aggs": {
++                "apps": {
++                    "terms": {"field": APP_ID_FIELD, "size": size, "order": [by, {"_key": "asc"}]},
++                    "aggs": {"unique_users": _unique_users_agg()},
++                },
++                "total_apps": {"cardinality": {"field": APP_ID_FIELD, "precision_threshold": CARDINALITY_PRECISION}},
++            },
++        }
++        aggregations = (await pipeline.search_aggregation(body)).get("aggregations", {})
++        buckets = aggregations.get("apps", {}).get("buckets", [])
++        return RankedApps(
++            rows=[(UUID(b["key"]), int(b["doc_count"]), int(b["unique_users"]["value"])) for b in buckets],
++            total=int(aggregations.get("total_apps", {}).get("value", 0)),
++        )
++
++    async def for_app(
++        self, app_id: UUID, start: datetime, end: datetime, interval: Literal["day", "week"]
++    ) -> AppPeriodUsage:
++        """Total, unique users and the per-bucket (UTC day or week) opens and unique users of one application.
++
++        One query. The period's unique users come from their own cardinality, not from the buckets (they do not add up).
++        """
++        body = {
++            "query": {"bool": {"filter": [*_base_filters(start, end), {"term": {APP_ID_FIELD: str(app_id)}}]}},
++            "size": 0,
++            "aggs": {
++                "buckets": {
++                    "date_histogram": {
++                        "field": "@timestamp",
++                        "calendar_interval": interval,
++                        "time_zone": "UTC",
++                        "format": "yyyy-MM-dd",
++                        "min_doc_count": 0,
++                    },
++                    "aggs": {"unique_users": _unique_users_agg()},
++                },
++                "opens": {"value_count": {"field": METRIC_NAME_KEYWORD_FIELD}},
++                "unique_users": _unique_users_agg(),
++            },
++        }
++        aggregations = (await self._aggregate(body)).get("aggregations", {})
++        return AppPeriodUsage(
++            opens=int(aggregations.get("opens", {}).get("value", 0)),
++            unique_users=int(aggregations.get("unique_users", {}).get("value", 0)),
++            buckets={
++                bucket["key_as_string"]: (int(bucket["doc_count"]), int(bucket["unique_users"]["value"]))
++                for bucket in aggregations.get("buckets", {}).get("buckets", [])
++            },
++        )
+diff --git a/src/codemie/service/hosted_applications/catalog.py b/src/codemie/service/hosted_applications/catalog.py
+index 619a2a5043..2416b0fc95 100644
+--- a/src/codemie/service/hosted_applications/catalog.py
++++ b/src/codemie/service/hosted_applications/catalog.py
+@@ -34,6 +34,7 @@ from codemie.core.hosted_applications.errors import HostedApplicationError
+ from codemie.core.hosted_applications.policy import permits
+ from codemie.core.hosted_applications.protocol import canonical_json, check_etag, decode_cursor, encode_cursor
+ from codemie.core.models import CreatedByUser
++from codemie.repository.hosted_applications import usage_repository
+ from codemie.repository.hosted_applications.repository import HostedTransaction, as_uuid, is_lock_timeout, not_found
+ from codemie.rest_api.models.category import CATEGORY_ID_MAX_LENGTH
+ from codemie.rest_api.models.permission import Action, Permission, ResourceType, ShareLink
+@@ -389,7 +390,7 @@ class HostedApplicationCatalog(
+             tx.grants_user_id = user.id
+         return tx.grants
+ 
+-    async def _project(self, tx, app, user):
++    async def _project(self, tx, app, user, unique_users=None):
+         user = await self._platform_user(tx, user)
+         grants = await self._grants(tx, user)
+         target = app.selected_version_id if can_manage(app, user, grants) else app.active_version_id
+@@ -402,6 +403,8 @@ class HostedApplicationCatalog(
+         category_names = (
+             tx.category_names if hasattr(tx, "category_names") else await categories_by_id(tx.session, app.categories)
+         )
++        if unique_users is None:
++            unique_users = await self._unique_users(tx, [app])
+         created_by = app.created_by
+         return app_projection(
+             app,
+@@ -411,8 +414,15 @@ class HostedApplicationCatalog(
+             artifact_kind=eligible.artifact_kind if eligible else None,
+             has_cover=app.id in covered,
+             category_names=category_names,
++            unique_users_count=unique_users.get(app.id),
+         )
+ 
++    async def _unique_users(self, tx, apps):
++        """Distinct-user counts of the published apps among ``apps`` in one query; unpublished apps are absent."""
++        published = [app.id for app in apps if app.is_global]
++        counts = await usage_repository.unique_user_counts(tx.session, published)
++        return {app_id: counts.get(app_id, 0) for app_id in published}
++
+     async def create_app(self, identity, request, key):
+         user = identity.user
+         async with self.repository.transaction(*identity, write=True) as tx:
+@@ -616,7 +626,8 @@ class HostedApplicationCatalog(
+         )
+         tx.covered = await self._covered(tx, apps)
+         tx.category_names = await categories_by_id(tx.session, [i for app in apps for i in app.categories])
+-        return [await self._project(tx, app, user) for app in apps]
++        unique_users = await self._unique_users(tx, apps)
++        return [await self._project(tx, app, user, unique_users) for app in apps]
+ 
+     async def _sharing_app(
+         self, tx: HostedTransaction, identity: HostedActor, app_id: UUID | str, *, lock: bool
+diff --git a/src/codemie/service/hosted_applications/launch.py b/src/codemie/service/hosted_applications/launch.py
+index 61d6a8e51a..558230db96 100644
+--- a/src/codemie/service/hosted_applications/launch.py
++++ b/src/codemie/service/hosted_applications/launch.py
+@@ -29,9 +29,11 @@ from sqlalchemy import DateTime, Text, and_, bindparam, case, func, select, upda
+ from sqlalchemy.dialects.postgresql import insert
+ from sqlalchemy.orm import aliased
+ 
++from codemie.configs import logger
+ from codemie.core.hosted_applications.errors import HostedApplicationError
+ from codemie.core.hosted_applications.identity import ABSOLUTE_AUTH_SECONDS
+ from codemie.core.hosted_applications.paths import local_target
++from codemie.repository.hosted_applications import usage_repository
+ from codemie.repository.hosted_applications.repository import as_uuid, not_found
+ from codemie.rest_api.models.hosted_application import (
+     HostedApplicationViewSessions as Credential,
+@@ -42,6 +44,7 @@ from codemie.rest_api.models.hosted_application import (
+     HostedApplicationOperations as Operation,
+ )
+ from codemie.core.hosted_applications.access import manageable, readable
++from codemie.service.hosted_applications import usage_events
+ from codemie.service.hosted_applications.projections import timestamp
+ 
+ 
+@@ -52,6 +55,8 @@ def access_condition(purpose, user_id_expr):
+ 
+ # The longest page a launch may name: path, query and fragment together.
+ MAX_LAUNCH_TARGET = 4096
++# Recording an open is best-effort: it waits this long for a lock (reconcile may hold one), then is dropped.
++USAGE_LOCK_TIMEOUT_MS = 200
+ 
+ 
+ def invalid_launch():
+@@ -168,35 +173,44 @@ class HostedApplicationLaunchService:
+         await tx.session.flush()
+         return context
+ 
++    @staticmethod
++    async def _launchable_app(tx, identity, app_id, purpose):
++        # No exclusive lock on the shared app row, so viewer launches never serialize on it (the
++        # ticket/audit foreign keys only take KEY SHARE). The ticket records this access revision,
++        # which only delete and purge bump; every consume/authorize re-evaluates the access rule itself.
++        app = (
++            await tx.session.execute(
++                select(App).where(
++                    App.id == as_uuid(app_id),
++                    App.lifecycle_state == "active",
++                    access_condition(purpose, bindparam("viewer_id", identity.principal_id, type_=Text)),
++                )
++            )
++        ).scalar_one_or_none()
++        if app is None:
++            raise not_found()
++        return app
++
++    @staticmethod
++    def _target_version_id(app, purpose, version_id):
++        if purpose == "owner_preview":
++            return as_uuid(version_id) if version_id else app.selected_version_id
++        if app.active_version_id is None:
++            raise HostedApplicationError("NO_ACTIVE_VERSION", "This application has no active version", 409)
++        if version_id and as_uuid(version_id) != app.active_version_id:
++            raise not_found()
++        return app.active_version_id
++
+     async def issue(self, identity, app_id, *, purpose, version_id=None, path=None):
++        """Issue a launch ticket; a published view also records the open and, once committed, emits its event."""
+         target_path = launch_target(path)
+         if purpose not in ("owner_preview", "published_view"):
+             raise invalid_launch()
+         async with self.repository.transaction(*identity, write=True) as tx:
+             # The caller's quota row serializes this launch with a concurrent sign-out, as before.
+             await tx.lock_quota(identity.principal_id)
+-            # No exclusive lock on the shared app row, so viewer launches never serialize on it (the
+-            # ticket/audit foreign keys only take KEY SHARE). The ticket records this access revision,
+-            # which only delete and purge bump; every consume/authorize re-evaluates the access rule itself.
+-            app = (
+-                await tx.session.execute(
+-                    select(App).where(
+-                        App.id == as_uuid(app_id),
+-                        App.lifecycle_state == "active",
+-                        access_condition(purpose, bindparam("viewer_id", identity.principal_id, type_=Text)),
+-                    )
+-                )
+-            ).scalar_one_or_none()
+-            if app is None:
+-                raise not_found()
+-            if purpose == "owner_preview":
+-                target = as_uuid(version_id) if version_id else app.selected_version_id
+-            else:
+-                if app.active_version_id is None:
+-                    raise HostedApplicationError("NO_ACTIVE_VERSION", "This application has no active version", 409)
+-                if version_id and as_uuid(version_id) != app.active_version_id:
+-                    raise not_found()
+-                target = app.active_version_id
++            app = await self._launchable_app(tx, identity, app_id, purpose)
++            target = self._target_version_id(app, purpose, version_id)
+             version = await self.catalog._eligible_version(tx, app, target)
+             if version is None:
+                 raise HostedApplicationError("VERSION_NOT_ACCEPTED", "This version is no longer available", 422)
+@@ -239,8 +253,12 @@ class HostedApplicationLaunchService:
+                     completed_at=tx.now,
+                 )
+             )
++            if purpose == "published_view" and identity.principal_id:
++                await self._record_open(tx, app.id, identity.principal_id)
+             origin = ("http" if self.settings.local else "https") + "://" + self.host(version.id)
+-            return {
++            # The session expires its instances on commit: keep what the event needs as plain values.
++            opened = SimpleNamespace(id=app.id, project=app.project, is_global=app.is_global), version.id
++            launched = {
+                 "method": "POST",
+                 "version_id": str(version.id),
+                 "policy_version": "origin-policy-1",
+@@ -250,8 +268,25 @@ class HostedApplicationLaunchService:
+                 "issued_at": timestamp(tx.now),
+                 "expires_at": timestamp(expiry),
+             }
++        # Past the commit: a rolled-back launch emits nothing.
++        if purpose == "published_view":
++            usage_events.emit_open(identity.user, *opened, purpose)
++        return launched
++
++    @staticmethod
++    async def _record_open(tx, app_id, user_id):
++        """Upsert the viewer's open in a savepoint: a failed write never costs the viewer the launch."""
++        # Flush the ticket and audit rows first: the savepoint opens with a flush, and its failure is not ours to hide.
++        await tx.session.flush()
++        try:
++            async with tx.session.begin_nested():
++                await usage_repository.record_open(
++                    tx.session, app_id, user_id, tx.now, lock_timeout_ms=USAGE_LOCK_TIMEOUT_MS
++                )
++        except Exception as exc:
++            logger.warning("Dropped a hosted application open record for app %s (%s)", app_id, type(exc).__name__)
+ 
+-    async def _load(self, session, token, kind, *, lock=False, version_id=None, host=None):
++    async def _load(self, session, token, kind, *, lock=False, version_id=None, host=None):  # noqa: PLR0913
+         """Every credential, login, logout, application and access-rule check in one statement.
+ 
+         The access rule is the access module's, evaluated for the credential's principal against ``users`` and
+diff --git a/src/codemie/service/hosted_applications/maintenance.py b/src/codemie/service/hosted_applications/maintenance.py
+index 34c883f210..8ec8a361ec 100644
+--- a/src/codemie/service/hosted_applications/maintenance.py
++++ b/src/codemie/service/hosted_applications/maintenance.py
+@@ -32,6 +32,7 @@ from codemie.rest_api.models.hosted_application import (
+     HostedApplications as App,
+     HostedApplicationViewSessions as Credential,
+     HostedApplicationOperations as Operation,
++    HostedApplicationUserInteractions as Interaction,
+ )
+ from codemie.rest_api.models.hosted_application_cover import HostedApplicationCovers as Cover
+ from codemie.service.hosted_applications.worker import retry_delay
+@@ -266,6 +267,8 @@ class MaintenanceWorker:
+             await session.execute(delete(Credential).where(Credential.app_id == app.id))
+             # The tombstone row stays, so ON DELETE CASCADE never fires: the cover goes with the other rows.
+             await session.execute(delete(Cover).where(Cover.app_id == app.id))
++            # Same for the per-user open records: the row stays, so the foreign key cascade never fires.
++            await session.execute(delete(Interaction).where(Interaction.app_id == app.id))
+             if state is not None:
+                 state.stored_bytes -= cover_bytes
+                 state.updated_at, state.revision = now, state.revision + 1
+diff --git a/src/codemie/service/hosted_applications/projections.py b/src/codemie/service/hosted_applications/projections.py
+index 652f350977..5d59df3c7f 100644
+--- a/src/codemie/service/hosted_applications/projections.py
++++ b/src/codemie/service/hosted_applications/projections.py
+@@ -30,8 +30,16 @@ def can_manage(app, user, grants=None) -> bool:
+     return Action.WRITE in Ability(user, grants=grants).list(app)
+ 
+ 
+-def app_projection(  # noqa: PLR0913 - categories join a signature that was already over the limit
+-    app, user, *, grants=None, publisher=None, artifact_kind=None, has_cover=False, category_names=None
++def app_projection(  # noqa: PLR0913 - categories and usage join a signature that was already over the limit
++    app,
++    user,
++    *,
++    grants=None,
++    publisher=None,
++    artifact_kind=None,
++    has_cover=False,
++    category_names=None,
++    unique_users_count=None,
+ ):
+     """The app as ``user`` (a ``platform_user`` copy) sees it; clients derive capabilities from ``user_abilities``.
+ 
+@@ -67,6 +75,8 @@ def app_projection(  # noqa: PLR0913 - categories join a signature that was alre
+         # The manager uploaded a card cover; the image itself is served by the thumbnail endpoint.
+         "has_cover": has_cover,
+         "categories": [{"id": i, "name": names[i]} for i in app.categories if i in names],
++        # Distinct users who opened the published app; None while it is not published.
++        "unique_users_count": unique_users_count,
+     }
+     if manager:
+         result.update(
+diff --git a/src/codemie/service/hosted_applications/retention.py b/src/codemie/service/hosted_applications/retention.py
+index 9f4ad38283..64b378f5cf 100644
+--- a/src/codemie/service/hosted_applications/retention.py
++++ b/src/codemie/service/hosted_applications/retention.py
+@@ -24,6 +24,7 @@ from uuid import uuid4
+ from sqlalchemy import delete, exists, func, or_, select, text, update
+ from sqlalchemy.orm import aliased
+ from codemie.core.hosted_applications.errors import HostedApplicationError
++from codemie.repository.hosted_applications import usage_repository
+ from codemie.rest_api.models.permission import ResourceType, ShareLink
+ from codemie.rest_api.models.hosted_application import (
+     HostedApplicationJobs as Job,
+@@ -286,6 +287,12 @@ class RetentionWorker:
+         # User logout cutoffs are retained.
+         return changed
+ 
++    async def reconcile_usage(self):
++        """After a rollout: opens served by old pods exist only in the audit, so fold them into the usage rows."""
++        async with self.repository.sessions() as session, session.begin():
++            now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
++            return await usage_repository.reconcile_from_audit(session, now)
++
+     async def _batch(self, build):
+         async with self.repository.sessions() as session, session.begin():
+             now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+diff --git a/src/codemie/service/hosted_applications/runtime.py b/src/codemie/service/hosted_applications/runtime.py
+index e4b1c7d759..066defecf8 100644
+--- a/src/codemie/service/hosted_applications/runtime.py
++++ b/src/codemie/service/hosted_applications/runtime.py
+@@ -243,6 +243,7 @@ class HostedApplicationsRuntime:
+         if not retention_due:
+             return
+         await self._step("schedule_version", lambda: drain(self.retention.schedule_version_one, maximum=25, seconds=2))
++        await self._step("usage_reconcile", self.retention.reconcile_usage)
+         await self._step("gc", self.retention.gc)
+         await self._step("observability", self.observability.refresh)
+ 
+diff --git a/src/codemie/service/hosted_applications/usage_events.py b/src/codemie/service/hosted_applications/usage_events.py
+new file mode 100644
+index 0000000000..9e11e8ac93
+--- /dev/null
++++ b/src/codemie/service/hosted_applications/usage_events.py
+@@ -0,0 +1,66 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Hosted application open event. Log-only: no OTel instrument, so no label can carry an identity."""
++
++from __future__ import annotations
++
++from typing import Any
++from uuid import UUID
++
++from codemie.configs import logger
++from codemie.rest_api.security.user import User
++from codemie.service.budget.attribution_resolver import AssetKind, attribution_input_for_user, select_target
++from codemie.service.analytics.metric_names import MetricName
++from codemie.service.monitoring.base_monitoring_service import send_log_metric
++from codemie.service.monitoring.metrics_constants import MetricsAttributes
++
++
++def attributed_project(user: User, app: Any) -> str | None:
++    """The project an open is attributed to, by the budget attribution rule without its funded walk.
++
++    The app's project when the viewer is a member of it and the app is not global; otherwise the viewer's default
++    project (marketplace, grant, share link). `None` when the viewer has neither.
++    """
++    attribution = attribution_input_for_user(
++        user, kind=AssetKind.PROJECT_ASSET, asset_project=app.project, is_global=app.is_global
++    )
++    target, _ = select_target(attribution)
++    return target or user.effective_default_project()
++
++
++def emit_open(user: User, app: Any, version_id: UUID, purpose: str) -> None:
++    """Record that `user` opened `app`; never raises.
++
++    `project` follows the attribution rule (`attributed_project`), so the standard Insights filters and the role-based
++    scope treat the open like any other event; the app's project also goes into `hosted_app_project`. The key is
++    omitted when there is no project to attribute.
++    """
++    try:
++        viewer_project = attributed_project(user, app)
++        attributes: dict[str, Any] = {
++            MetricsAttributes.USER_ID: user.id,
++            MetricsAttributes.USER_NAME: user.name,
++            MetricsAttributes.USER_EMAIL: user.email,
++            MetricsAttributes.HOSTED_APP_PROJECT: app.project,
++            MetricsAttributes.HOSTED_APP_ID: str(app.id),
++            MetricsAttributes.HOSTED_APP_VERSION_ID: str(version_id),
++            MetricsAttributes.HOSTED_APP_PURPOSE: purpose,
++            "count": 1,
++        }
++        if viewer_project is not None:
++            attributes[MetricsAttributes.PROJECT] = viewer_project
++        send_log_metric(MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value, attributes)
++    except Exception:
++        logger.warning("Failed to emit hosted application open event", exc_info=True)
+diff --git a/src/codemie/service/hosted_applications/usage_service.py b/src/codemie/service/hosted_applications/usage_service.py
+new file mode 100644
+index 0000000000..ca8326a8f9
+--- /dev/null
++++ b/src/codemie/service/hosted_applications/usage_service.py
+@@ -0,0 +1,229 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Usage views of hosted applications: the Insights list and the figures of one application.
++
++The list is people-centric: Elasticsearch decides what the caller may see and ranks the applications (the secure
++query's role-based scope and the common filters), then PostgreSQL adds names and ``manageable`` in one short session on
++the core pool (``sessions``). The one-app view (the Usage tab) is app-centric: the app is checked in PostgreSQL first
++(that session is released before Elasticsearch is called), then the period figures come from Elasticsearch and the
++all-time ones from PostgreSQL. When Elasticsearch cannot answer, the one-app view keeps the PostgreSQL figures and
++returns the period figures as ``None`` with ``period_available`` false, never 0; the list follows the repository's own
++rule like every other Insights table. Responses hold only aggregates and the owner's display name, never a user name,
++email or id.
++"""
++
++from __future__ import annotations
++
++import time
++from datetime import UTC, datetime
++from typing import Any
++
++import sqlalchemy as sa
++
++from codemie.configs import config
++from codemie.core.hosted_applications.usage_scope import scope_condition, usage_scope
++from codemie.core.hosted_applications.usage_view import View, bucket_end, bucket_starts, view_window
++from codemie.repository.hosted_applications import usage_repository
++from codemie.repository.hosted_applications.repository import as_uuid, not_found
++from codemie.rest_api.models.hosted_application import HostedApplications as App
++from codemie.rest_api.security.user import User
++from codemie.service.analytics.handlers.hosted_usage_handler import (
++    AppPeriodUsage,
++    HostedUsageHandler,
++    PeriodUnavailable,
++)
++from codemie.service.analytics.metric_names import MetricName
++from codemie.service.analytics.query_pipeline import (
++    AnalyticsQueryFilters,
++    AnalyticsQueryPipeline,
++    tabular_filters_applied,
++)
++from codemie.service.analytics.response_formatter import ResponseFormatter
++from codemie.service.analytics.time_parser import TimeParser
++
++DEFAULT_OWNER_NAME = "CodeMie user"
++SORT_FIELDS = ("opens", "unique_users")
++
++_APPS = App.__table__
++
++
++def _now() -> datetime:
++    return datetime.now(UTC)
++
++
++def _identity(row: Any, sees_every_app: bool) -> dict[str, Any]:
++    """Name, project and owner of an application, or nothing when the viewer may neither read nor manage it.
++
++    The list is scoped by the analytics role, so a viewer can meet an app they opened earlier and may no longer read.
++    The row and its figures stay, so totals and paging do not change; only who the app is stays private.
++    Platform admins and auditors see every app.
++    """
++    if sees_every_app or row.manageable or row.readable:
++        return {"name": row.name, "project": row.project, "owner": _owner_name(row.created_by)}
++    return {"name": None, "project": None, "owner": None}
++
++
++def _owner_name(created_by: Any) -> str:
++    """Same rule as the catalog's publisher: ``name`` or else ``username``; ``created_by`` is a dict or an object."""
++    if not created_by:
++        return DEFAULT_OWNER_NAME
++    read = created_by.get if isinstance(created_by, dict) else lambda key: getattr(created_by, key, None)
++    return read("name") or read("username") or DEFAULT_OWNER_NAME
++
++
++def _iso(value: datetime | None) -> str | None:
++    return value.isoformat() if value else None
++
++
++def _first_data_date(cutoff: datetime) -> str:
++    return cutoff.astimezone(UTC).date().isoformat()
++
++
++LIST_COLUMNS = [
++    {"id": "app_id", "label": "Application ID", "type": "string"},
++    {"id": "name", "label": "Application", "type": "string"},
++    {"id": "project", "label": "Project", "type": "string"},
++    {"id": "owner", "label": "Owner", "type": "string"},
++    {"id": "opens", "label": "Opens", "type": "number"},
++    {"id": "unique_users", "label": "Unique users", "type": "number"},
++    {"id": "manageable", "label": "Viewer manages the application", "type": "boolean"},
++]
++
++
++async def list_usage(  # noqa: PLR0913 - keyword-only query options
++    sessions: Any,
++    handler: HostedUsageHandler,
++    user: User,
++    *,
++    time_period: str | None = None,
++    start_date: datetime | None = None,
++    end_date: datetime | None = None,
++    users: list[str] | None = None,
++    projects: list[str] | None = None,
++    sort: str = "opens",
++    page: int = 0,
++    per_page: int = 20,
++) -> dict[str, Any]:
++    """Opens per application within the caller's analytics scope and filters, (tabular); ``page`` is 0-based.
++
++    People-centric, like the other Insights tables: Elasticsearch decides what the caller may see (the secure query's
++    role-based project scope) and ranks the applications; PostgreSQL only adds the names and whether the caller
++    manages each one, in one short session after the ranking. Applications without opens are not listed, and ones
++    that are no longer active are left out of the page. Unknown ``sort`` falls back to opens.
++    """
++    started = time.time()
++    start, end = TimeParser.parse(time_period, start_date, end_date)
++    key = sort if sort in SORT_FIELDS else "opens"
++    query_filters = AnalyticsQueryFilters(
++        metric_filters=[MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value],
++        time_period=time_period,
++        start_date=start_date,
++        end_date=end_date,
++        users=users,
++        projects=projects,
++        page=page,
++        per_page=per_page,
++    )
++    first, last = page * per_page, (page + 1) * per_page
++    ranked = await handler.ranked(
++        AnalyticsQueryPipeline(user, handler.repository), start, end, query_filters, key, size=last
++    )
++    page_rows = ranked.rows[first:last]
++    async with sessions() as session:
++        details = await usage_repository.page_details(session, user.id, [app_id for app_id, _, _ in page_rows])
++        sees_every_app = (await usage_scope(session, user)).kind == "all"
++    rows = [
++        {
++            "app_id": str(app_id),
++            **_identity(details[app_id], sees_every_app),
++            "opens": opens,
++            "unique_users": unique_users,
++            "manageable": bool(details[app_id].manageable),
++        }
++        for app_id, opens, unique_users in page_rows
++        if app_id in details
++    ]
++    return ResponseFormatter.format_tabular_response(
++        columns=LIST_COLUMNS,
++        rows=rows,
++        filters_applied=tabular_filters_applied(query_filters, start, end),
++        execution_time_ms=(time.time() - started) * 1000,
++        page=page,
++        per_page=per_page,
++        total_count=ranked.total,
++    )
++
++
++async def app_usage(
++    sessions: Any,
++    handler: HostedUsageHandler,
++    user: User,
++    app_id: str,
++    *,
++    view: View = "daily_30d",
++) -> dict[str, Any]:
++    """The Usage tab of one application: the chosen ``view``'s figures, histogram, and the all-time ones.
++
++    Out of scope, purging and unknown ids all answer the hosted ``not_found()``. The window is the view's, limited by
++    the configured retention (``retention_limited`` says so). A bucket that ends on or before the release date has
++    ``None`` figures (empty, not zero); the one holding the release moment keeps its numbers.
++    """
++    window = view_window(view, _now(), config.HOSTED_USAGE_RETENTION_DAYS)
++    wanted = as_uuid(app_id)
++    async with sessions() as session:
++        scope = await usage_scope(session, user)
++        found = (
++            await session.execute(
++                sa.select(_APPS.c.id).where(_APPS.c.id == wanted, scope_condition(scope, _APPS, user.id))
++            )
++        ).first()
++        if found is None:
++            raise not_found()
++        all_time = await usage_repository.all_time(session, [wanted])
++        first_data = await usage_repository.first_data_date(session)
++
++    try:
++        figures: AppPeriodUsage | None = await handler.for_app(wanted, window.start, window.end, window.interval)
++    except PeriodUnavailable:
++        figures = None
++    total_users, last_opened = all_time.get(wanted, (0, None))
++    return {
++        "app_id": str(wanted),
++        "view": window.view,
++        "interval": window.interval,
++        "period_start": window.start.isoformat(),
++        "period_end": window.end.isoformat(),
++        "retention_limited": window.retention_limited,
++        "first_data_date": _first_data_date(first_data),
++        "period_available": figures is not None,
++        "opens": figures.opens if figures else None,
++        "unique_users": figures.unique_users if figures else None,
++        "buckets": _buckets(window, figures, first_data) if figures else [],
++        "all_time_unique_users": total_users,
++        "last_opened_at": _iso(last_opened),
++    }
++
++
++def _buckets(window: Any, figures: AppPeriodUsage, first_data: datetime) -> list[dict[str, Any]]:
++    """Every bucket of the window, zero-filled; ``None`` figures for the ones that end on or before the release."""
++    buckets = []
++    for start in bucket_starts(window):
++        key = start.date().isoformat()
++        if bucket_end(window, start) <= first_data:
++            opens = unique = None
++        else:
++            opens, unique = figures.buckets.get(key, (0, 0))
++        buckets.append({"start": key, "opens": opens, "unique_users": unique})
++    return buckets
+diff --git a/src/codemie/service/mcp/result_artifacts.py b/src/codemie/service/mcp/result_artifacts.py
+new file mode 100644
+index 0000000000..552620fe05
+--- /dev/null
++++ b/src/codemie/service/mcp/result_artifacts.py
+@@ -0,0 +1,161 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Publishing the images and resources of an MCP tool result as workspace artifacts."""
++
++import re
++from contextlib import suppress
++from urllib.parse import quote, urlsplit
++
++from codemie_tools.base.artifact_publishing import PublishContext
++
++from codemie.configs.logger import logger
++from codemie.repository.repository_factory import FileRepositoryFactory
++from codemie.service.artifact_publisher import ArtifactPublisherService
++from codemie.service.mcp.models import MCPToolContentItem, MCPToolInvocationResponse
++
++# MIME type to file extension mapping for screenshots
++MIME_TO_EXTENSION = {
++    "image/png": ".png",
++    "image/jpeg": ".jpg",
++    "image/jpg": ".jpg",
++    "image/gif": ".gif",
++    "image/webp": ".webp",
++    "image/svg+xml": ".svg",
++}
++
++# One result may fill the user's workspace (artifacts are immutable): same limits as MCP-Connect's explicit export.
++MAX_ARTIFACTS_PER_RESULT = 20
++MAX_ARTIFACT_BYTES_PER_RESULT = 50 * 1024 * 1024
++
++
++def _convert_image_to_url(item: MCPToolContentItem, publisher: ArtifactPublisherService, ctx: PublishContext) -> None:
++    """Publish an image item as `image.<ext>`; on failure the item becomes the reason text (never a data: URL)."""
++    if not item.data:
++        return
++    mime = item.mimeType or "image/png"
++    result = publisher.publish(
++        ctx, f"image{MIME_TO_EXTENSION.get(mime.lower(), '.png')}", content=item.data, mime=mime, base64_content=True
++    )
++    if result.ok:
++        item.type = "image_url"
++        item.image_url = {"url": result.link, "detail": "high"}
++    else:
++        item.type = "text"
++        item.text = result.reason
++    item.data = None
++    item.mimeType = None
++
++
++def _convert_resource_to_url(
++    item: MCPToolContentItem, publisher: ArtifactPublisherService, ctx: PublishContext
++) -> None:
++    """Publish an embedded resource with `blob` or `text`; pass an http(s) link on; the rest stays on the server."""
++    name = item.file_name()
++    resource = item.resource
++    if resource and resource.blob is not None:  # blob="" is an empty file: let the publisher say so
++        result = publisher.publish(ctx, name, content=resource.blob, mime=resource.mimeType, base64_content=True)
++    elif resource and resource.text is not None:
++        result = publisher.publish(ctx, name, content=resource.text, mime=resource.mimeType)
++    else:
++        result = None
++    web_link = _web_link(item) if result is None else None
++    item.type = "resource_url"
++    if web_link:
++        item.text = web_link
++    elif result is None:
++        item.text = f"`{name}` stays on the MCP server and was not delivered"
++    elif result.ok:
++        item.text = f"[{_md_label(result.name)}]({result.link})"
++    else:
++        item.text = result.reason
++    item.data = item.resource = item.mimeType = None
++
++
++def _md_label(text: str) -> str:
++    """A markdown link label: `[`, `]` and `\\` are escaped so a file name cannot end or splice the link."""
++    return re.sub(r"([\\\[\]])", r"\\\1", " ".join(text.split()))
++
++
++def _web_link(item: MCPToolContentItem) -> str | None:
++    """A `resource_link` to an http(s) URL is already reachable by the user: pass it on as a plain markdown link."""
++    if item.type != "resource_link" or not item.uri:
++        return None
++    with suppress(ValueError):  # a malformed server-supplied URI is not a link
++        if urlsplit(item.uri).scheme.lower() in ("http", "https"):
++            label = _md_label(item.name or "") or _md_label(item.file_name())
++            # parentheses and whitespace would end the markdown link target early
++            return f"[{label}]({quote(item.uri, safe=":/?#[]@!$&'*+,;=%~")})"
++    return None
++
++
++def _payload_size(item: MCPToolContentItem) -> int | None:
++    """Bytes the item would store (decoded size for base64), or None when it stores nothing."""
++    resource = item.resource
++    if item.type == "image":
++        return len(item.data) * 3 // 4 if item.data else None
++    if resource and resource.blob is not None:
++        return len(resource.blob) * 3 // 4
++    if resource and resource.text is not None:
++        return len(resource.text.encode())
++    return None
++
++
++def _replace_with_text(item: MCPToolContentItem, item_type: str, text: str) -> None:
++    """Turn an item that was not stored into a plain text note, dropping its payload."""
++    item.type, item.text = item_type, text
++    item.data = item.resource = item.mimeType = None
++
++
++def _within_caps(size: int, stored_files: int, stored_bytes: int) -> bool:
++    return stored_files < MAX_ARTIFACTS_PER_RESULT and stored_bytes + size <= MAX_ARTIFACT_BYTES_PER_RESULT
++
++
++def _refuse_over_cap(item: MCPToolContentItem) -> None:
++    name = "image" if item.type == "image" else item.file_name()
++    reason = (
++        f"`{name}` was not saved: a result may carry at most {MAX_ARTIFACTS_PER_RESULT} files "
++        f"and {MAX_ARTIFACT_BYTES_PER_RESULT // (1024 * 1024)} MiB"
++    )
++    _replace_with_text(item, "text" if item.type == "image" else "resource_url", reason)
++
++
++def _refuse_storage_error(item: MCPToolContentItem) -> None:
++    name = "image" if item.type == "image" else item.file_name()
++    _replace_with_text(item, "resource_url", f"`{name}` could not be saved because of a storage error")
++
++
++def post_process_tool_result(tool_result: MCPToolInvocationResponse, ctx: PublishContext) -> MCPToolInvocationResponse:
++    """Publish images and resources of an MCP result into the conversation workspace (items change in place)."""
++    publisher = None
++    stored_files = stored_bytes = 0
++    for item in tool_result.content:
++        if item.type not in ("image", "resource", "resource_link"):
++            continue
++        size = _payload_size(item)
++        if size is not None:
++            if not _within_caps(size, stored_files, stored_bytes):
++                _refuse_over_cap(item)
++                continue
++            stored_files, stored_bytes = stored_files + 1, stored_bytes + size
++        try:
++            publisher = publisher or ArtifactPublisherService(FileRepositoryFactory.get_current_repository())
++        except Exception:
++            # publish() never raises; its setup must not lose the rest of the result either
++            logger.exception("Could not set up the artifact publisher for an MCP result")
++            _refuse_storage_error(item)
++            continue
++        convert = _convert_image_to_url if item.type == "image" else _convert_resource_to_url
++        convert(item, publisher, ctx)
++    return tool_result
+diff --git a/src/codemie/service/mcp/toolkit.py b/src/codemie/service/mcp/toolkit.py
+index aafaa5b3f6..fc6ea6f2b5 100644
+--- a/src/codemie/service/mcp/toolkit.py
++++ b/src/codemie/service/mcp/toolkit.py
+@@ -22,11 +22,9 @@ for integration with the CodeMie tool system.
+ import asyncio
+ import hashlib
+ import json
+-import re
+ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+ from contextlib import suppress
+ from typing import Any, Type, override
+-from urllib.parse import quote, urlsplit
+ 
+ from cachetools import TTLCache
+ from pydantic import BaseModel, create_model
+@@ -42,9 +40,7 @@ from codemie.configs.config import config
+ from codemie.configs.logger import logger
+ from codemie.core.exceptions import MCPAuthenticationRequiredException
+ from codemie.core.constants import TOOL_TYPE, ToolType
+-from codemie.repository.repository_factory import FileRepositoryFactory
+ from codemie.core.json_schema_utils import json_schema_to_model
+-from codemie.service.artifact_publisher import ArtifactPublisherService
+ from codemie.service.mcp.client import MCPConnectClient
+ from codemie.service.mcp.models import (
+     MCPListToolsResponse,
+@@ -54,16 +50,7 @@ from codemie.service.mcp.models import (
+     MCPExecutionContext,
+     MCPToolContentItem,
+ )
+-
+-# MIME type to file extension mapping for screenshots
+-MIME_TO_EXTENSION = {
+-    "image/png": ".png",
+-    "image/jpeg": ".jpg",
+-    "image/jpg": ".jpg",
+-    "image/gif": ".gif",
+-    "image/webp": ".webp",
+-    "image/svg+xml": ".svg",
+-}
++from codemie.service.mcp.result_artifacts import post_process_tool_result
+ 
+ 
+ class MCPToolExecutionError(Exception):
+@@ -362,11 +349,6 @@ class ContextAwareMCPTool(MCPTool):
+         return self.execute_with_context(execution_context=self._execution_context, **kwargs)
+ 
+ 
+-# One result may fill the user's workspace (artifacts are immutable): same limits as MCP-Connect's explicit export.
+-MAX_ARTIFACTS_PER_RESULT = 20
+-MAX_ARTIFACT_BYTES_PER_RESULT = 50 * 1024 * 1024
+-
+-
+ def _publish_context(execution_context: MCPExecutionContext | None) -> PublishContext:
+     """Publish context of an MCP call, owned by the authenticated initiator.
+ 
+@@ -383,127 +365,6 @@ def _publish_context(execution_context: MCPExecutionContext | None) -> PublishCo
+     )
+ 
+ 
+-def _convert_image_to_url(item: MCPToolContentItem, publisher: ArtifactPublisherService, ctx: PublishContext) -> None:
+-    """Publish an image item as `image.<ext>`; on failure the item becomes the reason text (never a data: URL)."""
+-    if not item.data:
+-        return
+-    mime = item.mimeType or "image/png"
+-    result = publisher.publish(
+-        ctx, f"image{MIME_TO_EXTENSION.get(mime.lower(), '.png')}", content=item.data, mime=mime, base64_content=True
+-    )
+-    if result.ok:
+-        item.type = "image_url"
+-        item.image_url = {"url": result.link, "detail": "high"}
+-    else:
+-        item.type = "text"
+-        item.text = result.reason
+-    item.data = None
+-    item.mimeType = None
+-
+-
+-def _convert_resource_to_url(
+-    item: MCPToolContentItem, publisher: ArtifactPublisherService, ctx: PublishContext
+-) -> None:
+-    """Publish an embedded resource with `blob` or `text`; pass an http(s) link on; the rest stays on the server."""
+-    name = item.file_name()
+-    resource = item.resource
+-    if resource and resource.blob is not None:  # blob="" is an empty file: let the publisher say so
+-        result = publisher.publish(ctx, name, content=resource.blob, mime=resource.mimeType, base64_content=True)
+-    elif resource and resource.text is not None:
+-        result = publisher.publish(ctx, name, content=resource.text, mime=resource.mimeType)
+-    else:
+-        result = None
+-    web_link = _web_link(item) if result is None else None
+-    item.type = "resource_url"
+-    if web_link:
+-        item.text = web_link
+-    elif result is None:
+-        item.text = f"`{name}` stays on the MCP server and was not delivered"
+-    elif result.ok:
+-        item.text = f"[{_md_label(result.name)}]({result.link})"
+-    else:
+-        item.text = result.reason
+-    item.data = item.resource = item.mimeType = None
+-
+-
+-def _md_label(text: str) -> str:
+-    """A markdown link label: `[`, `]` and `\\` are escaped so a file name cannot end or splice the link."""
+-    return re.sub(r"([\\\[\]])", r"\\\1", " ".join(text.split()))
+-
+-
+-def _web_link(item: MCPToolContentItem) -> str | None:
+-    """A `resource_link` to an http(s) URL is already reachable by the user: pass it on as a plain markdown link."""
+-    if item.type != "resource_link" or not item.uri:
+-        return None
+-    with suppress(ValueError):  # a malformed server-supplied URI is not a link
+-        if urlsplit(item.uri).scheme.lower() in ("http", "https"):
+-            label = _md_label(item.name or "") or _md_label(item.file_name())
+-            # parentheses and whitespace would end the markdown link target early
+-            return f"[{label}]({quote(item.uri, safe=":/?#[]@!$&'*+,;=%~")})"
+-    return None
+-
+-
+-def _payload_size(item: MCPToolContentItem) -> int | None:
+-    """Bytes the item would store (decoded size for base64), or None when it stores nothing."""
+-    resource = item.resource
+-    if item.type == "image":
+-        return len(item.data) * 3 // 4 if item.data else None
+-    if resource and resource.blob is not None:
+-        return len(resource.blob) * 3 // 4
+-    if resource and resource.text is not None:
+-        return len(resource.text.encode())
+-    return None
+-
+-
+-def _replace_with_text(item: MCPToolContentItem, item_type: str, text: str) -> None:
+-    """Turn an item that was not stored into a plain text note, dropping its payload."""
+-    item.type, item.text = item_type, text
+-    item.data = item.resource = item.mimeType = None
+-
+-
+-def _within_caps(size: int, stored_files: int, stored_bytes: int) -> bool:
+-    return stored_files < MAX_ARTIFACTS_PER_RESULT and stored_bytes + size <= MAX_ARTIFACT_BYTES_PER_RESULT
+-
+-
+-def _refuse_over_cap(item: MCPToolContentItem) -> None:
+-    name = "image" if item.type == "image" else item.file_name()
+-    reason = (
+-        f"`{name}` was not saved: a result may carry at most {MAX_ARTIFACTS_PER_RESULT} files "
+-        f"and {MAX_ARTIFACT_BYTES_PER_RESULT // (1024 * 1024)} MiB"
+-    )
+-    _replace_with_text(item, "text" if item.type == "image" else "resource_url", reason)
+-
+-
+-def _refuse_storage_error(item: MCPToolContentItem) -> None:
+-    name = "image" if item.type == "image" else item.file_name()
+-    _replace_with_text(item, "resource_url", f"`{name}` could not be saved because of a storage error")
+-
+-
+-def _post_process_tool_result(tool_result: MCPToolInvocationResponse, ctx: PublishContext) -> MCPToolInvocationResponse:
+-    """Publish images and resources of an MCP result into the conversation workspace (items change in place)."""
+-    publisher = None
+-    stored_files = stored_bytes = 0
+-    for item in tool_result.content:
+-        if item.type not in ("image", "resource", "resource_link"):
+-            continue
+-        size = _payload_size(item)
+-        if size is not None:
+-            if not _within_caps(size, stored_files, stored_bytes):
+-                _refuse_over_cap(item)
+-                continue
+-            stored_files, stored_bytes = stored_files + 1, stored_bytes + size
+-        try:
+-            publisher = publisher or ArtifactPublisherService(FileRepositoryFactory.get_current_repository())
+-        except Exception:
+-            # publish() never raises; its setup must not lose the rest of the result either
+-            logger.exception("Could not set up the artifact publisher for an MCP result")
+-            _refuse_storage_error(item)
+-            continue
+-        convert = _convert_image_to_url if item.type == "image" else _convert_resource_to_url
+-        convert(item, publisher, ctx)
+-    return tool_result
+-
+-
+ def _format_content_item(item: MCPToolContentItem) -> str | None:
+     """
+     Format a single content item for LLM consumption.
+@@ -548,7 +409,7 @@ def _convert_mcp_response_to_tool_message(tool_result: MCPToolInvocationResponse
+     Returns:
+         Formatted text for LLM consumption
+     """
+-    tool_result = _post_process_tool_result(tool_result, ctx)
++    tool_result = post_process_tool_result(tool_result, ctx)
+ 
+     text_parts = []
+     for item in tool_result.content:
+diff --git a/src/codemie/service/usage_attribution/framework_rules.py b/src/codemie/service/usage_attribution/framework_rules.py
+new file mode 100644
+index 0000000000..1d0b6faff9
+--- /dev/null
++++ b/src/codemie/service/usage_attribution/framework_rules.py
+@@ -0,0 +1,56 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Validation of the configured delivery-framework regex rules before they reach an Elasticsearch regexp."""
++
++from __future__ import annotations
++
++import logging
++import re
++from typing import Any
++
++logger = logging.getLogger(__name__)
++
++
++def parses_as_regex(pattern: str) -> bool:
++    """Whether ``pattern`` is at least syntactically well-formed (balanced groups/classes, valid escapes).
++
++    Python's ``re`` grammar isn't identical to Lucene's automaton ``regexp`` grammar, but both build on the
++    same grouping/character-class/escaping syntax, so a pattern Python's parser rejects as malformed is not
++    one we can trust Elasticsearch to accept either.
++    """
++    try:
++        re.compile(pattern)
++    except re.error:
++        return False
++    return True
++
++
++def usable_rule_body(rule: Any) -> str | None:
++    """The rule's regex, Lucene-portable and well-formed, with its leading ``^`` stripped; else ``None``."""
++    regex = rule.get("regex") if isinstance(rule, dict) else None
++    if not isinstance(regex, str) or not regex:
++        return None
++    body = regex[1:] if regex.startswith("^") else regex
++    if any(token in body for token in ("(?", "\\d", "\\w", "\\s", "$", "\\b")):
++        return None  # not portable to Lucene regexp
++    if not parses_as_regex(body):
++        logger.warning(
++            "Usage attribution framework_regex(): dropping malformed cliAnalytics.deliveryFramework rule"
++            " regex=%r label=%r",
++            regex,
++            rule.get("label"),
++        )
++        return None
++    return body
+diff --git a/src/codemie/service/usage_attribution/handler.py b/src/codemie/service/usage_attribution/handler.py
+index 303028f453..a2e155c8da 100644
+--- a/src/codemie/service/usage_attribution/handler.py
++++ b/src/codemie/service/usage_attribution/handler.py
+@@ -23,18 +23,13 @@ from __future__ import annotations
+ import asyncio
+ import json
+ import logging
+-import random
+-import re
+ import time
+ from collections import Counter, OrderedDict
+ from collections.abc import Callable, Iterable
+-from dataclasses import dataclass
+ from datetime import datetime
+ from typing import Any
+ 
+-from fastapi import status
+ 
+-from codemie.core.exceptions import ExtendedHTTPException
+ from codemie.service.usage_attribution import app_db, funding, parsing, queries, spend_widgets
+ from codemie.service.usage_attribution.analysis import (
+     AnalysisHandle,
+@@ -54,9 +49,6 @@ from codemie.service.usage_attribution.constants import (
+     REASONS,
+     SECTION_CLI_EVIDENCE,
+     UNCLASSIFIED,
+-    CHARGED,
+-    PERSONAL,
+-    SHARED,
+     DEFAULT_FRAMEWORK_SKILL_REGEX,
+     FEATURE_KEY,
+     SECTION_BREAKDOWN,
+@@ -70,6 +62,8 @@ from codemie.service.usage_attribution.constants import (
+     SECTION_SUMMARY,
+     WEB_KIND_BY_METRIC,
+ )
++from codemie.service.usage_attribution.framework_rules import parses_as_regex, usable_rule_body
++from codemie.service.usage_attribution.request_classification import classify_requests, query, who_pays_bars
+ from codemie.service.usage_attribution.people_groups import candidate_ids, group_candidates, median_days
+ from codemie.service.usage_attribution.postgres_sources import postgres_names_win, skill_names_by_session
+ from codemie.service.usage_attribution.sections import r2, shard_of
+@@ -157,48 +151,15 @@ def load_defaults() -> DefaultSettings:
+     return _defaults_cache["value"]
+ 
+ 
+-def _parses_as_regex(pattern: str) -> bool:
+-    """Whether ``pattern`` is at least syntactically well-formed (balanced groups/classes, valid escapes).
+-
+-    Python's ``re`` grammar isn't identical to Lucene's automaton ``regexp`` grammar, but both build on the
+-    same grouping/character-class/escaping syntax, so a pattern Python's parser rejects as malformed is not
+-    one we can trust Elasticsearch to accept either.
+-    """
+-    try:
+-        re.compile(pattern)
+-    except re.error:
+-        return False
+-    return True
+-
+-
+-def _usable_rule_body(rule: Any) -> str | None:
+-    """The rule's regex, Lucene-portable and well-formed, with its leading ``^`` stripped; else ``None``."""
+-    regex = rule.get("regex") if isinstance(rule, dict) else None
+-    if not isinstance(regex, str) or not regex:
+-        return None
+-    body = regex[1:] if regex.startswith("^") else regex
+-    if any(token in body for token in ("(?", "\\d", "\\w", "\\s", "$", "\\b")):
+-        return None  # not portable to Lucene regexp
+-    if not _parses_as_regex(body):
+-        logger.warning(
+-            "Usage attribution framework_regex(): dropping malformed cliAnalytics.deliveryFramework rule"
+-            " regex=%r label=%r",
+-            regex,
+-            rule.get("label"),
+-        )
+-        return None
+-    return body
+-
+-
+ def framework_regex() -> str:
+     """The delivery-framework skills as one Lucene regexp, from features:cliAnalytics.deliveryFramework."""
+     from codemie.configs.customer_config import customer_config
+ 
+     raw = customer_config.get_feature_setting("cliAnalytics", "deliveryFramework", default=None)
+     rules = (raw or {}).get("rules") if isinstance(raw, dict) else None
+-    parts = [body for rule in rules or [] if (body := _usable_rule_body(rule)) is not None]
++    parts = [body for rule in rules or [] if (body := usable_rule_body(rule)) is not None]
+     combined = f"({'|'.join(parts)}).*" if parts else DEFAULT_FRAMEWORK_SKILL_REGEX
+-    if _parses_as_regex(combined):
++    if parses_as_regex(combined):
+         return combined
+     logger.warning(
+         "Usage attribution framework_regex(): combined regex=%r is malformed, falling back to the default", combined
+@@ -430,7 +391,7 @@ class UsageAttributionHandler:
+             "cli": {"total": figures.cli},
+             "web": {**data["web"], "total": figures.platform, "datasource": figures.embedding},
+             "charged_back": _charged_back(who),
+-            "who_pays": {"web": _who_pays_bars(who.web), "cli": _who_pays_bars(who.cli)},
++            "who_pays": {"web": who_pays_bars(who.web), "cli": who_pays_bars(who.cli)},
+             "excluded": {**data["excluded"], "no_customer": who.cli.no_customer},
+         }
+ 
+@@ -441,7 +402,7 @@ class UsageAttributionHandler:
+         fplan = funding.plan(funding.funded_intervals(facts["funding"], rng.start, rng.end), rng.start, rng.end)
+ 
+         async def classify(window: Any, channel: str, request_ids: list[str]) -> dict[str, tuple[str, str]]:
+-            return await _classify_requests(window, shared, channel, fplan, request_ids)
++            return await classify_requests(window, shared, channel, fplan, request_ids)
+ 
+         return await spend_widgets.WhoPaysSpend(self._widget_context(), classify=classify).read(
+             rng.start, rng.end, stable_hash([shared, fplan])
+@@ -462,7 +423,7 @@ class UsageAttributionHandler:
+ 
+         repo = MetricsElasticRepository()
+         t0 = time.perf_counter()
+-        totals_resp = await _query(repo, queries.totals_breakdown_body(rng.start, rng.end))
++        totals_resp = await query(repo, queries.totals_breakdown_body(rng.start, rng.end))
+         totals = parsing.parse_totals(totals_resp.get("aggregations"))
+         data = {
+             "web": {k: r2(v) for k, v in totals["web"].items()},
+@@ -525,7 +486,7 @@ class UsageAttributionHandler:
+         return {
+             "tiles": tiles,
+             "pie": [dict(item, value=pie_values[item["id"]]) for item in summary["pie"]],
+-            "who_pays": {"web": _who_pays_bars(who.web), "cli": _who_pays_bars(who.cli)},
++            "who_pays": {"web": who_pays_bars(who.web), "cli": who_pays_bars(who.cli)},
+             "categories": [
+                 {
+                     "category": category,
+@@ -1016,7 +977,7 @@ class UsageAttributionHandler:
+     async def _project_web(self, rng: RangeInfo, project: str) -> dict[str, Any]:
+         from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
+ 
+-        resp = await _query(MetricsElasticRepository(), queries.project_web_detail_body(rng.start, rng.end, project))
++        resp = await query(MetricsElasticRepository(), queries.project_web_detail_body(rng.start, rng.end, project))
+         aggs = resp.get("aggregations") or {}
+         assets: dict[tuple[str, str], dict] = {}
+         models: Counter = Counter()
+@@ -1070,8 +1031,8 @@ class UsageAttributionHandler:
+         facts = await app_db.project_facts()
+         sessionless = list(eff.values.get("sessionlessClients") or [])
+         cli_resp, web_resp = await _gather(
+-            _query(repo, queries.person_cli_detail_body(rng.start, rng.end, uid, sessionless, facts["shared"])),
+-            _query(repo, queries.person_web_detail_body(rng.start, rng.end, uid)),
++            query(repo, queries.person_cli_detail_body(rng.start, rng.end, uid, sessionless, facts["shared"])),
++            query(repo, queries.person_web_detail_body(rng.start, rng.end, uid)),
+         )
+         cli = cli_resp.get("aggregations") or {}
+         web = web_resp.get("aggregations") or {}
+@@ -1099,7 +1060,7 @@ class UsageAttributionHandler:
+         session_ids = [str(b["key"]) for b in recent_buckets]
+         if not session_ids:
+             return {}
+-        extra_resp = await _query(repo, queries.sessions_extra_body(rng.start, rng.end, session_ids))
++        extra_resp = await query(repo, queries.sessions_extra_body(rng.start, rng.end, session_ids))
+         return {
+             str(b["key"]): {
+                 "prompts": parsing.num(b, "prompts"),
+@@ -1187,107 +1148,11 @@ class UsageAttributionHandler:
+         return assets
+ 
+ 
+-_QUERY_FAILED = "Usage data could not be read from Elasticsearch. Try again in a few minutes."
+-
+-
+-_CLASSIFY_MAX_ROUNDS = 4
+-_CLASSIFY_RETRY_PAUSE_S = 1.0
+-
+-
+ def _charged_back(who: spend_widgets.WhoPaysFigures) -> float | None:
+     if who.cli.charged is None or who.web.charged is None:
+         return None
+     return r2(who.cli.charged + who.web.charged)
+ 
+ 
+-def _who_pays_bars(split: spend_widgets.WhoPaysSplit) -> dict[str, float | None]:
+-    return {
+-        CHARGED: split.charged,
+-        SHARED: split.shared,
+-        PERSONAL: split.personal,
+-        UNCLASSIFIED: split.unclassified,
+-    }
+-
+-
+-async def _retry_pause(channel: str, round_idx: int, parts: int) -> None:
+-    """Growing, jittered backoff before retrying ``_classify_requests`` with more partitions."""
+-    pause = _CLASSIFY_RETRY_PAUSE_S * 2**round_idx * (1 + random.random() / 2)  # noqa: S311 - jitter
+-    logger.warning(
+-        "usage attribution classify_requests(%s): query too expensive, retry %d of %d with %d partitions in %.1f s",
+-        channel,
+-        round_idx + 1,
+-        _CLASSIFY_MAX_ROUNDS,
+-        parts,
+-        pause,
+-    )
+-    await asyncio.sleep(pause)
+-
+-
+-def _can_retry_classification(exc: ExtendedHTTPException, size: int, round_idx: int) -> bool:
+-    return exc.code == status.HTTP_400_BAD_REQUEST and size > 1 and round_idx < _CLASSIFY_MAX_ROUNDS - 1
+-
+-
+-@dataclass(frozen=True)
+-class _ClassificationContext:
+-    window: Any
+-    shared: list[str]
+-    channel: str
+-    fplan: dict[str, Any]
+-
+-
+-async def _classify_request_chunks(
+-    repo: Any, context: _ClassificationContext, request_ids: list[str], chunk_size: int
+-) -> dict[str, tuple[str, str]]:
+-    out: dict[str, tuple[str, str]] = {}
+-    for offset in range(0, len(request_ids), chunk_size):
+-        body = queries.request_classification_body(
+-            context.window, context.shared, context.channel, request_ids[offset : offset + chunk_size], context.fplan
+-        )
+-        resp = await _query(repo, body)
+-        if resp.get("timed_out") or (resp.get("_shards") or {}).get("failed"):
+-            raise ExtendedHTTPException(code=status.HTTP_503_SERVICE_UNAVAILABLE, message=_QUERY_FAILED)
+-        buckets = ((resp.get("aggregations") or {}).get("requests") or {}).get("buckets") or []
+-        parsing.parse_request_classification(buckets, out, context.channel)
+-    return out
+-
+-
+-async def _classify_request_batches(
+-    repo: Any, context: _ClassificationContext, request_ids: list[str]
+-) -> dict[str, tuple[str, str]]:
+-    size = len(request_ids)
+-    for round_idx in range(_CLASSIFY_MAX_ROUNDS):
+-        try:
+-            return await _classify_request_chunks(repo, context, request_ids, size)
+-        except ExtendedHTTPException as exc:
+-            if not _can_retry_classification(exc, size, round_idx):
+-                raise
+-            size = (size + 1) // 2
+-            await _retry_pause(context.channel, round_idx, (len(request_ids) + size - 1) // size)
+-    raise AssertionError("unreachable: the loop above always returns or raises")
+-
+-
+-async def _classify_requests(
+-    window: Any, shared: list[str], channel: str, fplan: dict[str, Any], request_ids: list[str]
+-) -> dict[str, tuple[str, str]]:
+-    """Classify the current ledger batch, retrying smaller chunks on overload."""
+-    from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
+-
+-    if not request_ids:
+-        return {}
+-    repo = MetricsElasticRepository()
+-    context = _ClassificationContext(window, shared, channel, fplan)
+-    return await _classify_request_batches(repo, context, request_ids)
+-
+-
+-async def _query(repo: Any, body: dict[str, Any]) -> dict[str, Any]:
+-    """An aggregation query whose failure reaches the client without the transport details the repository puts in it
+-    (host, port, exception names); they stay in the server log."""
+-    try:
+-        return await repo.execute_aggregation_query(body)
+-    except ExtendedHTTPException as e:
+-        logger.warning("Usage attribution query failed: %s", e.details)
+-        raise ExtendedHTTPException(code=e.code, message=e.message, details=_QUERY_FAILED) from e
+-
+-
+ async def _gather(*aws: Any) -> list[Any]:
+     return list(await asyncio.gather(*aws))
+diff --git a/src/codemie/service/usage_attribution/request_classification.py b/src/codemie/service/usage_attribution/request_classification.py
+new file mode 100644
+index 0000000000..06b5f952ef
+--- /dev/null
++++ b/src/codemie/service/usage_attribution/request_classification.py
+@@ -0,0 +1,125 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Request classification for the who-pays split: batched Elasticsearch passes with retry, and the bars shape."""
++
++from __future__ import annotations
++
++import asyncio
++import logging
++import random
++from dataclasses import dataclass
++from typing import Any
++
++from fastapi import status
++
++from codemie.core.exceptions import ExtendedHTTPException
++from codemie.service.usage_attribution import parsing, queries, spend_widgets
++from codemie.service.usage_attribution.constants import CHARGED, PERSONAL, SHARED, UNCLASSIFIED
++
++logger = logging.getLogger(__name__)
++
++QUERY_FAILED = "Usage data could not be read from Elasticsearch. Try again in a few minutes."
++
++_CLASSIFY_MAX_ROUNDS = 4
++_CLASSIFY_RETRY_PAUSE_S = 1.0
++
++
++async def query(repo: Any, body: dict[str, Any]) -> dict[str, Any]:
++    """An aggregation query whose failure reaches the client without the transport details the repository puts in it
++    (host, port, exception names); they stay in the server log."""
++    try:
++        return await repo.execute_aggregation_query(body)
++    except ExtendedHTTPException as e:
++        logger.warning("Usage attribution query failed: %s", e.details)
++        raise ExtendedHTTPException(code=e.code, message=e.message, details=QUERY_FAILED) from e
++
++
++def who_pays_bars(split: spend_widgets.WhoPaysSplit) -> dict[str, float | None]:
++    return {
++        CHARGED: split.charged,
++        SHARED: split.shared,
++        PERSONAL: split.personal,
++        UNCLASSIFIED: split.unclassified,
++    }
++
++
++async def _retry_pause(channel: str, round_idx: int, parts: int) -> None:
++    """Growing, jittered backoff before retrying ``classify_requests`` with smaller chunks."""
++    pause = _CLASSIFY_RETRY_PAUSE_S * 2**round_idx * (1 + random.random() / 2)  # noqa: S311 - jitter
++    logger.warning(
++        "usage attribution classify_requests(%s): query too expensive, retry %d of %d with %d partitions in %.1f s",
++        channel,
++        round_idx + 1,
++        _CLASSIFY_MAX_ROUNDS,
++        parts,
++        pause,
++    )
++    await asyncio.sleep(pause)
++
++
++def _can_retry_classification(exc: ExtendedHTTPException, size: int, round_idx: int) -> bool:
++    return exc.code == status.HTTP_400_BAD_REQUEST and size > 1 and round_idx < _CLASSIFY_MAX_ROUNDS - 1
++
++
++@dataclass(frozen=True)
++class _ClassificationContext:
++    window: Any
++    shared: list[str]
++    channel: str
++    fplan: dict[str, Any]
++
++
++async def _classify_request_chunks(
++    repo: Any, context: _ClassificationContext, request_ids: list[str], chunk_size: int
++) -> dict[str, tuple[str, str]]:
++    out: dict[str, tuple[str, str]] = {}
++    for offset in range(0, len(request_ids), chunk_size):
++        body = queries.request_classification_body(
++            context.window, context.shared, context.channel, request_ids[offset : offset + chunk_size], context.fplan
++        )
++        resp = await query(repo, body)
++        if resp.get("timed_out") or (resp.get("_shards") or {}).get("failed"):
++            raise ExtendedHTTPException(code=status.HTTP_503_SERVICE_UNAVAILABLE, message=QUERY_FAILED)
++        buckets = ((resp.get("aggregations") or {}).get("requests") or {}).get("buckets") or []
++        parsing.parse_request_classification(buckets, out, context.channel)
++    return out
++
++
++async def _classify_request_batches(
++    repo: Any, context: _ClassificationContext, request_ids: list[str]
++) -> dict[str, tuple[str, str]]:
++    size = len(request_ids)
++    for round_idx in range(_CLASSIFY_MAX_ROUNDS):
++        try:
++            return await _classify_request_chunks(repo, context, request_ids, size)
++        except ExtendedHTTPException as exc:
++            if not _can_retry_classification(exc, size, round_idx):
++                raise
++            size = (size + 1) // 2
++            await _retry_pause(context.channel, round_idx, (len(request_ids) + size - 1) // size)
++    raise AssertionError("unreachable: the loop above always returns or raises")
++
++
++async def classify_requests(
++    window: Any, shared: list[str], channel: str, fplan: dict[str, Any], request_ids: list[str]
++) -> dict[str, tuple[str, str]]:
++    """Classify the current ledger batch, retrying smaller chunks on overload."""
++    from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
++
++    if not request_ids:
++        return {}
++    repo = MetricsElasticRepository()
++    context = _ClassificationContext(window, shared, channel, fplan)
++    return await _classify_request_batches(repo, context, request_ids)
+diff --git a/src/external/alembic/versions/b8e41d7a3c59_add_hosted_application_user_interactions.py b/src/external/alembic/versions/b8e41d7a3c59_add_hosted_application_user_interactions.py
+new file mode 100644
+index 0000000000..cf95b30de2
+--- /dev/null
++++ b/src/external/alembic/versions/b8e41d7a3c59_add_hosted_application_user_interactions.py
+@@ -0,0 +1,80 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Add hosted application user interactions and seed them from the launch audit.
++
++Revision ID: b8e41d7a3c59
++Revises: epmcdme14325
++
++The marker row is the run-once guard and the single release date: published opens audited before its cut-off are
++folded into the interactions (one record per user, at their latest open), later opens are recorded live. Audit rows
++are kept for `audit_days` (180 by default), so the seed covers the retained audit history. The seed never moves a
++record back and skips applications that are not active.
++
++Old pods keep launching after the cut-off without writing interactions. The maintenance worker folds those audit
++rows in until one pass after a fixed window has succeeded and set `reconciled_at` (see
++`usage_repository.reconcile_from_audit`).
++"""
++
++import sqlalchemy as sa
++from alembic import op
++from sqlalchemy.dialects import postgresql
++
++
++revision: str = "b8e41d7a3c59"
++down_revision: str = "epmcdme14325"
++branch_labels: tuple[str, ...] | None = None
++depends_on: str | None = None
++
++OPEN_ACTION = "app.launch"
++OPEN_PURPOSE = "published_view"
++SEED_SQL = f"""
++INSERT INTO hosted_application_user_interactions (app_id, user_id, last_opened_at)
++SELECT app_id, actor_id, max(created_at)
++FROM hosted_application_operations
++WHERE action = '{OPEN_ACTION}'
++  AND audit_details->>'purpose' = '{OPEN_PURPOSE}'
++  AND created_at < (SELECT cutoff_at FROM hosted_application_usage_seed WHERE id = 1)
++  AND app_id IN (SELECT id FROM hosted_applications WHERE lifecycle_state = 'active')
++  AND actor_id IS NOT NULL
++GROUP BY app_id, actor_id
++ON CONFLICT (app_id, user_id) DO UPDATE
++SET last_opened_at = GREATEST(hosted_application_user_interactions.last_opened_at, excluded.last_opened_at)
++"""
++
++
++def upgrade() -> None:
++    op.create_table(
++        "hosted_application_usage_seed",
++        sa.Column("id", sa.SmallInteger(), primary_key=True, autoincrement=False, nullable=False),
++        sa.Column("cutoff_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("reconciled_at", sa.DateTime(timezone=True), nullable=True),
++        sa.CheckConstraint("id = 1"),
++    )
++    op.create_table(
++        "hosted_application_user_interactions",
++        sa.Column("app_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("user_id", sa.Text(), nullable=False),
++        sa.Column("last_opened_at", sa.DateTime(timezone=True), nullable=False),
++        sa.PrimaryKeyConstraint("app_id", "user_id"),
++        sa.ForeignKeyConstraint(["app_id"], ["hosted_applications.id"], ondelete="CASCADE"),
++        sa.CheckConstraint("char_length(user_id) BETWEEN 1 AND 255"),
++    )
++    op.execute("INSERT INTO hosted_application_usage_seed (id, cutoff_at) VALUES (1, now()) ON CONFLICT DO NOTHING")
++    op.execute(SEED_SQL)
++
++
++def downgrade() -> None:
++    op.drop_table("hosted_application_user_interactions")
++    op.drop_table("hosted_application_usage_seed")

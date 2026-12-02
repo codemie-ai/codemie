@@ -12684,6 +12684,137 @@
         "title": "HedgingToolDetails",
         "type": "object"
       },
+      "HostedUsageAppResponse": {
+        "description": "Response for /analytics/hosted-applications/{app_id}/usage (the application's Usage tab).",
+        "properties": {
+          "all_time_unique_users": {
+            "description": "Distinct users who ever opened it",
+            "title": "All Time Unique Users",
+            "type": "integer"
+          },
+          "app_id": {
+            "description": "Hosted application id",
+            "title": "App Id",
+            "type": "string"
+          },
+          "buckets": {
+            "description": "One entry per day or week of the window, zero-filled; empty when the period is unavailable",
+            "items": {
+              "$ref": "#/components/schemas/HostedUsageBucket"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "interval": {
+            "description": "Bucket size of the histogram",
+            "enum": [
+              "day",
+              "week"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "last_opened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last open (ISO 8601), all time",
+            "title": "Last Opened At"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Published opens in the window; null when the period is unavailable",
+            "title": "Opens"
+          },
+          "period_available": {
+            "default": true,
+            "description": "False when the period figures could not be read; they are null",
+            "title": "Period Available",
+            "type": "boolean"
+          },
+          "period_end": {
+            "description": "End of the window (ISO 8601, UTC)",
+            "title": "Period End",
+            "type": "string"
+          },
+          "period_start": {
+            "description": "Start of the window (ISO 8601, UTC)",
+            "title": "Period Start",
+            "type": "string"
+          },
+          "unique_users": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Distinct users who opened it in the window; null when the period is unavailable",
+            "title": "Unique Users"
+          },
+          "view": {
+            "description": "The view that was asked for",
+            "enum": [
+              "daily_30d",
+              "weekly_6m"
+            ],
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app_id",
+          "view",
+          "interval",
+          "period_start",
+          "period_end",
+          "buckets",
+          "all_time_unique_users"
+        ],
+        "title": "HostedUsageAppResponse",
+        "type": "object"
+      },
+      "HostedUsageBucket": {
+        "description": "Opens and unique users inside one UTC day or week.",
+        "properties": {
+          "opens": {
+            "description": "Published opens in the bucket",
+            "title": "Opens",
+            "type": "integer"
+          },
+          "start": {
+            "description": "First UTC day of the bucket (YYYY-MM-DD); weeks start on Monday",
+            "title": "Start",
+            "type": "string"
+          },
+          "unique_users": {
+            "description": "Distinct users who opened it in the bucket; bucket uniques do not sum to the period total",
+            "title": "Unique Users",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "opens",
+          "unique_users"
+        ],
+        "title": "HostedUsageBucket",
+        "type": "object"
+      },
       "IdeChatRequest": {
         "properties": {
           "a2uiAction": {
@@ -54241,6 +54372,236 @@
           }
         ],
         "summary": "Get Headroom savings over time",
+        "tags": [
+          "Dashboard Analytics"
+        ]
+      }
+    },
+    "/v1/analytics/hosted-applications/usage": {
+      "get": {
+        "description": "Opens and distinct users per hosted application, grouped by application, for the time window given by `time_period` or `start_date`/`end_date` (default: last 30 days). Like the other Insights tables, what is visible follows the caller's analytics role (platform admins and auditors see every open, a project admin the opens by users of their projects, a plain user their own) and the `projects` and `users` filters apply. `manageable` tells whether the caller manages the application, so the UI can link to its details page. **Paging:** `page` is zero-indexed.",
+        "operationId": "get_hosted_usage_v1_analytics_hosted_applications_usage_get",
+        "parameters": [
+          {
+            "description": "Sort key, descending",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "opens",
+              "description": "Sort key, descending",
+              "enum": [
+                "opens",
+                "unique_users"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "time_period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Time Period"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "users",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Users"
+            }
+          },
+          {
+            "in": "query",
+            "name": "projects",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Projects"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabularResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Hosted application opens in the caller's analytics scope",
+        "tags": [
+          "Dashboard Analytics"
+        ]
+      }
+    },
+    "/v1/analytics/hosted-applications/{app_id}/usage": {
+      "get": {
+        "description": "Opens and distinct users of one application, across every user who opened it, for the chosen `view`: `daily_30d` (last 30 days, by day; default) or `weekly_6m` (last 6 months, by ISO week, Monday start), UTC. The histogram has opens and distinct users per bucket (bucket uniques do not add up to the window's unique users), zero-filled. Also all-time distinct users and the last open. Aggregates only. Access is checked against the application, not the analytics role: its creator, a project admin of its project, a platform admin or maintainer and auditors may read it; any other caller gets 404, exactly like a missing application.",
+        "operationId": "get_hosted_app_usage_v1_analytics_hosted_applications__app_id__usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "`daily_30d` (last 30 days, by day) or `weekly_6m` (last 6 months, by week)",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "daily_30d",
+              "description": "`daily_30d` (last 30 days, by day) or `weekly_6m` (last 6 months, by week)",
+              "enum": [
+                "daily_30d",
+                "weekly_6m"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedUsageAppResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Usage of one hosted application (the application's Usage tab)",
         "tags": [
           "Dashboard Analytics"
         ]

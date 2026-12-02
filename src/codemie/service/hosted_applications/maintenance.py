@@ -32,6 +32,7 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplications as App,
     HostedApplicationViewSessions as Credential,
     HostedApplicationOperations as Operation,
+    HostedApplicationUserInteractions as Interaction,
 )
 from codemie.rest_api.models.hosted_application_cover import HostedApplicationCovers as Cover
 from codemie.service.hosted_applications.worker import retry_delay
@@ -266,6 +267,8 @@ class MaintenanceWorker:
             await session.execute(delete(Credential).where(Credential.app_id == app.id))
             # The tombstone row stays, so ON DELETE CASCADE never fires: the cover goes with the other rows.
             await session.execute(delete(Cover).where(Cover.app_id == app.id))
+            # Same for the per-user open records: the row stays, so the foreign key cascade never fires.
+            await session.execute(delete(Interaction).where(Interaction.app_id == app.id))
             if state is not None:
                 state.stored_bytes -= cover_bytes
                 state.updated_at, state.revision = now, state.revision + 1

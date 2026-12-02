@@ -46,6 +46,7 @@ from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationJobs as Job,
     HostedApplicationStorageAttempts as Attempt,
+    HostedApplicationUserInteractions as Interactions,
     HostedApplications as App,
 )
 from codemie.rest_api.models.hosted_application_requests import AppCreate, AppPatch
@@ -171,7 +172,13 @@ async def engine():
         *[Application.__table__.c[name]._copy() for name in ("name", "project_instance_id", "deleted_at")],
     )
     async with engine.begin() as connection:
-        for table in (UserDB.__table__, UserProject.__table__, App.__table__, Category.__table__):
+        for table in (
+            UserDB.__table__,
+            UserProject.__table__,
+            App.__table__,
+            Category.__table__,
+            Interactions.__table__,
+        ):
             await connection.run_sync(table.create)
         await connection.run_sync(metadata.create_all)
         now = datetime.now(timezone.utc)
@@ -1830,3 +1837,56 @@ async def test_open_takes_the_app_lock_but_no_quota_lock(catalog, people, reposi
     repository.events.clear()
     await catalog.open_share_link(people["outsider"], link["token"])
     assert not any(event[0] == "lock_quota" for event in repository.events)
+
+
+# ---- unique users count ----
+
+
+async def open_by(engine, app_id, *users):
+    async with engine.begin() as connection:
+        for user in users:
+            await connection.execute(
+                Interactions.__table__.insert().values(
+                    app_id=as_uuid(app_id), user_id=user, last_opened_at=datetime.now(timezone.utc)
+                )
+            )
+
+
+@pytest.mark.asyncio
+async def test_details_show_the_distinct_user_count_of_a_published_app_and_none_otherwise(catalog, people, engine):
+    published = await create(catalog, people["creator"], name="Published")
+    private = await create(catalog, people["creator"], name="Private")
+    await set_app(engine, published["id"], is_global=True, shared=True)
+    await open_by(engine, published["id"], "a", "b")
+    await open_by(engine, private["id"], "a")
+    assert (await catalog.get_app(people["outsider"], published["id"]))["unique_users_count"] == 2
+    assert (await catalog.get_app(people["creator"], private["id"]))["unique_users_count"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_published_app_nobody_opened_shows_zero(catalog, people, engine):
+    app = await create(catalog, people["creator"])
+    await set_app(engine, app["id"], is_global=True, shared=True)
+    assert (await catalog.get_app(people["outsider"], app["id"]))["unique_users_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_cards_counts_users_in_one_query(catalog, people, engine):
+    ids = []
+    for index in range(3):
+        app = await create(catalog, people["creator"], name=f"App {index}")
+        await set_app(engine, app["id"], is_global=True, shared=True)
+        await open_by(engine, app["id"], *[f"user-{n}" for n in range(index + 1)])
+        ids.append(app["id"])
+    await create(catalog, people["creator"], name="Private")
+    statements = []
+
+    @sa.event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _record(connection, cursor, statement, *rest):
+        if "hosted_application_user_interactions" in statement:
+            statements.append(statement)
+
+    items = (await catalog.list_apps(people["creator"], scope="mine"))["items"]
+    counts = {item["name"]: item["unique_users_count"] for item in items}
+    assert counts == {"App 0": 1, "App 1": 2, "App 2": 3, "Private": None}
+    assert len(statements) == 1

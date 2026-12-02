@@ -906,8 +906,13 @@ def test_launch_takes_no_static_preview_mode():
         LaunchRequest(purpose="owner_preview", preview="static")
     value = SimpleNamespace(launch=SimpleNamespace(issue=AsyncMock(return_value={})))
     app_id = uuid4()
-    asyncio.run(launch_endpoint(app_id, LaunchRequest(purpose="published_view"), MagicMock(), value, MagicMock()))
-    assert value.launch.issue.call_args.kwargs == {"purpose": "published_view", "version_id": None, "path": None}
+    user = MagicMock()
+    asyncio.run(launch_endpoint(app_id, LaunchRequest(purpose="published_view"), MagicMock(), value, user))
+    assert value.launch.issue.call_args.kwargs == {
+        "purpose": "published_view",
+        "version_id": None,
+        "path": None,
+    }
 
 
 def launch_headers():
@@ -926,7 +931,11 @@ def test_launch_passes_the_requested_path_exactly_as_sent(client, signed_in, pat
     )
     assert response.status_code == 200
     assert issue.await_args.args[1] == app_id
-    assert issue.await_args.kwargs == {"purpose": "published_view", "version_id": None, "path": path}
+    assert issue.await_args.kwargs == {
+        "purpose": "published_view",
+        "version_id": None,
+        "path": path,
+    }
 
 
 @pytest.mark.parametrize("path", ["//evil.example/", "/_platform/view", "/a/../b", "/a%2Fb", "/a b", "/" + "a" * 4097])

@@ -228,3 +228,167 @@ async def test_only_unchecked_expiry_renews_an_ended_launch_context(launch, iden
     else:
         allowed = await launch_and_view(handoff, context, app, queued_version)
         assert allowed["version"]["id"] == UUID(queued_version["version_id"])
+
+
+# --- Published opens (EPMCDME-17242) ---------------------------------------------------------------------
+
+LAUNCH = "codemie.service.hosted_applications.launch"
+
+
+async def published_app(launch, identity):
+    from tests.codemie.service.hosted_applications.test_activation import published_versions
+
+    handoff, service, app, _, old_id, _ = await published_versions(launch, identity)
+    return handoff, service, app, old_id
+
+
+async def open_rows(service, app):
+    from sqlalchemy import select
+
+    from codemie.rest_api.models.hosted_application import HostedApplicationUserInteractions as Interactions
+
+    async with service.repository.sessions() as session:
+        return (
+            (await session.execute(select(Interactions).where(Interactions.app_id == UUID(app["id"])))).scalars().all()
+        )
+
+
+async def launch_operations(service, app):
+    from sqlalchemy import select
+
+    from codemie.rest_api.models.hosted_application import HostedApplicationOperations as Operation
+
+    async with service.repository.sessions() as session:
+        return (
+            (
+                await session.execute(
+                    select(Operation).where(Operation.app_id == UUID(app["id"]), Operation.action == "app.launch")
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+@pytest.mark.asyncio
+async def test_published_open_creates_the_row_and_emits_once(launch, identity):
+    from unittest.mock import patch
+
+    handoff, service, app, version_id = await published_app(launch, identity)
+    viewer = identity("viewer")
+    with patch(LAUNCH + ".usage_events.emit_open") as emit:
+        ticket = await handoff.issue(viewer, app["id"], purpose="published_view")
+    assert ticket["ticket"]
+    rows = await open_rows(service, app)
+    assert [(row.user_id) for row in rows] == ["viewer"]
+    emit.assert_called_once()
+    user, hosted_app, emitted_version, purpose = emit.call_args.args
+    assert (user, hosted_app.id, hosted_app.project, hosted_app.is_global, emitted_version, purpose) == (
+        viewer.user,
+        UUID(app["id"]),
+        app["project"],
+        True,  # the helper publishes to the marketplace: a global app, attributed to the viewer's default project
+        version_id,
+        "published_view",
+    )
+
+
+@pytest.mark.asyncio
+async def test_open_hands_the_app_project_and_global_flag_to_the_event(launch, identity):
+    from unittest.mock import patch
+
+    handoff, service, app, _ = await published_app(launch, identity)
+    with patch(LAUNCH + ".usage_events.emit_open") as emit:
+        await handoff.issue(identity("viewer"), app["id"], purpose="published_view")
+    hosted_app = emit.call_args.args[1]
+    assert (hosted_app.project, hosted_app.is_global) == (app["project"], True)
+
+
+@pytest.mark.asyncio
+async def test_preview_records_and_emits_nothing(launch, identity):
+    from unittest.mock import patch
+
+    handoff, service, app, _ = await published_app(launch, identity)
+    with patch(LAUNCH + ".usage_events.emit_open") as emit:
+        await handoff.issue(identity(), app["id"], purpose="owner_preview")
+    emit.assert_not_called()
+    assert await open_rows(service, app) == []
+
+
+@pytest.mark.asyncio
+async def test_refused_launches_record_and_emit_nothing(launch, identity):
+    import dataclasses
+    from unittest.mock import patch
+
+    handoff, service, worker, _ = launch
+    unpublished, _ = await queued(service, identity())
+    await worker.run_one()
+    published_handoff, _, published, old_id = await published_app(launch, identity)
+    with patch(LAUNCH + ".usage_events.emit_open") as emit:
+        # No access: the viewer cannot read an unpublished application.
+        with pytest.raises(HostedApplicationError):
+            await handoff.issue(identity("viewer"), unpublished["id"], purpose="published_view")
+        # No active version for a reader's published view of an application that has none.
+        with pytest.raises(HostedApplicationError):
+            await handoff.issue(identity("viewer"), unpublished["id"], purpose="published_view", version_id=str(old_id))
+        # A version that is not the active one.
+        with pytest.raises(HostedApplicationError):
+            await handoff.issue(
+                identity("viewer"),
+                published["id"],
+                purpose="published_view",
+                version_id=str(__import__("uuid").uuid4()),
+            )
+        # Expired sign-in.
+        viewer = identity("viewer")
+        expired = viewer._replace(identity=dataclasses.replace(viewer.identity, expires_at=days_ago(1)))
+        with pytest.raises(HostedApplicationError):
+            await handoff.issue(expired, published["id"], purpose="published_view")
+    emit.assert_not_called()
+    assert await open_rows(service, published) == []
+    assert await open_rows(service, unpublished) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["plain", "lock_timeout"])
+async def test_a_failing_record_still_returns_the_ticket_writes_the_audit_row_and_logs(launch, identity, failure):
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy.exc import DBAPIError
+
+    handoff, service, app, _ = await published_app(launch, identity)
+    error = RuntimeError("boom") if failure == "plain" else DBAPIError("INSERT", {}, Exception("lock timeout"))
+    before = len(await launch_operations(service, app))
+    with (
+        patch(LAUNCH + ".usage_repository.record_open", AsyncMock(side_effect=error)),
+        patch(LAUNCH + ".usage_events.emit_open") as emit,
+        patch(LAUNCH + ".logger") as log,
+    ):
+        ticket = await handoff.issue(identity("viewer"), app["id"], purpose="published_view")
+    assert len(ticket["ticket"]) == 43
+    assert len(await launch_operations(service, app)) == before + 1
+    assert await open_rows(service, app) == []
+    log.warning.assert_called_once()
+    assert app["id"] in str(log.warning.call_args)
+    emit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_event_does_not_fire_when_the_launch_rolls_back(launch, identity):
+    from unittest.mock import patch
+
+    handoff, service, app, _ = await published_app(launch, identity)
+    real_host = handoff.host
+    calls = []
+
+    def host_then_fail(version_id):
+        calls.append(version_id)
+        if len(calls) > 1:
+            raise RuntimeError("fail after the open was written")
+        return real_host(version_id)
+
+    with patch.object(handoff, "host", host_then_fail), patch(LAUNCH + ".usage_events.emit_open") as emit:
+        with pytest.raises(RuntimeError):
+            await handoff.issue(identity("viewer"), app["id"], purpose="published_view")
+    emit.assert_not_called()
+    assert await open_rows(service, app) == []

@@ -115,6 +115,8 @@ async def test_models_match_the_migrated_schema_exactly(database):
 
 HOSTED_CATEGORIES_REVISION = "2394f0863c6a"
 HOSTED_PREVIEW_REVISION = "6158f5209f50"
+HOSTED_USAGE_REVISION = "b8e41d7a3c59"
+PLATFORM_HEAD_BEFORE_USAGE = "e4c1a7b9d2f6"
 CATEGORIES_COLUMN = "categories"
 CATEGORIES_INDEX = "ix_hosted_applications_categories"
 
@@ -129,10 +131,12 @@ def test_hosted_migrations_follow_the_platform_head():
     hosted = migrations["e3b7c1a95d42"]
     sharing = migrations["f8d24a6c0b17"]
     categories = migrations[HOSTED_CATEGORIES_REVISION]
+    usage = migrations[HOSTED_USAGE_REVISION]
     assert (hosted.revision, hosted.down_revision) == ("e3b7c1a95d42", "0ba28b31fa53")
     assert (sharing.revision, sharing.down_revision) == ("f8d24a6c0b17", "e3b7c1a95d42")
     # Pinned to the platform's actual current head, not a guess: `alembic heads` in src/external/alembic.
     assert (categories.revision, categories.down_revision) == (HOSTED_CATEGORIES_REVISION, "64825fe31931")
+    assert (usage.revision, usage.down_revision) == (HOSTED_USAGE_REVISION, PLATFORM_HEAD_BEFORE_USAGE)
 
 
 @pytest.mark.asyncio
@@ -162,6 +166,19 @@ async def test_migrated_schema_has_no_tenant_keys_folders_or_trash(database):
 
 
 PREVIEW_COLUMNS = {"preview_key", "preview_size", "preview_sha256"}
+USAGE_TABLES = ("hosted_application_user_interactions",)
+
+
+@pytest.mark.asyncio
+async def test_usage_tables_follow_the_agreed_shape(database):
+    engine, _ = database
+    migrated = await describe(engine)
+    columns = {(table, column) for table, column, *_ in migrated["columns"]}
+    assert {c for t, c in columns if t == USAGE_TABLES[0]} == {"app_id", "user_id", "last_opened_at"}
+    definitions = {definition for table, _, definition, *_ in migrated["constraints"] if table in USAGE_TABLES}
+    assert "FOREIGN KEY (app_id) REFERENCES hosted_applications(id) ON DELETE CASCADE" in definitions
+    assert "PRIMARY KEY (app_id, user_id)" in definitions
+    assert "CHECK (((char_length(user_id) >= 1) AND (char_length(user_id) <= 255)))" in definitions
 
 
 @pytest.mark.asyncio
@@ -176,6 +193,7 @@ async def test_hosted_migrations_downgrade_and_upgrade_again(database):
     share_links = migrations["f8d24a6c0b17"]
     categories = migrations[HOSTED_CATEGORIES_REVISION]
     preview = migrations[HOSTED_PREVIEW_REVISION]
+    usage = migrations[HOSTED_USAGE_REVISION]
 
     def column_exists(sync):
         return (
@@ -206,12 +224,19 @@ async def test_hosted_migrations_downgrade_and_upgrade_again(database):
     # cannot run through asyncpg's extended protocol (see ``sync_migration_connection``'s docstring).
     with sync_migration_connection(os.environ["HOSTED_TEST_DATABASE_URL"], schema) as sync:
         context = MigrationContext.configure(sync)
-        for migration in (base, share_links, categories, preview):
+        for migration in (base, share_links, categories, preview, usage):
             migration.op = Operations(context)
+
+        def usage_exists():
+            return all(
+                sync.execute(text(f"SELECT to_regclass('{table}')::text")).scalar_one() is not None
+                for table in USAGE_TABLES
+            )
 
         with context.begin_transaction():
             assert column_exists(sync)
             assert index_exists(sync)
+            assert usage_exists()
 
             assert preview_columns(sync) == PREVIEW_COLUMNS
             preview.downgrade()
@@ -219,23 +244,35 @@ async def test_hosted_migrations_downgrade_and_upgrade_again(database):
             preview.upgrade()
             assert preview_columns(sync) == PREVIEW_COLUMNS
 
+            usage.downgrade()
+            assert not any(
+                sync.execute(text(f"SELECT to_regclass('{table}')::text")).scalar_one() for table in USAGE_TABLES
+            )
+            usage.upgrade()
+            assert usage_exists()
+
             preview.downgrade()
+            usage.downgrade()
             categories.downgrade()
             assert not column_exists(sync)
             assert not index_exists(sync)
             categories.upgrade()
             preview.upgrade()
+            usage.upgrade()
             assert column_exists(sync)
             assert index_exists(sync)
 
             preview.downgrade()
+            usage.downgrade()
             categories.downgrade()
             share_links.downgrade()
             share_links.upgrade()
             categories.upgrade()
             preview.upgrade()
+            usage.upgrade()
 
             preview.downgrade()
+            usage.downgrade()
             categories.downgrade()
             share_links.downgrade()
             base.downgrade()
@@ -245,5 +282,7 @@ async def test_hosted_migrations_downgrade_and_upgrade_again(database):
             share_links.upgrade()
             categories.upgrade()
             preview.upgrade()
+            usage.upgrade()
             assert preview_columns(sync) == PREVIEW_COLUMNS
             assert sync.execute(text("SELECT to_regclass('hosted_application_covers')::text")).scalar_one()
+            assert usage_exists()

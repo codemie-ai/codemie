@@ -30,8 +30,16 @@ def can_manage(app, user, grants=None) -> bool:
     return Action.WRITE in Ability(user, grants=grants).list(app)
 
 
-def app_projection(  # noqa: PLR0913 - categories join a signature that was already over the limit
-    app, user, *, grants=None, publisher=None, artifact_kind=None, has_cover=False, category_names=None
+def app_projection(  # noqa: PLR0913 - categories and usage join a signature that was already over the limit
+    app,
+    user,
+    *,
+    grants=None,
+    publisher=None,
+    artifact_kind=None,
+    has_cover=False,
+    category_names=None,
+    unique_users_count=None,
 ):
     """The app as ``user`` (a ``platform_user`` copy) sees it; clients derive capabilities from ``user_abilities``.
 
@@ -67,6 +75,8 @@ def app_projection(  # noqa: PLR0913 - categories join a signature that was alre
         # The manager uploaded a card cover; the image itself is served by the thumbnail endpoint.
         "has_cover": has_cover,
         "categories": [{"id": i, "name": names[i]} for i in app.categories if i in names],
+        # Distinct users who opened the published app; None while it is not published.
+        "unique_users_count": unique_users_count,
     }
     if manager:
         result.update(

@@ -1,0 +1,149 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approve, 3/3 resolved; CR-001 accepted risk (ES mapping to be verified by ES owner, flagged in MR)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User requested fix-up for CR-001..CR-003"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approve, 3/3 resolved; CR-001 accepted risk (ES mapping to be verified by ES owner, flagged in MR)"
+    }
+  ],
+  "reviewed_head": "86aee1e7844045435e050a0fe02e88b3cbcb8024",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 3 prior blocking findings verified: CR-002 and CR-003 resolved in current source (every scope now filtered by listed app ids via _app_filter); CR-001 resolved by a recorded human decision accepting the unverified ES mapping risk (MR to ask ES owner).",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "public-api",
+    "data-contract",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "docs/hosted-applications/architecture.md",
+      "title": "ES mapping for new hosted app attributes unverified",
+      "problem": "The handler hard-depends on attributes.hosted_app_id.keyword and hosted_app_project.keyword subfields; the spec plan note requires verifying the mapping (and any app_id collision) before first emit, but the repo only has a docs note asking the ES owner to verify.",
+      "impact": "If the mapping differs, every period figure is silently 0 with no error. Reachability of the mapping mismatch could not be confirmed from the repository.",
+      "recommendation": "Confirm the mapping with the ES owner before first emit, or record the explicit decision to accept the risk.",
+      "status": "decided",
+      "check_notes": "fix_evidence maps a decision (risk accepted, rationale recorded; ES owner to verify before first emit).",
+      "fix": {
+        "change": "Decision recorded: ES mapping risk accepted, MR asks ES owner to verify",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Mapping not confirmed; risk accepted",
+        "rationale": "The repo has no index template so the mapping cannot be verified here; period figures could read 0 silently until checked. The MR description will ask the ES owner to verify attributes.hosted_app_id.keyword (no app_id collision) and attributes.user_id.keyword for hosted_application_open_total before the first emit."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/analytics/handlers/hosted_usage_handler.py",
+      "line": 56,
+      "title": "Projects scope uses emit-time project, not current membership",
+      "problem": "_shape_filter filters the projects scope on attributes.hosted_app_project, frozen at emit time, while the app list comes from the current apps.project in PostgreSQL.",
+      "impact": "When an app is moved between projects, period figures for it are missing for the new project's admins and still visible to the old project's.",
+      "recommendation": "Filter the projects scope by APP_ID_FIELD terms of the in-scope app ids instead of the project attribute.",
+      "status": "resolved",
+      "check_notes": "hosted_usage_handler.py no longer filters on hosted_app_project; _app_filter restricts by current app ids.",
+      "fix": {
+        "change": "Handler filters every scope by the listed app ids instead of emit-time project",
+        "test": "test_projects_shape_filters_on_current_app_ids_not_the_emit_time_project"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/analytics/handlers/hosted_usage_handler.py",
+      "line": 81,
+      "title": "Terms aggregation crowded by apps outside the list",
+      "problem": "per_app sets the terms aggregation size to len(app_ids), but for the all and projects shapes _shape_filter does not restrict by app id, so buckets for non-listed apps (purged, non-active, beyond the 1000 cap) compete for the same slots.",
+      "impact": "In-scope apps can be dropped from the buckets and reported with 0 opens and 0 unique users.",
+      "recommendation": "Add an APP_ID_FIELD terms filter of the listed app ids for every scope kind.",
+      "status": "resolved",
+      "check_notes": "per_app query includes _app_filter(app_ids) for every scope, so terms size len(app_ids) cannot be crowded.",
+      "fix": {
+        "change": "Terms id filter applied for all scope kinds so unlisted apps cannot crowd buckets",
+        "test": "test_all_shape_filters_on_metric_time_and_listed_ids_and_asks_terms_with_cardinality"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Plan notes: ES mapping verified for new attributes / app_id collision; cardinality precision threshold; cap and page aggregation",
+      "status": "partial",
+      "notes": "precision_threshold and cap present; ES mapping not verifiable in repo, docs note only"
+    },
+    {
+      "kind": "spec",
+      "item": "Pending runtime evidence: migration upgrade/downgrade against real DB and full suite",
+      "status": "pending-stage-7",
+      "notes": "tests exist; execution evidence owned by Stage 7"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 commit subjects in the range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new modules carry license headers and modern type hints; new concerns sit in their own modules; edits to large files are small wiring changes"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "usage routes use authenticate, scope narrowed in service with out-of-scope apps answering 404, Cache-Control no-store; no secrets in the event"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Terms aggregation in HostedUsageHandler.per_app is unfiltered by app id for all/projects scopes (crowding, verified in source) and the projects scope filters on an emit-time project; the ES mapping for the new attributes is unverified (decision needed). ~13 candidates dismissed as noise/by-design (1000 cap with truncated flag, migration seed risk disproved by RESTRICT FK, dual-store divergence per spec); 0 deferred; sidecars written (fix pack, brief).",
+    "confidence": "low",
+    "risk_flags": [
+      "migration",
+      "public-api",
+      "data-contract",
+      "security"
+    ]
+  }
+}

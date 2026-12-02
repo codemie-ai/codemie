@@ -1,0 +1,3167 @@
+diff --git a/docs/hosted-applications/architecture.md b/docs/hosted-applications/architecture.md
+index edcc486948..d8dc2f078b 100644
+--- a/docs/hosted-applications/architecture.md
++++ b/docs/hosted-applications/architecture.md
+@@ -941,14 +941,14 @@ resource limits matter. Uploaded bytes remain private until validation succeeds.
+ 
+ ### Usage analytics
+ 
+-An Open (`published_view` launch) feeds two stores. Postgres keeps all-time unique users and the last open in `hosted_application_user_interactions` (one row per app and user, `last_opened_at` only, no counter) (the audit trail is deleted after 180 days, so it cannot answer that). Elasticsearch answers the period figures (opens, unique users, daily opens, for the time window chosen in the Analytics filters) from the log-only metric `hosted_application_open_total`, emitted after the launch commits (`usage_events.py`). It has no OTel instrument, so no label can carry an identity. Attributes: `hosted_app_id`, `hosted_app_project`, `hosted_app_version_id`, `hosted_app_purpose`, plus the user fields; `project` is the viewer's default project (omitted if none), so project admins see their members' usage. Manager Preview launches are not counted. Opens before the release date exist only as interaction rows, so `first_data_date` tells the UI where period figures begin.
++An Open (`published_view` launch) feeds two stores. Postgres keeps all-time unique users and the last open in `hosted_application_user_interactions` (one row per app and user, `last_opened_at` only, no counter) (the audit trail is deleted after 180 days, so it cannot answer that). Elasticsearch answers the period figures (opens and unique users within the Analytics filters for the Insights list, and per day or week for the app's Usage tab) from the log-only metric `hosted_application_open_total`, emitted after the launch commits (`usage_events.py`). It has no OTel instrument, so no label can carry an identity. Attributes: `hosted_app_id`, `hosted_app_project`, `hosted_app_version_id`, `hosted_app_purpose`, plus the user fields; `project` is the project the open is attributed to by the budget attribution rule (`usage_events.attributed_project`): the app's project when the viewer is a member of it and the app is not global, otherwise the viewer's default project (omitted if neither exists), so the standard Insights filters and the role-based scope treat the open like any other event. Manager Preview launches are not counted. Opens before the release date exist only as interaction rows, so `first_data_date` tells the UI where period figures begin.
+ 
+ Endpoints (aggregates and the owner's display name only, never a user name, email or id; `Cache-Control: no-store`):
+ 
+-- `GET /v1/analytics/hosted-applications/usage`: every app in the caller's scope, with the common time filters (`time_period`, `start_date`, `end_date`; default last 30 days), `sort` (`opens` or `unique_users`) and zero-indexed paging (`per_page` 1 to 1000). Like the other top-N analytics routes, Elasticsearch ranks and the page is cut from the ranking (ties by app id); apps without opens in the period follow the ranked ones, by name.
+-- `GET /v1/analytics/hosted-applications/{app_id}/usage`: one app with daily (UTC) opens, same time filters, response carries `period_start` and `period_end`. An app outside the scope answers 404 like a missing one.
++- `GET /v1/analytics/hosted-applications/usage` (Insights, people-centric): a `TabularResponse` like the other Insights tables, grouped by `hosted_app_id` through `SecureQueryBuilder` (`AnalyticsQueryPipeline.secure_query`). The analytics role decides visibility (platform admin and auditor every open, a project admin the opens by users of their projects, a plain user their own) and `time_period`/`start_date`/`end_date` (default last 30 days), `projects` and `users` all apply; plus `sort` (`opens` or `unique_users`) and zero-indexed paging (`per_page` 1 to 1000). Elasticsearch ranks and the page is cut from the ranking (ties by app id); one PostgreSQL read per page adds the name, project, owner display name and `manageable` (the caller manages the app, so the UI links to its details page). Columns: `app_id`, `name`, `project`, `owner`, `opens`, `unique_users`, `manageable`. There are no all-time columns (the interactions table has no project or user) and apps without opens are not listed. `usage_scope` is not used.
++- `GET /v1/analytics/hosted-applications/{app_id}/usage?view=daily_30d|weekly_6m` (the app's Usage tab, app-centric): one app, for the last 30 days by day (default) or the last 6 months by ISO week, UTC, with no custom range. One Elasticsearch query returns opens and unique users per bucket (bucket uniques do not add up to the window's unique users), the window's opens and unique users, plus all-time unique users, the last open and `first_data_date`; buckets that end on or before the release date are `null` (empty, not zero). The window never starts before `HOSTED_USAGE_RETENTION_DAYS` (default 180; the metrics store's real retention, 190 or more keeps the whole weekly view): the start moves up to the next bucket boundary and `retention_limited` is true. Every user who opened the app is counted, with no role-based filter. An app outside the scope answers 404 like a missing one.
+ 
+-Scope (`core/hosted_applications/usage_scope.py`): platform admins, maintainers and auditors see every active application, everyone else the active applications they manage: the creator or a project admin of the app's project, in any project (`access.manageable`).
++Scope of the one-app view (`core/hosted_applications/usage_scope.py`): platform admins, maintainers and auditors see every active application, everyone else the active applications they manage: the creator or a project admin of the app's project, in any project (`access.manageable`).
+ 
+ Note for the Elasticsearch owner: no index template lives in this repository. Verify the mapping of the new attribute fields before the first emit.
+ 
+diff --git a/src/codemie/configs/config.py b/src/codemie/configs/config.py
+index 0cacc20a33..6b9bf6d003 100644
+--- a/src/codemie/configs/config.py
++++ b/src/codemie/configs/config.py
+@@ -446,6 +446,9 @@ class Config(BaseSettings):
+ 
+     ACTIVITY_EVENTS_ENABLED: bool = False
+     ACTIVITY_EVENTS_RETENTION_DAYS: int = 90
++    # How long the metrics store is assumed to keep hosted application open events. Set it to the real index retention
++    # (190 or more keeps the whole last-6-months weekly view); the Usage tab never starts before it.
++    HOSTED_USAGE_RETENTION_DAYS: int = Field(default=180, ge=7)  # a week at least: the weekly view needs it
+ 
+     NATS_PLUGIN_KEY_CHECK_ENABLED: bool = False
+     NATS_SERVERS_URI: str = "nats://nats:4222"
+diff --git a/src/codemie/core/hosted_applications/usage_scope.py b/src/codemie/core/hosted_applications/usage_scope.py
+index c1f0c5fce4..f61e730010 100644
+--- a/src/codemie/core/hosted_applications/usage_scope.py
++++ b/src/codemie/core/hosted_applications/usage_scope.py
+@@ -14,7 +14,8 @@
+ 
+ """Whose usage a user may see: every active app, or the active apps they manage (the access module's rule).
+ 
+-One function decides the scope and one builds the SQL term, so the cards, the details and the sort agree.
++One function decides the scope and one builds the SQL term. They guard the one-app usage view (the app's Usage tab); the
++Insights list is scoped by the analytics role instead and does not use them.
+ """
+ 
+ from __future__ import annotations
+diff --git a/src/codemie/repository/hosted_applications/usage_repository.py b/src/codemie/repository/hosted_applications/usage_repository.py
+index c084c3f97d..d3f5d930c9 100644
+--- a/src/codemie/repository/hosted_applications/usage_repository.py
++++ b/src/codemie/repository/hosted_applications/usage_repository.py
+@@ -20,11 +20,13 @@ from collections.abc import Collection
+ from datetime import datetime, timedelta
+ from uuid import UUID
+ 
+-from sqlalchemy import Select, func, select, text
++from sqlalchemy import Row, Select, func, select, text
+ from sqlalchemy.dialects.postgresql import insert
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
++from codemie.core.hosted_applications import access
+ from codemie.rest_api.models.hosted_application import (
++    HostedApplications as App,
+     HostedApplicationUsageSeed,
+     HostedApplicationUserInteractions as Interactions,
+ )
+@@ -99,3 +101,22 @@ async def all_time(session: AsyncSession, app_ids: Collection[UUID]) -> dict[UUI
+ async def first_data_date(session: AsyncSession) -> datetime:
+     """The first date with usage data: the release seed marker's cut-off."""
+     return (await session.execute(select(HostedApplicationUsageSeed.cutoff_at))).scalar_one()
++
++
++def page_details_statement(user_id: str, app_ids: Collection[UUID]) -> Select:
++    apps = App.__table__
++    return select(
++        apps.c.id, apps.c.name, apps.c.project, apps.c.created_by, access.manageable(apps, user_id).label("manageable")
++    ).where(apps.c.id.in_(list(app_ids)), apps.c.lifecycle_state == "active")
++
++
++async def page_details(session: AsyncSession, user_id: str, app_ids: Collection[UUID]) -> dict[UUID, Row]:
++    """Name, project, creator and whether ``user_id`` manages each listed application, in one statement.
++
++    Only active applications are returned: a purging or purged one (or an id the metrics store still knows after
++    its row is gone) is absent. ``manageable`` is the access module's term (creator, project admin of the app's
++    project, platform admin); an auditor who manages nothing gets ``False``.
++    """
++    if not app_ids:
++        return {}
++    return {row.id: row for row in (await session.execute(page_details_statement(user_id, app_ids))).all()}
+diff --git a/src/codemie/rest_api/models/analytics.py b/src/codemie/rest_api/models/analytics.py
+index 7fb495a2dd..0025b5fe80 100644
+--- a/src/codemie/rest_api/models/analytics.py
++++ b/src/codemie/rest_api/models/analytics.py
+@@ -20,7 +20,7 @@ matching the OpenAPI specification exactly.
+ 
+ from __future__ import annotations
+ 
+-from typing import Any
++from typing import Literal, Any
+ 
+ from pydantic import BaseModel, ConfigDict, Field
+ 
+@@ -186,61 +186,39 @@ class ErrorResponse(BaseModel):
+     error: ErrorDetail = Field(..., description="Error information")
+ 
+ 
+-class HostedUsageOwner(BaseModel):
+-    """Owner of a hosted application; the display name is the only personal field exposed."""
++class HostedUsageBucket(BaseModel):
++    """Opens and unique users inside one UTC day or week; ``null`` before the release date (empty, not zero)."""
+ 
+-    display_name: str = Field(..., description="Display name of the application owner")
+-
+-
+-class HostedUsageItem(BaseModel):
+-    """Usage of one hosted application in the list view."""
+-
+-    app_id: str = Field(..., description="Hosted application id")
+-    name: str = Field(..., description="Application name")
+-    project: str | None = Field(None, description="Project the application belongs to")
+-    owner: HostedUsageOwner
+-    opens: int | None = Field(None, description="Published opens in the period; null when the period is unavailable")
++    start: str = Field(..., description="First UTC day of the bucket (YYYY-MM-DD); weeks start on Monday")
++    opens: int | None = Field(None, description="Published opens in the bucket; null before the release date")
+     unique_users: int | None = Field(
+-        None, description="Distinct users who opened it in the period; null when the period is unavailable"
++        None,
++        description=(
++            "Distinct users who opened it in the bucket; null before the release date. "
++            "Bucket uniques do not add up to the period's unique users"
++        ),
+     )
+-    all_time_unique_users: int = Field(..., description="Distinct users who ever opened it")
+-    last_opened_at: str | None = Field(None, description="Last open (ISO 8601), all time")
+-
+-
+-class HostedUsageListResponse(BaseModel):
+-    """Response for /analytics/hosted-applications/usage."""
+-
+-    first_data_date: str | None = Field(None, description="First day with recorded usage (UTC date)")
+-    period_start: str = Field(..., description="Start of the resolved time window (ISO 8601, UTC)")
+-    period_end: str = Field(..., description="End of the resolved time window (ISO 8601, UTC)")
+-    period_available: bool = Field(True, description="False when the period figures could not be read; they are null")
+-    total: int = Field(..., description="Applications in scope")
+-    page: int = Field(..., description="Current page number (zero-indexed)")
+-    per_page: int = Field(..., description="Items per page")
+-    items: list[HostedUsageItem]
+-
+-
+-class HostedUsageDay(BaseModel):
+-    """Opens on one UTC day."""
+-
+-    date: str = Field(..., description="UTC date")
+-    opens: int = Field(..., description="Published opens that day")
+ 
+ 
+ class HostedUsageAppResponse(BaseModel):
+-    """Response for /analytics/hosted-applications/{app_id}/usage."""
++    """Response for /analytics/hosted-applications/{app_id}/usage (the application's Usage tab)."""
+ 
+     app_id: str = Field(..., description="Hosted application id")
+-    period_start: str = Field(..., description="Start of the resolved time window (ISO 8601, UTC)")
+-    period_end: str = Field(..., description="End of the resolved time window (ISO 8601, UTC)")
++    view: Literal["daily_30d", "weekly_6m"] = Field(..., description="The view that was asked for")
++    interval: Literal["day", "week"] = Field(..., description="Bucket size of the histogram")
++    period_start: str = Field(..., description="Start of the window (ISO 8601, UTC), after the retention limit")
++    period_end: str = Field(..., description="End of the window (ISO 8601, UTC)")
++    retention_limited: bool = Field(
++        False, description="True when the configured retention of the metrics store moved the window start up"
++    )
+     first_data_date: str | None = Field(None, description="First day with recorded usage (UTC date)")
+     period_available: bool = Field(True, description="False when the period figures could not be read; they are null")
+-    opens: int | None = Field(None, description="Published opens in the period; null when the period is unavailable")
++    opens: int | None = Field(None, description="Published opens in the window; null when the period is unavailable")
+     unique_users: int | None = Field(
+-        None, description="Distinct users who opened it in the period; null when the period is unavailable"
++        None, description="Distinct users who opened it in the window; null when the period is unavailable"
+     )
+-    daily: list[HostedUsageDay] = Field(
+-        ..., description="One entry per day of the period, zero-filled; empty when the period is unavailable"
++    buckets: list[HostedUsageBucket] = Field(
++        ..., description="One entry per day or week of the window, zero-filled; empty when the period is unavailable"
+     )
+     all_time_unique_users: int = Field(..., description="Distinct users who ever opened it")
+     last_opened_at: str | None = Field(None, description="Last open (ISO 8601), all time")
+diff --git a/src/codemie/rest_api/routers/analytics/hosted_applications.py b/src/codemie/rest_api/routers/analytics/hosted_applications.py
+index 860a414f09..8dbaac6203 100644
+--- a/src/codemie/rest_api/routers/analytics/hosted_applications.py
++++ b/src/codemie/rest_api/routers/analytics/hosted_applications.py
+@@ -14,24 +14,28 @@
+ 
+ """Usage analytics of hosted applications.
+ 
+-Open to every authenticated user: the service narrows the answer to the applications the caller manages.
+-Pages are zero-indexed, like the other analytics routes.
++Two views, two audiences. The list is people-centric and behaves like every other Insights table: the caller's analytics
++role decides what is visible and every common filter applies. The one-app view feeds the app's Usage tab and is
++app-centric: access is checked against the application itself. Pages are zero-indexed, like the other analytics routes.
+ """
+ 
+ from __future__ import annotations
+ 
+-from datetime import datetime
+ from typing import Annotated, Literal
+ 
+ from fastapi import APIRouter, Depends, Query, Request, status
+ from fastapi.responses import JSONResponse
+ 
+ from codemie.clients.postgres import get_async_session
+-from codemie.configs.config import config
+ from codemie.core.hosted_applications.errors import HostedApplicationError
++from codemie.core.hosted_applications.usage_view import View
+ from codemie.hosted_apps_gateway.management import hosted_error_response
+-from codemie.rest_api.models.analytics import HostedUsageAppResponse, HostedUsageListResponse
+-from codemie.rest_api.routers.analytics._common import _create_response, handle_analytics_errors
++from codemie.rest_api.models.analytics import HostedUsageAppResponse, TabularResponse
++from codemie.rest_api.routers.analytics._common import (
++    AnalyticsQueryParams,
++    _create_response,
++    handle_analytics_errors,
++)
+ from codemie.rest_api.security.authentication import authenticate
+ from codemie.rest_api.security.hosted_applications import hosted_runtime
+ from codemie.rest_api.security.user import User
+@@ -40,9 +44,7 @@ from codemie.service.hosted_applications import usage_service
+ 
+ router = APIRouter()
+ 
+-TIME_PERIOD_DESC = "Predefined time period (e.g. last_7_days, last_30_days); used when no custom range is given"
+-START_DATE_DESC = "Start of a custom time range (ISO 8601)"
+-END_DATE_DESC = "End of a custom time range (ISO 8601)"
++VIEW_DESC = "`daily_30d` (last 30 days, by day) or `weekly_6m` (last 6 months, by week)"
+ 
+ 
+ def _reply(model_class, data: dict) -> JSONResponse:
+@@ -54,72 +56,67 @@ def _reply(model_class, data: dict) -> JSONResponse:
+ @router.get(
+     "/hosted-applications/usage",
+     status_code=status.HTTP_200_OK,
+-    response_model=HostedUsageListResponse,
+-    summary="Usage of hosted applications in the caller's scope",
++    response_model=TabularResponse,
++    summary="Hosted application opens in the caller's analytics scope",
+     description=(
+-        "Opens and distinct users per hosted application for the time window given by `time_period` or "
+-        "`start_date`/`end_date` (default: last 30 days), plus all-time distinct users and last open. "
+-        "Platform admins, maintainers and auditors see every active application, "
+-        "others the active applications they manage (as creator or project admin, in any project). "
++        "Opens and distinct users per hosted application, grouped by application, for the time window given by "
++        "`time_period` or `start_date`/`end_date` (default: last 30 days). Like the other Insights tables, what is "
++        "visible follows the caller's analytics role (platform admins and auditors see every open, a project admin "
++        "the opens by users of their projects, a plain user their own) and the `projects` and `users` filters apply. "
++        "`manageable` tells whether the caller manages the application, so the UI can link to its details page. "
+         "**Paging:** `page` is zero-indexed."
+     ),
+ )
+ @handle_analytics_errors("hosted application usage")
+-async def get_hosted_usage(  # noqa: PLR0913 - one argument per query parameter
++async def get_hosted_usage(
+     _hosted: object = Depends(hosted_runtime),  # noqa: B008 - FastAPI dependency injection; the feature gate
+     user: User = Depends(authenticate),  # noqa: B008 - FastAPI dependency injection
+-    time_period: Annotated[str | None, Query(description=TIME_PERIOD_DESC)] = None,
+-    start_date: Annotated[datetime | None, Query(description=START_DATE_DESC)] = None,
+-    end_date: Annotated[datetime | None, Query(description=END_DATE_DESC)] = None,
++    params: AnalyticsQueryParams = Depends(),  # noqa: B008 - FastAPI dependency injection
+     sort: Literal["opens", "unique_users"] = Query("opens", description="Sort key, descending"),
+-    page: int = Query(0, ge=0, description="Page number (zero-indexed)"),
+-    per_page: int = Query(config.ANALYTICS_DEFAULT_PAGE_SIZE, ge=1, le=1000, description="Items per page"),
+ ) -> JSONResponse:
+     data = await usage_service.list_usage(
+         get_async_session,
+         HostedUsageHandler(),
+         user,
+-        time_period=time_period,
+-        start_date=start_date,
+-        end_date=end_date,
++        time_period=params.time_period,
++        start_date=params.start_date,
++        end_date=params.end_date,
++        users=params.users_list,
++        projects=params.projects_list,
+         sort=sort,
+-        page=page,
+-        per_page=per_page,
++        page=params.page,
++        per_page=params.per_page,
+     )
+-    return _reply(HostedUsageListResponse, data)
++    return _reply(TabularResponse, data)
+ 
+ 
+ @router.get(
+     "/hosted-applications/{app_id}/usage",
+     status_code=status.HTTP_200_OK,
+     response_model=HostedUsageAppResponse,
+-    summary="Usage of one hosted application",
++    summary="Usage of one hosted application (the application's Usage tab)",
+     description=(
+-        "Daily (UTC) opens, totals and distinct users of one application for the time window given by "
+-        "`time_period` or `start_date`/`end_date` (default: last 30 days). An application outside the caller's "
+-        "scope answers 404 exactly like a missing one."
++        "Opens and distinct users of one application, across every user who opened it, for the chosen `view`: "
++        "`daily_30d` (last 30 days, by day; default) or `weekly_6m` (last 6 months, by ISO week, Monday start), UTC. "
++        "The histogram has opens and distinct users per bucket (bucket uniques do not add up to the window's unique "
++        "users), zero-filled; buckets before the release date are null. The window never starts before the "
++        "configured retention of the metrics store (`HOSTED_USAGE_RETENTION_DAYS`): then `retention_limited` is true "
++        "and `period_start` is the guarded start. Also all-time distinct users and the last open. Aggregates only. "
++        "Access is checked against the application, not the analytics role: its creator, a project admin of its "
++        "project, a platform admin or maintainer and auditors may read it; any other caller gets 404, exactly like "
++        "a missing application."
+     ),
+ )
+ @handle_analytics_errors("hosted application usage")
+-async def get_hosted_app_usage(  # noqa: PLR0913 - one argument per query parameter
++async def get_hosted_app_usage(
+     app_id: str,
+     request: Request,
+     _hosted: object = Depends(hosted_runtime),  # noqa: B008 - FastAPI dependency injection; the feature gate
+     user: User = Depends(authenticate),  # noqa: B008 - FastAPI dependency injection
+-    time_period: Annotated[str | None, Query(description=TIME_PERIOD_DESC)] = None,
+-    start_date: Annotated[datetime | None, Query(description=START_DATE_DESC)] = None,
+-    end_date: Annotated[datetime | None, Query(description=END_DATE_DESC)] = None,
++    view: Annotated[View, Query(description=VIEW_DESC)] = "daily_30d",
+ ) -> JSONResponse:
+     try:
+-        data = await usage_service.app_usage(
+-            get_async_session,
+-            HostedUsageHandler(),
+-            user,
+-            app_id,
+-            time_period=time_period,
+-            start_date=start_date,
+-            end_date=end_date,
+-        )
++        data = await usage_service.app_usage(get_async_session, HostedUsageHandler(), user, app_id, view=view)
+     except HostedApplicationError as exc:  # the hosted 404, answered like the hosted routes do
+         return hosted_error_response(request, exc)
+     return _reply(HostedUsageAppResponse, data)
+diff --git a/src/codemie/service/analytics/handlers/hosted_usage_handler.py b/src/codemie/service/analytics/handlers/hosted_usage_handler.py
+index 605153ce86..b271694121 100644
+--- a/src/codemie/service/analytics/handlers/hosted_usage_handler.py
++++ b/src/codemie/service/analytics/handlers/hosted_usage_handler.py
+@@ -19,10 +19,9 @@ The handler returns aggregates; it never selects a user field, so no response ca
+ 
+ from __future__ import annotations
+ 
+-from collections.abc import Collection
+ from dataclasses import dataclass, field
+ from datetime import datetime
+-from typing import Any
++from typing import Any, Literal
+ from uuid import UUID
+ 
+ from fastapi import status
+@@ -46,7 +45,7 @@ class PeriodUnavailable(Exception):
+ class AppPeriodUsage:
+     opens: int = 0
+     unique_users: int = 0
+-    daily: dict[str, int] = field(default_factory=dict)
++    buckets: dict[str, tuple[int, int]] = field(default_factory=dict)  # bucket start -> (opens, unique users)
+ 
+ 
+ def _unique_users_agg() -> dict[str, Any]:
+@@ -61,9 +60,12 @@ def _base_filters(start: datetime, end: datetime) -> list[dict[str, Any]]:
+     ]
+ 
+ 
+-def _app_filter(app_ids: Collection[UUID]) -> list[dict[str, Any]]:
+-    """Restrict every scope to the listed apps (current membership), so unlisted apps never take bucket slots."""
+-    return [{"terms": {APP_ID_FIELD: [str(app_id) for app_id in app_ids]}}]
++@dataclass(frozen=True)
++class RankedApps:
++    """One page-worth of ranked applications as ``(app id, opens, unique users)`` and the count of all of them."""
++
++    rows: list[tuple[UUID, int, int]] = field(default_factory=list)
++    total: int = 0
+ 
+ 
+ class HostedUsageHandler:
+@@ -84,47 +86,58 @@ class HostedUsageHandler:
+                 raise
+             raise PeriodUnavailable from exc
+ 
+-    async def ranked(
+-        self, app_ids: Collection[UUID], start: datetime, end: datetime, sort: str, *, size: int
+-    ) -> list[tuple[UUID, int, int]]:
+-        """The top ``size`` of the listed applications as ``(app id, opens, unique users)``, best first.
+-
+-        ``sort`` is ``opens`` or ``unique_users``; ties rank by application id. Applications without hits are absent.
++    async def ranked(  # noqa: PLR0913 - the pipeline, the window, the filters, the sort and the size
++        self, pipeline: Any, start: datetime, end: datetime, filters: Any, sort: str, *, size: int
++    ) -> RankedApps:
++        """The top ``size`` applications by opens or unique users within the caller's filters, best first.
+ 
+-        Raises ``PeriodUnavailable`` when Elasticsearch is unreachable or unconfigured.
++        The query is the pipeline's secure query (role-based project scope, time, metric, users, projects), so the
++        list behaves like every other Insights table. ``sort`` is ``opens`` or ``unique_users``; ties rank by
++        application id. ``total`` is the (approximate) number of applications with opens.
+         """
+-        if not app_ids or size <= 0:
+-            return []
++        if size <= 0:
++            return RankedApps()
+         by = {"unique_users": "desc"} if sort == "unique_users" else {"_count": "desc"}
++        query = pipeline.secure_query(start, end, filters)
++        query["bool"]["filter"].append({"term": {PURPOSE_FIELD: OPEN_PURPOSE}})
+         body = {
+-            "query": {"bool": {"filter": [*_base_filters(start, end), *_app_filter(app_ids)]}},
++            "query": query,
+             "size": 0,
+             "aggs": {
+                 "apps": {
+                     "terms": {"field": APP_ID_FIELD, "size": size, "order": [by, {"_key": "asc"}]},
+                     "aggs": {"unique_users": _unique_users_agg()},
+-                }
++                },
++                "total_apps": {"cardinality": {"field": APP_ID_FIELD, "precision_threshold": CARDINALITY_PRECISION}},
+             },
+         }
+-        response = await self._aggregate(body)
+-        buckets = response.get("aggregations", {}).get("apps", {}).get("buckets", [])
+-        return [
+-            (UUID(bucket["key"]), int(bucket["doc_count"]), int(bucket["unique_users"]["value"])) for bucket in buckets
+-        ]
+-
+-    async def for_app(self, app_id: UUID, start: datetime, end: datetime) -> AppPeriodUsage:
+-        """Total, unique users and the per-day (UTC) opens of one application for the period."""
++        aggregations = (await pipeline.search_aggregation(body)).get("aggregations", {})
++        buckets = aggregations.get("apps", {}).get("buckets", [])
++        return RankedApps(
++            rows=[(UUID(b["key"]), int(b["doc_count"]), int(b["unique_users"]["value"])) for b in buckets],
++            total=int(aggregations.get("total_apps", {}).get("value", 0)),
++        )
++
++    async def for_app(
++        self, app_id: UUID, start: datetime, end: datetime, interval: Literal["day", "week"]
++    ) -> AppPeriodUsage:
++        """Total, unique users and the per-bucket (UTC day or week) opens and unique users of one application.
++
++        One query. The period's unique users come from their own cardinality, not from the buckets (they do not add up).
++        """
+         body = {
+             "query": {"bool": {"filter": [*_base_filters(start, end), {"term": {APP_ID_FIELD: str(app_id)}}]}},
+             "size": 0,
+             "aggs": {
+-                "daily": {
++                "buckets": {
+                     "date_histogram": {
+                         "field": "@timestamp",
+-                        "calendar_interval": "day",
++                        "calendar_interval": interval,
+                         "time_zone": "UTC",
+                         "format": "yyyy-MM-dd",
+-                    }
++                        "min_doc_count": 0,
++                    },
++                    "aggs": {"unique_users": _unique_users_agg()},
+                 },
+                 "opens": {"value_count": {"field": METRIC_NAME_KEYWORD_FIELD}},
+                 "unique_users": _unique_users_agg(),
+@@ -134,8 +147,8 @@ class HostedUsageHandler:
+         return AppPeriodUsage(
+             opens=int(aggregations.get("opens", {}).get("value", 0)),
+             unique_users=int(aggregations.get("unique_users", {}).get("value", 0)),
+-            daily={
+-                bucket["key_as_string"]: int(bucket["doc_count"])
+-                for bucket in aggregations.get("daily", {}).get("buckets", [])
++            buckets={
++                bucket["key_as_string"]: (int(bucket["doc_count"]), int(bucket["unique_users"]["value"]))
++                for bucket in aggregations.get("buckets", {}).get("buckets", [])
+             },
+         )
+diff --git a/src/codemie/service/hosted_applications/launch.py b/src/codemie/service/hosted_applications/launch.py
+index 328662423b..d0cd804b96 100644
+--- a/src/codemie/service/hosted_applications/launch.py
++++ b/src/codemie/service/hosted_applications/launch.py
+@@ -255,7 +255,7 @@ class HostedApplicationLaunchService:
+                 await self._record_open(tx, app.id, identity.principal_id)
+             origin = ("http" if self.settings.local else "https") + "://" + self.host(version.id)
+             # The session expires its instances on commit: keep what the event needs as plain values.
+-            opened = SimpleNamespace(id=app.id, project=app.project), version.id
++            opened = SimpleNamespace(id=app.id, project=app.project, is_global=app.is_global), version.id
+             launched = {
+                 "method": "POST",
+                 "version_id": str(version.id),
+diff --git a/src/codemie/service/hosted_applications/usage_events.py b/src/codemie/service/hosted_applications/usage_events.py
+index a290568900..9e11e8ac93 100644
+--- a/src/codemie/service/hosted_applications/usage_events.py
++++ b/src/codemie/service/hosted_applications/usage_events.py
+@@ -21,19 +21,34 @@ from uuid import UUID
+ 
+ from codemie.configs import logger
+ from codemie.rest_api.security.user import User
++from codemie.service.budget.attribution_resolver import AssetKind, attribution_input_for_user, select_target
+ from codemie.service.analytics.metric_names import MetricName
+ from codemie.service.monitoring.base_monitoring_service import send_log_metric
+ from codemie.service.monitoring.metrics_constants import MetricsAttributes
+ 
+ 
++def attributed_project(user: User, app: Any) -> str | None:
++    """The project an open is attributed to, by the budget attribution rule without its funded walk.
++
++    The app's project when the viewer is a member of it and the app is not global; otherwise the viewer's default
++    project (marketplace, grant, share link). `None` when the viewer has neither.
++    """
++    attribution = attribution_input_for_user(
++        user, kind=AssetKind.PROJECT_ASSET, asset_project=app.project, is_global=app.is_global
++    )
++    target, _ = select_target(attribution)
++    return target or user.effective_default_project()
++
++
+ def emit_open(user: User, app: Any, version_id: UUID, purpose: str) -> None:
+     """Record that `user` opened `app`; never raises.
+ 
+-    `project` is the viewer's own default project so project admins see their members' usage; the app's project
+-    goes only into `hosted_app_project`. The key is omitted when the viewer has no project.
++    `project` follows the attribution rule (`attributed_project`), so the standard Insights filters and the role-based
++    scope treat the open like any other event; the app's project also goes into `hosted_app_project`. The key is
++    omitted when there is no project to attribute.
+     """
+     try:
+-        viewer_project = user.effective_default_project()
++        viewer_project = attributed_project(user, app)
+         attributes: dict[str, Any] = {
+             MetricsAttributes.USER_ID: user.id,
+             MetricsAttributes.USER_NAME: user.name,
+diff --git a/src/codemie/service/hosted_applications/usage_service.py b/src/codemie/service/hosted_applications/usage_service.py
+index c51a8d137e..198bb854ec 100644
+--- a/src/codemie/service/hosted_applications/usage_service.py
++++ b/src/codemie/service/hosted_applications/usage_service.py
+@@ -12,23 +12,29 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-"""Usage views of hosted applications: who may see what (PostgreSQL), the period figures (Elasticsearch), all-time.
+-
+-Each request reads PostgreSQL in one short session, on the core pool (``sessions``), that is released before
+-Elasticsearch is called. When Elasticsearch cannot answer, the PostgreSQL figures are still returned and the period
+-figures are ``None`` with ``period_available`` false, never 0. Responses hold
+-only aggregates and the owner's display name, never a user name, email or id.
++"""Usage views of hosted applications: the Insights list and the figures of one application.
++
++The list is people-centric: Elasticsearch decides what the caller may see and ranks the applications (the secure
++query's role-based scope and the common filters), then PostgreSQL adds names and ``manageable`` in one short session on
++the core pool (``sessions``). The one-app view (the Usage tab) is app-centric: the app is checked in PostgreSQL first
++(that session is released before Elasticsearch is called), then the period figures come from Elasticsearch and the
++all-time ones from PostgreSQL. When Elasticsearch cannot answer, the one-app view keeps the PostgreSQL figures and
++returns the period figures as ``None`` with ``period_available`` false, never 0; the list follows the repository's own
++rule like every other Insights table. Responses hold only aggregates and the owner's display name, never a user name,
++email or id.
+ """
+ 
+ from __future__ import annotations
+ 
+-from datetime import UTC, datetime, timedelta
++import time
++from datetime import UTC, datetime
+ from typing import Any
+-from uuid import UUID
+ 
+ import sqlalchemy as sa
+ 
++from codemie.configs import config
+ from codemie.core.hosted_applications.usage_scope import scope_condition, usage_scope
++from codemie.core.hosted_applications.usage_view import View, bucket_end, bucket_starts, view_window
+ from codemie.repository.hosted_applications import usage_repository
+ from codemie.repository.hosted_applications.repository import as_uuid, not_found
+ from codemie.rest_api.models.hosted_application import HostedApplications as App
+@@ -38,6 +44,13 @@ from codemie.service.analytics.handlers.hosted_usage_handler import (
+     HostedUsageHandler,
+     PeriodUnavailable,
+ )
++from codemie.service.analytics.metric_names import MetricName
++from codemie.service.analytics.query_pipeline import (
++    AnalyticsQueryFilters,
++    AnalyticsQueryPipeline,
++    tabular_filters_applied,
++)
++from codemie.service.analytics.response_formatter import ResponseFormatter
+ from codemie.service.analytics.time_parser import TimeParser
+ 
+ DEFAULT_OWNER_NAME = "CodeMie user"
+@@ -46,10 +59,8 @@ SORT_FIELDS = ("opens", "unique_users")
+ _APPS = App.__table__
+ 
+ 
+-def _days(start: datetime, end: datetime) -> list[str]:
+-    """UTC dates from ``start`` through ``end``, both included, as ``YYYY-MM-DD``."""
+-    first, last = start.astimezone(UTC).date(), end.astimezone(UTC).date()
+-    return [(first + timedelta(days=offset)).isoformat() for offset in range((last - first).days + 1)]
++def _now() -> datetime:
++    return datetime.now(UTC)
+ 
+ 
+ def _owner_name(created_by: Any) -> str:
+@@ -68,37 +79,15 @@ def _first_data_date(cutoff: datetime) -> str:
+     return cutoff.astimezone(UTC).date().isoformat()
+ 
+ 
+-async def _scope_ids(sessions: Any, user: User) -> tuple[list[UUID], datetime]:
+-    """One short session: the ids of every in-scope application (ids only, no cap) and the first data date."""
+-    async with sessions() as session:
+-        scope = await usage_scope(session, user)
+-        query = sa.select(_APPS.c.id).where(scope_condition(scope, _APPS, user.id))
+-        ids = list((await session.execute(query)).scalars())
+-        return ids, await usage_repository.first_data_date(session)
+-
+-
+-async def _page_rows(
+-    sessions: Any, user: User, ranked_page: list[UUID], ranked_all: list[UUID], tail: tuple[int, int]
+-) -> tuple[list[UUID], dict[UUID, Any], dict]:
+-    """One short session for the page: the zero-open tail ``(offset, limit)``, then names and all-time figures."""
+-    offset, limit = tail
+-    async with sessions() as session:
+-        ordered = list(ranked_page)
+-        if limit > 0:
+-            scope = await usage_scope(session, user)
+-            tail_query = (
+-                sa.select(_APPS.c.id)
+-                .where(scope_condition(scope, _APPS, user.id), _APPS.c.id.not_in(ranked_all))
+-                .order_by(_APPS.c.name, _APPS.c.id)
+-                .offset(offset)
+-                .limit(limit)
+-            )
+-            ordered += list((await session.execute(tail_query)).scalars())
+-        details = sa.select(_APPS.c.id, _APPS.c.name, _APPS.c.project, _APPS.c.created_by).where(
+-            _APPS.c.id.in_(ordered)
+-        )
+-        rows = {row.id: row for row in (await session.execute(details)).all()} if ordered else {}
+-        return ordered, rows, await usage_repository.all_time(session, ordered)
++LIST_COLUMNS = [
++    {"id": "app_id", "label": "Application ID", "type": "string"},
++    {"id": "name", "label": "Application", "type": "string"},
++    {"id": "project", "label": "Project", "type": "string"},
++    {"id": "owner", "label": "Owner", "type": "string"},
++    {"id": "opens", "label": "Opens", "type": "number"},
++    {"id": "unique_users", "label": "Unique users", "type": "number"},
++    {"id": "manageable", "label": "Viewer manages the application", "type": "boolean"},
++]
+ 
+ 
+ async def list_usage(  # noqa: PLR0913 - keyword-only query options
+@@ -109,76 +98,78 @@ async def list_usage(  # noqa: PLR0913 - keyword-only query options
+     time_period: str | None = None,
+     start_date: datetime | None = None,
+     end_date: datetime | None = None,
++    users: list[str] | None = None,
++    projects: list[str] | None = None,
+     sort: str = "opens",
+     page: int = 0,
+     per_page: int = 20,
+ ) -> dict[str, Any]:
+-    """Usage of every application in ``user``'s scope; ``page`` is 0-based. Unknown ``sort`` falls back to opens.
++    """Opens per application within the caller's analytics scope and filters, (tabular); ``page`` is 0-based.
+ 
+-    Like the other top-N analytics routes, Elasticsearch ranks and the page is cut from the ranking, so no application
+-    is dropped before the sort. Ties rank by application id; applications without opens in the period follow the
+-    ranked ones, by name.
++    People-centric, like the other Insights tables: Elasticsearch decides what the caller may see (the secure query's
++    role-based project scope) and ranks the applications; PostgreSQL only adds the names and whether the caller
++    manages each one, in one short session after the ranking. Applications without opens are not listed, and ones
++    that are no longer active are left out of the page. Unknown ``sort`` falls back to opens.
+     """
++    started = time.time()
+     start, end = TimeParser.parse(time_period, start_date, end_date)
+-    ids, first_data = await _scope_ids(sessions, user)
+-    first, last = page * per_page, min((page + 1) * per_page, len(ids))
+     key = sort if sort in SORT_FIELDS else "opens"
+-    available = True
+-    try:
+-        ranked = await handler.ranked(ids, start, end, key, size=last)
+-    except PeriodUnavailable:
+-        available, ranked = False, []
+-    # Fewer ranked applications than asked for means the ranking is complete: the zero-open ones start after it.
+-    # Without a ranking every application follows by name.
+-    tail = (max(0, first - len(ranked)), max(0, last - max(first, len(ranked))))
+-    ordered, rows, all_time = await _page_rows(
+-        sessions, user, [row[0] for row in ranked[first:last]], [row[0] for row in ranked], tail
++    query_filters = AnalyticsQueryFilters(
++        metric_filters=[MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value],
++        time_period=time_period,
++        start_date=start_date,
++        end_date=end_date,
++        users=users,
++        projects=projects,
++        page=page,
++        per_page=per_page,
++    )
++    first, last = page * per_page, (page + 1) * per_page
++    ranked = await handler.ranked(
++        AnalyticsQueryPipeline(user, handler.repository), start, end, query_filters, key, size=last
++    )
++    page_rows = ranked.rows[first:last]
++    async with sessions() as session:
++        details = await usage_repository.page_details(session, user.id, [app_id for app_id, _, _ in page_rows])
++    rows = [
++        {
++            "app_id": str(app_id),
++            "name": details[app_id].name,
++            "project": details[app_id].project,
++            "owner": _owner_name(details[app_id].created_by),
++            "opens": opens,
++            "unique_users": unique_users,
++            "manageable": bool(details[app_id].manageable),
++        }
++        for app_id, opens, unique_users in page_rows
++        if app_id in details
++    ]
++    return ResponseFormatter.format_tabular_response(
++        columns=LIST_COLUMNS,
++        rows=rows,
++        filters_applied=tabular_filters_applied(query_filters, start, end),
++        execution_time_ms=(time.time() - started) * 1000,
++        page=page,
++        per_page=per_page,
++        total_count=ranked.total,
+     )
+-
+-    figures = {app_id: (opens, users) for app_id, opens, users in ranked}
+-    items = []
+-    for app_id in ordered:
+-        row = rows.get(app_id)
+-        if row is None:  # removed or purged since the scope was read
+-            continue
+-        opens, users = figures.get(app_id, (0, 0)) if available else (None, None)
+-        total_users, last_opened = all_time.get(app_id, (0, None))
+-        items.append(
+-            {
+-                "app_id": str(app_id),
+-                "name": row.name,
+-                "project": row.project,
+-                "owner": {"display_name": _owner_name(row.created_by)},
+-                "opens": opens,
+-                "unique_users": users,
+-                "all_time_unique_users": total_users,
+-                "last_opened_at": _iso(last_opened),
+-            }
+-        )
+-    return {
+-        "first_data_date": _first_data_date(first_data),
+-        "period_start": start.isoformat(),
+-        "period_end": end.isoformat(),
+-        "period_available": available,
+-        "total": len(ids),
+-        "page": page,
+-        "per_page": per_page,
+-        "items": items,
+-    }
+ 
+ 
+-async def app_usage(  # noqa: PLR0913 - keyword-only query options
++async def app_usage(
+     sessions: Any,
+     handler: HostedUsageHandler,
+     user: User,
+     app_id: str,
+     *,
+-    time_period: str | None = None,
+-    start_date: datetime | None = None,
+-    end_date: datetime | None = None,
++    view: View = "daily_30d",
+ ) -> dict[str, Any]:
+-    """Usage of one application; out of scope, purging and unknown ids all answer the hosted ``not_found()``."""
+-    start, end = TimeParser.parse(time_period, start_date, end_date)
++    """The Usage tab of one application: the chosen ``view``'s figures, histogram, and the all-time ones.
++
++    Out of scope, purging and unknown ids all answer the hosted ``not_found()``. The window is the view's, limited by
++    the configured retention (``retention_limited`` says so). A bucket that ends on or before the release date has
++    ``None`` figures (empty, not zero); the one holding the release moment keeps its numbers.
++    """
++    window = view_window(view, _now(), config.HOSTED_USAGE_RETENTION_DAYS)
+     wanted = as_uuid(app_id)
+     async with sessions() as session:
+         scope = await usage_scope(session, user)
+@@ -193,20 +184,35 @@ async def app_usage(  # noqa: PLR0913 - keyword-only query options
+         first_data = await usage_repository.first_data_date(session)
+ 
+     try:
+-        figures: AppPeriodUsage | None = await handler.for_app(wanted, start, end)
++        figures: AppPeriodUsage | None = await handler.for_app(wanted, window.start, window.end, window.interval)
+     except PeriodUnavailable:
+         figures = None
+     total_users, last_opened = all_time.get(wanted, (0, None))
+-    days = _days(start, end)
+     return {
+         "app_id": str(wanted),
+-        "period_start": start.isoformat(),
+-        "period_end": end.isoformat(),
++        "view": window.view,
++        "interval": window.interval,
++        "period_start": window.start.isoformat(),
++        "period_end": window.end.isoformat(),
++        "retention_limited": window.retention_limited,
+         "first_data_date": _first_data_date(first_data),
+         "period_available": figures is not None,
+         "opens": figures.opens if figures else None,
+         "unique_users": figures.unique_users if figures else None,
+-        "daily": [{"date": day, "opens": figures.daily.get(day, 0)} for day in days] if figures else [],
++        "buckets": _buckets(window, figures, first_data) if figures else [],
+         "all_time_unique_users": total_users,
+         "last_opened_at": _iso(last_opened),
+     }
++
++
++def _buckets(window: Any, figures: AppPeriodUsage, first_data: datetime) -> list[dict[str, Any]]:
++    """Every bucket of the window, zero-filled; ``None`` figures for the ones that end on or before the release."""
++    buckets = []
++    for start in bucket_starts(window):
++        key = start.date().isoformat()
++        if bucket_end(window, start) <= first_data:
++            opens = unique = None
++        else:
++            opens, unique = figures.buckets.get(key, (0, 0))
++        buckets.append({"start": key, "opens": opens, "unique_users": unique})
++    return buckets
+diff --git a/tests/codemie/rest_api/router_guards/baselines/openapi.json b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+index 313de2946a..4cab97fd45 100644
+--- a/tests/codemie/rest_api/router_guards/baselines/openapi.json
++++ b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+@@ -12436,7 +12436,7 @@
+         "type": "object"
+       },
+       "HostedUsageAppResponse": {
+-        "description": "Response for /analytics/hosted-applications/{app_id}/usage.",
++        "description": "Response for /analytics/hosted-applications/{app_id}/usage (the application's Usage tab).",
+         "properties": {
+           "all_time_unique_users": {
+             "description": "Distinct users who ever opened it",
+@@ -12448,12 +12448,12 @@
+             "title": "App Id",
+             "type": "string"
+           },
+-          "daily": {
+-            "description": "One entry per day of the period, zero-filled; empty when the period is unavailable",
++          "buckets": {
++            "description": "One entry per day or week of the window, zero-filled; empty when the period is unavailable",
+             "items": {
+-              "$ref": "#/components/schemas/HostedUsageDay"
++              "$ref": "#/components/schemas/HostedUsageBucket"
+             },
+-            "title": "Daily",
++            "title": "Buckets",
+             "type": "array"
+           },
+           "first_data_date": {
+@@ -12468,6 +12468,15 @@
+             "description": "First day with recorded usage (UTC date)",
+             "title": "First Data Date"
+           },
++          "interval": {
++            "description": "Bucket size of the histogram",
++            "enum": [
++              "day",
++              "week"
++            ],
++            "title": "Interval",
++            "type": "string"
++          },
+           "last_opened_at": {
+             "anyOf": [
+               {
+@@ -12489,7 +12498,7 @@
+                 "type": "null"
+               }
+             ],
+-            "description": "Published opens in the period; null when the period is unavailable",
++            "description": "Published opens in the window; null when the period is unavailable",
+             "title": "Opens"
+           },
+           "period_available": {
+@@ -12499,15 +12508,21 @@
+             "type": "boolean"
+           },
+           "period_end": {
+-            "description": "End of the resolved time window (ISO 8601, UTC)",
++            "description": "End of the window (ISO 8601, UTC)",
+             "title": "Period End",
+             "type": "string"
+           },
+           "period_start": {
+-            "description": "Start of the resolved time window (ISO 8601, UTC)",
++            "description": "Start of the window (ISO 8601, UTC), after the retention limit",
+             "title": "Period Start",
+             "type": "string"
+           },
++          "retention_limited": {
++            "default": false,
++            "description": "True when the configured retention of the metrics store moved the window start up",
++            "title": "Retention Limited",
++            "type": "boolean"
++          },
+           "unique_users": {
+             "anyOf": [
+               {
+@@ -12517,71 +12532,34 @@
+                 "type": "null"
+               }
+             ],
+-            "description": "Distinct users who opened it in the period; null when the period is unavailable",
++            "description": "Distinct users who opened it in the window; null when the period is unavailable",
+             "title": "Unique Users"
++          },
++          "view": {
++            "description": "The view that was asked for",
++            "enum": [
++              "daily_30d",
++              "weekly_6m"
++            ],
++            "title": "View",
++            "type": "string"
+           }
+         },
+         "required": [
+           "app_id",
++          "view",
++          "interval",
+           "period_start",
+           "period_end",
+-          "daily",
++          "buckets",
+           "all_time_unique_users"
+         ],
+         "title": "HostedUsageAppResponse",
+         "type": "object"
+       },
+-      "HostedUsageDay": {
+-        "description": "Opens on one UTC day.",
++      "HostedUsageBucket": {
++        "description": "Opens and unique users inside one UTC day or week; ``null`` before the release date (empty, not zero).",
+         "properties": {
+-          "date": {
+-            "description": "UTC date",
+-            "title": "Date",
+-            "type": "string"
+-          },
+-          "opens": {
+-            "description": "Published opens that day",
+-            "title": "Opens",
+-            "type": "integer"
+-          }
+-        },
+-        "required": [
+-          "date",
+-          "opens"
+-        ],
+-        "title": "HostedUsageDay",
+-        "type": "object"
+-      },
+-      "HostedUsageItem": {
+-        "description": "Usage of one hosted application in the list view.",
+-        "properties": {
+-          "all_time_unique_users": {
+-            "description": "Distinct users who ever opened it",
+-            "title": "All Time Unique Users",
+-            "type": "integer"
+-          },
+-          "app_id": {
+-            "description": "Hosted application id",
+-            "title": "App Id",
+-            "type": "string"
+-          },
+-          "last_opened_at": {
+-            "anyOf": [
+-              {
+-                "type": "string"
+-              },
+-              {
+-                "type": "null"
+-              }
+-            ],
+-            "description": "Last open (ISO 8601), all time",
+-            "title": "Last Opened At"
+-          },
+-          "name": {
+-            "description": "Application name",
+-            "title": "Name",
+-            "type": "string"
+-          },
+           "opens": {
+             "anyOf": [
+               {
+@@ -12591,23 +12569,13 @@
+                 "type": "null"
+               }
+             ],
+-            "description": "Published opens in the period; null when the period is unavailable",
++            "description": "Published opens in the bucket; null before the release date",
+             "title": "Opens"
+           },
+-          "owner": {
+-            "$ref": "#/components/schemas/HostedUsageOwner"
+-          },
+-          "project": {
+-            "anyOf": [
+-              {
+-                "type": "string"
+-              },
+-              {
+-                "type": "null"
+-              }
+-            ],
+-            "description": "Project the application belongs to",
+-            "title": "Project"
++          "start": {
++            "description": "First UTC day of the bucket (YYYY-MM-DD); weeks start on Monday",
++            "title": "Start",
++            "type": "string"
+           },
+           "unique_users": {
+             "anyOf": [
+@@ -12618,97 +12586,14 @@
+                 "type": "null"
+               }
+             ],
+-            "description": "Distinct users who opened it in the period; null when the period is unavailable",
++            "description": "Distinct users who opened it in the bucket; null before the release date. Bucket uniques do not add up to the period's unique users",
+             "title": "Unique Users"
+           }
+         },
+         "required": [
+-          "app_id",
+-          "name",
+-          "owner",
+-          "all_time_unique_users"
++          "start"
+         ],
+-        "title": "HostedUsageItem",
+-        "type": "object"
+-      },
+-      "HostedUsageListResponse": {
+-        "description": "Response for /analytics/hosted-applications/usage.",
+-        "properties": {
+-          "first_data_date": {
+-            "anyOf": [
+-              {
+-                "type": "string"
+-              },
+-              {
+-                "type": "null"
+-              }
+-            ],
+-            "description": "First day with recorded usage (UTC date)",
+-            "title": "First Data Date"
+-          },
+-          "items": {
+-            "items": {
+-              "$ref": "#/components/schemas/HostedUsageItem"
+-            },
+-            "title": "Items",
+-            "type": "array"
+-          },
+-          "page": {
+-            "description": "Current page number (zero-indexed)",
+-            "title": "Page",
+-            "type": "integer"
+-          },
+-          "per_page": {
+-            "description": "Items per page",
+-            "title": "Per Page",
+-            "type": "integer"
+-          },
+-          "period_available": {
+-            "default": true,
+-            "description": "False when the period figures could not be read; they are null",
+-            "title": "Period Available",
+-            "type": "boolean"
+-          },
+-          "period_end": {
+-            "description": "End of the resolved time window (ISO 8601, UTC)",
+-            "title": "Period End",
+-            "type": "string"
+-          },
+-          "period_start": {
+-            "description": "Start of the resolved time window (ISO 8601, UTC)",
+-            "title": "Period Start",
+-            "type": "string"
+-          },
+-          "total": {
+-            "description": "Applications in scope",
+-            "title": "Total",
+-            "type": "integer"
+-          }
+-        },
+-        "required": [
+-          "period_start",
+-          "period_end",
+-          "total",
+-          "page",
+-          "per_page",
+-          "items"
+-        ],
+-        "title": "HostedUsageListResponse",
+-        "type": "object"
+-      },
+-      "HostedUsageOwner": {
+-        "description": "Owner of a hosted application; the display name is the only personal field exposed.",
+-        "properties": {
+-          "display_name": {
+-            "description": "Display name of the application owner",
+-            "title": "Display Name",
+-            "type": "string"
+-          }
+-        },
+-        "required": [
+-          "display_name"
+-        ],
+-        "title": "HostedUsageOwner",
++        "title": "HostedUsageBucket",
+         "type": "object"
+       },
+       "IdeChatRequest": {
+@@ -52842,11 +52727,26 @@
+     },
+     "/v1/analytics/hosted-applications/usage": {
+       "get": {
+-        "description": "Opens and distinct users per hosted application for the time window given by `time_period` or `start_date`/`end_date` (default: last 30 days), plus all-time distinct users and last open. Platform admins, maintainers and auditors see every active application, others the active applications they manage (as creator or project admin, in any project). **Paging:** `page` is zero-indexed.",
++        "description": "Opens and distinct users per hosted application, grouped by application, for the time window given by `time_period` or `start_date`/`end_date` (default: last 30 days). Like the other Insights tables, what is visible follows the caller's analytics role (platform admins and auditors see every open, a project admin the opens by users of their projects, a plain user their own) and the `projects` and `users` filters apply. `manageable` tells whether the caller manages the application, so the UI can link to its details page. **Paging:** `page` is zero-indexed.",
+         "operationId": "get_hosted_usage_v1_analytics_hosted_applications_usage_get",
+         "parameters": [
+           {
+-            "description": "Predefined time period (e.g. last_7_days, last_30_days); used when no custom range is given",
++            "description": "Sort key, descending",
++            "in": "query",
++            "name": "sort",
++            "required": false,
++            "schema": {
++              "default": "opens",
++              "description": "Sort key, descending",
++              "enum": [
++                "opens",
++                "unique_users"
++              ],
++              "title": "Sort",
++              "type": "string"
++            }
++          },
++          {
+             "in": "query",
+             "name": "time_period",
+             "required": false,
+@@ -52859,12 +52759,10 @@
+                   "type": "null"
+                 }
+               ],
+-              "description": "Predefined time period (e.g. last_7_days, last_30_days); used when no custom range is given",
+               "title": "Time Period"
+             }
+           },
+           {
+-            "description": "Start of a custom time range (ISO 8601)",
+             "in": "query",
+             "name": "start_date",
+             "required": false,
+@@ -52878,12 +52776,10 @@
+                   "type": "null"
+                 }
+               ],
+-              "description": "Start of a custom time range (ISO 8601)",
+               "title": "Start Date"
+             }
+           },
+           {
+-            "description": "End of a custom time range (ISO 8601)",
+             "in": "query",
+             "name": "end_date",
+             "required": false,
+@@ -52897,47 +52793,58 @@
+                   "type": "null"
+                 }
+               ],
+-              "description": "End of a custom time range (ISO 8601)",
+               "title": "End Date"
+             }
+           },
+           {
+-            "description": "Sort key, descending",
+             "in": "query",
+-            "name": "sort",
++            "name": "users",
+             "required": false,
+             "schema": {
+-              "default": "opens",
+-              "description": "Sort key, descending",
+-              "enum": [
+-                "opens",
+-                "unique_users"
++              "anyOf": [
++                {
++                  "type": "string"
++                },
++                {
++                  "type": "null"
++                }
+               ],
+-              "title": "Sort",
+-              "type": "string"
++              "title": "Users"
++            }
++          },
++          {
++            "in": "query",
++            "name": "projects",
++            "required": false,
++            "schema": {
++              "anyOf": [
++                {
++                  "type": "string"
++                },
++                {
++                  "type": "null"
++                }
++              ],
++              "title": "Projects"
+             }
+           },
+           {
+-            "description": "Page number (zero-indexed)",
+             "in": "query",
+             "name": "page",
+             "required": false,
+             "schema": {
+               "default": 0,
+-              "description": "Page number (zero-indexed)",
+               "minimum": 0,
+               "title": "Page",
+               "type": "integer"
+             }
+           },
+           {
+-            "description": "Items per page",
+             "in": "query",
+             "name": "per_page",
+             "required": false,
+             "schema": {
+               "default": 20,
+-              "description": "Items per page",
+               "maximum": 1000,
+               "minimum": 1,
+               "title": "Per Page",
+@@ -52950,7 +52857,7 @@
+             "content": {
+               "application/json": {
+                 "schema": {
+-                  "$ref": "#/components/schemas/HostedUsageListResponse"
++                  "$ref": "#/components/schemas/TabularResponse"
+                 }
+               }
+             },
+@@ -52975,7 +52882,7 @@
+             "X-Bind-Key": []
+           }
+         ],
+-        "summary": "Usage of hosted applications in the caller's scope",
++        "summary": "Hosted application opens in the caller's analytics scope",
+         "tags": [
+           "Dashboard Analytics"
+         ]
+@@ -52983,7 +52890,7 @@
+     },
+     "/v1/analytics/hosted-applications/{app_id}/usage": {
+       "get": {
+-        "description": "Daily (UTC) opens, totals and distinct users of one application for the time window given by `time_period` or `start_date`/`end_date` (default: last 30 days). An application outside the caller's scope answers 404 exactly like a missing one.",
++        "description": "Opens and distinct users of one application, across every user who opened it, for the chosen `view`: `daily_30d` (last 30 days, by day; default) or `weekly_6m` (last 6 months, by ISO week, Monday start), UTC. The histogram has opens and distinct users per bucket (bucket uniques do not add up to the window's unique users), zero-filled; buckets before the release date are null. The window never starts before the configured retention of the metrics store (`HOSTED_USAGE_RETENTION_DAYS`): then `retention_limited` is true and `period_start` is the guarded start. Also all-time distinct users and the last open. Aggregates only. Access is checked against the application, not the analytics role: its creator, a project admin of its project, a platform admin or maintainer and auditors may read it; any other caller gets 404, exactly like a missing application.",
+         "operationId": "get_hosted_app_usage_v1_analytics_hosted_applications__app_id__usage_get",
+         "parameters": [
+           {
+@@ -52996,59 +52903,19 @@
+             }
+           },
+           {
+-            "description": "Predefined time period (e.g. last_7_days, last_30_days); used when no custom range is given",
+-            "in": "query",
+-            "name": "time_period",
+-            "required": false,
+-            "schema": {
+-              "anyOf": [
+-                {
+-                  "type": "string"
+-                },
+-                {
+-                  "type": "null"
+-                }
+-              ],
+-              "description": "Predefined time period (e.g. last_7_days, last_30_days); used when no custom range is given",
+-              "title": "Time Period"
+-            }
+-          },
+-          {
+-            "description": "Start of a custom time range (ISO 8601)",
+-            "in": "query",
+-            "name": "start_date",
+-            "required": false,
+-            "schema": {
+-              "anyOf": [
+-                {
+-                  "format": "date-time",
+-                  "type": "string"
+-                },
+-                {
+-                  "type": "null"
+-                }
+-              ],
+-              "description": "Start of a custom time range (ISO 8601)",
+-              "title": "Start Date"
+-            }
+-          },
+-          {
+-            "description": "End of a custom time range (ISO 8601)",
++            "description": "`daily_30d` (last 30 days, by day) or `weekly_6m` (last 6 months, by week)",
+             "in": "query",
+-            "name": "end_date",
++            "name": "view",
+             "required": false,
+             "schema": {
+-              "anyOf": [
+-                {
+-                  "format": "date-time",
+-                  "type": "string"
+-                },
+-                {
+-                  "type": "null"
+-                }
++              "default": "daily_30d",
++              "description": "`daily_30d` (last 30 days, by day) or `weekly_6m` (last 6 months, by week)",
++              "enum": [
++                "daily_30d",
++                "weekly_6m"
+               ],
+-              "description": "End of a custom time range (ISO 8601)",
+-              "title": "End Date"
++              "title": "View",
++              "type": "string"
+             }
+           }
+         ],
+@@ -53082,7 +52949,7 @@
+             "X-Bind-Key": []
+           }
+         ],
+-        "summary": "Usage of one hosted application",
++        "summary": "Usage of one hosted application (the application's Usage tab)",
+         "tags": [
+           "Dashboard Analytics"
+         ]
+diff --git a/tests/codemie/rest_api/routers/test_hosted_usage_routes.py b/tests/codemie/rest_api/routers/test_hosted_usage_routes.py
+index 9ee5c8a92f..c07888dfbe 100644
+--- a/tests/codemie/rest_api/routers/test_hosted_usage_routes.py
++++ b/tests/codemie/rest_api/routers/test_hosted_usage_routes.py
+@@ -14,7 +14,6 @@
+ 
+ """Hosted application usage analytics routes."""
+ 
+-from datetime import datetime, timezone
+ from types import SimpleNamespace
+ 
+ import httpx
+@@ -32,35 +31,37 @@ from codemie.service.analytics.time_parser import TimeParser
+ 
+ APP_ID = "6f1c1a52-3a43-4d55-9d43-0d6f1d7b3a10"
+ LIST_BODY = {
+-    "first_data_date": "2026-11-01",
+-    "period_start": "2026-10-18T00:00:00+00:00",
+-    "period_end": "2026-11-16T12:00:00+00:00",
+-    "period_available": True,
+-    "total": 1,
+-    "page": 0,
+-    "per_page": 20,
+-    "items": [
+-        {
+-            "app_id": APP_ID,
+-            "name": "Demo",
+-            "project": "p1",
+-            "owner": {"display_name": "Ann"},
+-            "opens": 5,
+-            "unique_users": 2,
+-            "all_time_unique_users": 3,
+-            "last_opened_at": None,
+-        }
+-    ],
++    "data": {
++        "columns": [
++            {"id": "app_id", "label": "Application ID", "type": "string"},
++            {"id": "name", "label": "Application", "type": "string"},
++            {"id": "opens", "label": "Opens", "type": "number"},
++        ],
++        "rows": [{"app_id": APP_ID, "name": "Demo", "opens": 5}],
++    },
++    "metadata": {
++        "timestamp": "2026-11-16T12:00:00+00:00",
++        "data_as_of": "2026-11-16T12:00:00+00:00",
++        "filters_applied": {"time_period": "last_7_days", "users": ["a"], "projects": ["p1"]},
++        "execution_time_ms": 1.5,
++    },
++    "pagination": {"page": 0, "per_page": 20, "total_count": 1, "has_more": False},
+ }
+ APP_BODY = {
+     "app_id": APP_ID,
+-    "period_start": "2026-11-10T00:00:00+00:00",
+-    "period_end": "2026-11-16T12:00:00+00:00",
++    "view": "daily_30d",
++    "interval": "day",
++    "period_start": "2026-10-20T00:00:00+00:00",
++    "period_end": "2026-11-18T12:00:00+00:00",
++    "retention_limited": False,
+     "first_data_date": "2026-11-01",
+     "period_available": True,
+     "opens": 5,
+     "unique_users": 2,
+-    "daily": [{"date": "2026-11-16", "opens": 5}],
++    "buckets": [
++        {"start": "2026-10-31", "opens": None, "unique_users": None},
++        {"start": "2026-11-18", "opens": 5, "unique_users": 2},
++    ],
+     "all_time_unique_users": 3,
+     "last_opened_at": None,
+ }
+@@ -85,7 +86,7 @@ def client(app):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_passes_the_time_filters(monkeypatch):
++async def test_list_is_tabular_and_passes_the_common_filters(monkeypatch):
+     seen = {}
+ 
+     async def fake(repository, handler, user, **kwargs):
+@@ -95,15 +96,21 @@ async def test_list_passes_the_time_filters(monkeypatch):
+     monkeypatch.setattr(routes.usage_service, "list_usage", fake)
+     async with client(build()) as c:
+         response = await c.get(
+-            "/v1/analytics/hosted-applications/usage?time_period=last_7_days&sort=unique_users&page=2&per_page=5"
++            "/v1/analytics/hosted-applications/usage?time_period=last_7_days&users=a,b&projects=p1"
++            "&sort=unique_users&page=2&per_page=5"
+         )
+     assert response.status_code == 200
+-    assert response.json() == LIST_BODY
++    body = response.json()
++    assert set(body) >= {"data", "metadata", "pagination"}
++    assert body["data"]["rows"] == LIST_BODY["data"]["rows"]
++    assert body["metadata"]["filters_applied"]["projects"] == ["p1"]
+     assert response.headers["cache-control"] == "no-store"
+     assert seen == {
+         "time_period": "last_7_days",
+         "start_date": None,
+         "end_date": None,
++        "users": ["a", "b"],
++        "projects": ["p1"],
+         "sort": "unique_users",
+         "page": 2,
+         "per_page": 5,
+@@ -126,29 +133,53 @@ async def test_fixed_usage_path_is_not_taken_as_app_id(monkeypatch):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_one_app_passes_the_custom_range(monkeypatch):
++@pytest.mark.parametrize(("query", "view"), [("", "daily_30d"), ("?view=weekly_6m", "weekly_6m")])
++async def test_one_app_takes_the_view_and_defaults_to_the_daily_one(monkeypatch, query, view):
+     seen = {}
+ 
+     async def fake(repository, handler, user, app_id, **kwargs):
+         seen.update(app_id=app_id, **kwargs)
+         return APP_BODY
+ 
++    monkeypatch.setattr(routes.usage_service, "app_usage", fake)
++    async with client(build()) as c:
++        response = await c.get(f"/v1/analytics/hosted-applications/{APP_ID}/usage{query}")
++    assert response.status_code == 200 and response.json() == APP_BODY
++    assert seen == {"app_id": APP_ID, "view": view}
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("query", ["view=monthly", "view=", "view=daily_30d,weekly_6m"])
++async def test_one_app_rejects_an_unknown_view(monkeypatch, query):
++    async def boom(*args, **kwargs):
++        raise AssertionError("an unknown view must not reach the service")
++
++    monkeypatch.setattr(routes.usage_service, "app_usage", boom)
++    async with client(build()) as c:
++        response = await c.get(f"/v1/analytics/hosted-applications/{APP_ID}/usage?{query}")
++    assert response.status_code == 422
++
++
++@pytest.mark.asyncio
++async def test_one_app_takes_no_time_range_and_no_users_or_projects_filters(monkeypatch):
++    seen = {}
++
++    async def fake(repository, handler, user, app_id, **kwargs):
++        seen.update(kwargs)
++        return APP_BODY
++
+     monkeypatch.setattr(routes.usage_service, "app_usage", fake)
+     async with client(build()) as c:
+         response = await c.get(
+-            f"/v1/analytics/hosted-applications/{APP_ID}/usage?start_date=2026-11-01T00:00:00Z&end_date=2026-11-10T00:00:00Z"
++            f"/v1/analytics/hosted-applications/{APP_ID}/usage"
++            "?time_period=last_7_days&start_date=2026-11-01T00:00:00Z&end_date=2026-11-10T00:00:00Z&users=a&projects=p"
+         )
+-    assert response.status_code == 200 and response.json() == APP_BODY
+-    assert seen == {
+-        "app_id": APP_ID,
+-        "time_period": None,
+-        "start_date": datetime(2026, 11, 1, tzinfo=timezone.utc),
+-        "end_date": datetime(2026, 11, 10, tzinfo=timezone.utc),
+-    }
++    assert response.status_code == 200
++    assert set(seen) == {"view"}
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_old_period_param_and_foreign_filters_are_ignored(monkeypatch):
++async def test_list_ignores_the_old_period_param_and_has_no_usage_scope(monkeypatch):
+     seen = {}
+ 
+     async def fake(repository, handler, user, **kwargs):
+@@ -157,14 +188,14 @@ async def test_old_period_param_and_foreign_filters_are_ignored(monkeypatch):
+ 
+     monkeypatch.setattr(routes.usage_service, "list_usage", fake)
+     async with client(build()) as c:
+-        response = await c.get("/v1/analytics/hosted-applications/usage?period=7&users=a@b.c&projects=p")
++        response = await c.get("/v1/analytics/hosted-applications/usage?period=7&usage_scope=all")
+     assert response.status_code == 200
+     assert seen["time_period"] is None
+-    assert not {"period", "users", "projects"} & seen.keys()
++    assert not {"period", "usage_scope"} & seen.keys()
+ 
+ 
+ @pytest.mark.asyncio
+-@pytest.mark.parametrize("path", ["usage", f"{APP_ID}/usage"])
++@pytest.mark.parametrize("path", ["usage"])
+ @pytest.mark.parametrize(
+     "query",
+     [
+diff --git a/tests/codemie/service/analytics/test_hosted_usage_handler.py b/tests/codemie/service/analytics/test_hosted_usage_handler.py
+index b59a772e3a..188160469c 100644
+--- a/tests/codemie/service/analytics/test_hosted_usage_handler.py
++++ b/tests/codemie/service/analytics/test_hosted_usage_handler.py
+@@ -19,7 +19,8 @@ from uuid import uuid4
+ 
+ import pytest
+ 
+-from codemie.service.analytics.handlers.hosted_usage_handler import HostedUsageHandler, PeriodUnavailable
++from codemie.service.analytics.handlers.hosted_usage_handler import HostedUsageHandler, PeriodUnavailable, RankedApps
++from codemie.service.analytics.query_pipeline import AnalyticsQueryFilters
+ 
+ START = datetime(2026, 11, 10, tzinfo=timezone.utc)
+ END = datetime(2026, 11, 16, 12, tzinfo=timezone.utc)
+@@ -37,24 +38,61 @@ class FakeEs:
+         return self.response
+ 
+ 
++class FakePipeline:
++    """Stands in for AnalyticsQueryPipeline: a fixed secure query and a recorded aggregation search."""
++
++    def __init__(self, response=None):
++        self.bodies = []
++        self.queries = []
++        self.response = response or {"aggregations": {}}
++
++    def secure_query(self, start, end, query_filters):
++        self.queries.append((start, end, query_filters))
++        return {"bool": {"must": [], "filter": [{"term": {"secure": "yes"}}]}}
++
++    async def search_aggregation(self, body):
++        self.bodies.append(body)
++        return self.response
++
++
++QUERY_FILTERS = AnalyticsQueryFilters(metric_filters=["hosted_application_open_total"])
++
++
++def buckets_response(rows, total):
++    return {
++        "aggregations": {
++            "apps": {
++                "buckets": [
++                    {"key": str(app_id), "doc_count": opens, "unique_users": {"value": users}}
++                    for app_id, opens, users in rows
++                ]
++            },
++            "total_apps": {"value": total},
++        }
++    }
++
++
+ def filters(body):
+     return body["query"]["bool"]["filter"]
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_ranked_filters_on_metric_time_and_listed_ids_and_asks_terms_with_cardinality():
+-    es = FakeEs()
+-    ids = [uuid4(), uuid4()]
+-    await HostedUsageHandler(es).ranked(ids, START, END, "opens", size=2)
++async def test_ranked_keeps_the_secure_query_and_adds_the_purpose():
++    pipeline = FakePipeline()
++    await HostedUsageHandler(FakeEs()).ranked(pipeline, START, END, QUERY_FILTERS, "opens", size=2)
+ 
+-    (body,) = es.bodies
+-    assert filters(body)[0] == METRIC
+-    assert filters(body)[1] == PURPOSE
+-    assert filters(body)[2] == {"range": {"@timestamp": {"gte": START.isoformat(), "lte": END.isoformat()}}}
+-    assert filters(body)[3] == {"terms": {"attributes.hosted_app_id.keyword": [str(i) for i in ids]}}
+-    assert len(filters(body)) == 4
++    (body,) = pipeline.bodies
++    assert pipeline.queries == [(START, END, QUERY_FILTERS)]
++    assert filters(body) == [{"term": {"secure": "yes"}}, PURPOSE]
+     assert body["size"] == 0
+-    apps = body["aggs"]["apps"]
++
++
++@pytest.mark.asyncio
++async def test_ranked_buckets_by_app_id_sorted_by_opens_with_unique_users():
++    pipeline = FakePipeline()
++    await HostedUsageHandler(FakeEs()).ranked(pipeline, START, END, QUERY_FILTERS, "opens", size=2)
++
++    apps = pipeline.bodies[0]["aggs"]["apps"]
+     assert apps["terms"] == {
+         "field": "attributes.hosted_app_id.keyword",
+         "size": 2,
+@@ -67,90 +105,94 @@ async def test_ranked_filters_on_metric_time_and_listed_ids_and_asks_terms_with_
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_no_ids_means_no_query_and_no_figures():
+-    es = FakeEs()
+-    assert await HostedUsageHandler(es).ranked([], START, END, "opens", size=5) == []
+-    assert es.bodies == []
++async def test_ranked_by_unique_users_orders_on_the_cardinality_sub_aggregation():
++    pipeline = FakePipeline()
++    await HostedUsageHandler(FakeEs()).ranked(pipeline, START, END, QUERY_FILTERS, "unique_users", size=4)
++
++    terms = pipeline.bodies[0]["aggs"]["apps"]["terms"]
++    assert terms["order"] == [{"unique_users": "desc"}, {"_key": "asc"}]
++    assert terms["size"] == 4
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_ranked_parses_buckets_into_opens_and_unique_users_by_id():
++async def test_ranked_reports_the_total_from_a_cardinality_and_parses_the_rows():
+     first, second = uuid4(), uuid4()
+-    es = FakeEs(
+-        {
+-            "aggregations": {
+-                "apps": {
+-                    "buckets": [
+-                        {"key": str(first), "doc_count": 5, "unique_users": {"value": 3}},
+-                        {"key": str(second), "doc_count": 1, "unique_users": {"value": 1}},
+-                    ]
+-                }
+-            }
+-        }
+-    )
+-    result = await HostedUsageHandler(es).ranked([first, second], START, END, "opens", size=2)
+-    assert result == [(first, 5, 3), (second, 1, 1)]
++    pipeline = FakePipeline(buckets_response([(first, 5, 3), (second, 1, 1)], total=7))
++    result = await HostedUsageHandler(FakeEs()).ranked(pipeline, START, END, QUERY_FILTERS, "opens", size=2)
++
++    assert pipeline.bodies[0]["aggs"]["total_apps"]["cardinality"] == {
++        "field": "attributes.hosted_app_id.keyword",
++        "precision_threshold": 3000,
++    }
++    assert result == RankedApps(rows=[(first, 5, 3), (second, 1, 1)], total=7)
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_for_app_asks_a_daily_utc_histogram_with_total_and_cardinality():
++async def test_ranked_with_no_room_asks_nothing():
++    pipeline = FakePipeline()
++    assert await HostedUsageHandler(FakeEs()).ranked(
++        pipeline, START, END, QUERY_FILTERS, "opens", size=0
++    ) == RankedApps([], 0)
++    assert pipeline.bodies == []
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("interval", ["day", "week"])
++async def test_for_app_asks_one_histogram_with_unique_users_per_bucket(interval):
+     app_id = uuid4()
+-    es = FakeEs(
+-        {
+-            "aggregations": {
+-                "daily": {
+-                    "buckets": [
+-                        {"key_as_string": "2026-11-10", "doc_count": 2},
+-                        {"key_as_string": "2026-11-12", "doc_count": 4},
+-                    ]
+-                },
+-                "opens": {"value": 6},
+-                "unique_users": {"value": 3},
+-            }
+-        }
+-    )
+-    figures = await HostedUsageHandler(es).for_app(app_id, START, END)
++    es = FakeEs()
++    await HostedUsageHandler(es).for_app(app_id, START, END, interval)
+ 
+-    body = es.bodies[0]
++    (body,) = es.bodies
+     assert filters(body)[1] == PURPOSE
+     assert filters(body)[3] == {"term": {"attributes.hosted_app_id.keyword": str(app_id)}}
+-    assert body["aggs"]["daily"]["date_histogram"] == {
++    assert len(filters(body)) == 4
++    histogram = body["aggs"]["buckets"]
++    assert histogram["date_histogram"] == {
+         "field": "@timestamp",
+-        "calendar_interval": "day",
++        "calendar_interval": interval,
+         "time_zone": "UTC",
+         "format": "yyyy-MM-dd",
++        "min_doc_count": 0,
++    }
++    assert histogram["aggs"]["unique_users"]["cardinality"] == {
++        "field": "attributes.user_id.keyword",
++        "precision_threshold": 3000,
+     }
+     assert body["aggs"]["unique_users"]["cardinality"]["precision_threshold"] == 3000
+-    assert figures.opens == 6
+-    assert figures.unique_users == 3
+-    assert figures.daily == {"2026-11-10": 2, "2026-11-12": 4}
++    assert "value_count" in body["aggs"]["opens"]
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_for_app_without_hits_is_zero():
+-    figures = await HostedUsageHandler(FakeEs()).for_app(uuid4(), START, END)
+-    assert (figures.opens, figures.unique_users, figures.daily) == (0, 0, {})
+-
++async def test_for_app_parses_buckets_into_opens_and_unique_users():
++    es = FakeEs(
++        {
++            "aggregations": {
++                "buckets": {
++                    "buckets": [
++                        {"key_as_string": "2026-11-10", "doc_count": 2, "unique_users": {"value": 2}},
++                        {"key_as_string": "2026-11-12", "doc_count": 4, "unique_users": {"value": 1}},
++                    ]
++                },
++                "opens": {"value": 6},
++                "unique_users": {"value": 2},
++            }
++        }
++    )
++    figures = await HostedUsageHandler(es).for_app(uuid4(), START, END, "day")
+ 
+-@pytest.mark.asyncio
+-async def test_ranked_by_unique_users_orders_on_the_cardinality_sub_aggregation():
+-    es = FakeEs()
+-    await HostedUsageHandler(es).ranked([uuid4()], START, END, "unique_users", size=4)
+-    terms = es.bodies[0]["aggs"]["apps"]["terms"]
+-    assert terms["order"] == [{"unique_users": "desc"}, {"_key": "asc"}]
+-    assert terms["size"] == 4
++    assert (figures.opens, figures.unique_users) == (6, 2)  # the period's uniques, not the sum of the buckets' (3)
++    assert figures.buckets == {"2026-11-10": (2, 2), "2026-11-12": (4, 1)}
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_ranked_with_no_room_asks_nothing():
+-    es = FakeEs()
+-    assert await HostedUsageHandler(es).ranked([uuid4()], START, END, "opens", size=0) == []
+-    assert es.bodies == []
++async def test_for_app_without_hits_is_zero():
++    figures = await HostedUsageHandler(FakeEs()).for_app(uuid4(), START, END, "week")
++    assert (figures.opens, figures.unique_users, figures.buckets) == (0, 0, {})
+ 
+ 
+ @pytest.mark.asyncio
+-@pytest.mark.parametrize("call", ["ranked", "for_app"])
+-async def test_an_unavailable_elasticsearch_is_reported_not_zero(call):
++async def test_an_unavailable_elasticsearch_is_reported_not_zero_for_one_app():
+     from fastapi import status
+ 
+     from codemie.core.exceptions import ExtendedHTTPException
+@@ -159,9 +201,5 @@ async def test_an_unavailable_elasticsearch_is_reported_not_zero(call):
+         async def execute_aggregation_query(self, body, **_):
+             raise ExtendedHTTPException(code=status.HTTP_503_SERVICE_UNAVAILABLE, message="down")
+ 
+-    handler = HostedUsageHandler(Down())
+     with pytest.raises(PeriodUnavailable):
+-        if call == "ranked":
+-            await handler.ranked([uuid4()], START, END, "opens", size=1)
+-        else:
+-            await handler.for_app(uuid4(), START, END)
++        await HostedUsageHandler(Down()).for_app(uuid4(), START, END, "day")
+diff --git a/tests/codemie/service/hosted_applications/test_launch.py b/tests/codemie/service/hosted_applications/test_launch.py
+index dc4e74fb54..73694bde7a 100644
+--- a/tests/codemie/service/hosted_applications/test_launch.py
++++ b/tests/codemie/service/hosted_applications/test_launch.py
+@@ -282,24 +282,26 @@ async def test_published_open_creates_the_row_and_emits_once(launch, identity):
+     rows = await open_rows(service, app)
+     assert [(row.user_id) for row in rows] == ["viewer"]
+     emit.assert_called_once()
+-    user, project, hosted_app, emitted_version, purpose = emit.call_args.args
+-    assert (user, project, hosted_app.id, emitted_version, purpose) == (
++    user, hosted_app, emitted_version, purpose = emit.call_args.args
++    assert (user, hosted_app.id, hosted_app.project, hosted_app.is_global, emitted_version, purpose) == (
+         viewer.user,
+-        "demo",
+         UUID(app["id"]),
++        app["project"],
++        True,  # the helper publishes to the marketplace: a global app, attributed to the viewer's default project
+         version_id,
+         "published_view",
+     )
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_open_without_a_default_project_emits_no_project(launch, identity):
++async def test_open_hands_the_app_project_and_global_flag_to_the_event(launch, identity):
+     from unittest.mock import patch
+ 
+     handoff, service, app, _ = await published_app(launch, identity)
+     with patch(LAUNCH + ".usage_events.emit_open") as emit:
+         await handoff.issue(identity("viewer"), app["id"], purpose="published_view")
+-    assert emit.call_args.args[1] is None
++    hosted_app = emit.call_args.args[1]
++    assert (hosted_app.project, hosted_app.is_global) == (app["project"], True)
+ 
+ 
+ @pytest.mark.asyncio
+diff --git a/tests/codemie/service/hosted_applications/test_query_plans.py b/tests/codemie/service/hosted_applications/test_query_plans.py
+index 7969d07c11..e9a32c86fe 100644
+--- a/tests/codemie/service/hosted_applications/test_query_plans.py
++++ b/tests/codemie/service/hosted_applications/test_query_plans.py
+@@ -134,3 +134,21 @@ async def test_unique_user_count_by_app_id_uses_the_primary_key_index(database):
+     probes = [line for line in lines if f"Index Scan on {index}" in line or f"using {index} on" in line]
+     conditions = [line for line in lines if "Index Cond:" in line and "app_id" in line]
+     assert probes and conditions, "\n".join(lines)
++
++
++@pytest.mark.asyncio
++async def test_page_details_by_app_id_uses_the_primary_key_index(database):
++    from uuid import uuid4
++
++    from codemie.repository.hosted_applications.usage_repository import page_details_statement
++
++    engine, _ = database
++
++    @asynccontextmanager
++    async def sessions():
++        async with AsyncSession(engine) as session:
++            yield session
++
++    lines = await plan(sessions, page_details_statement("viewer", [uuid4()]))
++    probes = [line for line in lines if "hosted_applications_pkey" in line]
++    assert probes, "\n".join(lines)
+diff --git a/tests/codemie/service/hosted_applications/test_usage_events.py b/tests/codemie/service/hosted_applications/test_usage_events.py
+index 1224d486f6..45bac6fb78 100644
+--- a/tests/codemie/service/hosted_applications/test_usage_events.py
++++ b/tests/codemie/service/hosted_applications/test_usage_events.py
+@@ -34,8 +34,8 @@ def _user() -> User:
+     return User(id="u-1", name="Ann", email="ann@example.com")
+ 
+ 
+-def _app(project="P1"):
+-    return SimpleNamespace(id=uuid4(), project=project)
++def _app(project="P1", is_global=False):
++    return SimpleNamespace(id=uuid4(), project=project, is_global=is_global)
+ 
+ 
+ def _emit(viewer_project, app=None, user=None):
+@@ -72,6 +72,37 @@ def test_project_is_viewer_default_never_app_project():
+     assert attrs["hosted_app_project"] == "P1"
+ 
+ 
++def _member(*projects: str) -> User:
++    return User(id="u-1", name="Ann", email="ann@example.com", project_names=list(projects))
++
++
++def test_member_of_the_app_project_is_attributed_to_it():
++    payload, _, _ = _emit("P2", app=_app("P1"), user=_member("P1", "P2"))
++
++    attrs = payload["attributes"]
++    assert attrs["project"] == "P1"
++    assert attrs["hosted_app_project"] == "P1"
++
++
++def test_non_member_is_attributed_to_the_default_project():
++    payload, _, _ = _emit("P2", app=_app("P1"), user=_member("P2"))
++
++    assert payload["attributes"]["project"] == "P2"
++    assert payload["attributes"]["hosted_app_project"] == "P1"
++
++
++def test_global_app_is_attributed_to_the_default_project():
++    payload, _, _ = _emit("P2", app=_app("P1", is_global=True), user=_member("P1", "P2"))
++
++    assert payload["attributes"]["project"] == "P2"
++
++
++def test_no_default_and_not_member_omits_project():
++    payload, _, _ = _emit(None, app=_app("P1"), user=_member())
++
++    assert "project" not in payload["attributes"]
++
++
+ def test_project_key_absent_without_viewer_project():
+     payload, _, _ = _emit(None, app=_app("P1"))
+ 
+@@ -124,6 +155,16 @@ def test_event_counts_for_viewer_project_admin_not_app_project_admin():
+     assert _matches(SecureQueryBuilder(_admin_of("P2")).build(), doc)
+ 
+ 
++def test_member_open_counts_for_the_app_project_admin():
++    """AC11a: a member's open is attributed to the app's project, so that project's admin sees it, a stranger's admin does not."""
++    payload, _, _ = _emit("P2", app=_app("P1"), user=_member("P1", "P2"))
++    doc = {f"attributes.{k}.keyword": v for k, v in payload["attributes"].items()}
++    doc["metric_name.keyword"] = payload["metric_name"]
++
++    assert _matches(SecureQueryBuilder(_admin_of("P1")).build(), doc)
++    assert not _matches(SecureQueryBuilder(_admin_of("P2")).build(), doc)
++
++
+ def test_metric_is_activity_only():
+     name = MetricName.HOSTED_APPLICATION_OPEN_TOTAL
+     assert name in MetricName.ACTIVITY_METRICS
+diff --git a/tests/codemie/service/hosted_applications/test_usage_repository.py b/tests/codemie/service/hosted_applications/test_usage_repository.py
+index 2331d32753..9eb70cde31 100644
+--- a/tests/codemie/service/hosted_applications/test_usage_repository.py
++++ b/tests/codemie/service/hosted_applications/test_usage_repository.py
+@@ -91,3 +91,45 @@ async def test_first_data_date_is_the_seed_marker(database):
+         marker = await usage_repository.first_data_date(session)
+         assert marker.tzinfo is not None
+         assert marker == await usage_repository.first_data_date(session)
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    ("persona", "manageable"),
++    [
++        ("admin", {"a1": True, "a2": True, "b1": True}),
++        ("auditor", {"a1": False, "a2": False, "b1": False}),
++        ("padmin_a", {"a1": True, "a2": True, "b1": False}),
++        ("owner_a", {"a1": True, "a2": False, "b1": False}),
++        ("member_a", {"a1": False, "a2": False, "b1": False}),
++    ],
++)
++async def test_page_details_tell_what_the_viewer_manages_in_one_statement(database, persona, manageable):
++    from tests.codemie.core.hosted_applications.test_usage_scope import seed
++
++    engine, _ = database
++    names = await seed(engine)
++    executed = []
++
++    def record(connection, cursor, statement, *args):
++        executed.append(statement)
++
++    async with AsyncSession(engine) as session:
++        event.listen(engine.sync_engine, "before_cursor_execute", record)
++        try:
++            details = await usage_repository.page_details(session, persona, list(names))
++        finally:
++            event.remove(engine.sync_engine, "before_cursor_execute", record)
++
++    assert len(executed) == 1, executed
++    # a3 is purging, so it is not returned for anyone
++    assert {names[app_id]: row.manageable for app_id, row in details.items()} == manageable
++    assert {row.name for row in details.values()} == {"a1", "a2", "b1"}
++    assert {row.project for row in details.values()} == {"a", "b"}
++
++
++@pytest.mark.asyncio
++async def test_page_details_without_ids_asks_nothing(database):
++    engine, _ = database
++    async with AsyncSession(engine) as session:
++        assert await usage_repository.page_details(session, "admin", []) == {}
+diff --git a/tests/codemie/service/hosted_applications/test_usage_service.py b/tests/codemie/service/hosted_applications/test_usage_service.py
+index 2560f8c05a..b7c4f3034d 100644
+--- a/tests/codemie/service/hosted_applications/test_usage_service.py
++++ b/tests/codemie/service/hosted_applications/test_usage_service.py
+@@ -52,18 +52,24 @@ def window(monkeypatch):
+     return fake
+ 
+ 
+-def test_days_is_inclusive_and_utc():
+-    utc = timezone.utc
+-    assert usage_service._days(
+-        datetime(2026, 11, 17, 23, 30, tzinfo=utc), datetime(2026, 11, 18, 0, 10, tzinfo=utc)
+-    ) == [
+-        "2026-11-17",
+-        "2026-11-18",
+-    ]
+-    plus_two = timezone(timedelta(hours=2))
+-    assert usage_service._days(
+-        datetime(2026, 11, 18, 1, tzinfo=plus_two), datetime(2026, 11, 18, 1, tzinfo=plus_two)
+-    ) == ["2026-11-17"]
++ONE_APP_NOW = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)  # a Wednesday
++
++
++@pytest.fixture(autouse=True)
++def clock(monkeypatch):
++    monkeypatch.setattr(usage_service, "_now", lambda: ONE_APP_NOW)
++
++
++async def set_release(engine, when):
++    async with engine.begin() as connection:
++        await connection.execute(text("UPDATE hosted_application_usage_seed SET cutoff_at = :t"), {"t": when})
++
++
++async def seeded(engine, release=datetime(2020, 1, 1, tzinfo=timezone.utc)):
++    """The persona apps, with the release marker far in the past unless a test says otherwise."""
++    names = await seed(engine)
++    await set_release(engine, release)
++    return names
+ 
+ 
+ class FakeEs:
+@@ -82,28 +88,29 @@ class FakeEs:
+             self.on_call()
+         aggs = body["aggs"]
+         if "apps" in aggs:
+-            wanted = {}
+-            for clause in body["query"]["bool"]["filter"]:
+-                if "terms" in clause and "attributes.hosted_app_id.keyword" in clause["terms"]:
+-                    wanted = set(clause["terms"]["attributes.hosted_app_id.keyword"])
+             terms = aggs["apps"]["terms"]
+             by_users = "unique_users" in terms["order"][0]
+             hits = [
+                 (str(app_id), opens, users)
+                 for app_id, label in self.labels.items()
+                 for opens, users in [self.figures.get(label, (0, 0))]
+-                if opens and (not wanted or str(app_id) in wanted)
++                if opens
+             ]
+             hits.sort(key=lambda hit: (-(hit[2] if by_users else hit[1]), hit[0]))
+             buckets = [
+                 {"key": key, "doc_count": opens, "unique_users": {"value": users}}
+                 for key, opens, users in hits[: terms["size"]]
+             ]
+-            return {"aggregations": {"apps": {"buckets": buckets}}}
+-        total = sum(self.daily.values())
++            return {"aggregations": {"apps": {"buckets": buckets}, "total_apps": {"value": len(hits)}}}
++        total = sum(opens for opens, _ in self.daily.values())
+         return {
+             "aggregations": {
+-                "daily": {"buckets": [{"key_as_string": d, "doc_count": n} for d, n in sorted(self.daily.items())]},
++                "buckets": {
++                    "buckets": [
++                        {"key_as_string": d, "doc_count": opens, "unique_users": {"value": users}}
++                        for d, (opens, users) in sorted(self.daily.items())
++                    ]
++                },
+                 "opens": {"value": total},
+                 "unique_users": {"value": 2 if total else 0},
+             }
+@@ -172,95 +179,113 @@ def timestamp_range(body):
+     return next(clause["range"]["@timestamp"] for clause in body["query"]["bool"]["filter"] if "range" in clause)
+ 
+ 
+-@pytest.mark.asyncio
+-@pytest.mark.parametrize(
+-    ("persona", "expected"),
+-    [
+-        ("admin", ["a1", "a2", "b1"]),
+-        ("maintainer", ["a1", "a2", "b1"]),
+-        ("auditor", ["a1", "a2", "b1"]),
+-        ("padmin_a", ["a1", "a2"]),
+-        ("padmin_a_owner_b", ["a1", "a2", "b1"]),
+-        ("owner_a", ["a1"]),
+-        ("member_a", []),
+-        ("external", []),
+-        ("inactive", []),
+-    ],
+-)
+-async def test_list_scope_matrix_per_role(database, persona, expected):  # noqa: F811
+-    engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, es, _ = setup(engine, names, {"a1": (1, 1), "a2": (1, 1), "b1": (1, 1)})
++def test_list_columns_use_the_shared_column_types():
++    types = {column["id"]: column["type"] for column in usage_service.LIST_COLUMNS}
++    assert types["manageable"] == "boolean"  # like the other Insights tables' boolean columns
++    assert types["opens"] == types["unique_users"] == "number"
++
+ 
+-    page = await usage_service.list_usage(repository, handler, make_user(persona))
++COLUMN_IDS = ["app_id", "name", "project", "owner", "opens", "unique_users", "manageable"]
+ 
+-    assert sorted(labels(page)) == expected
+-    assert page["total"] == len(expected)
++
++def rows_by_name(result):
++    return {row["name"]: row for row in result["data"]["rows"]}
++
++
++def names_of(result):
++    return [row["name"] for row in result["data"]["rows"]]
++
++
++def filter_clauses(body):
++    return body["query"]["bool"]["filter"]
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_query_bodies_per_shape(database):  # noqa: F811
++async def test_list_is_a_tabular_response_with_the_filters_echoed(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, es, _ = setup(engine, names, {"a1": (1, 1)})
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names, {"a1": (4, 1), "b1": (2, 2)})
+ 
+-    await usage_service.list_usage(repository, handler, make_user("admin"))
+-    await usage_service.list_usage(repository, handler, make_user("padmin_a"))
+-    await usage_service.list_usage(repository, handler, make_user("owner_a"))
+-
+-    admin, padmin, owner = (body["query"]["bool"]["filter"] for body in es.bodies)
+-    by_label = {label: str(app_id) for app_id, label in names.items()}
+-
+-    def listed(clauses):
+-        assert len(clauses) == 4
+-        (terms,) = [c["terms"] for c in clauses[3:]]
+-        assert list(terms) == ["attributes.hosted_app_id.keyword"]
+-        return sorted(terms["attributes.hosted_app_id.keyword"])
+-
+-    assert listed(admin) == sorted(by_label[label] for label in ("a1", "a2", "b1"))
+-    assert listed(padmin) == sorted(by_label[label] for label in ("a1", "a2"))
+-    assert listed(owner) == [by_label["a1"]]
+-    assert es.bodies[0]["aggs"]["apps"]["terms"] == {
+-        "field": "attributes.hosted_app_id.keyword",
+-        "size": 3,
+-        "order": [{"_count": "desc"}, {"_key": "asc"}],
+-    }
++    result = await usage_service.list_usage(
++        repository, handler, make_user("admin"), time_period="last_7_days", users=["u1"], projects=["a"], per_page=2
++    )
++
++    assert [column["id"] for column in result["data"]["columns"]] == COLUMN_IDS
++    applied = result["metadata"]["filters_applied"]
++    assert (applied["time_period"], applied["users"], applied["projects"]) == ("last_7_days", ["u1"], ["a"])
++    assert (result["pagination"]["page"], result["pagination"]["per_page"]) == (0, 2)
++    assert result["pagination"]["total_count"] == 2
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_zero_fills_apps_without_hits_and_merges_all_time(database):  # noqa: F811
++async def test_list_rows_carry_the_figures_the_owner_name_and_manageable_and_no_all_time_columns(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    opened = NOW - timedelta(days=100)
+-    await add_interactions(engine, names, {"a1": [("u1", opened), ("u2", opened + timedelta(days=1))]})
++    names = await seeded(engine)
++    await add_interactions(engine, names, {"a1": [("u1", NOW), ("u2", NOW)]})
+     repository, handler, _, _ = setup(engine, names, {"a1": (4, 1)})
+ 
+-    page = await usage_service.list_usage(repository, handler, make_user("admin"))
+-
+-    by_name = {item["name"]: item for item in page["items"]}
+-    assert by_name["a1"]["opens"] == 4
+-    assert by_name["a1"]["unique_users"] == 1
+-    # The period figure (1 user) is independent of the all-time one (2 users, opened 100 days ago).
+-    assert by_name["a1"]["all_time_unique_users"] == 2
+-    assert by_name["a1"]["last_opened_at"] == (opened + timedelta(days=1)).isoformat()
+-    assert by_name["a2"] == {
+-        "app_id": by_name["a2"]["app_id"],
+-        "name": "a2",
++    result = await usage_service.list_usage(repository, handler, make_user("owner_a"))
++
++    (row,) = result["data"]["rows"]
++    assert row == {
++        "app_id": row["app_id"],
++        "name": "a1",
+         "project": "a",
+-        "owner": {"display_name": by_name["a2"]["owner"]["display_name"]},
+-        "opens": 0,
+-        "unique_users": 0,
+-        "all_time_unique_users": 0,
+-        "last_opened_at": None,
++        "owner": row["owner"],
++        "opens": 4,
++        "unique_users": 1,
++        "manageable": True,
+     }
+-    assert "period_days" not in page
+-    assert page["first_data_date"]
++    assert UUID(row["app_id"]) and row["owner"]
++    assert "all_time_unique_users" not in row and "last_opened_at" not in row
++    assert {column["id"] for column in result["data"]["columns"]}.isdisjoint(
++        {"all_time_unique_users", "last_opened_at"}
++    )
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    ("persona", "manageable"),
++    [
++        ("admin", {"a1": True, "a2": True, "b1": True}),
++        ("auditor", {"a1": False, "a2": False, "b1": False}),
++        ("padmin_a", {"a1": True, "a2": True, "b1": False}),
++        ("owner_a", {"a1": True, "a2": False, "b1": False}),
++        ("member_a", {"a1": False, "a2": False, "b1": False}),
++    ],
++)
++async def test_list_flags_the_apps_the_viewer_manages(database, persona, manageable):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names, {"a1": (3, 1), "a2": (2, 1), "b1": (1, 1)})
++
++    result = await usage_service.list_usage(repository, handler, make_user(persona))
++
++    assert {name: row["manageable"] for name, row in rows_by_name(result).items()} == manageable
++
++
++@pytest.mark.asyncio
++async def test_list_reaches_elasticsearch_through_the_secure_query_with_the_common_filters(database):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, es, _ = setup(engine, names, {"a1": (1, 1)})
++
++    await usage_service.list_usage(
++        repository, handler, make_user("admin"), users=["u-filter"], projects=["proj-filter"]
++    )
++
++    (body,) = es.bodies
++    clauses = json.dumps(body["query"])  # the secure query puts the project filter in `must`
++    assert "hosted_application_open_total" in clauses
++    assert "published_view" in clauses
++    assert "u-filter" in clauses and "proj-filter" in clauses
++    assert body["aggs"]["apps"]["terms"]["field"] == "attributes.hosted_app_id.keyword"
+ 
+ 
+ @pytest.mark.asyncio
+ async def test_list_sorts_by_opens_or_unique_users(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     figures = {"a1": (5, 1), "a2": (6, 3), "b1": (2, 9)}
+     repository, handler, es, _ = setup(engine, names, figures)
+     admin = make_user("admin")
+@@ -269,60 +294,74 @@ async def test_list_sorts_by_opens_or_unique_users(database):  # noqa: F811
+     by_users = await usage_service.list_usage(repository, handler, admin, sort="unique_users")
+     unknown = await usage_service.list_usage(repository, handler, admin, sort="name")
+ 
+-    assert labels(by_opens) == ["a2", "a1", "b1"]
+-    assert labels(by_users) == ["b1", "a2", "a1"]
+-    assert labels(unknown) == labels(by_opens)
++    assert names_of(by_opens) == ["a2", "a1", "b1"]
++    assert names_of(by_users) == ["b1", "a2", "a1"]
++    assert names_of(unknown) == names_of(by_opens)
+     assert es.bodies[1]["aggs"]["apps"]["terms"]["order"] == [{"unique_users": "desc"}, {"_key": "asc"}]
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_pages_across_the_ranked_and_the_zero_open_applications(database):  # noqa: F811
++async def test_list_pages_from_the_ranking(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, es, _ = setup(engine, names, {"b1": (7, 2)})
++    names = await seeded(engine)
++    repository, handler, es, _ = setup(engine, names, {"a1": (5, 1), "a2": (4, 1), "b1": (3, 1)})
+     admin = make_user("admin")
+ 
+     pages = [await usage_service.list_usage(repository, handler, admin, page=page, per_page=2) for page in (0, 1, 2)]
+ 
+-    # Ranked first, then the applications without opens by name; no page repeats or skips one.
+-    assert [labels(page) for page in pages] == [["b1", "a1"], ["a2"], []]
+-    assert {(page["page"], page["per_page"], page["total"]) for page in pages} == {(0, 2, 3), (1, 2, 3), (2, 2, 3)}
+-    assert [body["aggs"]["apps"]["terms"]["size"] for body in es.bodies] == [2, 3, 3]
++    assert [names_of(page) for page in pages] == [["a1", "a2"], ["b1"], []]
++    assert [body["aggs"]["apps"]["terms"]["size"] for body in es.bodies] == [2, 4, 6]
++    assert {page["pagination"]["total_count"] for page in pages} == {3}
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_ranks_before_cutting_so_the_most_opened_app_is_never_dropped_by_name(database):  # noqa: F811
++async def test_list_leaves_out_apps_that_are_gone_or_not_active_and_does_not_list_apps_without_opens(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, _, _ = setup(engine, names, {"b1": (99, 5), "a1": (1, 1)})
++    names = await seeded(engine)
++    names[uuid4()] = "ghost"  # opened in the metrics store, absent from PostgreSQL (purged and removed)
++    repository, handler, es, _ = setup(engine, names, {"a1": (5, 1), "a3": (9, 9), "ghost": (7, 7)})
+ 
+-    first = await usage_service.list_usage(repository, handler, make_user("admin"), per_page=1)
++    result = await usage_service.list_usage(repository, handler, make_user("admin"))
+ 
+-    assert labels(first) == ["b1"]  # b1 sorts last by name
++    assert names_of(result) == ["a1"]  # a3 is purging, ghost is unknown, a2 and b1 have no opens
++    assert result["pagination"]["total_count"] == 3  # the total is the metrics store's own count
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_without_apps_skips_elasticsearch(database):  # noqa: F811
++async def test_list_without_opens_is_an_empty_table(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, es, _ = setup(engine, names)
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names)
+ 
+-    page = await usage_service.list_usage(repository, handler, make_user("member_a"))
++    result = await usage_service.list_usage(repository, handler, make_user("admin"))
+ 
+-    assert page["items"] == []
+-    assert es.bodies == []
++    assert result["data"]["rows"] == []
++    assert result["pagination"]["total_count"] == 0
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_list_postgres_is_released_before_elasticsearch_and_checked_out_at_most_twice(database):  # noqa: F811
++async def test_list_postgres_is_read_once_after_elasticsearch_and_released_before_it(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     repository, handler, es, sessions = setup(engine, names, {"a1": (1, 1)})
+ 
+     await usage_service.list_usage(repository, handler, make_user("admin"))
+ 
+     assert es.open_sessions == [0]
+-    assert sessions.checkouts <= 2
++    assert sessions.checkouts == 1
++
++
++@pytest.mark.asyncio
++async def test_list_follows_the_repository_when_elasticsearch_is_down(database):  # noqa: F811
++    from codemie.core.exceptions import ExtendedHTTPException
++
++    engine, _ = database
++    names = await seeded(engine)
++    sessions, _, _, _ = setup(engine, names)
++
++    with pytest.raises(ExtendedHTTPException) as raised:
++        await usage_service.list_usage(sessions, HostedUsageHandler(DownEs()), make_user("admin"))
++    assert raised.value.code == 503
+ 
+ 
+ @pytest.mark.asyncio
+@@ -343,9 +382,9 @@ async def test_list_postgres_is_released_before_elasticsearch_and_checked_out_at
+ )
+ async def test_one_app_scope_matrix_refused_equals_missing(database, persona, label, allowed):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     app_id = next(k for k, v in names.items() if v == label)
+-    repository, handler, es, _ = setup(engine, names, daily={"2026-11-15": 3})
++    repository, handler, es, _ = setup(engine, names, daily={"2026-11-15": (3, 1)})
+     user = make_user(persona)
+ 
+     if allowed:
+@@ -363,40 +402,131 @@ async def test_one_app_scope_matrix_refused_equals_missing(database, persona, la
+     assert es.bodies == []
+ 
+ 
++def bucket_map(result):
++    return {bucket["start"]: (bucket["opens"], bucket["unique_users"]) for bucket in result["buckets"]}
++
++
+ @pytest.mark.asyncio
+-async def test_one_app_zero_fills_the_series_to_the_window_and_keeps_all_time_apart(database, window):  # noqa: F811
+-    window.value = (datetime(2026, 11, 10, tzinfo=timezone.utc), NOW)
++async def test_one_app_daily_view_zero_fills_30_days_and_keeps_all_time_apart(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     app_id = next(k for k, v in names.items() if v == "a1")
+-    old = NOW - timedelta(days=200)
++    old = ONE_APP_NOW - timedelta(days=200)
+     await add_interactions(engine, names, {"a1": [("u1", old), ("u2", old), ("u3", old)]})
+-    repository, handler, es, sessions = setup(engine, names, daily={"2026-11-10": 2, "2026-11-16": 1})
++    repository, handler, es, sessions = setup(engine, names, daily={"2026-10-20": (2, 1), "2026-11-18": (1, 1)})
+ 
+     result = await usage_service.app_usage(repository, handler, make_user("admin"), app_id)
+ 
+-    assert [d["date"] for d in result["daily"]] == [f"2026-11-{day}" for day in range(10, 17)]
+-    assert [d["opens"] for d in result["daily"]] == [2, 0, 0, 0, 0, 0, 1]
++    starts = [bucket["start"] for bucket in result["buckets"]]
++    assert (len(starts), starts[0], starts[-1]) == (30, "2026-10-20", "2026-11-18")
++    assert (bucket_map(result)["2026-10-20"], bucket_map(result)["2026-11-01"], bucket_map(result)["2026-11-18"]) == (
++        (2, 1),
++        (0, 0),
++        (1, 1),
++    )
++    assert (result["view"], result["interval"], result["retention_limited"]) == ("daily_30d", "day", False)
++    assert (result["period_start"], result["period_end"]) == ("2026-10-20T00:00:00+00:00", ONE_APP_NOW.isoformat())
+     assert (result["opens"], result["unique_users"]) == (3, 2)
+-    assert (result["period_start"], result["period_end"]) == (window.value[0].isoformat(), NOW.isoformat())
+-    assert "period_days" not in result
+-    assert result["all_time_unique_users"] == 3
+-    assert result["last_opened_at"] == old.isoformat()
+-    assert result["first_data_date"]
+-    assert timestamp_range(es.bodies[0])["gte"] == "2026-11-10T00:00:00+00:00"
+-    assert es.open_sessions == [0]
+-    assert sessions.checkouts <= 2
++    assert result["all_time_unique_users"] == 3 and result["last_opened_at"] == old.isoformat()
++    assert result["first_data_date"] == "2020-01-01"
++    assert timestamp_range(es.bodies[0])["gte"] == "2026-10-20T00:00:00+00:00"
++    assert es.bodies[0]["aggs"]["buckets"]["date_histogram"]["calendar_interval"] == "day"
++    assert es.open_sessions == [0] and sessions.checkouts <= 2
++
++
++@pytest.mark.asyncio
++async def test_one_app_weekly_view_has_week_buckets_and_the_default_retention_limits_it(database):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, es, _ = setup(engine, names, daily={"2026-11-09": (5, 3)})
++
++    result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)), view="weekly_6m")
++
++    starts = [bucket["start"] for bucket in result["buckets"]]
++    assert (starts[0], starts[-1], result["interval"]) == ("2026-05-25", "2026-11-16", "week")
++    assert result["retention_limited"] is True and result["period_start"] == "2026-05-25T00:00:00+00:00"
++    assert bucket_map(result)["2026-11-09"] == (5, 3)
++    assert es.bodies[0]["aggs"]["buckets"]["date_histogram"]["calendar_interval"] == "week"
++
++
++@pytest.mark.asyncio
++async def test_one_app_weekly_view_is_not_limited_when_the_retention_covers_it(database, monkeypatch):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names)
++    monkeypatch.setattr(usage_service.config, "HOSTED_USAGE_RETENTION_DAYS", 190)
++
++    result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)), view="weekly_6m")
++
++    assert result["retention_limited"] is False and result["period_start"] == "2026-05-18T00:00:00+00:00"
++    assert result["buckets"][0]["start"] == "2026-05-18"
++
++
++@pytest.mark.asyncio
++async def test_one_app_buckets_before_the_release_are_empty_and_the_one_holding_it_keeps_its_numbers(database):  # noqa: F811
++    engine, _ = database
++    release = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
++    names = await seeded(engine, release)
++    repository, handler, _, _ = setup(engine, names, daily={"2026-11-10": (4, 2)})
++
++    result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)))
++
++    buckets = bucket_map(result)
++    assert result["first_data_date"] == "2026-11-10"
++    assert all(buckets[f"2026-10-{d}"] == (None, None) for d in range(20, 32))
++    assert all(buckets[f"2026-11-0{d}"] == (None, None) for d in range(1, 10))  # ends on or before the release
++    assert buckets["2026-11-10"] == (4, 2)  # holds the release moment: its numbers show
++    assert buckets["2026-11-11"] == (0, 0)  # after the release: a real zero
++
++
++@pytest.mark.asyncio
++async def test_one_app_bucket_uniques_do_not_add_up_to_the_period_figure(database):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names, daily={"2026-11-10": (2, 2), "2026-11-11": (2, 2)})
++
++    result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)))
++
++    assert bucket_map(result)["2026-11-10"][1] + bucket_map(result)["2026-11-11"][1] == 4
++    assert result["unique_users"] == 2  # the period's own cardinality
++
++
++@pytest.mark.asyncio
++async def test_one_app_does_not_use_the_common_time_parser(database, window):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    repository, handler, _, _ = setup(engine, names)
++
++    await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)))
++
++    assert window.calls == []
++
++
++@pytest.mark.asyncio
++async def test_one_app_query_has_no_role_based_or_user_or_project_filter(database):  # noqa: F811
++    engine, _ = database
++    names = await seeded(engine)
++    app_id = next(k for k, v in names.items() if v == "a1")
++    repository, handler, es, _ = setup(engine, names, daily={"2026-11-16": (2, 1)})
++
++    await usage_service.app_usage(repository, handler, make_user("owner_a"), str(app_id))
++
++    (body,) = es.bodies
++    clauses = filter_clauses(body)
++    assert len(clauses) == 4  # metric, purpose, time range and the one application: every user who opened it
++    assert {"term": {"attributes.hosted_app_id.keyword": str(app_id)}} in clauses
++    assert "must" not in body["query"]["bool"]
+ 
+ 
+ @pytest.mark.asyncio
+ async def test_one_app_without_any_data_is_zero_and_last_open_is_null(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     repository, handler, _, _ = setup(engine, names)
+ 
+     result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)))
+ 
+-    assert len(result["daily"]) == 30  # 2026-10-18 through 2026-11-16
++    assert len(result["buckets"]) == 30 and set(bucket_map(result).values()) == {(0, 0)}
+     assert (result["opens"], result["unique_users"], result["all_time_unique_users"]) == (0, 0, 0)
+     assert result["last_opened_at"] is None
+ 
+@@ -416,9 +546,9 @@ def walk(value):
+ @pytest.mark.asyncio
+ async def test_responses_carry_no_user_name_email_or_id(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     await add_interactions(engine, names, {"a1": [("owner_a", NOW), ("viewer_b", NOW)]})
+-    repository, handler, _, _ = setup(engine, names, {"a1": (2, 2)}, daily={"2026-11-16": 2})
++    repository, handler, _, _ = setup(engine, names, {"a1": (2, 2)}, daily={"2026-11-16": (2, 1)})
+     admin = make_user("admin")
+ 
+     listing = await usage_service.list_usage(repository, handler, admin)
+@@ -429,11 +559,8 @@ async def test_responses_carry_no_user_name_email_or_id(database):  # noqa: F811
+         for key in ("user_id", "email", "user_name", "username", "viewer_b", "viewer_b@example.com"):
+             assert key not in flat
+         assert not any("@example.com" in item for item in flat)
+-    for item in listing["items"]:
+-        assert set(item) == {
+-            "app_id", "name", "project", "owner", "opens", "unique_users", "all_time_unique_users", "last_opened_at",
+-        }  # fmt: skip
+-        assert set(item["owner"]) == {"display_name"}
++    for item in listing["data"]["rows"]:
++        assert set(item) == set(COLUMN_IDS)
+     assert json.dumps(detail)  # JSON-serialisable as is
+     assert UUID(detail["app_id"])
+ 
+@@ -448,33 +575,24 @@ class DownEs:
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_an_unavailable_elasticsearch_keeps_the_postgres_figures_and_marks_the_period(database):  # noqa: F811
++async def test_an_unavailable_elasticsearch_keeps_the_postgres_figures_of_one_app_and_marks_the_period(database):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
++    names = await seeded(engine)
+     app_id = next(k for k, v in names.items() if v == "a1")
+-    await add_interactions(engine, names, {"a1": [("u1", NOW - timedelta(days=3))]})
++    await add_interactions(engine, names, {"a1": [("u1", ONE_APP_NOW - timedelta(days=3))]})
+     sessions, _, _, _ = setup(engine, names)
+-    handler = HostedUsageHandler(DownEs())
+-    admin = make_user("admin")
+ 
+-    page = await usage_service.list_usage(sessions, handler, admin)
+-    detail = await usage_service.app_usage(sessions, handler, admin, app_id)
++    detail = await usage_service.app_usage(sessions, HostedUsageHandler(DownEs()), make_user("admin"), app_id)
+ 
+-    assert page["period_available"] is False
+-    assert labels(page) == ["a1", "a2", "b1"]  # by name, none dropped
+-    assert {item["opens"] for item in page["items"]} == {None}
+-    assert {item["unique_users"] for item in page["items"]} == {None}
+-    assert next(item for item in page["items"] if item["name"] == "a1")["all_time_unique_users"] == 1
+     assert detail["period_available"] is False
+-    assert detail["opens"] is None and detail["daily"] == []
++    assert detail["opens"] is None and detail["buckets"] == []
+     assert detail["all_time_unique_users"] == 1
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_window_comes_from_time_parser(database, window):  # noqa: F811
++async def test_list_window_comes_from_time_parser(database, window):  # noqa: F811
+     engine, _ = database
+-    names = await seed(engine)
+-    app_id = next(iter(names))
++    names = await seeded(engine)
+     repository, handler, es, _ = setup(engine, names)
+     start, end = datetime(2026, 11, 1, tzinfo=timezone.utc), datetime(2026, 11, 10, tzinfo=timezone.utc)
+     window.value = (start, end)
+@@ -482,39 +600,7 @@ async def test_window_comes_from_time_parser(database, window):  # noqa: F811
+     page = await usage_service.list_usage(
+         repository, handler, make_user("admin"), time_period="last_7_days", start_date=start, end_date=end
+     )
+-    detail = await usage_service.app_usage(repository, handler, make_user("admin"), app_id, start_date=start)
+-
+-    assert window.calls == [("last_7_days", start, end), (None, start, None)]
+-    assert (page["period_start"], page["period_end"]) == (start.isoformat(), end.isoformat())
+-    assert (detail["period_start"], detail["period_end"]) == (start.isoformat(), end.isoformat())
+-    assert len(detail["daily"]) == 10
+-    ranges = [timestamp_range(b) for b in es.bodies]
+-    assert all(r["gte"] == start.isoformat() for r in ranges)
+-
+-
+-@pytest.mark.asyncio
+-@pytest.mark.parametrize(
+-    ("start", "end", "days"),
+-    [
+-        (
+-            datetime(2026, 11, 17, 20, tzinfo=timezone.utc),
+-            datetime(2026, 11, 17, 21, tzinfo=timezone.utc),
+-            ["2026-11-17"],
+-        ),
+-        (
+-            datetime(2026, 11, 17, 23, tzinfo=timezone.utc),
+-            datetime(2026, 11, 18, 1, tzinfo=timezone.utc),
+-            ["2026-11-17", "2026-11-18"],
+-        ),
+-    ],
+-)
+-async def test_one_app_series_for_short_windows(database, window, start, end, days):  # noqa: F811
+-    engine, _ = database
+-    names = await seed(engine)
+-    repository, handler, _, _ = setup(engine, names, daily={"2026-11-17": 4})
+-    window.value = (start, end)
+-
+-    result = await usage_service.app_usage(repository, handler, make_user("admin"), next(iter(names)))
+ 
+-    assert [d["date"] for d in result["daily"]] == days
+-    assert result["daily"][0]["opens"] in (0, 4)
++    assert window.calls == [("last_7_days", start, end)]
++    assert page["metadata"]["filters_applied"]["time_period"] == "last_7_days"
++    assert all(timestamp_range(b)["gte"] == start.isoformat() for b in es.bodies)
+diff --git a/docs/superpowers/plans/2026-11-18-hosted-usage-insights-split.md b/docs/superpowers/plans/2026-11-18-hosted-usage-insights-split.md
+new file mode 100644
+index 0000000000..8df2dbd4b5
+--- /dev/null
++++ b/docs/superpowers/plans/2026-11-18-hosted-usage-insights-split.md
+@@ -0,0 +1,197 @@
++# Hosted app usage: Insights split Implementation Plan
++
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
++
++**Goal:** Make the Insights hosted-app list people-centric (role-scoped, all common filters, tabular) and keep per-app figures on `/{app_id}/usage` for the app's Usage tab.
++
++**Architecture:** The open event gets the attributed `project`; the list endpoint reads Elasticsearch through `AnalyticsQueryPipeline.secure_query` (which wraps `SecureQueryBuilder`) and groups by `hosted_app_id`; one short PostgreSQL query per page adds name, owner and `manageable`. `{app_id}/usage` is unchanged in behavior.
++
++**Tech Stack:** FastAPI, SQLAlchemy async, Elasticsearch aggregations, pytest (`tests/codemie/service/hosted_applications`, `tests/codemie/rest_api/routers`).
++
++**Spec:** `docs/superpowers/specs/2026-11-18-hosted-usage-insights-split-design.md` (EPMCDME-17242, MR !4880 note 2545462).
++
++## Global Constraints
++
++- Repo rules (AGENTS.md): run or write tests and do git operations only when the user asks; load `.ai-run/guides/quality-gates.md` before running `make ruff`/tests; the MR description must ask for `/sanity`.
++- Naming stays "opens", `opens`, `unique_users`, `last_opened_at` (decision: not "uses").
++- No user name, email or id in any usage response (NG2); the owner's display name is the only personal field.
++- The list reaches Elasticsearch only through `SecureQueryBuilder` (via `AnalyticsQueryPipeline.secure_query`); no hand-written role logic.
++- The list has no all-time columns (`all_time_unique_users`, `last_opened_at` are dropped from it).
++- `/{app_id}/usage` keeps `usage_scope`/`scope_condition`, the hosted 404 for out-of-scope, and its own response model.
++- OpenAPI baseline `tests/codemie/rest_api/router_guards/baselines/openapi.json` is patched by hand (no `codemie_enterprise`).
++- Old events are not backfilled.
++
++## Review Focus
++
++- Viewer is a member of the app's project but the app is `is_global`: the event carries the viewer's default project, not the app's.
++- Viewer has no default project and is not a member: `project` key absent, the open is invisible to role-scoped Insights (documented, not an error).
++- Plain user: sees only own opens, and only those whose `project` is one of their projects (SecureQueryBuilder rule); an open attributed to the app's project counts for that project's admin.
++- Page slice after dropping purged apps may hold fewer than `per_page` rows; `total` still comes from the cardinality aggregation.
++- `sort=unique_users` ties and `sort=opens` ties rank by app id ascending, so paging is stable.
++- Empty result (no opens in the filters): empty rows, `total_count` 0, no error.
++- Elasticsearch down: follows the repository's own fail-open/503 rule like every other Insights table (the list no longer returns PostgreSQL-only figures).
++
++---
++
++### Task 1: Attribute the open event's `project`
++
++**Files:**
++- Modify: `src/codemie/service/hosted_applications/usage_events.py`
++- Modify: `src/codemie/service/hosted_applications/launch.py` (`issue`, the `opened = SimpleNamespace(...)` line)
++- Test: `tests/codemie/service/hosted_applications/test_usage_events.py`, `tests/codemie/service/hosted_applications/test_launch.py`
++
++**Interfaces:**
++- Produces: `attributed_project(user: User, app: Any) -> str | None` in `usage_events.py`; `emit_open(user, app, version_id, purpose)` unchanged signature, `app` now needs `.is_global`.
++
++- [ ] **Step 1: Write failing tests** in `test_usage_events.py` (a `User` double with `project_names`, `admin_project_names`, `default_project`, `email`, `username`):
++  - `test_member_of_the_app_project_is_attributed_to_it`: member of "P1", app project "P1", not global → `attributes["project"] == "P1"`, and `hosted_app_project == "P1"`.
++  - `test_non_member_is_attributed_to_the_default_project`: viewer in "P2", default "P2", app "P1" → `project == "P2"`, `hosted_app_project == "P1"`.
++  - `test_global_app_is_attributed_to_the_default_project`: member of "P1", default "P2", `is_global=True`, app "P1" → `project == "P2"`.
++  - `test_no_default_and_not_member_omits_project`: no projects → `"project" not in attributes`.
++  - Update the D14/AC11a test (line ~118): a user who opens an app of a project they belong to is counted by `SecureQueryBuilder` of that project's admin; a non-member's open is not.
++- [ ] **Step 2: Run** `pytest tests/codemie/service/hosted_applications/test_usage_events.py -v` — expect the new tests to FAIL.
++- [ ] **Step 3: Implement `attributed_project`** with `attribution_input_for_user(user, kind=AssetKind.<assistant-like asset kind used for non-CLI assets>, asset_project=app.project, is_global=app.is_global)` then `select_target(...)[0] or user.effective_default_project()`; use it for `MetricsAttributes.PROJECT` in `emit_open` (key omitted when `None`). Pick the existing non-CLI, non-NO_ASSET `AssetKind` member (see `attribution_resolver.AssetKind`); no funded probe, no LiteLLM context.
++- [ ] **Step 4: In `launch.issue`**, build `opened = SimpleNamespace(id=app.id, project=app.project, is_global=app.is_global), version.id`; update `test_launch.py` expectations for the emitted app object.
++- [ ] **Step 5: Run** `pytest tests/codemie/service/hosted_applications/test_usage_events.py tests/codemie/service/hosted_applications/test_launch.py -v` — expect PASS (only when the user asks to run tests).
++
++### Task 2: Handler: ranked list over the secure query
++
++**Files:**
++- Modify: `src/codemie/service/analytics/handlers/hosted_usage_handler.py`
++- Test: `tests/codemie/service/analytics/test_hosted_usage_handler.py`
++
++**Interfaces:**
++- Consumes: `AnalyticsQueryPipeline.secure_query(start, end, filters) -> dict`, `AnalyticsQueryPipeline.search_aggregation(body) -> dict`.
++- Produces: `RankedApps(rows: list[tuple[UUID, int, int]], total: int)` (frozen dataclass) and `HostedUsageHandler.ranked(pipeline, start, end, filters, sort, *, size) -> RankedApps`. Removes `_app_filter` and the old `ranked(app_ids, ...)`. `for_app` and `PeriodUnavailable` stay (the tab).
++
++- [ ] **Step 1: Write failing tests** with a fake pipeline whose `secure_query` returns a fixed bool query and whose `search_aggregation` records the body and returns canned buckets:
++  - `test_ranked_keeps_the_secure_query_and_adds_purpose`: body `query.bool.filter` contains the secure query's filters and the term `PURPOSE_FIELD == "published_view"`; metric filter comes from `filters.metric_filters` (the pipeline), not re-added here.
++  - `test_ranked_buckets_by_app_id_sorted_by_opens`: aggs `apps.terms.field == APP_ID_FIELD`, `size == size`, `order == [{"_count": "desc"}, {"_key": "asc"}]`, sub-agg `unique_users` cardinality.
++  - `test_ranked_sorted_by_unique_users`: order `[{"unique_users": "desc"}, {"_key": "asc"}]`.
++  - `test_ranked_reports_the_total_from_cardinality`: aggs include `total_apps.cardinality` on `APP_ID_FIELD` with `precision_threshold == CARDINALITY_PRECISION`; `RankedApps.total` equals its value; rows parsed as `(UUID, opens, unique_users)`.
++  - `test_ranked_with_size_zero_asks_nothing`: returns `RankedApps([], 0)`, no search call.
++- [ ] **Step 2: Run** the handler tests — expect FAIL.
++- [ ] **Step 3: Implement** `ranked` per the tests, calling `pipeline.secure_query(start, end, filters)`, appending the purpose term to its `bool.filter`, and `pipeline.search_aggregation(body)`; no `PeriodUnavailable` conversion here (the repository's own unavailable rule applies).
++- [ ] **Step 4: Run** the handler tests — expect PASS.
++
++### Task 3: Service: people-centric list and page details
++
++**Files:**
++- Modify: `src/codemie/service/hosted_applications/usage_service.py` (`list_usage` rewritten; delete `_scope_ids`, `_page_rows`)
++- Modify: `src/codemie/repository/hosted_applications/usage_repository.py`
++- Test: `tests/codemie/service/hosted_applications/test_usage_service.py`, `tests/codemie/service/hosted_applications/test_usage_repository.py`, `tests/codemie/service/hosted_applications/test_query_plans.py`
++
++**Interfaces:**
++- Consumes: `HostedUsageHandler.ranked` (Task 2), `access.manageable(apps, user_id_expr)`.
++- Produces: `usage_repository.page_details(session, user_id: str, app_ids: Collection[UUID]) -> dict[UUID, PageRow]` where `PageRow` has `name`, `project`, `created_by`, `manageable: bool`, only for `lifecycle_state == 'active'` apps (purged ids absent); and
++  `usage_service.list_usage(sessions, handler, user, *, time_period, start_date, end_date, users, projects, sort, page, per_page) -> dict` returning the `ResponseFormatter.format_tabular_response` dict.
++
++- [ ] **Step 1: Write failing repository tests**: `page_details` returns name/project/creator and `manageable` true for creator, project admin of the app's project and platform admin, false for a plain member and an auditor; a purged app id is absent; one statement for N ids (assert via the query-plan helper in `test_query_plans.py`, index on primary key).
++- [ ] **Step 2: Write failing service tests** (fake pipeline/handler, seeded apps from `test_usage_scope.PERSONAS`):
++  - `test_list_is_tabular_with_filters_echo`: result has `data.columns` ids `["app_id","name","project","owner","opens","unique_users","manageable"]`, `metadata.filters_applied` carries the given `time_period`, `users`, `projects`, `pagination.total_count == RankedApps.total`.
++  - `test_list_has_no_all_time_columns`: neither `all_time_unique_users` nor `last_opened_at` appears in columns or rows.
++  - `test_list_pages_from_the_ranking`: page 1 / per_page 2 slices `rows[2:4]` of the ranking and passes `size == (page+1)*per_page` to the handler.
++  - `test_list_drops_apps_missing_from_page_details`: a purged id is not in the rows; `total_count` unchanged.
++  - `test_list_rows_carry_manageable_and_owner_display_name`; `test_list_never_contains_user_fields` (privacy walk, as the existing test).
++  - `test_filters_reach_the_pipeline`: the `AnalyticsQueryFilters` given to the handler has `metric_filters == [MetricName.HOSTED_APPLICATION_OPEN_TOTAL.value]`, the `users`, `projects`, and window.
++  - Remove or rewrite the tests of the dropped scope/tail behavior (zero-open tail, `_scope_ids`).
++- [ ] **Step 3: Run** the three test files — expect FAIL.
++- [ ] **Step 4: Implement `page_details`** (one `select` over `_APPS` with `access.manageable(_APPS, user_id).label("manageable")`, `where id in ids and lifecycle_state == 'active'`).
++- [ ] **Step 5: Implement `list_usage`**: `TimeParser.parse(...)`; `filters = AnalyticsQueryFilters(metric_filters=[...], time_period, start_date, end_date, users, projects, page, per_page)`; `pipeline = AnalyticsQueryPipeline(user, handler.repository)`; `ranked = await handler.ranked(pipeline, start, end, filters, key, size=(page+1)*per_page)`; one short session for `page_details` (released before returning); rows in rank order; response via `ResponseFormatter.format_tabular_response(columns, rows, tabular_filters_applied(filters, start, end), elapsed_ms, page=page, per_page=per_page, total_count=ranked.total)`. Columns: `{"id","label","type"}` with `app_id/name/project/owner` string, `opens/unique_users` number, `manageable` json (JSON boolean). `sort` falls back to opens when unknown (`SORT_FIELDS`).
++- [ ] **Step 6: Run** the three test files — expect PASS.
++
++### Task 4: Route, response model, OpenAPI baseline
++
++**Files:**
++- Modify: `src/codemie/rest_api/routers/analytics/hosted_applications.py`
++- Modify: `src/codemie/rest_api/models/analytics.py` (delete `HostedUsageItem`, `HostedUsageOwner`, `HostedUsageListResponse`; keep `HostedUsageDay`, `HostedUsageAppResponse`)
++- Modify: `tests/codemie/rest_api/router_guards/baselines/openapi.json` (by hand)
++- Test: `tests/codemie/rest_api/routers/test_hosted_usage_routes.py`
++
++**Interfaces:**
++- Consumes: `usage_service.list_usage` (Task 3).
++- Produces: `GET /v1/analytics/hosted-applications/usage` with `response_model=TabularResponse`, parameters from `AnalyticsQueryParams = Depends()` (`time_period`, `start_date`, `end_date`, `users`, `projects`, `page`, `per_page`) plus `sort: Literal["opens","unique_users"]`; no `usage_scope` text in summary or description.
++
++- [ ] **Step 1: Write failing route tests**: 200 returns `data.columns`/`data.rows`/`metadata`/`pagination` (assert `TabularResponse` keys); `users` and `projects` are forwarded as lists; `sort` forwarded; feature-off still 403; invalid window still 400; `{app_id}/usage` keeps the hosted 404 and gains explicit tests for the Usage tab: `test_app_usage_daily_covers_every_day_of_the_chosen_period_zero_filled` (window of N days → N `daily` entries, missing days 0, in UTC date order), `test_app_usage_figures_ignore_users_and_projects_filters` (no role-based ES filter: the ES body has only the metric, purpose, time range and the one app id), `test_auditor_and_manager_see_it_but_plain_member_gets_the_hosted_404`.
++- [ ] **Step 2: Run** `pytest tests/codemie/rest_api/routers/test_hosted_usage_routes.py -v` — expect FAIL.
++- [ ] **Step 3: Implement** the route: `_reply(TabularResponse, data)` (keep `Cache-Control: no-store`); rewrite the description to: role-scoped like the other Insights tables (platform admin and auditor see all, project admin the opens by users of their projects, a plain user only their own), all common filters apply, grouped by `hosted_app_id`, paging is zero-indexed.
++- [ ] **Step 4: Patch the OpenAPI baseline by hand**: the list path's response schema becomes `TabularResponse` with the new query parameters and description; remove the three deleted schemas.
++- [ ] **Step 5: Run** the route tests and `tests/codemie/rest_api/router_guards` — expect PASS.
++
++### Task 5: Rewrite story, spec, plan and architecture doc
++
++**Files:**
++- Modify (all under `docs/superpowers/tasks/2026-11-16-implement-the-back-end-part-of-jira-epmcdme-17242/`): `story.md` (AC7, AC9, AC10, AC11a, D3, D7, D13, D14, D15), `spec.md` (Usage APIs bullets and "Existing analytics" paragraph), `plan.md` (contract section, Tasks 3, 7, 8, 9, coverage line), `spec-common-time-filters.md` and `plan-common-time-filters.md` (superseded note at the top)
++- Modify: `docs/hosted-applications/architecture.md` ("Usage analytics" section, lines ~942-951)
++
++- [ ] **Step 1: story.md.** AC9 → "Given the Analytics page, when any user opens the hosted apps view, they see the apps their allowed opens belong to with opens and unique users within all Analytics filters (time, project, users), grouped by app; platform admin and auditor see all, a project admin the opens by users of their projects, a plain user their own opens." AC10 (people-centric visibility and the way into the app side) → "Insights visibility follows the viewer's analytics role like every other widget; the app name links to the app's details page when the viewer manages the app (`manageable`); Insights has no per-app details modal." AC7 (app-centric) → "On the app's details page, a Usage tab, visible to those who manage the app (creator, project admin of the app's project, platform admin) and to auditors whatever their analytics role, shows opens and unique users for the period chosen on the tab (its own picker, no Insights filter bar), a histogram of opens per day, all-time unique users, the last open and the note that period figures start on the release date, across every user who opened the app, aggregates only, never names or ids." **AC8** is reworded too (it still says "hosted-apps view ... not listed"): a user who may not manage the app and is not an auditor gets 404 on `/{app_id}/usage`; the Insights list is governed by AC9 and AC10 instead. AC11a/D14: the user counts under the project the open is attributed to (the app's project when the viewer is a member and the app is not global, otherwise the viewer's default project). D3: Usage tab on the app page is back. D7 and D13 reworded to match. **Replace D15** (it is not a reviewer decision, so no "reviewer decision" attribution): "Do the common project and user filters apply to the hosted-apps view in Insights? → Yes, all of them, with role-based visibility like every other Insights widget (people-centric); per-app usage lives on the app's Usage tab (app-centric) — proposed by PO: feedback on MR !4880".
++- [ ] **Step 2: spec.md** Usage APIs bullets: list = people-centric, `TabularResponse`, no all-time columns, zero-open apps not listed; one-app view unchanged; Existing analytics: `project` is the attributed project, not always the default.
++- [ ] **Step 3: plan.md / the two common-time-filters docs**: update the contract section and Tasks 3, 7, 8, 9 text; mark the common-time-filters spec/plan as superseded by `2026-11-18-hosted-usage-insights-split-design.md` for AC7/AC9/AC10.
++- [ ] **Step 4: architecture.md** "Usage analytics": the list endpoint, its parameters and role scoping, the `project` attribution rule, the tabular response, `/{app_id}/usage` for the Usage tab; remove "usage_scope" from the list description.
++- [ ] **Step 5: Check** with `grep -n "usage_scope\|filters do not\|D15" docs/hosted-applications/architecture.md docs/superpowers/tasks/2026-11-16-implement-the-back-end-part-of-jira-epmcdme-17242/*.md` that no stale statement remains.
++
++### Task 6: Two-way view window and the retention guard (delta, note 2545499)
++
++**Files:**
++- Modify: `src/codemie/configs/config.py` (add `HOSTED_USAGE_RETENTION_DAYS: int = Field(default=180, ge=7)` beside `ACTIVITY_EVENTS_RETENTION_DAYS`)
++- Create: `src/codemie/core/hosted_applications/usage_view.py`
++- Test: `tests/codemie/core/hosted_applications/test_usage_view.py`
++
++**Interfaces:**
++- Produces: `View = Literal["daily_30d", "weekly_6m"]`; frozen dataclass `ViewWindow(view, interval: Literal["day","week"], start: datetime, end: datetime, retention_limited: bool)`; `view_window(view: View, now: datetime, retention_days: int) -> ViewWindow`; `bucket_starts(window: ViewWindow) -> list[datetime]` (UTC midnights, zero-fill axis); `bucket_end(window: ViewWindow, start: datetime) -> datetime`.
++
++- [ ] **Step 1: Write failing tests** (pure, no DB; `NOW = 2026-11-18 12:00 UTC`, a Wednesday):
++  - `test_daily_window_is_30_calendar_days_ending_today`: start 2026-10-20 00:00 UTC, end NOW, interval "day", `retention_limited` False, `len(bucket_starts) == 30`.
++  - `test_weekly_window_starts_on_the_monday_of_the_week_182_days_back`: 182 days before NOW is 2026-05-20 (Wednesday) so start is Monday 2026-05-18 with retention 400; interval "week"; `retention_limited` False; every bucket start is a Monday; last bucket start 2026-11-16.
++  - `test_default_retention_moves_the_weekly_start_up_to_the_next_week_boundary`: retention 180 → floor 2026-05-22 12:00 → effective start Monday 2026-05-25, `retention_limited` True, no bucket starts before it.
++  - `test_retention_below_the_daily_window_limits_the_daily_view_too`: retention 10 → start 2026-11-09 00:00 (next midnight after 2026-11-08 12:00), limited True.
++  - `test_retention_at_or_above_the_window_changes_nothing` (retention 183 for weekly).
++  - `test_bucket_end_is_one_day_or_one_week_after_the_start`.
++- [ ] **Step 2: Run** `pytest tests/codemie/core/hosted_applications/test_usage_view.py -v` — expect FAIL (module missing).
++- [ ] **Step 3: Implement** per the design delta: nominal start by view; retention floor `now - timedelta(days=retention_days)` rounded up to the next bucket boundary (midnight for day, Monday 00:00 for week, unchanged when already on a boundary); effective start is the later of the two; `retention_limited` is true when the effective start is later than the nominal start.
++- [ ] **Step 4: Run** the test file — expect PASS.
++
++### Task 7: Handler: one histogram query with unique users per bucket
++
++**Files:**
++- Modify: `src/codemie/service/analytics/handlers/hosted_usage_handler.py`
++- Test: `tests/codemie/service/analytics/test_hosted_usage_handler.py`
++
++**Interfaces:**
++- Consumes: `ViewWindow.interval` (Task 6).
++- Produces: `AppPeriodUsage(opens: int, unique_users: int, buckets: dict[str, tuple[int, int]])` (key `YYYY-MM-DD`, value `(opens, unique_users)`) replacing `daily`; `HostedUsageHandler.for_app(app_id: UUID, start: datetime, end: datetime, interval: Literal["day","week"]) -> AppPeriodUsage`.
++
++- [ ] **Step 1: Write failing tests:** `test_for_app_asks_one_histogram_with_unique_users_per_bucket` (body aggs: `buckets.date_histogram == {"field": "@timestamp", "calendar_interval": interval, "time_zone": "UTC", "format": "yyyy-MM-dd", "min_doc_count": 0}`, its sub-aggregation `unique_users` cardinality on `attributes.user_id.keyword` with `precision_threshold` 3000, plus top-level `opens` value_count and `unique_users`), parametrized for `"day"` and `"week"`; `test_for_app_parses_buckets_into_opens_and_unique_users`; `test_for_app_without_hits_is_zero`; the unavailable test stays.
++- [ ] **Step 2: Run** the handler tests — expect FAIL.
++- [ ] **Step 3: Implement** the new aggregation and parsing in `for_app`; keep the filters (metric, purpose, range, the app id).
++- [ ] **Step 4: Run** — expect PASS.
++
++### Task 8: Service, route, contract and documents
++
++**Files:**
++- Modify: `src/codemie/service/hosted_applications/usage_service.py` (`app_usage` takes `view`; add `_now()`), `src/codemie/rest_api/routers/analytics/hosted_applications.py`, `src/codemie/rest_api/models/analytics.py`, `tests/codemie/rest_api/router_guards/baselines/openapi.json`
++- Modify: the story, spec, plan, `docs/hosted-applications/architecture.md` (AC7, D16, D17, one-app bullets, endpoint list, settings note)
++- Test: `tests/codemie/service/hosted_applications/test_usage_service.py`, `tests/codemie/rest_api/routers/test_hosted_usage_routes.py`
++
++**Interfaces:**
++- Consumes: `view_window`, `bucket_starts`, `bucket_end` (Task 6), `for_app` (Task 7), `config.HOSTED_USAGE_RETENTION_DAYS`.
++- Produces: `usage_service.app_usage(sessions, handler, user, app_id: str, *, view: View = "daily_30d") -> dict` returning `view, interval, period_start, period_end, retention_limited, first_data_date, period_available, opens, unique_users, buckets: [{start, opens, unique_users}], all_time_unique_users, last_opened_at`; models `HostedUsageBucket(start: str, opens: int | None, unique_users: int | None)` and `HostedUsageAppResponse` with these fields (`HostedUsageDay` and `daily` removed); route `GET .../{app_id}/usage?view=daily_30d|weekly_6m`.
++
++- [ ] **Step 1: Write failing service tests** (rewrite the one-app tests; `_now` monkeypatched to 2026-11-18 12:00 UTC): `test_one_app_daily_view_covers_30_days_zero_filled`; `test_one_app_weekly_view_has_week_buckets_and_the_retention_guard_marks_it` (default retention → `retention_limited` True, `period_start` is the guarded start); `test_one_app_buckets_before_the_first_data_date_are_null_and_the_containing_one_keeps_its_numbers`; `test_one_app_bucket_uniques_come_from_the_histogram_and_the_period_figure_from_the_top_level_aggregation`; the scope matrix, "refused equals missing", the no-role-filter test and the "unavailable" test (`period_available` False, `buckets == []`) are kept and adapted; remove the `TimeParser` window tests for the one-app view.
++- [ ] **Step 2: Write failing route tests:** `view` default is `daily_30d` and is forwarded; `view=weekly_6m` forwarded; an unknown `view` is 422; `time_period`, `start_date`, `end_date` are not accepted on this route (not forwarded); the list tests stay.
++- [ ] **Step 3: Run** both files — expect FAIL.
++- [ ] **Step 4: Implement** `app_usage` (guard in PostgreSQL first as today; window from `view_window(view, _now(), config.HOSTED_USAGE_RETENTION_DAYS)`; bucket list from `bucket_starts`; a bucket whose end is on or before `first_data_date` gets `None, None`; Elasticsearch unavailable → `period_available` False, period figures `None`, `buckets: []`), the route (a `view` query parameter with description of the two views and the retention note; remove the common time parameters here), the models.
++- [ ] **Step 5: Patch the OpenAPI baseline** from the real route spec as in Task 4 (parameters, the new response schema, remove `HostedUsageDay`), then run `tests/codemie/rest_api/router_guards`.
++- [ ] **Step 6: Documents.** AC7: the Usage tab has the two views and nothing else, the tiles follow the view, the histogram shows opens and unique users per bucket with the caption that bucket uniques do not add up, buckets before the release date are empty (not zero), and the note shows only while the release is later than the view's start. D16: "Which periods does the Usage tab offer? → Only 'last 30 days, by day' and 'last 6 months, by week', no custom range — proposed by PO: feedback on MR !4880 (note 2545499)". D17: "Retention of the open events → the weekly view is limited by `HOSTED_USAGE_RETENTION_DAYS` (default 180, set to the real index retention), the response says when it was limited — proposed by PO: feedback on MR !4880 (note 2545499)". Update the one-app bullets in spec.md and plan.md, the endpoint list in architecture.md, and mark the delta applied in the design doc.
++- [ ] **Step 7: Run** the hosted, analytics and router-guard areas, then `make ruff`-equivalent (`ruff check`, `ruff format --check`).
++
++## Self-review
++
++- Spec coverage: `emit_open` attribution (T1), `SecureQueryBuilder` path with common filters and `usage_scope` removed from the list (T2, T3, T4), all-time columns dropped (T3), tabular shape (T3, T4), `{app_id}/usage` keeps the check and the daily histogram (T4 test), docs and D15 (T5). Calls from the design doc: purged dropped (T3), zero-open apps not listed (T3), `usage_scope` kept on one-app only (T4).
++- Types: `RankedApps` (T2) is consumed by `list_usage` (T3); `page_details` (T3) feeds rows; `TabularResponse` (T4) wraps T3's dict.
++- Proportion: five tasks, signatures and test names, no code bodies.
++- Open for the builder: exact `AssetKind` member in T1, `PageRow` representation, label text of the columns.
++
++## MR note
++
++The MR description must ask a reviewer to post `/sanity` (this branch touches a migration and security-relevant code). Repo rule: no tests and no commits until asked.
+diff --git a/docs/superpowers/specs/2026-11-18-hosted-usage-insights-split-design.md b/docs/superpowers/specs/2026-11-18-hosted-usage-insights-split-design.md
+new file mode 100644
+index 0000000000..81cb0d8fc4
+--- /dev/null
++++ b/docs/superpowers/specs/2026-11-18-hosted-usage-insights-split-design.md
+@@ -0,0 +1,135 @@
++# Hosted app usage: split Insights (people-centric) from the app's Usage tab (app-centric)
++
++Ticket: EPMCDME-17242 (backend). Trigger: review comment on MR !4880 (note 2545462). UI side: codemie-ui!2325.
++Size: small change (4 source files, tests, story/spec/plan rewrite).
++
++## Intent
++Insights hosted-app usage must behave like every other Insights widget: visibility follows the viewer's analytics
++role, and the time, project and user filters all apply. An app manager sees the app's usage from the app's side on the
++details page, every user's opens as aggregates only. One widget cannot serve both goals, so they are split.
++
++## Goals
++- The open event carries the person (`user_id`) and the project the open is attributed to.
++- `GET /v1/analytics/hosted-applications/usage` is people-centric, role-scoped, filtered, grouped by `hosted_app_id`.
++- `GET /v1/analytics/hosted-applications/{app_id}/usage` feeds the Usage tab: period opens, unique users, daily
++  histogram, all-time unique users, last open, "period figures start on <date>".
++
++## Non-goals / anti-goals
++- No backfill of old events (they keep the viewer's default project).
++- No names or ids of users in any response.
++- Anti-goal: an Insights number that silently ignores a filter, or an unfiltered number next to filtered ones.
++
++## Approaches (picked in conversation)
++1. `project` on the open event: reuse the pure part of the budget attribution rule
++   (`attribution_input_for_user(asset_project=app.project, is_global=app.is_global)` + `select_target`, fall back to
++   `effective_default_project()`); no funded walk, no LiteLLM context (`get_current_project` is empty on the launch
++   path). Rejected: full `resolve_attribution` (useless probes), a second hand-written membership rule (drift).
++2. List paging: terms aggregation sized `(page+1)*per_page` plus a cardinality aggregation for the total, like the
++   other top-N analytics routes. Rejected: composite aggregation (no sort by unique users, not used elsewhere).
++3. Page enrichment: one short PostgreSQL query per page for name, project, owner display name and `manageable`.
++
++## Design
++**`usage_events.emit_open`**: `project` = app project if the viewer is a member and the app is not global, else the
++viewer's effective default project; key omitted when neither exists. `hosted_app_id`, `hosted_app_project` and
++`hosted_app_purpose` stay separate attributes.
++
++**List endpoint**: query built with `SecureQueryBuilder` / `AnalyticsQueryFilters` (metric = hosted open, purpose =
++`published_view`), parameters `time_period`, `start_date`, `end_date`, `projects`, `users`, `sort`, `page`, `per_page`.
++`usage_scope` is removed from it. Platform admin and auditor see everything, a project admin the opens by users of their
++projects, a plain user only their own. Buckets by `attributes.hosted_app_id.keyword`, ordered by opens or unique users,
++ties by key. **Response shape: `TabularResponse`** like every other Insights widget (columns and rows via
++`ResponseFormatter.format_tabular_response`, `metadata.filters_applied` echoing the time, project and user filters,
++`pagination`), replacing the custom `HostedUsageListResponse`. Columns: `app_id`, `name`, `project`, `owner`
++(display name), `opens`, `unique_users`, `manageable`. Naming stays "opens" (not "uses"). `{app_id}/usage` keeps its
++own model: the Usage tab is a unique view.
++**The all-time columns (`all_time_unique_users`, `last_opened_at`) are dropped from the list** (decision: they cannot
++follow the filters). Apps with zero opens are not listed. Apps purged since the open are dropped from the page.
++The list's `total` is the number of apps with opens in the filters (approximate cardinality) and also counts apps that are no longer active, which the page drops, so the last page can be short or empty. Elasticsearch unavailable: the list follows the repository's own fail-open or 503 rule like every other Insights table; only `{app_id}/usage` keeps `period_available=false` with null figures, never 0.
++
++**`{app_id}/usage`**: unchanged access check (`usage_scope`/`scope_condition`: manageable or admin/auditor, out of scope
++answers the hosted 404, no role-based Elasticsearch filter). Keeps `daily` (every day of the period, zero-filled),
++`opens`, `unique_users`, `all_time_unique_users`, `last_opened_at`, `first_data_date`.
++
++**Removed from the service**: `_scope_ids`, `_page_rows`, the zero-open tail and PostgreSQL-side ranking in `list_usage`.
++
++## Constraints
++- `SecureQueryBuilder` must stay the only way the list reaches Elasticsearch (no hand-written role logic).
++- OpenAPI baseline regenerated by hand (no `codemie_enterprise`), as in the earlier commits.
++- Card keeps "N uses" (interactions table, untouched).
++
++## Insights check (what the widget needs from this)
++App, opens, unique users within the filters, grouped by `hosted_app_id`; all filters apply, no "filters do not apply"
++note; no details modal; the name links to the details page when `manageable` is true. Every item above is covered.
++
++## Docs to rewrite (story, spec, plan under `docs/superpowers/tasks/2026-11-16-implement-the-back-end-part-of-jira-epmcdme-17242/`)
++AC7, AC9, AC10: Insights is people-centric, the app's Usage tab is app-centric. D15 is replaced (not a reviewer
++decision; it comes from the MR !4880 review).
++
++## Left to the builder
++Column ids and types of the tabular list, how `period_available=false` is carried in a tabular response (metadata
++note or null cells), the `manageable` SQL reuse of `access.manageable`, test layout, and whether the
++unavailable-Elasticsearch marker moves to a shared helper.
++
++## Calls I made (not agreed in conversation)
++Purged apps dropped from the page; app name visible to anyone whose filtered opens include it; the zero-open apps are
++no longer listed; `usage_scope` stays on `{app_id}/usage` only.
++
++---
++
++# Delta (2026-11-18, MR !4880 note 2545499): the Usage tab takes a two-way view — approved and implemented (plan tasks 6-8)
++
++Source: Yana's reply in the same thread. Replaces the free period of `{app_id}/usage`; the Insights list is unchanged
++(only a UI change there: plain numbers, `HostedUsagePill` removed).
++
++## What she asked for
++- Two views only, no custom range: "Last 30 days, by day" (default) and "Last 6 months, by week". The endpoint takes
++  `view=daily_30d|weekly_6m` instead of `time_period` / `start_date` / `end_date`.
++- Histogram with two series per bucket, opens and unique users inside the bucket, from one `date_histogram`
++  (`calendar_interval` `day` or `week`, UTC) with a `cardinality` of `user_id` per bucket. The UI says the bucket uniques
++  do not add up to the period's unique users.
++- Tiles follow the selected view (opens and unique users for the 30 days or the 6 months). All-time unique users and the
++  last open stay.
++- "Period figures start on <date>" shows only while the release is more recent than the start of the selected view;
++  buckets before that date are empty, not zero.
++- Retention: the metrics index must keep `hosted_application_open_total` for at least 6 months; if it keeps less, the
++  weekly view is limited to the retention.
++
++## Design
++**Parameter.** `view: Literal["daily_30d", "weekly_6m"] = "daily_30d"` on `GET /v1/analytics/hosted-applications/{app_id}/usage`.
++`time_period`, `start_date`, `end_date` are removed from this route (an unknown `view` is a 422). The access check is unchanged.
++
++**Window per view (UTC).** `daily_30d`: from 00:00 of the day 29 days before today through now (30 calendar days, today
++included). `weekly_6m`: from Monday 00:00 of the week that contains today minus 182 days through now. The window start is
++always a bucket start, so the tiles and the histogram cover exactly the same time.
++
++**Retention guard (the suggested one).** New setting `HOSTED_USAGE_RETENTION_DAYS` (default 180, `ge=7`: a shorter retention would start the weekly view after now) is how long the
++metrics store is assumed to keep the open events; whoever runs the cluster sets it to the real value. The effective start is
++`max(window start, now - retention)` rounded up to the next bucket start, so a bucket is never shown half-retained.
++The response says so: `period_start` is the effective start and `retention_limited` is true when the guard moved it. With the
++default, `weekly_6m` starts about 2 weeks later than the nominal 182 days and reports `retention_limited: true`. Nothing in
++this repository deletes metrics (rotation only moves the write alias), so the setting is a statement, not an enforcement.
++
++**One Elasticsearch query.** Filters: metric, purpose, time range, the one app id (as today). Aggregations: `buckets` =
++`date_histogram` on `@timestamp` (`calendar_interval` day or week, UTC, `format` yyyy-MM-dd, `min_doc_count` 0) with a
++`unique_users` cardinality sub-aggregation (`precision_threshold` 3000), plus the period `opens` value count and
++`unique_users` cardinality at the top level.
++
++**Response (the contract the UI builds on).** `view`, `interval` (`day` or `week`), `period_start`, `period_end`,
++`retention_limited`, `first_data_date`, `period_available`, `opens`, `unique_users`,
++`buckets: [{start: "YYYY-MM-DD", opens, unique_users}]` (zero-filled across the whole window), `all_time_unique_users`,
++`last_opened_at`. A bucket that ends on or before `first_data_date` has `opens` and `unique_users` set to `null` (empty,
++not zero); the bucket that contains `first_data_date` keeps its numbers. The UI shows the "period figures start on" note
++when `first_data_date` is later than `period_start`. If Elasticsearch is unavailable `period_available` is false, the
++period figures are `null` and `buckets` is empty, as today.
++
++## Calls I made (not in her note)
++- `daily` is renamed `buckets` and gains `unique_users` and `interval`: the old name is wrong for weeks, and the UI is not
++  built yet, so nothing consumes the old shape.
++- The week starts on Monday (Elasticsearch's `week` interval) and the first bucket is a whole week, never a partial one.
++- Retention default 180 days: 6 months of 182 days would not fit it, so the clamp applies unless the operator raises it.
++- Insights list: unchanged.
++
++## Documents
++AC7 is rewritten for the two views and the empty-not-zero rule, D16 (two-way view, proposed by PO: feedback on MR !4880)
++and D17 (retention guard) are added, the architecture doc and the OpenAPI baseline are updated, and the plan gets three
++tasks (view window and retention guard, handler query, route and contract).
+diff --git a/src/codemie/core/hosted_applications/usage_view.py b/src/codemie/core/hosted_applications/usage_view.py
+new file mode 100644
+index 0000000000..98eeca5c84
+--- /dev/null
++++ b/src/codemie/core/hosted_applications/usage_view.py
+@@ -0,0 +1,89 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""The two views of an application's Usage tab: their UTC windows, bucket axes and the retention guard.
++
++``daily_30d`` is the last 30 calendar days by day (today included); ``weekly_6m`` is the last 6 months by ISO week
++(Monday to Sunday), starting on the Monday of the week that holds today minus 182 days. A window always starts on a
++bucket start, so the tiles and the histogram cover exactly the same time.
++
++The metrics store is assumed to keep the open events for ``retention_days``. A window never starts before that: its
++start moves up to the next bucket boundary, so no bucket is shown half retained, and ``retention_limited`` says so.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from datetime import UTC, datetime, timedelta
++from typing import Literal
++
++View = Literal["daily_30d", "weekly_6m"]
++Interval = Literal["day", "week"]
++
++DAILY_DAYS = 30
++WEEKLY_LOOKBACK_DAYS = 182
++
++
++@dataclass(frozen=True)
++class ViewWindow:
++    view: View
++    interval: Interval
++    start: datetime
++    end: datetime
++    retention_limited: bool
++
++
++def _midnight(moment: datetime) -> datetime:
++    return moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
++
++
++def _monday(moment: datetime) -> datetime:
++    midnight = _midnight(moment)
++    return midnight - timedelta(days=midnight.weekday())
++
++
++def _step(interval: Interval) -> timedelta:
++    return timedelta(days=1 if interval == "day" else 7)
++
++
++def _next_boundary(moment: datetime, interval: Interval) -> datetime:
++    """``moment`` itself when it is a bucket start, else the start of the next bucket."""
++    floor = _midnight(moment) if interval == "day" else _monday(moment)
++    return floor if floor == moment else floor + _step(interval)
++
++
++def view_window(view: View, now: datetime, retention_days: int) -> ViewWindow:
++    """The window of ``view`` ending at ``now``, never starting before the retention allows."""
++    now = now.astimezone(UTC)
++    interval: Interval = "day" if view == "daily_30d" else "week"
++    if view == "daily_30d":
++        nominal = _midnight(now) - timedelta(days=DAILY_DAYS - 1)
++    else:
++        nominal = _monday(now - timedelta(days=WEEKLY_LOOKBACK_DAYS))
++    kept = _next_boundary(now - timedelta(days=retention_days), interval)
++    start = max(nominal, kept)
++    return ViewWindow(view, interval, start, now, retention_limited=start > nominal)
++
++
++def bucket_starts(window: ViewWindow) -> list[datetime]:
++    """Start of every bucket from the window start through the one holding its end (UTC midnights)."""
++    starts, current = [], window.start
++    while current <= window.end:
++        starts.append(current)
++        current += _step(window.interval)
++    return starts
++
++
++def bucket_end(window: ViewWindow, start: datetime) -> datetime:
++    return start + _step(window.interval)
+diff --git a/tests/codemie/configs/test_config_hosted_usage.py b/tests/codemie/configs/test_config_hosted_usage.py
+new file mode 100644
+index 0000000000..f128a4b9e4
+--- /dev/null
++++ b/tests/codemie/configs/test_config_hosted_usage.py
+@@ -0,0 +1,35 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""The retention setting of the hosted application Usage tab."""
++
++import pytest
++from pydantic import ValidationError
++
++from codemie.configs.config import Config
++
++
++def test_the_default_retention_is_180_days():
++    assert Config().HOSTED_USAGE_RETENTION_DAYS == 180
++
++
++@pytest.mark.parametrize("days", [-1, 0, 1, 6])
++def test_a_retention_shorter_than_a_week_is_rejected(days):
++    # A shorter one would start the weekly view after now: no buckets and a range that matches nothing.
++    with pytest.raises(ValidationError):
++        Config(HOSTED_USAGE_RETENTION_DAYS=days)
++
++
++def test_a_week_is_the_shortest_accepted_retention():
++    assert Config(HOSTED_USAGE_RETENTION_DAYS=7).HOSTED_USAGE_RETENTION_DAYS == 7
+diff --git a/tests/codemie/core/hosted_applications/test_usage_view.py b/tests/codemie/core/hosted_applications/test_usage_view.py
+new file mode 100644
+index 0000000000..6e97f840fb
+--- /dev/null
++++ b/tests/codemie/core/hosted_applications/test_usage_view.py
+@@ -0,0 +1,80 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""The two views of the Usage tab: their UTC windows, bucket axes and the retention guard."""
++
++from datetime import datetime, timedelta, timezone
++
++from codemie.core.hosted_applications.usage_view import ViewWindow, bucket_end, bucket_starts, view_window
++
++NOW = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)  # a Wednesday
++DEFAULT_RETENTION = 180
++
++
++def day(month, number):
++    return datetime(2026, month, number, tzinfo=timezone.utc)
++
++
++def test_daily_window_is_30_calendar_days_ending_today():
++    window = view_window("daily_30d", NOW, DEFAULT_RETENTION)
++
++    assert (window.interval, window.start, window.end, window.retention_limited) == ("day", day(10, 20), NOW, False)
++    starts = bucket_starts(window)
++    assert len(starts) == 30 and starts[0] == day(10, 20) and starts[-1] == day(11, 18)
++
++
++def test_weekly_window_starts_on_the_monday_of_the_week_182_days_back():
++    window = view_window("weekly_6m", NOW, 400)
++
++    assert (window.interval, window.start, window.retention_limited) == ("week", day(5, 18), False)
++    starts = bucket_starts(window)
++    assert starts[0] == day(5, 18) and starts[-1] == day(11, 16)
++    assert {start.weekday() for start in starts} == {0}
++    assert all(later - earlier == timedelta(days=7) for earlier, later in zip(starts, starts[1:]))
++
++
++def test_default_retention_moves_the_weekly_start_up_to_the_next_week_boundary():
++    window = view_window("weekly_6m", NOW, DEFAULT_RETENTION)
++
++    assert window.start == day(5, 25) and window.retention_limited is True
++    assert min(bucket_starts(window)) == day(5, 25)
++
++
++def test_retention_below_the_daily_window_limits_the_daily_view_too():
++    window = view_window("daily_30d", NOW, 10)
++
++    assert window.start == day(11, 9) and window.retention_limited is True
++    assert len(bucket_starts(window)) == 10
++
++
++def test_retention_that_covers_the_window_changes_nothing():
++    window = view_window("weekly_6m", NOW, 190)
++
++    assert window.start == day(5, 18) and window.retention_limited is False
++
++
++def test_a_retention_floor_on_a_boundary_is_not_moved():
++    on_monday = datetime(2026, 11, 16, tzinfo=timezone.utc)
++    window = view_window("weekly_6m", on_monday, 7)
++
++    assert window.start == on_monday - timedelta(days=7) and window.retention_limited is True
++
++
++def test_bucket_end_is_one_day_or_one_week_after_the_start():
++    daily = view_window("daily_30d", NOW, DEFAULT_RETENTION)
++    weekly = view_window("weekly_6m", NOW, DEFAULT_RETENTION)
++
++    assert bucket_end(daily, day(11, 1)) == day(11, 2)
++    assert bucket_end(weekly, day(11, 2)) == day(11, 9)
++    assert isinstance(daily, ViewWindow)

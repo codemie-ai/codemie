@@ -33,6 +33,7 @@ from codemie.rest_api.security.hosted_applications import (
     guard_mutation,
     hosted_actor,
     hosted_identity,
+    hosted_runtime,
     verified_context,
 )
 from codemie.rest_api.security.authentication import authenticate
@@ -70,11 +71,7 @@ class LaunchRequest(RequestModel):
 router = APIRouter(prefix="/v1", tags=["Hosted applications"], route_class=HostedAPIRoute)
 
 
-def runtime(request: Request) -> HostedApplicationsRuntime:
-    value = getattr(request.app.state, "hosted_applications", None)
-    if value is None or not value.settings.enabled:
-        raise HostedApplicationError("FEATURE_DISABLED", "Application hosting is unavailable", 403)
-    return value
+runtime = hosted_runtime
 
 
 # Raw cover bodies; the service checks that each file's signature matches the declared type.
@@ -420,7 +417,11 @@ async def launch(
 ) -> JSONResponse:
     return reply(
         await value.launch.issue(
-            HostedActor(user, identity), app_id, purpose=body.purpose, version_id=body.version_id, path=body.path
+            HostedActor(user, identity),
+            app_id,
+            purpose=body.purpose,
+            version_id=body.version_id,
+            path=body.path,
         )
     )
 

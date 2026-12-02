@@ -1,0 +1,33 @@
+{
+  "decision": "approve",
+  "rationale": "All four lenses and standards ran; no blocking findings survived. The 'unbounded terms size' claim was refuted (ranked() caps size at BUCKET_SELECTOR_FETCH_SIZE); other lens concerns were speculative or spec-sanctioned (e.g. ES errors on list, purged apps dropped) and were dismissed (~30 filtered, 0 deferred), though not every one was exhaustively traced, so confidence is medium. Acceptance: 17 pass, 1 pending-stage-7.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "Open event carries user_id and attributed project", "status": "pass", "notes": "usage_events.attributed_project"},
+    {"kind": "spec", "item": "Open event emitted after commit, best-effort", "status": "pass", "notes": "launch.py emits after the transaction"},
+    {"kind": "spec", "item": "List endpoint people-centric, role-scoped via SecureQueryBuilder", "status": "pass", "notes": "ranked uses pipeline.secure_query"},
+    {"kind": "spec", "item": "List params and ordering", "status": "pass", "notes": "router get_hosted_usage; ties by _key"},
+    {"kind": "spec", "item": "List paging: terms sized plus cardinality total", "status": "pass", "notes": "capped at BUCKET_SELECTOR_FETCH_SIZE"},
+    {"kind": "spec", "item": "List response is TabularResponse with specified columns", "status": "pass", "notes": "LIST_COLUMNS"},
+    {"kind": "spec", "item": "All-time columns dropped; zero-open apps not listed; purged apps dropped", "status": "pass", "notes": "rows from ES buckets only"},
+    {"kind": "spec", "item": "List ES unavailable follows repository fail-open/503 rule", "status": "pass", "notes": "ranked does not catch PeriodUnavailable"},
+    {"kind": "spec", "item": "Name/project/owner null for unreadable apps", "status": "pass", "notes": "_identity"},
+    {"kind": "spec", "item": "{app_id}/usage access check unchanged", "status": "pass", "notes": "usage_scope + scope_condition"},
+    {"kind": "spec", "item": "{app_id}/usage takes view=daily_30d|weekly_6m", "status": "pass", "notes": "router has only view"},
+    {"kind": "spec", "item": "Retention guard HOSTED_USAGE_RETENTION_DAYS", "status": "pass", "notes": "config.py:458"},
+    {"kind": "spec", "item": "One ES query with date_histogram and cardinality", "status": "pass", "notes": "HostedUsageHandler.for_app"},
+    {"kind": "spec", "item": "Response contract fields", "status": "pass", "notes": "app_usage / _buckets"},
+    {"kind": "spec", "item": "Buckets ending on or before first_data_date are null", "status": "pass", "notes": "_buckets"},
+    {"kind": "spec", "item": "ES unavailable on {app_id}/usage: period_available=false", "status": "pass", "notes": "PeriodUnavailable handled"},
+    {"kind": "spec", "item": "Removed _scope_ids, _page_rows, PG-side ranking", "status": "pass", "notes": "ranking in ES"},
+    {"kind": "spec", "item": "OpenAPI baseline regenerated; docs rewritten", "status": "pending-stage-7", "notes": "checked by router-guard test run"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "All 31 commit subjects match EPMCDME-####: Description"},
+    {"kind": "code-quality", "status": "pass", "notes": "License headers present; new concerns in own modules; no Optional[]/untyped violations found"},
+    {"kind": "security", "status": "pass", "notes": "idp_sync_access requires service-account type and fails closed; no credential logging or hardcoded secrets"}
+  ],
+  "findings": [],
+  "deferred": []
+}

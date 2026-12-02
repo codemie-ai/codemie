@@ -116,12 +116,17 @@ def _parse_attributes_param(raw: str | None) -> dict[str, str] | None:
         ) from e
 
 
-def _create_response(data: dict, model_class) -> JSONResponse:
-    """Helper to create JSON response with cache headers."""
+def _create_response(data: dict, model_class, *, cache_control: str | None = None) -> JSONResponse:
+    """Helper to create JSON response with cache headers.
+
+    ``cache_control`` overrides the default caching (and drops the ETag) for answers that depend on the caller.
+    """
     validated = model_class(**data)
     response_dict = validated.model_dump(by_alias=True)
     response = JSONResponse(content=response_dict, status_code=status.HTTP_200_OK)
-    if config.is_local:
+    if cache_control is not None:
+        response.headers["Cache-Control"] = cache_control
+    elif config.is_local:
         response.headers["Cache-Control"] = "no-store"
     else:
         response.headers["Cache-Control"] = "public, max-age=300"

@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.core.hosted_applications.validation import inspect_bundle
 from codemie.rest_api.models.category import Category
-from codemie.rest_api.models.permission import Permission
+from codemie.rest_api.models.permission import Permission, ShareLink
 from codemie.rest_api.models.user_management import UserDB, UserProject
 from codemie.rest_api.security.hosted_applications import HostedActor
 from codemie.rest_api.security.user import User
@@ -103,11 +103,13 @@ def identity():
 
 MIGRATIONS = Path(__file__).parents[4] / "src/external/alembic/versions"
 # The feature's revisions in chain order; the fixture installs exactly what a fresh deployment runs.
+USAGE_MIGRATION = "b8e41d7a3c59_add_hosted_application_user_interactions.py"
 HOSTED_MIGRATION = (
     "e3b7c1a95d42_add_hosted_applications.py",
     "f8d24a6c0b17_platform_sharing_grants_and_links.py",
     "2394f0863c6a_add_hosted_application_categories.py",
     "6158f5209f50_add_hosted_version_preview_pointer.py",
+    USAGE_MIGRATION,
 )
 
 # Two shared-platform categories seeded for every test; later tasks that exercise hosted application categories
@@ -200,7 +202,7 @@ async def database():
         async with engine.connect() as connection:
             # The access rules read the platform's ``users`` and ``user_projects`` tables; category checks read
             # the shared ``categories`` table; named-grant reads (``catalog``'s ``_grants``/``apreload``) hit
-            # ``permissions`` on every app projection, grant or no grant.
+            # ``permissions`` (which points at ``share_links``) on every app projection, grant or no grant.
             #
             # ``permissions`` is created from the model, not a migration, and only now, after
             # ``f8d24a6c0b17`` already ran: that migration's own ``ALTER TABLE permissions ADD COLUMN
@@ -211,7 +213,13 @@ async def database():
             # without the migration's ALTER ever running against it — avoiding a duplicate-column error from
             # doing both. ``grant_world`` (test_access_matrix.py) creates the same table with
             # ``checkfirst=True`` and keeps working: it finds the table already here and no-ops.
-            for table in (UserDB.__table__, UserProject.__table__, Category.__table__, Permission.__table__):
+            for table in (
+                UserDB.__table__,
+                UserProject.__table__,
+                Category.__table__,
+                ShareLink.__table__,
+                Permission.__table__,
+            ):
                 # ``checkfirst``: ``Permission.resource_type`` is ``codemie.resourcetype``, which the admin
                 # connection above already created; without it this unconditionally re-issues ``CREATE TYPE``
                 # and collides with that existing type.

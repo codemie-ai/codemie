@@ -29,6 +29,7 @@ from codemie.rest_api.routers.analytics import (
     cli_insights,
     cli_insights_projects,
     headroom,
+    hosted_applications,
     leaderboard,
     routing,
     spending,
@@ -49,5 +50,6 @@ router.include_router(leaderboard.router)
 router.include_router(routing.router)
 router.include_router(usage_attribution.router)
 router.include_router(headroom.router)
+router.include_router(hosted_applications.router)
 
 __all__ = ["router"]

@@ -20,7 +20,7 @@ matching the OpenAPI specification exactly.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -184,3 +184,33 @@ class ErrorResponse(BaseModel):
     """Standard error response."""
 
     error: ErrorDetail = Field(..., description="Error information")
+
+
+class HostedUsageBucket(BaseModel):
+    """Opens and unique users inside one UTC day or week."""
+
+    start: str = Field(..., description="First UTC day of the bucket (YYYY-MM-DD); weeks start on Monday")
+    opens: int = Field(..., description="Published opens in the bucket")
+    unique_users: int = Field(
+        ..., description="Distinct users who opened it in the bucket; bucket uniques do not sum to the period total"
+    )
+
+
+class HostedUsageAppResponse(BaseModel):
+    """Response for /analytics/hosted-applications/{app_id}/usage (the application's Usage tab)."""
+
+    app_id: str = Field(..., description="Hosted application id")
+    view: Literal["daily_30d", "weekly_6m"] = Field(..., description="The view that was asked for")
+    interval: Literal["day", "week"] = Field(..., description="Bucket size of the histogram")
+    period_start: str = Field(..., description="Start of the window (ISO 8601, UTC)")
+    period_end: str = Field(..., description="End of the window (ISO 8601, UTC)")
+    period_available: bool = Field(True, description="False when the period figures could not be read; they are null")
+    opens: int | None = Field(None, description="Published opens in the window; null when the period is unavailable")
+    unique_users: int | None = Field(
+        None, description="Distinct users who opened it in the window; null when the period is unavailable"
+    )
+    buckets: list[HostedUsageBucket] = Field(
+        ..., description="One entry per day or week of the window, zero-filled; empty when the period is unavailable"
+    )
+    all_time_unique_users: int = Field(..., description="Distinct users who ever opened it")
+    last_opened_at: str | None = Field(None, description="Last open (ISO 8601), all time")
