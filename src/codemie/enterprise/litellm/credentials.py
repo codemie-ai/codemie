@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
+from threading import Lock
 from typing import TYPE_CHECKING, Optional
 
 from cachetools import TTLCache
@@ -22,7 +24,7 @@ from cachetools import TTLCache
 from codemie.configs import config, logger
 
 if TYPE_CHECKING:
-    from codemie.rest_api.models.settings import LiteLLMCredentials
+    from codemie.rest_api.models.settings import LiteLLMCredentials, Settings
 
 
 @dataclass(frozen=True)
@@ -33,20 +35,39 @@ class ResolvedLiteLLMUserCredentials:
     is_personal: bool = True
 
 
+class IntegrationHeaderRejection(StrEnum):
+    NOT_FOUND = "not_found"
+    NOT_USER_SCOPE = "not_user_scope"
+    NOT_OWNED = "not_owned"
+    PROJECT_MISMATCH = "project_mismatch"
+    DECRYPT_FAILED = "decrypt_failed"
+    EMPTY_KEY = "empty_key"
+
+
+class IntegrationHeaderError(Exception):
+    def __init__(self, rejection: IntegrationHeaderRejection, integration_project: str | None = None):
+        super().__init__(rejection.value)
+        self.rejection = rejection
+        self.integration_project = integration_project
+
+
 _NO_USER_CREDENTIALS = object()
+_MAX_INTEGRATION_ID_LENGTH = 200
 _user_credentials_cache: TTLCache = TTLCache(maxsize=4096, ttl=config.LITELLM_USER_CREDENTIALS_CACHE_TTL)
+_integration_credentials_cache: TTLCache = TTLCache(maxsize=4096, ttl=config.LITELLM_USER_CREDENTIALS_CACHE_TTL)
+_integration_credentials_cache_lock = Lock()
 
 
 def _build_cache_key(
     user_id: str,
     project_name: str | None,
     llm_model: str | None = None,
-    integration_id: str | None = None,
-) -> tuple[str, str, str, str]:
-    return user_id, project_name or "", llm_model or "", integration_id or ""
+) -> tuple[str, str, str]:
+    return user_id, project_name or "", llm_model or ""
 
 
 def clear_litellm_user_credentials_cache(user_id: str | None = None) -> None:
+    _clear_integration_credentials_cache(user_id)
     if user_id is None:
         _user_credentials_cache.clear()
         return
@@ -55,18 +76,24 @@ def clear_litellm_user_credentials_cache(user_id: str | None = None) -> None:
         _user_credentials_cache.pop(key, None)
 
 
+def _clear_integration_credentials_cache(user_id: str | None) -> None:
+    with _integration_credentials_cache_lock:
+        for key in list(_integration_credentials_cache):
+            if user_id is None or key[0] == user_id:
+                _integration_credentials_cache.pop(key, None)
+
+
 def resolve_litellm_user_credentials(
     *,
     user_id: str,
     username: str,
     project_name: str | None = None,
     llm_model: str | None = None,
-    integration_id: str | None = None,
 ) -> ResolvedLiteLLMUserCredentials | None:
     if not user_id:
         return None
 
-    cache_key = _build_cache_key(user_id, project_name, llm_model, integration_id)
+    cache_key = _build_cache_key(user_id, project_name, llm_model)
     if cache_key in _user_credentials_cache:
         cached = _user_credentials_cache[cache_key]
         result = None if cached is _NO_USER_CREDENTIALS else cached
@@ -85,13 +112,12 @@ def resolve_litellm_user_credentials(
             username=username,
             project_name=project_name,
             llm_model=llm_model,
-            integration_id=integration_id,
         )
     except Exception as exc:
-        logger.warning(
+        logger.error(
             f"credential_event=user_litellm_credentials_resolution_failed "
             f"username={username!r} user_id={user_id!r} project_name={project_name!r} "
-            f"exception_type={exc}"
+            f"exception_type={type(exc).__name__}"
         )
         resolved = None
 
@@ -112,30 +138,11 @@ def _resolve_litellm_user_credentials_uncached(
     username: str,
     project_name: str | None,
     llm_model: str | None = None,
-    integration_id: str | None = None,
 ) -> ResolvedLiteLLMUserCredentials | None:
     from codemie.rest_api.models.settings import SettingType
     from codemie.service.settings.base_settings import SearchFields
     from codemie.service.settings.settings import SettingsService
     from codemie_tools.base.models import CredentialTypes
-
-    # When the caller explicitly names an integration, use it directly — personal key takes
-    # precedence over any system-managed project budget key.
-    if integration_id:
-        from codemie.rest_api.models.settings import LiteLLMCredentials
-
-        integration_credentials = SettingsService.get_credentials(
-            credential_type=CredentialTypes.LITE_LLM,
-            integration_id=integration_id,
-            required_fields=SettingsService.LITELLM_FIELDS,
-            credential_class=LiteLLMCredentials,
-        )
-        if integration_credentials and integration_credentials.api_key:
-            integration_setting = SettingsService.retrieve_setting(
-                {SearchFields.CREDENTIAL_TYPE: CredentialTypes.LITE_LLM},
-                setting_id=integration_id,
-            )
-            return _build_resolved(integration_setting, integration_credentials)
 
     credentials = SettingsService.get_litellm_creds(project_name=project_name, user_id=user_id)
     if credentials and credentials.api_key:
@@ -166,6 +173,78 @@ def _resolve_litellm_user_credentials_uncached(
         return _try_resolve_premium_credentials(project_name, llm_model)
 
     return None
+
+
+def resolve_integration_credentials(
+    integration_id: str, *, user_id: str, project_name: str | None
+) -> ResolvedLiteLLMUserCredentials:
+    setting = _load_integration(integration_id)
+    rejection = _integration_header_rejection(
+        setting, integration_id=integration_id, user_id=user_id, project_name=project_name
+    )
+    if rejection is not None:
+        is_mismatch = rejection is IntegrationHeaderRejection.PROJECT_MISMATCH
+        raise IntegrationHeaderError(rejection, setting.project_name if is_mismatch else None)
+
+    stored_key = setting.credential("api_key")
+    cache_key = (user_id, integration_id, stored_key)
+    with _integration_credentials_cache_lock:
+        cached = _integration_credentials_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    resolved = _read_integration_credentials(setting)
+    was_decrypted = resolved.credentials.api_key != stored_key
+    if was_decrypted:
+        with _integration_credentials_cache_lock:
+            _integration_credentials_cache[cache_key] = resolved
+    return resolved
+
+
+def _load_integration(integration_id: str) -> Settings | None:
+    from codemie.rest_api.models.settings import Settings
+
+    if len(integration_id) > _MAX_INTEGRATION_ID_LENGTH:
+        return None
+    return Settings.find_by_id(integration_id)
+
+
+def _integration_header_rejection(
+    setting: Settings | None, *, integration_id: str, user_id: str, project_name: str | None
+) -> IntegrationHeaderRejection | None:
+    from codemie.rest_api.models.settings import SettingType
+    from codemie.rest_api.security.user import same_project_name
+    from codemie_tools.base.models import CredentialTypes
+
+    if setting is None or setting.id != integration_id or setting.credential_type != CredentialTypes.LITE_LLM:
+        return IntegrationHeaderRejection.NOT_FOUND
+    if setting.setting_type != SettingType.USER.value:
+        return IntegrationHeaderRejection.NOT_USER_SCOPE
+    if setting.user_id != user_id:
+        return IntegrationHeaderRejection.NOT_OWNED
+    in_project = (
+        project_name is None
+        or setting.project_name == project_name
+        or same_project_name(setting.project_name, project_name)
+    )
+    if not (setting.is_global or in_project):
+        return IntegrationHeaderRejection.PROJECT_MISMATCH
+    return None
+
+
+def _read_integration_credentials(setting: Settings) -> ResolvedLiteLLMUserCredentials:
+    from codemie.rest_api.models.settings import LiteLLMCredentials
+    from codemie.service.settings.settings import SettingsService
+
+    try:
+        setting.credential_values = SettingsService._decrypt_fields(setting.credential_values)
+    except Exception:
+        raise IntegrationHeaderError(IntegrationHeaderRejection.DECRYPT_FAILED) from None
+
+    credentials = SettingsService._build_credential_result(setting, SettingsService.LITELLM_FIELDS, LiteLLMCredentials)
+    if not credentials or not credentials.api_key:
+        raise IntegrationHeaderError(IntegrationHeaderRejection.EMPTY_KEY)
+    return _build_resolved(setting, credentials)
 
 
 def _try_resolve_premium_credentials(

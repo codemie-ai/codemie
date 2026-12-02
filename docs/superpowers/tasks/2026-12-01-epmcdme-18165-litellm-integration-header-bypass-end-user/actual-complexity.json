@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components touched: LiteLLM credential resolver (integration-header ownership/scope/project checks, decrypt and lookup-error fallbacks), a new end-user-field stripping module, the LiteLLM proxy router (form-body rejection, bypass-mode body rewrite, header handling) and the core project validator (exemption removed), plus the budget-attribution guide. A sibling public repo (codemie-test-harness, 3 files) also changed for E2E fixtures and a negative test." },
+    { "dimension": "requirements_clarity", "reason": "Ticket intent was clear, but two review rounds raised 11 findings that forced design decisions absent from the original scope: fail-closed on form bodies, fallback on integration lookup errors, case-insensitive project matching, decrypt-failure fallback, and secret-safe failure logging. That rework signal scores L rather than M." },
+    { "dimension": "technical_risk", "reason": "Authorization-sensitive change: the X-CodeMie-Integration header is client-controlled and now must resolve only to the requester's own USER-scope LiteLLM integration, and the bypass path rewrites request bodies to strip identity fields LiteLLM reads (coupled to litellm 1.99.2 internals). Closest pattern, the default personal-key resolution, did not cover ownership, scope or anti-spoofing checks, so base L, bumped to XL by the auth/authz red flag. No schema change and no new dependency keep it below XXL." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 9 files (+890/-256) in this repo: 4 source files modified, 1 new source module, 4 test files, 1 guide, across 4 directories. 7-10 files maps to L. Counting the 3 harness files (12 total) would sit at the XL edge, but the harness is a separate repo and was not aggregated." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: affects authorization (integration header restricted to the requester's own USER integration; project-requirement exemption removed)",
+    "Technical Risk floor of L for identity-field stripping (anti-spoofing of LiteLLM end-user fields) already satisfied by base score; no additional change",
+    "Size borderline 20/21: leaned higher because Technical Risk is XL (5)"
+  ],
+  "split_recommendation": null
+}

@@ -17,6 +17,10 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+from codemie_tools.base.models import CredentialTypes
+from sqlalchemy.exc import SQLAlchemyError
+
 
 def _setting(
     *,
@@ -26,6 +30,9 @@ def _setting(
     default: bool = False,
     project_name: str = "project-a",
     setting_type: str = "user",
+    user_id: str = "user-1",
+    is_global: bool = False,
+    credential_type: CredentialTypes = CredentialTypes.LITE_LLM,
 ) -> MagicMock:
     setting = MagicMock()
     setting.id = setting_id
@@ -33,6 +40,10 @@ def _setting(
     setting.default = default
     setting.project_name = project_name
     setting.setting_type = setting_type
+    setting.user_id = user_id
+    setting.is_global = is_global
+    setting.credential_type = credential_type
+    setting.credential_values = []
     setting.normalize_values.return_value = {"api_key": api_key, "url": "https://litellm.local"}
     setting.credential.side_effect = {"api_key": api_key, "url": "https://litellm.local"}.get
     return setting
@@ -326,13 +337,13 @@ class TestResolveLiteLLMUserCredentials:
 
         assert result is None
 
-    def test_logs_warning_and_returns_none_when_resolution_raises(self):
+    def test_logs_error_without_exception_details_and_returns_none_when_resolution_raises(self):
         from codemie.enterprise.litellm.credentials import resolve_litellm_user_credentials
 
         with (
             patch(
                 "codemie.service.settings.settings.SettingsService.get_litellm_creds",
-                side_effect=RuntimeError("boom"),
+                side_effect=RuntimeError("api_key=sk-secret"),
             ),
             patch("codemie.enterprise.litellm.credentials.logger") as mock_logger,
         ):
@@ -343,12 +354,14 @@ class TestResolveLiteLLMUserCredentials:
             )
 
         assert result is None
-        warning = mock_logger.warning.call_args[0][0]
-        assert "user_litellm_credentials_resolution_failed" in warning
-        assert "username='user@example.com'" in warning
-        assert "user_id='user-1'" in warning
-        assert "project_name='project-a'" in warning
-        assert "exception_type=boom" in warning
+        message = mock_logger.error.call_args.args[0]
+        assert "user_litellm_credentials_resolution_failed" in message
+        assert "username='user@example.com'" in message
+        assert "user_id='user-1'" in message
+        assert "project_name='project-a'" in message
+        assert "exception_type=RuntimeError" in message
+        assert "sk-secret" not in message
+        assert not mock_logger.error.call_args.kwargs.get("exc_info")
 
     def test_caches_positive_result_per_project(self):
         from codemie.enterprise.litellm.credentials import resolve_litellm_user_credentials
@@ -587,37 +600,217 @@ class TestResolveLiteLLMUserCredentials:
 
         assert result is None
 
-    def test_resolves_credentials_via_explicit_integration_id(self):
-        """When integration_id is supplied it takes precedence over the project fallback."""
-        from codemie.enterprise.litellm.credentials import resolve_litellm_user_credentials
-        from codemie.rest_api.models.settings import LiteLLMCredentials
 
-        integration_creds = LiteLLMCredentials(api_key="sk-integration", url="https://litellm.local")
-        integration_setting = _setting(
-            setting_id="integration-1",
-            alias="personal-integration",
-            api_key="sk-integration",
-            setting_type="user",
-        )
+INTEGRATION_ID = "integration-1"
+
+
+def _own_integration(**overrides) -> MagicMock:
+    fields = {
+        "setting_id": INTEGRATION_ID,
+        "alias": "personal-integration",
+        "api_key": "sk-integration",
+    }
+    fields.update(overrides)
+    return _setting(**fields)
+
+
+def _encrypted_integration(stored_key: str = "enc:sk-integration", **overrides) -> MagicMock:
+    from codemie.rest_api.models.settings import CredentialValues
+
+    row = _own_integration(**overrides)
+    row.credential_values = [
+        CredentialValues(key="api_key", value=stored_key),
+        CredentialValues(key="url", value="https://litellm.local"),
+    ]
+    row.credential.side_effect = lambda key: next((c.value for c in row.credential_values if c.key == key), None)
+    return row
+
+
+def _encryption_service(*, available: bool = True) -> MagicMock:
+    service = MagicMock()
+    service.decrypt.side_effect = lambda value: value.removeprefix("enc:") if available else value
+    return service
+
+
+def _encrypted_with(service):
+    return patch("codemie.service.settings.settings.SettingsService.encryption_service", service)
+
+
+def _resolve_integration(row, *, integration_id: str = INTEGRATION_ID, user_id="user-1", project_name="project-a"):
+    from codemie.enterprise.litellm.credentials import resolve_integration_credentials
+
+    with patch(
+        "codemie.rest_api.models.settings.Settings.get_by_id",
+        return_value=row,
+        side_effect=None if row is not None else KeyError(integration_id),
+    ) as by_id:
+        result = resolve_integration_credentials(integration_id, user_id=user_id, project_name=project_name)
+    by_id.assert_called_once_with(integration_id)
+    return result
+
+
+def _rejection_of(row, **kwargs):
+    from codemie.enterprise.litellm.credentials import IntegrationHeaderError
+
+    with pytest.raises(IntegrationHeaderError) as raised:
+        _resolve_integration(row, **kwargs)
+    return raised.value
+
+
+class TestResolveIntegrationCredentials:
+    def setup_method(self):
+        from codemie.enterprise.litellm.credentials import clear_litellm_user_credentials_cache
+
+        clear_litellm_user_credentials_cache()
+
+    def teardown_method(self):
+        from codemie.enterprise.litellm.credentials import clear_litellm_user_credentials_cache
+
+        clear_litellm_user_credentials_cache()
+
+    def test_own_integration_in_project_is_resolved(self):
+        result = _resolve_integration(_own_integration())
+
+        assert result.credentials.api_key == "sk-integration"
+        assert result.setting_id == INTEGRATION_ID
+        assert result.alias == "personal-integration"
+        assert result.is_personal is True
+
+    @pytest.mark.parametrize(
+        ("row", "project_name"),
+        [
+            (_own_integration(project_name="project-b", is_global=True), "project-a"),
+            (_own_integration(project_name="Project-A"), "project-a"),
+            (_own_integration(project_name="project-b"), None),
+        ],
+        ids=["own_global", "project_casing", "no_project_named"],
+    )
+    def test_own_integration_is_resolved(self, row, project_name):
+        assert _resolve_integration(row, project_name=project_name).credentials.api_key == "sk-integration"
+
+    @pytest.mark.parametrize(
+        ("row", "reason"),
+        [
+            (_own_integration(user_id="user-2"), "not_owned"),
+            (_own_integration(user_id="user-2", project_name="project-b", is_global=True), "not_owned"),
+            (_own_integration(setting_type="project"), "not_user_scope"),
+            (_own_integration(setting_type="project", is_global=True), "not_user_scope"),
+            (
+                _own_integration(setting_type="project", alias="codemie:project:project-a:category:platform"),
+                "not_user_scope",
+            ),
+            (None, "not_found"),
+            (_own_integration(setting_id="other-id"), "not_found"),
+            (_own_integration(credential_type=CredentialTypes.JIRA), "not_found"),
+        ],
+        ids=[
+            "other_user",
+            "other_users_global_row",
+            "project_scope",
+            "global_project_row",
+            "budget_key",
+            "missing",
+            "id_mismatch",
+            "other_credential_type",
+        ],
+    )
+    @pytest.mark.parametrize("project_name", ["project-a", None])
+    def test_foreign_integration_is_rejected(self, row, reason, project_name):
+        error = _rejection_of(row, project_name=project_name)
+
+        assert error.rejection == reason
+        assert error.integration_project is None
+
+    def test_own_integration_of_another_project_is_rejected_and_names_its_project(self):
+        error = _rejection_of(_own_integration(project_name="project-b"))
+
+        assert error.rejection == "project_mismatch"
+        assert error.integration_project == "project-b"
+
+    def test_id_over_length_cap_is_rejected_without_lookup(self):
+        from codemie.enterprise.litellm.credentials import IntegrationHeaderError, resolve_integration_credentials
 
         with (
-            patch(
-                "codemie.service.settings.settings.SettingsService.get_credentials",
-                return_value=integration_creds,
-            ),
-            patch(
-                "codemie.service.settings.settings.SettingsService.retrieve_setting",
-                return_value=integration_setting,
-            ),
+            patch("codemie.rest_api.models.settings.Settings.get_by_id") as by_id,
+            pytest.raises(IntegrationHeaderError) as raised,
         ):
-            result = resolve_litellm_user_credentials(
-                user_id="user-1",
-                username="user@example.com",
-                project_name="project-a",
-                integration_id="integration-1",
-            )
+            resolve_integration_credentials("a" * 201, user_id="user-1", project_name="project-a")
 
-        assert result is not None
+        assert raised.value.rejection == "not_found"
+        by_id.assert_not_called()
+
+    def test_empty_key_is_rejected_and_not_cached(self):
+        assert _rejection_of(_own_integration(api_key="")).rejection == "empty_key"
+        assert _resolve_integration(_own_integration()).credentials.api_key == "sk-integration"
+
+    def test_failed_decryption_is_rejected_and_not_cached(self):
+        with patch(
+            "codemie.service.settings.settings.SettingsService._decrypt_fields",
+            side_effect=ValueError("sk-secret"),
+        ):
+            error = _rejection_of(_own_integration())
+
+        assert error.rejection == "decrypt_failed"
+        assert "sk-secret" not in str(error)
+        assert _resolve_integration(_own_integration()).credentials.api_key == "sk-integration"
+
+    def test_decrypted_key_is_cached_while_the_row_is_checked_every_time(self):
+        service = _encryption_service()
+
+        with _encrypted_with(service):
+            results = [_resolve_integration(_encrypted_integration()) for _ in range(2)]
+
+        service.decrypt.assert_called_once_with("enc:sk-integration")
+        assert [result.credentials.api_key for result in results] == ["sk-integration", "sk-integration"]
+
+    def test_rotated_key_replaces_the_cached_one_without_a_cache_clear(self):
+        with _encrypted_with(_encryption_service()):
+            _resolve_integration(_encrypted_integration())
+            result = _resolve_integration(_encrypted_integration("enc:sk-rotated"))
+
+        assert result.credentials.api_key == "sk-rotated"
+
+    def test_value_the_encryption_service_returns_unchanged_is_not_cached(self):
+        with _encrypted_with(_encryption_service(available=False)):
+            _resolve_integration(_encrypted_integration())
+        with _encrypted_with(_encryption_service()):
+            result = _resolve_integration(_encrypted_integration())
+
         assert result.credentials.api_key == "sk-integration"
-        assert result.alias == "personal-integration"
-        assert result.setting_id == "integration-1"
+
+    @pytest.mark.parametrize(
+        ("row", "reason"),
+        [(None, "not_found"), (_encrypted_integration(user_id="user-2"), "not_owned")],
+        ids=["deleted", "reassigned"],
+    )
+    def test_cached_key_is_not_served_once_the_row_stops_qualifying(self, row, reason):
+        with _encrypted_with(_encryption_service()):
+            _resolve_integration(_encrypted_integration())
+
+            assert _rejection_of(row).rejection == reason
+
+    def test_cached_key_is_not_served_to_another_user(self):
+        with _encrypted_with(_encryption_service()):
+            _resolve_integration(_encrypted_integration())
+
+            assert _rejection_of(_encrypted_integration(), user_id="user-2").rejection == "not_owned"
+
+    def test_clearing_the_users_cache_drops_the_integration_key(self):
+        from codemie.enterprise.litellm.credentials import clear_litellm_user_credentials_cache
+
+        service = _encryption_service()
+        with _encrypted_with(service):
+            _resolve_integration(_encrypted_integration())
+            clear_litellm_user_credentials_cache("user-1")
+            _resolve_integration(_encrypted_integration())
+
+        assert service.decrypt.call_count == 2
+
+    def test_lookup_error_propagates(self):
+        from codemie.enterprise.litellm.credentials import resolve_integration_credentials
+
+        with (
+            patch("codemie.rest_api.models.settings.Settings.get_by_id", side_effect=SQLAlchemyError("db down")),
+            pytest.raises(SQLAlchemyError),
+        ):
+            resolve_integration_credentials(INTEGRATION_ID, user_id="user-1", project_name="project-a")

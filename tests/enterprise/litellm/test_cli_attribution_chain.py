@@ -101,7 +101,6 @@ class TestAnAdminWhoIsNotAMemberNeverRunsOnTheNamedProjectsKey:
                 username=user.username,
                 project_name=request_info.get(proxy_router.PROJECT),
                 llm_model=request_info.get(proxy_router.LLM_MODEL),
-                integration_id=request_info.get(proxy_router.INTEGRATION),
             )
         headers: dict = {}
         proxy_router._apply_proxy_auth_header(headers, request_info, credentials)

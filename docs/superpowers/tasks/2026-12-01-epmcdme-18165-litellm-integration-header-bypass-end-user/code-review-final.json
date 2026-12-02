@@ -1,0 +1,388 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round verified all six fixes; user approved."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix set CR-001,002,003,004,005,007; CR-006 fix-later (documented LiteLLM precondition)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round verified all six fixes; user approved."
+    }
+  ],
+  "reviewed_head": "3c0f82b81ced869e85021f6b17d81d883a2ac457",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of fd3b1f04 fix-up: all 3 blocking findings (CR-001 stripping moved to end_user_fields.py, CR-002 dict[str, object] annotations, CR-003 global-row rejection tests) and all 3 fix-set advisories (CR-004, CR-005, CR-007) are resolved in current source; CR-006 was waived and not re-checked. business_review and standards_review are carried forward from the final round (AC15-18 still pending-stage-7); brief written to code-review-brief.local.md.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 143,
+      "title": "Move end-user stripping out of proxy_router.py",
+      "problem": "code-quality.md Module Cohesion forbids appending a new concern with its own constants and pure functions to an existing module of about 500+ lines when it is not that module's core responsibility. The end-user body-field stripping (LITELLM_END_USER_BODY_FIELDS at lines 145-150, plus _pop_key, _remove_end_user_field and _strip_end_user_fields at lines 1030-1069) was added inside the 2424-line proxy_router.py.",
+      "impact": "Code quality is a blocking standard in this repo and the guide names this exact pattern; the standards row is partial, which blocks the workflow until it conforms.",
+      "recommendation": "Move LITELLM_END_USER_BODY_FIELDS, _pop_key, _remove_end_user_field and _strip_end_user_fields into a new module next to proxy_router.py (for example an end-user field stripper module), import _strip_end_user_fields from it in proxy_router.py, and move their tests to a matching test module. LITELLM_END_USER_ID_HEADER can stay with the hop-by-hop header set.",
+      "status": "resolved",
+      "check_notes": "LITELLM_END_USER_BODY_FIELDS, _pop_key, _remove_end_user_field and strip_end_user_fields now live in end_user_fields.py; proxy_router.py imports strip_end_user_fields; tests moved to test_end_user_fields.py; no old names remain",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 1030,
+      "title": "Bare dict annotations on new helpers",
+      "problem": "code-quality.md Types And Imports says to avoid bare list/dict annotations and use parameterized generics. The new helpers _pop_key(container: dict, ...) at line 1030 and _remove_end_user_field(body: dict, ...) at line 1037 annotate their dict parameter as bare dict.",
+      "impact": "A direct breach of a documented blocking code-quality rule in new code; no automated gate (Ruff) catches a bare builtin dict annotation, so it reaches the standards check.",
+      "recommendation": "Annotate the dict parameters of _pop_key (line 1030) and _remove_end_user_field (line 1037) with a parameterized generic, for example dict[str, Any] or dict[str, object], as code-quality.md Types And Imports requires.",
+      "status": "resolved",
+      "check_notes": "end_user_fields.py:31 and :38 annotate the dict parameters as dict[str, object]",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/enterprise/litellm/test_credentials.py",
+      "line": 659,
+      "title": "No negative tests for global integration rows",
+      "problem": "In _integration_header_rejection (src/codemie/enterprise/litellm/credentials.py:160-178) the is_global exception is checked only after the scope and owner checks, which is correct today. But is_global=True appears only on the accept path (test_integration_header_accepts_own_global_user_integration, owner user-1); the _setting helper defaults is_global=False and none of the rejection cases in TestIntegrationHeaderRule set it. No test shows that another user's global USER row, or a global PROJECT row, is still rejected.",
+      "impact": "The header value comes straight from the client (proxy_router.py:654) and the accepted key becomes the Bearer token with budget enforcement bypassed. If the checks are reordered or simplified so is_global accepts first, any caller could run on another user's personal global LiteLLM key and the whole suite would still pass.",
+      "recommendation": "Add parametrized cases to TestIntegrationHeaderRule.test_integration_header_ignored, for example (_own_integration(user_id=\"user-2\", project_name=\"project-b\", is_global=True), \"not_owned\") and (_own_integration(setting_type=\"project\", is_global=True), \"not_user_scope\"), each asserting one integration_header_ignored warning with that reason and a fallback to sk-default.",
+      "status": "resolved",
+      "check_notes": "test_credentials.py adds other_users_global_row (not_owned) and global_project_row (not_user_scope) to test_integration_header_ignored; rejection order unchanged at credentials.py:168-180",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/credentials.py",
+      "line": 189,
+      "title": "Transient lookup error cached as not_found",
+      "problem": "search_settings_by_id (src/codemie/service/settings/settings_util.py:70-75) swallows every exception and returns None, so a transient database error during the by-id lookup is reported as reason=not_found and the request falls through to the default lookup.",
+      "impact": "Narrow trigger: a transient database error on the by-id lookup that does not also break the default lookup. The default result is then stored in _user_credentials_cache for LITELLM_USER_CREDENTIALS_CACHE_TTL, so the user's own-key requests run on the default or budget path until it expires. The warning log names it, and clearing the cache is a workaround.",
+      "recommendation": "Look the row up with a call that returns None only for a missing id (for example Settings.find_by_id or a not-found-only except) and lets other errors propagate to resolve_litellm_user_credentials' existing handler, or skip caching a result reached through a failed lookup.",
+      "status": "resolved",
+      "check_notes": "credentials.py:190 uses Settings.find_by_id (swallows only KeyError, base.py:403-407); other errors reach the handler at :91, which now returns None without caching",
+      "disposition": {
+        "rationale": "user: caused by this change (new by-id lookup)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/credentials.py",
+      "line": 189,
+      "title": "Unbounded header value logged by id lookup",
+      "problem": "The client-supplied X-CodeMie-Integration value goes to search_settings_by_id with no length or format check. For an unknown id, settings_util.py:74 logs the exception and the full value at info level, bypassing the 200-character bound the new warning applies.",
+      "impact": "A client can put an arbitrarily long header value (up to the server's header size limit) into the info log on every uncached request with a new value; it is log hygiene, with no effect on which key is used.",
+      "recommendation": "Bound the value before the lookup, for example treat an integration_id longer than 200 characters (or not matching the id format) as not_found without calling search_settings_by_id.",
+      "status": "resolved",
+      "check_notes": "credentials.py:190 skips the lookup when integration_id exceeds _MAX_INTEGRATION_ID_LENGTH (200), giving not_found; test asserts by_id not called",
+      "disposition": {
+        "rationale": "user: caused by this change (new by-id lookup)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 140,
+      "title": "End-user field list relies on unchecked assumptions",
+      "problem": "LITELLM_END_USER_BODY_FIELDS mirrors litellm 1.99.2 get_end_user_id_from_request_body and assumes the proxy has no user_header_mappings or user_header_name. The comment says to recheck on upgrade, but no test or runtime check enforces either assumption.",
+      "impact": "No behaviour consequence today: litellm is pinned and the checked-in config sets neither option. Trigger: a LiteLLM upgrade that reads a new body field, or a proxy config that adds a user header mapping, would silently let clients name an end user on own-key calls again.",
+      "recommendation": "Add a test that asserts the field list against the installed litellm's get_end_user_id_from_request_body (for example feed a body carrying only CodeMie-stripped fields and assert it returns None after stripping), or a startup check that the proxy settings define no user header mapping.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 1060,
+      "title": "Deeply nested own-key body raises RecursionError",
+      "problem": "_strip_end_user_fields catches only ValueError around json.loads (line 1060, and line 1048 for string parents). A JSON body nested deeper than Python's recursion limit raises RecursionError. The earlier parse in the request reader (proxy_router.py:666-671) catches every exception, so only the new bypass parse fails.",
+      "impact": "Narrow trigger: an own-key (bypass) request whose JSON body is nested about 1000 levels deep returns a 500 instead of being forwarded. Only the sending client is affected, and it pays with its own key.",
+      "recommendation": "Catch (ValueError, RecursionError) at both json.loads calls in _strip_end_user_fields and _remove_end_user_field and return the original bytes or False, as the other failure paths already do.",
+      "status": "resolved",
+      "check_notes": "end_user_fields.py catches (ValueError, RecursionError) at both json.loads calls; deeply nested passthrough tests added",
+      "disposition": {
+        "rationale": "user: caused by this change (new body parsing)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Header rule: setting loaded once by id is both the checked row and the key source; no row means not_found; check never raises",
+      "status": "pass",
+      "notes": "single search_settings_by_id call in _resolve_integration_header; getattr-only checks"
+    },
+    {
+      "kind": "spec",
+      "item": "Header rule: used (is_personal) only for LITE_LLM, USER scope, owner == requester, project match or is_global",
+      "status": "pass",
+      "notes": "_integration_header_rejection checks all conditions"
+    },
+    {
+      "kind": "spec",
+      "item": "Otherwise ignored: default lookup, no error, no admin exception, one WARNING with reason, user, project, header value, no key",
+      "status": "pass",
+      "notes": "adds an extra empty_key reason; logged value capped at 200 chars"
+    },
+    {
+      "kind": "spec",
+      "item": "Project requirement: integration-header exemption removed; no usable project gives the standard 400",
+      "status": "pass",
+      "notes": "is_background_consumer branch removed from _validate_project_header"
+    },
+    {
+      "kind": "spec",
+      "item": "Bypass body: drop user, safety_identifier, metadata.user_id, litellm_metadata.user; JSON-string parents re-serialized; others byte-identical",
+      "status": "pass",
+      "notes": "_strip_end_user_fields applied in _resolve_bypass_mode_stream"
+    },
+    {
+      "kind": "spec",
+      "item": "Header strip: x-litellm-end-user-id joins PROXY_HOP_BY_HOP_HEADERS",
+      "status": "pass",
+      "notes": "LITELLM_END_USER_ID_HEADER added to the hop-by-hop set"
+    },
+    {
+      "kind": "spec",
+      "item": "Dead code: delete _get_integration_api_key and is_background_consumer",
+      "status": "pass",
+      "notes": "no references remain in src/ or tests/"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: own USER integration in the request's project accepted, bypass on its key",
+      "status": "pass",
+      "notes": "test_integration_header_accepts_own_user_integration_in_project"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: own global USER integration accepted when the project differs",
+      "status": "pass",
+      "notes": "test_integration_header_accepts_own_global_user_integration"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: own non-global USER integration of another project ignored (project_mismatch)",
+      "status": "pass",
+      "notes": "test_integration_header_ignored[other_project]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: another user's USER integration ignored (not_owned)",
+      "status": "pass",
+      "notes": "test_integration_header_ignored[other_user]; global variant untested (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: PROJECT integration incl. budget key ignored (not_user_scope)",
+      "status": "pass",
+      "notes": "test_integration_header_ignored[project_scope, budget_key, other_users_project_row]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: nonexistent id ignored (not_found)",
+      "status": "pass",
+      "notes": "test_integration_header_ignored[missing, id_mismatch]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: each ignored case logs one WARNING with reason, user id, project, header value, no key material",
+      "status": "pass",
+      "notes": "parametrized test asserts the warning fields; test_integration_header_log_value_is_bounded"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: integration header and no usable project gives the standard 400",
+      "status": "pass",
+      "notes": "test_integration_header_does_not_exempt_project_check"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: bypass forwarded body has the four fields removed, other fields intact",
+      "status": "pass",
+      "notes": "TestStripEndUserFields and test_bypass_stream_strips_end_user_fields"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: bypass passes non-JSON, non-dict, unparsable and field-free bodies byte-identical",
+      "status": "pass",
+      "notes": "test_strip_end_user_fields_passthrough"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: normal routing forwards the body byte-identical",
+      "status": "pass",
+      "notes": "test_normal_routing_body_is_byte_identical"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: client-supplied x-litellm-end-user-id never forwarded",
+      "status": "pass",
+      "notes": "test_an_inbound_litellm_end_user_id_is_stripped"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: _get_integration_api_key, is_background_consumer and their tests no longer exist",
+      "status": "pass",
+      "notes": "test classes deleted; no references remain"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: unit tests cover AC1-12; named existing tests updated; by-id lookup returning another id or nothing equals default",
+      "status": "pass",
+      "notes": "updates present in test_proxy_router.py, test_credentials.py, test_project_validator.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: harness proxy tests use a new USER LiteLLM fixture in a dedicated harness project, sent as X-CodeMie-Project, skip on 403",
+      "status": "pending-stage-7",
+      "notes": "in codemie-test-harness branch proxy-integration-header-user-integration (5f33881, 1270dde), outside this diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: harness negative test sends a PROJECT integration with an invalid key and expects 200",
+      "status": "pending-stage-7",
+      "notes": "in codemie-test-harness branch proxy-integration-header-user-integration, outside this diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: harness ProxyUtils sends extra headers from all three senders; test_lite_llm.py:72 keeps PROJECT fixture; no ticket keys",
+      "status": "pending-stage-7",
+      "notes": "in codemie-test-harness branch proxy-integration-header-user-integration, outside this diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: local LiteLLM check: own-integration bypass with metadata.user_id leaves end_user empty and adds no end-user row",
+      "status": "pending-stage-7",
+      "notes": "strip implemented; proof needs a live local-stack run"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: strip only forwarded bytes, leave the request_body dict as sent",
+      "status": "pass",
+      "notes": "only body_bytes transformed"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: keep _resolve_bypass_mode_stream(body_bytes) signature",
+      "status": "pass",
+      "notes": "signature unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: no admin exception",
+      "status": "pass",
+      "notes": "no admin branch; TestIntegrationHeaderAdminExemption"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: add one line on the integration header and bypass end user to budget-attribution.md",
+      "status": "pass",
+      "notes": "one bullet added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no schema, model or migration change",
+      "status": "pass",
+      "notes": "no models or migrations touched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: normal routing and its customer names unchanged; no CodeMie customer named on bypass",
+      "status": "pass",
+      "notes": "only the bypass stream altered"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 3 commit subjects in b50befac..HEAD use the documented EPMCDME-####: Description format (EPMCDME-18165: ...)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new code is otherwise typed with X | None unions and no new source files need license headers, but two rules are unmet: (1) Types And Imports forbids bare dict annotations, yet new helpers _pop_key(container: dict, ...) and _remove_end_user_field(body: dict, ...) in src/codemie/enterprise/litellm/proxy_router.py use bare dict; (2) Module Cohesion forbids appending a new nameable concern (own constants, pure functions, tests) to an existing module of ~500+ lines, yet the end-user body-field stripping concern (LITELLM_END_USER_BODY_FIELDS, _pop_key, _remove_end_user_field, _strip_end_user_fields) was added to the 2424-line proxy_router.py; the credentials.py integration-header helpers fit that module's core responsibility"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no guide at .ai-run/guides/security/security-practices.md and no ref passed (that directory holds only README.md, dependencies.md, images.md for CVE remediation); no concrete security defect seen in the reviewed hunks: the integration-header path now requires the requester's own USER-scoped LiteLLM setting, its log line repr-escapes and truncates the client-supplied integration_id, and the inbound x-litellm-end-user-id header is stripped as hop-by-hop"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran: 7 findings (3 blocking: two code-quality standards violations in proxy_router.py and missing negative tests for global integration rows; 4 advisory minors), 0 deferred, 14 dismissed (see code-review-dismissed.local.md). Harness AC15-17 live in codemie-test-harness outside this diff and AC18 needs a live LiteLLM run, so all four are pending-stage-7.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

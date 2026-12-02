@@ -15,12 +15,8 @@
 """Project validation utilities.
 
 Provides validation logic to ensure member-driven requests carry a real project.
-Background consumers identified by integration headers are exempt.
 """
 
-from typing import Any
-
-from codemie.core.constants import HEADER_CODEMIE_INTEGRATION
 from codemie.core.exceptions import ExtendedHTTPException
 
 
@@ -52,24 +48,3 @@ def require_valid_project(project: str | None) -> str:
         raise ProjectRequiredException("A real project is required for this operation")
 
     return project
-
-
-def is_background_consumer(headers: dict[str, Any] | None) -> bool:
-    """Check if request is from a background consumer.
-
-    Background consumers (datasource indexing, skill generators, etc.) are
-    identified by the presence of HEADER_CODEMIE_INTEGRATION with a non-empty value.
-
-    Args:
-        headers: Request headers dict (case-insensitive).
-
-    Returns:
-        True if request has a valid integration header, False otherwise.
-    """
-    if headers is None:
-        return False
-
-    target = HEADER_CODEMIE_INTEGRATION.casefold()
-    integration_id = next((v for k, v in headers.items() if k.casefold() == target), None)
-
-    return bool(integration_id and str(integration_id).strip())

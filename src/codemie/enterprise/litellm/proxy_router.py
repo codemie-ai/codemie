@@ -14,12 +14,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import lru_cache
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -67,6 +67,7 @@ from codemie.core.constants import (
 )
 from codemie.core.dependecies import litellm_context
 from codemie.core.utils import calculate_token_cost
+from codemie.enterprise.litellm.end_user_fields import is_form_media_type, strip_end_user_fields
 from codemie.rest_api.security.authentication import BEARER_AUTHORIZATION_HEADER, authenticate
 from codemie.rest_api.security.user import User, same_project_name
 from codemie.service.budget.attribution_resolver import (
@@ -95,7 +96,13 @@ from codemie.service.monitoring.routing_monitoring_service import RoutingMonitor
 
 from .client import get_llm_proxy_client
 from .budget_categories import BudgetCategory
-from .credentials import ResolvedLiteLLMUserCredentials, resolve_litellm_user_credentials
+from .credentials import (
+    IntegrationHeaderError,
+    IntegrationHeaderRejection,
+    ResolvedLiteLLMUserCredentials,
+    resolve_integration_credentials,
+    resolve_litellm_user_credentials,
+)
 from .dependencies import (
     get_category_budget_id,
     get_premium_username,
@@ -138,6 +145,8 @@ SPEND_ATTRIBUTION_PROJECT = "spend_attribution_project"
 #: row key on success (measured 2026-08-24).
 LITELLM_CALL_ID_HEADER = "x-litellm-call-id"
 
+LITELLM_END_USER_ID_HEADER = "x-litellm-end-user-id"
+
 PROXY_HOP_BY_HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -169,6 +178,7 @@ PROXY_HOP_BY_HOP_HEADERS = {
     # inbound value; `_apply_spend_logs_metadata_header` then sets the one CodeMie vouches for.
     SPEND_LOGS_METADATA_HEADER.lower(),
     LITELLM_CALL_ID_HEADER,
+    LITELLM_END_USER_ID_HEADER,
 }
 
 # Hop-by-hop headers that must NOT be forwarded from upstream responses to clients.
@@ -530,22 +540,17 @@ def _check_cli_version(request: Request) -> None:
 def _validate_project_header(headers: Headers | httpx.Headers | dict, user: User | None = None) -> None:
     """Validate project header is present and non-empty.
 
-    Background consumers (identified by HEADER_CODEMIE_INTEGRATION) are exempt.
-    Requests with a default-project fallback or a valid username fallback are also allowed.
+    Requests with a default-project fallback or a valid username fallback are allowed.
 
     Args:
         headers: Request headers
         user: Authenticated user (optional)
 
     Raises:
-        ProjectRequiredException: If project header is missing or empty for non-exempt requests
+        ProjectRequiredException: If project header is missing or empty
     """
     from codemie.core.models import Application
-    from codemie.core.project_validator import ProjectRequiredException, is_background_consumer, require_valid_project
-
-    # Exempt integration/background requests
-    if is_background_consumer(dict(headers)):
-        return
+    from codemie.core.project_validator import ProjectRequiredException, require_valid_project
 
     project = headers.get(HEADER_CODEMIE_CLI_PROJECT)
 
@@ -617,6 +622,62 @@ async def _authorize_project_header(headers: Headers | httpx.Headers | dict, req
 
     if member_spelling(application.name, member_projects(user)) is not None:
         request_info[PROJECT] = application.name
+
+
+async def _resolve_integration_credentials(request_info: dict, user: User) -> ResolvedLiteLLMUserCredentials | None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    integration_id = request_info.get(INTEGRATION)
+    if not integration_id or not integration_id.strip():
+        return None
+
+    project_name = request_info.get(PROJECT) if request_info.get(CLI_REQUESTED_PROJECT) else None
+    try:
+        return await asyncio.to_thread(
+            resolve_integration_credentials, integration_id, user_id=user.id, project_name=project_name
+        )
+    except IntegrationHeaderError as e:
+        logger.warning(
+            f"proxy_integration_access_denied: user_id={user.id!r} project_name={project_name!r} "
+            f"reason={e.rejection} integration_id={integration_id[:200]!r}"
+        )
+        raise _integration_rejected(e, project_name) from None
+    except SQLAlchemyError as e:
+        logger.warning(
+            f"proxy_integration_check_unavailable: user_id={user.id!r} "
+            f"integration_id={integration_id[:200]!r} exception_type={type(e).__name__}"
+        )
+        raise ExtendedHTTPException(
+            code=503,
+            message="Integration check is temporarily unavailable",
+            details="The integration in the request could not be checked because the database is unavailable.",
+            help="Retry the request in a moment.",
+        ) from None
+
+
+def _integration_rejected(error: IntegrationHeaderError, project_name: str | None) -> ExtendedHTTPException:
+    if error.rejection is IntegrationHeaderRejection.PROJECT_MISMATCH:
+        return ExtendedHTTPException(
+            code=403,
+            message="The integration belongs to another project",
+            details=f"Your integration belongs to project {error.integration_project!r}, "
+            f"but the request runs under project {project_name!r}.",
+            help="Send the integration's project in the X-CodeMie-Project header (you must be a member of it), "
+            "or use a global integration.",
+        )
+    if error.rejection in (IntegrationHeaderRejection.EMPTY_KEY, IntegrationHeaderRejection.DECRYPT_FAILED):
+        return ExtendedHTTPException(
+            code=400,
+            message="The key of your LiteLLM integration is missing or unreadable",
+            details="The integration in the request is yours, but its API key cannot be used.",
+            help="Retry the request, and re-save the integration with its API key if the error persists.",
+        )
+    return ExtendedHTTPException(
+        code=403,
+        message="Access to the integration is denied",
+        details="The integration in the request does not exist or you cannot use it.",
+        help="Use your own LiteLLM integration for this project, or remove codeMieIntegration from your CLI profile.",
+    )
 
 
 def _extract_request_info(headers: Headers | httpx.Headers | dict, user: User | None = None) -> dict:
@@ -1020,8 +1081,26 @@ def _resolve_non_premium_tracking_identity(
     )
 
 
+def _reject_form_body_for_own_key(
+    headers: Headers, user: User, user_credentials: ResolvedLiteLLMUserCredentials | None
+) -> None:
+    if user_credentials is None or not user_credentials.is_personal:
+        return
+    form_content_type = next((value for value in headers.getlist("content-type") if is_form_media_type(value)), None)
+    if form_content_type is None:
+        return
+    media_type = form_content_type.partition(";")[0].strip()
+    logger.warning(f"proxy_own_key_form_body_rejected: user_id={user.id!r} media_type={media_type!r}")
+    raise ExtendedHTTPException(
+        code=400,
+        message="Form request bodies are not supported with a personal LiteLLM key",
+        details="Requests that use your own LiteLLM integration must send a JSON body.",
+        help="Send the request body as application/json.",
+    )
+
+
 async def _resolve_bypass_mode_stream(body_bytes: bytes):
-    return _stream_body_bytes(body_bytes)
+    return _stream_body_bytes(strip_end_user_fields(body_bytes))
 
 
 async def _resolve_step_runtime(step: str | None, *, user: User, category: BudgetCategory, request_info: dict):
@@ -1339,43 +1418,6 @@ def _prepare_proxy_headers(
     _apply_spend_logs_metadata_header(headers, request_info, user)
 
     return headers
-
-
-@lru_cache(maxsize=128)
-def _get_integration_api_key(integration_id: str) -> str:
-    """
-    Get decrypted API key from integration (uses codemie SettingsService).
-
-    Args:
-        integration_id: Integration ID
-
-    Returns:
-        str: Decrypted API key
-
-    Raises:
-        HTTPException: If integration not found
-    """
-    # Lazy import to avoid dependency issues
-    from codemie.rest_api.models.settings import CredentialTypes, LiteLLMCredentials
-    from codemie.service.settings.settings import SettingsService
-
-    try:
-        credentials = SettingsService.get_credentials(
-            credential_type=CredentialTypes.LITE_LLM,
-            integration_id=integration_id,
-            required_fields=SettingsService.LITELLM_FIELDS,
-            credential_class=LiteLLMCredentials,
-        )
-
-        if not credentials:
-            raise HTTPException(status_code=404, detail=f"LLM Proxy integration '{integration_id}' not found")
-
-        return credentials.api_key
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve API key for '{integration_id}': {str(e)}")
 
 
 async def _parse_usage_with_cost(
@@ -2172,12 +2214,13 @@ async def _proxy_to_llm_proxy(
     # Check CLI version
     _check_cli_version(request)
 
-    # Validate project header (rejects requests without valid project, exempts background consumers)
+    # Validate project header
     _validate_project_header(request.headers, user)
 
     # Extract request info (uses codemie constants)
     request_info = _extract_request_info(request.headers, user)
     await _authorize_project_header(request.headers, request_info, user)
+    integration_credentials = await _resolve_integration_credentials(request_info, user)
 
     body_bytes, request_body = await _read_request_body(request)
     request_info[LLM_MODEL] = _extract_model(request_body, request_info, path_params) or UNKNOWN
@@ -2195,13 +2238,13 @@ async def _proxy_to_llm_proxy(
             detail=f"LLM Proxy endpoint {endpoint} not available. LLM_PROXY_ENABLED={config.LLM_PROXY_ENABLED}",
         )
 
-    user_credentials = resolve_litellm_user_credentials(
+    user_credentials = integration_credentials or resolve_litellm_user_credentials(
         user_id=user.id,
         username=user.username,
         project_name=request_info.get(PROJECT),
         llm_model=request_info.get(LLM_MODEL),
-        integration_id=request_info.get(INTEGRATION),
     )
+    _reject_form_body_for_own_key(request.headers, user, user_credentials)
 
     # Create body stream
     body_stream = await _resolve_budget_attribution_stream(

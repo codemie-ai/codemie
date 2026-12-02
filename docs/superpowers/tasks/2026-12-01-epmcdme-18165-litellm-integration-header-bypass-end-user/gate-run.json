@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18165_litellm-integration-access",
+  "head": "a0ace49b470f083844db5efaba29cf117d5b21f0",
+  "runner": "custom",
+  "started_at": "2026-12-01T11:50:46Z",
+  "completed_at": "2026-12-01T11:52:28Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff-format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1383,
+      "command": "poetry run ruff format --check src/codemie/core/project_validator.py src/codemie/enterprise/litellm/credentials.py src/codemie/enterprise/litellm/end_user_fields.py src/codemie/enterprise/litellm/proxy_router.py tests/codemie/core/test_project_validator.py tests/enterprise/litellm/test_credentials.py tests/enterprise/litellm/test_end_user_fields.py tests/enterprise/litellm/test_proxy_router.py",
+      "exit_code": 0,
+      "notes": "Guide Run is `make ruff` (repo-wide, mutating format/fix); scoped to the branch's changed Python files and run non-mutating per caller instruction to avoid touching unrelated uncommitted files. 8 files already formatted; auto-fix not needed."
+    },
+    {
+      "id": "ruff-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1357,
+      "command": "poetry run ruff check src/codemie/core/project_validator.py src/codemie/enterprise/litellm/credentials.py src/codemie/enterprise/litellm/end_user_fields.py src/codemie/enterprise/litellm/proxy_router.py tests/codemie/core/test_project_validator.py tests/enterprise/litellm/test_credentials.py tests/enterprise/litellm/test_end_user_fields.py tests/enterprise/litellm/test_proxy_router.py",
+      "exit_code": 0,
+      "notes": "Final `ruff check` step of `make ruff`, scoped to branch-changed files, without --fix."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 19053,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2387,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 3693 files, 0 missing license headers. Also covers the pre-commit hook license step."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 61876,
+      "command": "poetry run pytest tests/codemie/core/test_project_validator.py tests/enterprise/litellm/test_credentials.py tests/enterprise/litellm/test_end_user_fields.py tests/enterprise/litellm/test_proxy_router.py -q -p no:cacheprovider",
+      "exit_code": 0,
+      "notes": "Guide Run is `make test` (full tests/); scoped to the branch's changed test files per caller instruction. 250 passed."
+    },
+    {
+      "id": "hook-ruff-check-full",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1643,
+      "command": "poetry run ruff check",
+      "exit_code": 0,
+      "notes": "codemie-pre-commit hook step 2a (repo-wide, non-mutating). The hook's step 1 (_ruff_staged.sh) is staged-only and nothing is staged; equivalent coverage is the ruff-format gate."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 3548,
+      "command": "for each commit in b50befacb271009f7072c8c959c06e8c8c615241..HEAD: bash scripts/git-hooks/commit_msg.sh <message file>",
+      "exit_code": 0,
+      "notes": "codemie-commit-msg hook replayed over the 6 branch commits; all carry the EPMCDME-<n>: prefix."
+    },
+    {
+      "id": "gitleaks-branch",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 2409,
+      "command": "podman run --rm -v <repo>:/workspace ghcr.io/gitleaks/gitleaks:v8.30.1 git --no-banner --verbose --redact --config=/workspace/.gitleaks.toml --log-opts=b50befacb271009f7072c8c959c06e8c8c615241..HEAD /workspace",
+      "exit_code": 0,
+      "notes": "Stand-in for codemie-gitleaks hook (staged-only; nothing staged) and for `make gitleaks` (Docker absent): same image and .gitleaks.toml via Podman, scoped to the 6 branch commits. '6 commits scanned', 'no leaks found'."
+    },
+    {
+      "id": "check-alembic",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 3578,
+      "command": "make check-alembic",
+      "exit_code": 0,
+      "notes": "Runs in codemie-pre-push hook (always on); Makefile notes the pipeline repeats it. Both alembic version trees OK."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 2240,
+      "command": "poetry run python scripts/check_ruff_changed.py --merge-base b50befacb271009f7072c8c959c06e8c8c615241",
+      "exit_code": 0,
+      "notes": "Makefile `ruff-changed` (CI uses the MR diff base). Compares the working tree, so it also checked the 2 unrelated uncommitted Python files (6 files total); no new issues. External ci-pipeline config is not in this repo; CI usage inferred from the script docstring."
+    },
+    {
+      "id": "check-deps",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 1512,
+      "command": "make check-deps",
+      "exit_code": 0,
+      "notes": "poetry.lock matches pyproject.toml. CI usage inferred; the external ci-pipeline config is not in this repo."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make gitleaks",
+      "exit_code": null,
+      "notes": "Skip if Docker is unavailable: `docker` not found on PATH (only Podman installed). Enable by installing Docker or aliasing docker to podman. Branch commits were scanned instead via gitleaks-branch; the full working-tree scan is still owed."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: the user did not request coverage."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "SONAR_TOKEN not set in the environment (the script would otherwise exit 0 with 'Skipping Sonar scan because SONAR_TOKEN is not set.'; .env.local not inspected). It also runs the full pytest suite and uploads to the remote SonarQube server. Enable with SONAR_TOKEN set and network access; also part of the opt-in pre-push hook (CODEMIE_PREPUSH_ENABLED=true). Only the external ci-pipeline settles it."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Composite of ruff, license, gitleaks and full tests; its parts ran individually (scoped). Not run as-is because `make ruff` would reformat unrelated uncommitted files."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Skip if: not opening a merge request. Needs the running local stack; required in the MR description before opening the MR."
+    }
+  ],
+  "failures": {}
+}

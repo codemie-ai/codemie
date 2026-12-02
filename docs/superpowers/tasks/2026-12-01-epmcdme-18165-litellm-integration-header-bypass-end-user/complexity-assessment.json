@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Restrict the LLM proxy X-CodeMie-Integration header to the requester's own USER LiteLLM integration, drop its project-requirement exemption, strip client end-user fields in bypass mode, delete the dead _get_integration_api_key helper, and update unit and harness E2E proxy tests (EPMCDME-18165).",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across proxy and service layers: credential resolver integration branch, proxy router (project validation exemption, header strip set, bypass body stream, dead helper removal), core project validator, and the sibling codemie-test-harness proxy tests, fixture and ProxyUtils." },
+    { "dimension": "technical_risk", "reason": "Base M: the owner/project/global rule already exists in the settings handler chain and body rewriting has a precedent in RouterProxySession.decide_and_rewrite, but JSON-string metadata parsing and the project-check ordering choice (validation runs before credential resolution) are new. Bumped to L because the change is an authorization fix on credential selection and budget attribution; the credentials TTL cache can keep stale positive entries across deploy." },
+    { "dimension": "file_change_estimate", "reason": "About 10-11 modified files across 3+ directories and two repos: credentials.py, proxy_router.py, project_validator.py, four codemie unit test files (credentials, proxy router, project validator, spend-logs metadata transport), and harness test_llm_proxy_endpoints.py, conftest.py, proxy_utils.py; no new files expected. Calibration: nearest M example (epmcdme-10203, total 15) has fewer files and lower risk, consistent with this sitting mid-to-upper M." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authorization (credential ownership check) and security-sensitive budget attribution"
+  ],
+  "split_recommendation": null
+}
