@@ -13,10 +13,8 @@ Generic entity references (entity_type + entity_id) keep the table
 extensible to future domains without schema migrations.
 """
 
-from __future__ import annotations
-
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Self
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, model_validator
@@ -41,6 +39,7 @@ class ActivityDomain:
     MARKETPLACE = "marketplace"
     ASSISTANT = "assistant"
     HOSTED_APPLICATION = "hosted_application"
+    INTERNAL_INTEGRATIONS = "internal_integrations"
 
 
 class ActivityEntityType:
@@ -53,6 +52,7 @@ class ActivityEntityType:
     CUSTOMER_CONFIG_SETTING = "customer_config_setting"
     ASSISTANT = "assistant"
     HOSTED_APPLICATION = "hosted_application"
+    INTERNAL_INTEGRATIONS = "internal_integrations"
 
 
 class MarketplaceModerationEvent:
@@ -88,6 +88,15 @@ class ProjectManagementEvent:
 class AssistantEvent:
     GRANT_ADDED = "assistant.grant.added"
     GRANT_REMOVED = "assistant.grant.removed"
+
+
+class IntegrationEvent:
+    """Audit outcomes for Control Plane project integration requests."""
+
+    RELEASED = "internal_integrations.released"
+    DENIED = "internal_integrations.denied"
+    NOT_FOUND = "internal_integrations.not_found"
+    FAILED = "internal_integrations.failed"
 
 
 class CustomerConfigEvent:
@@ -215,7 +224,7 @@ class ActivityEventCreate(BaseModel):
     actor_display_name: str | None = None
 
     @model_validator(mode="after")
-    def entity_pair_must_be_complete(self) -> ActivityEventCreate:
+    def entity_pair_must_be_complete(self) -> Self:
         if (self.entity_type is None) != (self.entity_id is None):
             raise ValueError("entity_type and entity_id must both be set or both be absent")
         if self.entity_label is not None and self.entity_type is None:

@@ -237,41 +237,29 @@ class TestVaultEncryptionServiceDecrypt:
             mount_point='transit',
         )
 
-    def test_decrypt_vault_error_returns_original(self, vault_service):
-        """Test decryption returns original data on VaultError (backward compatibility)."""
-        # Arrange
+    def test_decrypt_vault_error_raises(self, vault_service):
+        """Decryption fails closed: the original data is never returned as if it were plaintext."""
         ciphertext = "vault:v1:ciphertext_base64_encoded"
         vault_service.client.secrets.transit.decrypt_data.side_effect = hvac.exceptions.VaultError("Decryption failed")
 
-        # Act
-        result = vault_service.decrypt(ciphertext)
+        with pytest.raises(hvac.exceptions.VaultError):
+            vault_service.decrypt(ciphertext)
 
-        # Assert - should return original data
-        assert result == ciphertext
-
-    def test_decrypt_invalid_path_returns_original(self, vault_service):
-        """Test decryption returns original data on InvalidPath (backward compatibility)."""
-        # Arrange
+    def test_decrypt_invalid_path_raises(self, vault_service):
+        """Decryption fails closed: the original data is never returned as if it were plaintext."""
         ciphertext = "vault:v1:ciphertext_base64_encoded"
         vault_service.client.secrets.transit.decrypt_data.side_effect = hvac.exceptions.InvalidPath("Key not found")
 
-        # Act
-        result = vault_service.decrypt(ciphertext)
+        with pytest.raises(hvac.exceptions.InvalidPath):
+            vault_service.decrypt(ciphertext)
 
-        # Assert - should return original data
-        assert result == ciphertext
-
-    def test_decrypt_generic_exception_returns_original(self, vault_service):
-        """Test decryption returns original data on generic exception (backward compatibility)."""
-        # Arrange
+    def test_decrypt_generic_exception_raises(self, vault_service):
+        """Decryption fails closed: the original data is never returned as if it were plaintext."""
         ciphertext = "vault:v1:ciphertext_base64_encoded"
-        vault_service.client.secrets.transit.decrypt_data.side_effect = Exception("Unexpected error")
+        vault_service.client.secrets.transit.decrypt_data.side_effect = RuntimeError("Unexpected error")
 
-        # Act
-        result = vault_service.decrypt(ciphertext)
-
-        # Assert - should return original data
-        assert result == ciphertext
+        with pytest.raises(RuntimeError):
+            vault_service.decrypt(ciphertext)
 
     def test_decrypt_invalid_type(self, vault_service):
         """Test decryption fails with non-string data."""

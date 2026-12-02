@@ -124,9 +124,8 @@ class VaultEncryptionService(BaseEncryptionService):
         Returns:
             Decrypted plain text string
 
-        Note:
-            If decryption fails, returns the original data to maintain backward compatibility
-            with the existing pattern used in other encryption services.
+        Raises:
+            Exception: If decryption fails. The input is never returned as if it were plaintext.
         """
         if not isinstance(data, str):
             raise TypeError("Data to decrypt must be a string")
@@ -146,8 +145,8 @@ class VaultEncryptionService(BaseEncryptionService):
             return plaintext
 
         except hvac.exceptions.VaultError as e:
-            logger.error(f"Vault error during decryption: {e}", exc_info=True)
-            return data
+            logger.error(f"Vault error during decryption: {type(e).__name__}")
+            raise e
         except Exception as e:
-            logger.error(f"Failed to decrypt data with Vault: {e}", exc_info=True)
-            return data
+            logger.error(f"Failed to decrypt data with Vault: {type(e).__name__}")
+            raise e

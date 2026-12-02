@@ -43,5 +43,5 @@ class GCPKMSEncryptionService(BaseEncryptionService):
             response = self.client.decrypt(request={'name': self.key_name, 'ciphertext': encoded_data})
             return response.plaintext.decode()
         except Exception as e:
-            logger.error(f"Failed to decrypt data: {e}")
-            return data
+            logger.error(f"Failed to decrypt data: {type(e).__name__}")
+            raise e

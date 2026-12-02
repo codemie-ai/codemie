@@ -19,8 +19,6 @@ instead of failing the whole listing. Rows written by older code or other
 emitters can still be in the table, so lookups must be total.
 """
 
-from __future__ import annotations
-
 CATEGORIES = ("Budget", "Members", "Settings", "Account")
 FALLBACK_CATEGORY = "Other"
 
@@ -48,6 +46,11 @@ EVENT_TAXONOMY: dict[str, tuple[str, str]] = {
     "hosted_application.grant.removed": ("Hosted Application Grant Removed", "Settings"),
     "hosted_application.share_link.created": ("Hosted Application Share Link Created", "Settings"),
     "hosted_application.share_link.revoked": ("Hosted Application Share Link Revoked", "Settings"),
+    # --- IntegrationEvent -> Settings ---
+    "internal_integrations.released": ("Integration Released", "Settings"),
+    "internal_integrations.denied": ("Integration Release Denied", "Settings"),
+    "internal_integrations.not_found": ("Integration Release Not Found", "Settings"),
+    "internal_integrations.failed": ("Integration Release Failed", "Settings"),
     # --- CustomerConfigEvent -> Settings ---
     "customer_config.setting.updated": ("Customer Config Setting Updated", "Settings"),
     "customer_config.setting.reset": ("Customer Config Setting Reset", "Settings"),

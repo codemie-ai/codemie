@@ -157,6 +157,9 @@ class Config(BaseSettings):
     LEADERBOARD_FRAMEWORK_METADATA_PATH: Path = (
         Path(__file__).absolute().parents[3] / "config/leaderboard/framework_metadata.yaml"
     )
+    # PEM used to authenticate Control Plane and encrypt its integration credentials.
+    CONTROL_PLANE_PUBLIC_KEY_PATH: Path | None = None
+
     AUTHORIZED_APPS_CONFIG_DIR: Path = Path(__file__).absolute().parents[3] / "config/authorized_applications"
     # Domains permitted to host authorized-application public_key_url JWKS/keys.
     # A URL host matches if it equals a listed domain or is a subdomain of one.
