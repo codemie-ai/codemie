@@ -29,7 +29,9 @@ COPY hosted-applications/requirements-validator.txt /tmp/requirements-validator.
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements-validator.txt \
     && rm /tmp/requirements-validator.txt \
     && pip uninstall -y pip
-RUN apk add --no-cache chromium=158.0.8127.36-r0
+# Base image ships libcrypto3/libssl3 3.5.9-r0; drop the OpenSSL constraints once the base carries >=3.5.10-r0.
+RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
+    && apk add --no-cache chromium=158.0.8127.36-r0
 LABEL org.codemie.chromium-version=158.0.8127.36-r0
 WORKDIR /app
 COPY src/codemie/__init__.py /app/src/codemie/__init__.py

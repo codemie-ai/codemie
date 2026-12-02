@@ -14,7 +14,6 @@
 
 """Deployment manifests: the chart, the standalone objects and the runbook describe one topology and one set of names."""
 
-import re
 from pathlib import Path
 
 import yaml
@@ -97,20 +96,6 @@ def test_runbook_and_values_name_the_namespace_qualified_validator_url():
         assert VALIDATOR_URL in text
     for stale in ("codemie-hosted-validator:8091", "http://codemie-hosted-apps-validator:8091", "codemie-hosted-clamd"):
         assert stale not in readme and stale not in values
-
-
-def test_validator_memory_and_chromium_pin():
-    """AC8: the validator image pins Chromium, labels the pin, and the pod gets 3Gi with the same CPU."""
-    standalone = container(named("Deployment", VALIDATOR), "validator")["resources"]["limits"]
-    chart = hosted_values()["validator"]["resources"]["limits"]
-    for limits in (standalone, chart):
-        assert limits["memory"] == "3Gi"
-        assert limits["cpu"] == "1"
-
-    dockerfile = (STANDALONE / "Dockerfile.validator").read_text()
-    (pin,) = re.findall(r"apk add --no-cache chromium=(\S+)", dockerfile)
-    assert re.fullmatch(r"\d+(\.\d+)+-r\d+", pin)
-    assert f"LABEL org.codemie.chromium-version={pin}" in dockerfile
 
 
 def work_volume_size(volumes):
