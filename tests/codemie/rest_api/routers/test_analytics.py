@@ -795,6 +795,30 @@ class TestMultipleEndpointsPatterns:
         assert isinstance(response, JSONResponse)
         assert response.status_code == status.HTTP_200_OK
 
+    @pytest.mark.asyncio
+    @patch("codemie.rest_api.routers.analytics.activity.AnalyticsService")
+    async def test_llms_expenses_endpoint(self, mock_service_class, mock_user, sample_tabular_response_data):
+        """Verify LLMs expenses endpoint follows standard pattern."""
+        # Arrange
+        from codemie.rest_api.routers.analytics._common import AnalyticsQueryParams
+        from codemie.rest_api.routers.analytics.activity import get_llms_expenses
+
+        mock_service = AsyncMock()
+        mock_service.get_llms_expenses.return_value = sample_tabular_response_data
+        mock_service_class.return_value = mock_service
+
+        # Act
+        response = await get_llms_expenses(
+            user=mock_user,
+            params=AnalyticsQueryParams(time_period="last_30_days", page=0, per_page=20),
+            client_source=None,
+        )
+
+        # Assert
+        mock_service.get_llms_expenses.assert_called_once()
+        assert isinstance(response, JSONResponse)
+        assert response.status_code == status.HTTP_200_OK
+
 
 class TestCliEndpoints:
     """Tests for CLI-specific analytics endpoints."""

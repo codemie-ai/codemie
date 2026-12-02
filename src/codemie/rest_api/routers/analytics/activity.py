@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
@@ -87,6 +88,33 @@ async def get_llms_usage(
     """Get LLMs usage analytics."""
     service = AnalyticsService(user)
     data = await service.get_llms_usage(
+        params.time_period,
+        params.start_date,
+        params.end_date,
+        params.users_list,
+        params.projects_list,
+        params.page,
+        params.per_page,
+        client_source=client_source.value if client_source else None,
+    )
+    return _create_response(data, TabularResponse)
+
+
+@router.get(
+    "/llms-expenses",
+    status_code=status.HTTP_200_OK,
+    response_model=TabularResponse,
+    response_model_by_alias=True,
+)
+@handle_analytics_errors("LLMs expenses analytics")
+async def get_llms_expenses(
+    user: Annotated[User, Depends(authenticate)],
+    params: Annotated[AnalyticsQueryParams, Depends()],
+    client_source: Annotated[ClientSource | None, Query(description=CLIENT_SOURCE_FILTER_DESC)] = None,
+) -> JSONResponse:
+    """Get LLMs expenses analytics."""
+    service = AnalyticsService(user)
+    data = await service.get_llms_expenses(
         params.time_period,
         params.start_date,
         params.end_date,
