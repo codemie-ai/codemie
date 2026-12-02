@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 1, "label": "XS" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 11,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 1,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The closest precedent is the sibling architecture test test_routing_meta_isolation.py, but this guard goes further. It resolves relative imports, dynamic importlib/__import__ calls and ACS session-setting SQL by regex, with a SAML literal exemption. Those rules make false positives and negatives a real risk, and the 40+ parameterized forbidden/allowed edge cases reflect that. The change is test-only, adds no runtime path and is trivially reversible, so it scores M, not L." },
+    { "dimension": "requirements_clarity", "reason": "The core rule (only ACS code touches ACS data) was defined. The concrete rule set grew during delivery: router-import rule, session-setting rule, string-literal rule, SAML acs_url exemption and real-src scan. A review fix-up (+71/-9) also closed boundary gaps, which shows minor gaps and assumptions resolved during implementation." },
+    { "dimension": "component_scope", "reason": "One self-contained component, the ACS boundary architecture test in tests/architecture/. It reads the whole src tree but changes none of it." },
+    { "dimension": "file_change_estimate", "reason": "1 new file (tests/architecture/test_acs_boundary.py), 0 modified, one directory." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

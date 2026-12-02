@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18032_acs-architecture-import-test",
+  "head": "7cb0c9dc423bf1a2c57a188bdd66833fed5f3573",
+  "runner": "custom",
+  "started_at": "2026-12-01T13:37:10Z",
+  "completed_at": "2026-12-01T13:52:24Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "command": "make ruff",
+      "status": "PASS",
+      "duration_ms": 1907,
+      "exit_code": 0,
+      "notes": "Also covers pre-commit hook ruff check step."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "command": "make build",
+      "status": "PASS",
+      "duration_ms": 9283,
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "command": "make license-check",
+      "status": "PASS",
+      "duration_ms": 1489,
+      "exit_code": 0,
+      "notes": "Also covers pre-commit hook license header step."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "command": "make gitleaks",
+      "status": "PASS",
+      "duration_ms": 35047,
+      "exit_code": 0,
+      "notes": "Full working-tree scan: no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "command": "make test",
+      "status": "FAIL",
+      "duration_ms": 391306,
+      "exit_code": 2,
+      "notes": "16 failures, none in the changed file tests/architecture/test_acs_boundary.py: 7 PDF export tests in tests/codemie/rest_api/routers/test_conversation_pagination.py fail with OSError no library called cairo-2 (native libcairo missing locally); 9 tests under tests/codemie/repository/cli_analytics/postgres/ fail with TypeError LocalAnalyticsFilter.__init__() missing keyword-only argument 'scope' and one ValueError. Also covers the pre-push hook pytest step (hook runs the same suite minus tests/enterprise)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "command": "make coverage",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage; not requested in dispatch."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "command": "make sonar-local",
+      "status": "SKIPPED",
+      "duration_ms": 176,
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0 without scanning: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Set SONAR_TOKEN to run locally. Also the pre-push hook sonar step; still owed."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "command": "make verify",
+      "status": "FAIL",
+      "duration_ms": 410483,
+      "exit_code": 2,
+      "notes": "Composite of ruff, license, gitleaks, test; fails on the same test failures as the unit gate."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "command": "make test-harness",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "exit_code": null,
+      "notes": "Not run: Skip if 'not opening a merge request' cannot be evaluated from the dispatch. Prereqs present (docker stack up, ~/.codemie/test-harness.json exists). Caller decides; required in the MR description for the auto_epm-cdme_vcs bot."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file> (per commit in merge_base..HEAD)",
+      "status": "PASS",
+      "duration_ms": 736,
+      "exit_code": 0,
+      "notes": "All 6 commit subjects in merge_base..HEAD carry the EPMCDME-<n>: prefix."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "status": "PASS",
+      "duration_ms": 2229,
+      "exit_code": 0,
+      "notes": "pre-push hook step (always on), run with the hook's interpreter resolution (python3). 'make check-alembic' exits 2 locally with 'make: python: No such file or directory' (no python on PATH); the KRCI pipeline task alembic-heads repeats this check."
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "hook",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "status": "N/A",
+      "duration_ms": 0,
+      "exit_code": null,
+      "notes": "pre-commit hook codemie-gitleaks scans staged changes only; nothing is staged (branch commits already made). The full-tree make gitleaks scan, a superset, passed."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "command": "make ruff-changed",
+      "status": "PASS",
+      "duration_ms": 1152,
+      "exit_code": 0,
+      "notes": "KRCI review pipeline task changed-checks (per README). Output: 'strict ruff: no changed Python file, nothing to check' (only changed file is under tests/, which the check excludes by design)."
+    },
+    {
+      "id": "check-deps",
+      "source": "ci",
+      "command": "make check-deps",
+      "status": "N/A",
+      "duration_ms": 81,
+      "exit_code": 2,
+      "notes": "KRCI changed-checks runs it only when pyproject.toml or poetry.lock change; neither is in the diff. 'make check-deps' exits 2 locally with 'make: python: No such file or directory'; 'python3 scripts/check_poetry_lock.py' reports 'poetry.lock: matches pyproject.toml'."
+    },
+    {
+      "id": "ci-pipeline-compliance-report",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml wait-ci-init (EXPECTED_CONTEXTS: ci-pipeline, compliance-report)",
+      "exit_code": null,
+      "notes": "External status contexts reported by the KRCI pipeline and the compliance bot; need remote CI infrastructure. Still owed after push."
+    }
+  ],
+  "failures": {
+    "unit": "tests/codemie/service/settings/test_settings_litellm_validation.py::TestLiteLLMValidation::test_validate_litellm_api_key_with_none_value\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_litellm_validation.py:133: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_litellm_api_key(request)\n\ntests/codemie/service/settings/test_settings_litellm_validation.py::TestLiteLLMValidation::test_validate_litellm_api_key_with_mixed_whitespace\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_litellm_validation.py:150: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_litellm_api_key(request)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_datasource_type_for_scheduler_rejects_unsupported[knowledge_base_file]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_request_validator.py:55: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_datasource_type_for_scheduler(datasource)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[UTC+2]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[Bad/Zone]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[not_a_timezone]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/service/settings/settings_request_validator.py:733: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_timezone_string(timezone_cred.value)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_missing_app_credential[client_id]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_missing_app_credential[client_secret]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_blank_app_credential[client_id]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_blank_app_credential[client_secret]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/service/settings/settings_request_validator.py:231: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_oauth_authentication(values)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_unknown_auth_type\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_request_validator.py:556: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_git_request(request)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\n= 16 failed, 41943 passed, 778 skipped, 6 xfailed, 748 warnings in 385.08s (0:06:25) =\nmake: *** [test] Error 1",
+    "verify": "tests/codemie/service/settings/test_settings_litellm_validation.py::TestLiteLLMValidation::test_validate_litellm_api_key_with_none_value\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_litellm_validation.py:133: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_litellm_api_key(request)\n\ntests/codemie/service/settings/test_settings_litellm_validation.py::TestLiteLLMValidation::test_validate_litellm_api_key_with_mixed_whitespace\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_litellm_validation.py:150: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_litellm_api_key(request)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_datasource_type_for_scheduler_rejects_unsupported[knowledge_base_file]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_request_validator.py:55: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_datasource_type_for_scheduler(datasource)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[UTC+2]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[Bad/Zone]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[not_a_timezone]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_timezone_value_invalid[]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/service/settings/settings_request_validator.py:733: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_timezone_string(timezone_cred.value)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_missing_app_credential[client_id]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_missing_app_credential[client_secret]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_blank_app_credential[client_id]\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_folded_gitlab_oauth_blank_app_credential[client_secret]\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/src/codemie/service/settings/settings_request_validator.py:231: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_oauth_authentication(values)\n\ntests/codemie/service/settings/test_settings_request_validator.py::test_validate_git_request_rejects_unknown_auth_type\n  /Users/bohdan_maliar/Projects/codemie-dev/codemie/tests/codemie/service/settings/test_settings_request_validator.py:556: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_git_request(request)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\n= 16 failed, 41943 passed, 778 skipped, 6 xfailed, 748 warnings in 364.44s (0:06:04) =\nmake: *** [test] Error 1"
+  }
+}

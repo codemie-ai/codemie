@@ -1,0 +1,210 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up 7cb0c9dc42 closes CR-001, CR-002, CR-007; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix set CR-001, CR-002, CR-007 (user: fix all real issues); CR-003..CR-006 accepted per ACS design docs"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up 7cb0c9dc42 closes CR-001, CR-002, CR-007; user approved"
+    }
+  ],
+  "reviewed_head": "7cb0c9dc423bf1a2c57a188bdd66833fed5f3573",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Only the edge-case lens and the standards audit ran: blind and verification-gap are n/a under the balanced profile and acceptance was skipped (no spec), so confidence is low; every candidate was reachability-checked against source. 7 findings: 2 blocking guard gaps (plain/SESSION SET of acs.* and relative or __import__ dynamic imports escape the rules; CR-002 carries an AC5 ambiguity) and 5 advisory (4 intent questions where the guard follows the ticket's literal scope, 1 minor). 0 deferred; 2 dismissed as intended-per-spec layout, listed in code-review-dismissed.local.md.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 58,
+      "title": "Plain or session SET of acs.* escapes settings rule",
+      "problem": "ACS_SETTING_SQL matches only set_config('acs. and SET LOCAL acs.; a constant like \"SET acs.actor_id = 1\" or \"SET SESSION acs.actor_id = 1\" does not match. Outside codemie_acs the acs-literal rule still catches the string, but inside codemie_acs non-owner modules (service, legacy, rest_api, api, bootstrap) the literal rule is skipped (ACS_LITERAL_FREE_ZONES, line 55), so nothing reports it. ACS_SETTING_SOURCES (line 220) exercises only set_config and SET LOCAL.",
+      "impact": "The settings rule exists to stop non-owner code from setting acs.* settings; codemie_acs/service could issue a session-level SET of acs.actor_id and the guard stays green. A session-level setting also survives the transaction and leaks across pooled connections, the exact second-access-rule risk the ticket's Why names. Reachability confirmed by reading the regex and the literal-free-zone skip.",
+      "recommendation": "Widen ACS_SETTING_SQL so it also matches plain and session-level SET, e.g. `set_config\\s*\\(\\s*'acs\\.|\\bset\\s+(?:local\\s+|session\\s+)?\"?acs\\.` with re.IGNORECASE, and add `SET acs.actor_id = 1` and `SET SESSION acs.actor_id = 1` sources to ACS_SETTING_SOURCES so the codemie_acs/service failure case and the owner pass cases cover both forms.",
+      "status": "fixed",
+      "fix": {
+        "change": "ACS_SETTING_SQL now also matches plain SET acs.* and SET SESSION acs.*",
+        "test": "test_forbidden / test_acs_setting_allowed cases for 'SET acs.actor_id = 1' and 'set session acs.actor_id = 1' in ACS_SETTING_SOURCES"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 101,
+      "title": "Relative and __import__ dynamic imports bypass rules",
+      "problem": "_import_module_target returns the first string argument verbatim and only for calls named import_module. importlib.import_module(\".models\", \"codemie_acs\") yields target \".models\", which _under (line 72) never places under codemie_acs, and __import__(\"codemie_acs.models\") is not inspected at all. AC5 requires an import_module call with a constant name to fail the same way as a plain import; whether a relative constant name counts is not stated.",
+      "impact": "A host module under src/codemie can load codemie_acs internals or codemie_acs.models through these forms and neither package-1 nor acs-data fires, so the guard reports clean on a real boundary breach. The forms are uncommon, but the guard is the only enforcement before ACS code lands. Reachability confirmed by reading _import_module_target and _imports.",
+      "recommendation": "In _import_module_target, resolve a leading-dot first argument against the constant package argument (second positional or `package=` keyword) and treat `__import__` with a constant name the same way; add parametrized cases for `importlib.import_module(\".models\", \"codemie_acs\")` and `__import__(\"codemie_acs.models\")` from ASSISTANT_MODULE expecting package-1 and acs-data. Ambiguity (no-spec round): AC5 names \"an importlib.import_module call with a constant name\" without saying whether a relative name with a package argument counts; confirm with the ticket owner if that form is meant to stay out of scope, and record the answer as a test case either way.",
+      "status": "fixed",
+      "fix": {
+        "change": "_import_module_target resolves leading-dot import_module names against a constant package arg (positional or package=) and inspects __import__ with a constant name",
+        "test": "test_forbidden package-1 and acs-data cases for import_module('.models', 'codemie_acs'), package= form and __import__('codemie_acs.models'); test_allowed import_module('.api', 'codemie_acs')"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 42,
+      "title": "Routers cannot import ACS router security module",
+      "problem": "ACS_ROUTER_TARGETS allows only codemie_acs.rest_api.schemas and codemie_acs.service, so a router under codemie_acs/rest_api/routers importing its authentication dependency from codemie_acs.rest_api.security is reported as acs-router. This matches the ticket's routers rule and AC3 literally, but the ticket also describes rest_api/security.py as the routers' authentication module.",
+      "impact": "When the first ACS router lands with Depends on the ACS security dependency, the real-tree test fails and the router must either inline authentication or the guard must change. No ACS code exists yet, so nothing breaks today; reachability of the future trigger is by construction of the rule.",
+      "recommendation": "Question for the ticket owner: should ACS routers be allowed to import codemie_acs.rest_api.security (the router authentication module the ticket names)? If yes, add it to ACS_ROUTER_TARGETS with a pass case; if no, record that routers must take authentication only from codemie.rest_api.security.authentication.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "answered by ACS design docs AD-2 (architecture-barracuda.md:146 and layer diagram): ACS routers import only rest_api/schemas.py and the facade, not rest_api/security.py; current fail is correct",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 130,
+      "title": "Package rule 1 ignores codemie_tools and external",
+      "problem": "Package rule 1 fires only when the importing module is under codemie. A module under src/codemie_tools or src/external importing codemie_acs.service or codemie_acs.repository is reported by no rule (only a codemie_acs.models target is caught, by acs-data). The ticket scopes package rule 1 to modules of codemie.",
+      "impact": "Other top-level src packages could reach ACS internals without the guard noticing; the behaviour matches the ticket's wording, so this is a scope question rather than a confirmed defect. No such import exists today.",
+      "recommendation": "Question for the ticket owner: should package rule 1 apply to every non-ACS top-level package under src (codemie_tools, external) rather than codemie only? If yes, key the check on 'not under codemie_acs' and add a codemie_tools failure case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "answered by ACS design docs AD-1/AD-2: package rule 1 binds modules of codemie; other roots are reused via host_package (EPMCDME-18033)",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 132,
+      "title": "Alembic env.py importing ACS models fails acs-data",
+      "problem": "The acs-data rule flags any importer of codemie_acs.models outside service and repository. src/external/alembic/env.py registers metadata by importing every model module explicitly (lines 82-89), so registering ACS tables the same way would be reported as acs-data. AC2 literally requires this failure.",
+      "impact": "When ACS models land, alembic autogenerate wiring must use an indirect route (for example importing via codemie_acs.repository or bootstrap) or the real-tree test fails; the ticket does not say which is intended. Nothing breaks today because no ACS models exist.",
+      "recommendation": "Question for the ticket owner: should src/external/alembic/env.py be exempt from acs-data so ACS models register for autogenerate like every other model, or must env.py reach them only through codemie_acs.repository/bootstrap? Record the answer as an exemption or as a pass/fail case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "answered by ACS design docs AD-2 and source tree: models.py imported only by codemie_acs service and repository; migrations carry fixed SQL copies, so env.py gets no exemption",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 138,
+      "title": "Sibling imports inside routers package are flagged",
+      "problem": "Any module under codemie_acs.rest_api.routers importing another module of the same package (for example routers/__init__.py doing `from .grants import router`) resolves to a codemie_acs target outside ACS_ROUTER_TARGETS and is reported as acs-router. The ticket's routers rule lists only schemas and service as allowed targets, so this is the literal reading.",
+      "impact": "An aggregating routers package, a common FastAPI layout, fails the real-tree test once ACS routers land; the workaround is for bootstrap to import each router module directly. No ACS code exists today.",
+      "recommendation": "Question for the ticket owner: should modules of codemie_acs.rest_api.routers be allowed to import each other (router aggregation)? If yes, add the routers package itself to the allowed targets with a pass case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "answered by ACS design docs AD-1: bootstrap.py registers the ACS routers, routers import only schemas and the facade; sibling router imports fail",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/architecture/test_acs_boundary.py",
+      "line": 147,
+      "title": "Parameterised set_config name escapes acs-setting",
+      "problem": "_is_acs_set_config and ACS_SETTING_SQL look only at a literal 'acs.' setting name. In codemie_acs/service, text(\"SELECT set_config(:k, :v, true)\") with k bound to \"acs.actor_id\", or set_config(name, ...) with a variable, is not reported, and the literal rule is skipped in codemie_acs/.",
+      "impact": "Narrow trigger: it needs non-owner ACS code to pass the setting name through a bind parameter or variable; outside codemie_acs the \"acs.actor_id\" literal is still caught by acs-literal. Workaround is code review of codemie_acs/service; a static guard cannot follow every variable.",
+      "recommendation": "Optionally flag, in codemie_acs non-owner modules, set_config calls (Python or SQL text) whose name argument is not a constant, or document this as a known limit next to the ticket's out-of-scope note on names passed through variables.",
+      "status": "fixed",
+      "fix": {
+        "change": "Inside codemie_acs non-owner modules, set_config with a non-literal name (SQL bind/variable or Python non-constant arg) is reported as acs-setting",
+        "test": "test_forbidden RUNTIME_SETTING_SOURCES in codemie_acs/service; test_runtime_setting_name_allowed_outside_acs_non_owners; test_allowed search_path cases in codemie_acs/service"
+      },
+      "disposition": {
+        "rationale": "user: fix all real issues",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 5 commit subjects in the range follow the git-workflow.md EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new tests/architecture/test_acs_boundary.py: license header, future annotations, full type hints, lines within Ruff 120, own module beside the existing architecture test"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security-practices.md guide absent from repo; test-only AST scanner over src/ and tmp_path with no queries, credentials, network or user paths; no concrete issue found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Only the edge-case lens and the standards audit ran: blind and verification-gap are n/a under the balanced profile and acceptance was skipped (no spec), so confidence is low; every candidate was reachability-checked against source. 7 findings: 2 blocking guard gaps (plain/SESSION SET of acs.* and relative or __import__ dynamic imports escape the rules; CR-002 carries an AC5 ambiguity) and 5 advisory (4 intent questions where the guard follows the ticket's literal scope, 1 minor). 0 deferred; 2 dismissed as intended-per-spec layout, listed in code-review-dismissed.local.md.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
