@@ -270,7 +270,7 @@ def test_unbound_tool_reports_assistant_only(file_actions, sharepoint_config, op
         ("permission", "permission"),
         ("redirect", "untrusted"),
         ("truncated", "incomplete"),
-        ("workspace", "could not be saved"),
+        ("workspace", "Workspace save failed: storage is unavailable"),
     ],
 )
 def test_download_failures_are_not_success(file_actions, monkeypatch, case, expected):

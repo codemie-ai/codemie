@@ -14,6 +14,7 @@
 
 import pytest
 from unittest.mock import patch, MagicMock
+from botocore.exceptions import ClientError
 from codemie.repository.aws_file_repository import AWSFileRepository
 
 BUCKET_NAME = "test_bucket"
@@ -58,6 +59,28 @@ def test_read_file(aws_repo):
     assert file_object.mime_type == MIME_TYPE
     assert file_object.owner == OWNER
     assert file_object.name == FILE_NAME
+
+
+@pytest.mark.parametrize("operation", ["write", "read"])
+def test_provider_failures_are_propagated_without_logging_provider_details(aws_repo, operation):
+    repo, client = aws_repo
+    error = ClientError({"Error": {"Code": "AccessDenied", "Message": "private-provider-detail"}}, "PutObject")
+    if operation == "write":
+        client.put_object.side_effect = error
+    else:
+        client.get_object.side_effect = error
+
+    with patch("codemie.repository.aws_file_repository.logger") as logger:
+        with pytest.raises(ClientError) as caught:
+            if operation == "write":
+                repo.write_file(FILE_NAME, MIME_TYPE, OWNER, CONTENT)
+            else:
+                repo.read_file(FILE_NAME, OWNER)
+
+    assert caught.value is error
+    logger.error.assert_called_once()
+    assert "private-provider-detail" not in str(logger.error.call_args)
+    assert "ClientError" in str(logger.error.call_args)
 
 
 def test_create_directory(aws_repo):

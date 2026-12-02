@@ -98,6 +98,19 @@ def test_write_file(
     assert file_object.content == "file content"
 
 
+def test_write_file_propagates_upload_failure_without_logging_provider_details(setup_repository):
+    repository, client = setup_repository
+    blob = client.get_container_client.return_value.get_blob_client.return_value
+    blob.upload_blob.side_effect = RuntimeError("sensitive-provider-detail")
+
+    with patch("codemie.repository.azure_file_repository.logger") as logger:
+        with pytest.raises(RuntimeError, match="sensitive-provider-detail"):
+            repository.write_file("file.txt", "text/plain", "owner", content=b"data")
+
+    logger.error.assert_called_once()
+    assert "sensitive-provider-detail" not in str(logger.error.call_args)
+
+
 @patch('azure.storage.blob.BlobClient.download_blob', autospec=True)
 @patch('azure.storage.blob.BlobClient.get_blob_properties', autospec=True)
 @patch('azure.storage.blob.ContainerClient.get_blob_client', autospec=True)

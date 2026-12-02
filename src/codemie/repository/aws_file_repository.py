@@ -41,7 +41,7 @@ class AWSFileRepository(FileRepository):
             self.s3_client.put_object(Bucket=self.root_bucket, Key=full_key, Body=content, ContentType=mime_type)
             logger.debug(f"File {full_key} uploaded successfully in bucket {self.root_bucket}")
         except (BotoCoreError, ClientError) as e:
-            logger.error(f"Failed to upload file {full_key} in bucket {self.root_bucket}: {e}")
+            logger.error("Failed to upload file to AWS storage: %s", type(e).__name__)
             raise
         return FileObject(name=name, mime_type=mime_type, owner=owner, content=content)
 
@@ -55,7 +55,7 @@ class AWSFileRepository(FileRepository):
                 mime_type = response['ContentType']
             logger.debug(f"File {full_key} read successfully from bucket {self.root_bucket}")
         except (BotoCoreError, ClientError) as e:
-            logger.error(f"Failed to read file {full_key} from bucket {self.root_bucket}: {e}")
+            logger.error("Failed to read file from AWS storage: %s", type(e).__name__)
             raise
         return FileObject(name=file_name, owner=owner, content=content, mime_type=mime_type)
 

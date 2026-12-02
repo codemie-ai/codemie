@@ -191,6 +191,65 @@ def test_mixed_batch_under_approve_for_me_pauses_before_any_tool_and_runs_each_o
     assert resumed.get_state(_cfg(thread)).next == ()
 
 
+@pytest.mark.parametrize(
+    "policy", [ToolCallPolicy.AUTO_APPROVE, ToolCallPolicy.APPROVE_FOR_ME, ToolCallPolicy.ASK_FOR_APPROVAL]
+)
+def test_sharepoint_download_runs_after_confirmation_for_each_policy(policy):
+    from unittest.mock import Mock, patch
+
+    from codemie.service.tools.toolkit_service import ToolkitService
+    from codemie_tools.sharepoint.file_retrieval import DriveFile
+    from codemie_tools.sharepoint.models import SharePointConfig
+    from codemie_tools.sharepoint.tools import SharePointTool
+
+    user = Mock(id="user")
+    config = SharePointConfig(auth_type="oauth", access_token="delegated-token")
+    config.bind_delegated_user(user.id)
+    tool = SharePointTool(config=config)
+    item = DriveFile("/drives/drive/items/item", "report.txt", 4, None)
+    args = {"method": "GET", "relative_url": item.path, "operation": "download_to_workspace"}
+    saver, thread = InMemorySaver(), str(uuid.uuid4())
+    tools = [tool]
+
+    def graph():
+        hook = build_confirmation_hook(policy, tools, is_subagent=False, pauses_own_calls=True, resumable=True)
+        return create_react_agent(
+            ScriptedModel(role="root", calls=[(tool.name, "call-1")]), tools, post_model_hook=hook, checkpointer=saver
+        )
+
+    with (
+        patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService") as service_class,
+        patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
+        patch("codemie_tools.sharepoint.tools.fetch_file", return_value=b"data"),
+        patch("tests.codemie.agents.tool_confirmation.support._args", return_value=args),
+    ):
+        workspace = service_class.return_value
+        workspace.get_or_create_workspace_for_conversation.return_value.id = "workspace"
+        workspace.upsert_binary_file.side_effect = lambda _wid, path, *_args, **_kwargs: Mock(path=path)
+        workspace.download_file.return_value.bytes_content.return_value = b"data"
+        ToolkitService._bind_sharepoint_file_operations(tools, user, "conversation", "model", "request", "project")
+        running = graph()
+        _run(running, {"messages": [HumanMessage("download")]}, _cfg(thread))
+        if policy != ToolCallPolicy.AUTO_APPROVE:
+            pending = _pending(running, thread)
+            assert len(pending) == 1
+            service_class.assert_not_called()
+            gate_calls = _gate_calls(pending)
+            running = graph()
+            _run(
+                running,
+                Command(resume={i.id: "ack" for i in pending}),
+                _cfg(thread, _carrier(gate_calls, lambda _c: "allow")),
+            )
+        assert running.get_state(_cfg(thread)).next == ()
+        workspace.upsert_binary_file.assert_called_once()
+        assert any(
+            "workspace_path" in str(message.content)
+            for message in _messages(running, thread)
+            if isinstance(message, ToolMessage)
+        )
+
+
 def test_root_pending_event_keeps_the_model_id_and_has_no_location():
     saver, thread = InMemorySaver(), str(uuid.uuid4())
     graph = _root(ToolCallPolicy.ASK_FOR_APPROVAL, [("write_tool", "w1")], saver)

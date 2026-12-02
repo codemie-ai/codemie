@@ -41,7 +41,9 @@ SHAREPOINT_TOOL = ToolMetadata(
       result of 'no_text' means no text was detected, not that OCR failed. A permitted multimodal
       model is needed for images and scanned PDF pages.
     - Set operation='download_to_workspace' to save the original file (any format up to 25 MiB)
-      into the active conversation workspace. Report the returned workspace_path to the user.
+      into the conversation workspace, creating it if needed. A successful response confirms the saved
+      bytes were read back. Report the returned workspace_path to the user. Errors identify known causes
+      or provide a reference ID for an unclassified failure.
 
     Finding sites:
     - Search sites the signed-in user can reach: GET /sites with params {"search": "*"}.

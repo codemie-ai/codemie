@@ -57,8 +57,9 @@ class AzureFileRepository(FileRepository):
         try:
             blob_client.upload_blob(content, content_settings=content_settings, overwrite=True)
             logger.debug(f"File {name} uploaded successfully in container {owner}")
-        except Exception as e:
-            logger.error(f"Failed to upload file {name} in container {owner}: {e}")
+        except Exception:
+            logger.error("Failed to upload file to Azure storage")
+            raise
         return FileObject(name=name, mime_type=mime_type, owner=owner, content=content)
 
     def read_file(self, file_name: str, owner: str, mime_type: str = None, path: str = None) -> FileObject:

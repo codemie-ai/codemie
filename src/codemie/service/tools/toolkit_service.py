@@ -914,23 +914,14 @@ class ToolkitService:
         request_uuid: str,
         project_name: str,
     ) -> None:
-        from uuid import uuid4
-
-        from codemie.service.agent_workspace_service import AgentWorkspaceService
+        from codemie.service.sharepoint_workspace_service import save_sharepoint_file
         from codemie_tools.sharepoint.tools import SharePointTool
 
         def vision_model():
             return cls._build_sharepoint_vision_model(llm_model, request_uuid, project_name, user.id)
 
         def save_to_workspace(name: str, content: bytes) -> str:
-            if not conversation_id or name in {".", ".."} or "/" in name or "\\" in name:
-                raise ValueError("Missing workspace context or invalid SharePoint filename")
-            workspace_service = AgentWorkspaceService()
-            workspace = workspace_service.get_workspace_by_conversation(conversation_id, user)
-            path = f"sharepoint/{uuid4().hex}/{name}"
-            return workspace_service.upsert_binary_file(
-                workspace.id, path, content, user, mime_type=cls._download_mime_type(content)
-            ).path
+            return save_sharepoint_file(name, content, user, conversation_id)
 
         for tool in tools:
             if isinstance(tool, SharePointTool):
@@ -949,16 +940,6 @@ class ToolkitService:
             except ModelNotWhitelistedException:
                 continue
         raise ToolException("No permitted multimodal model is available for SharePoint image analysis.")
-
-    @staticmethod
-    def _download_mime_type(content: bytes) -> str:
-        """Octet-stream stops storage backends decoding text on read; only byte-validated images get an
-        image MIME so the workspace preview can render them."""
-        if content.startswith(b"\x89PNG\r\n\x1a\n"):
-            return "image/png"
-        if content.startswith(b"\xff\xd8\xff"):
-            return "image/jpeg"
-        return "application/octet-stream"
 
     @staticmethod
     def _generated_files_dependency(tool_fields: dict, conversation_id: str | None, user_id: str) -> dict[str, Any]:

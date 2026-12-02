@@ -29,6 +29,7 @@ from codemie_tools.base.utils import get_encoding
 from codemie_tools.sharepoint.file_analysis import analysis_format, analyze_content
 from codemie_tools.sharepoint.file_retrieval import fetch_file, resolve_file
 from codemie_tools.sharepoint.models import SharePointConfig
+from codemie_tools.sharepoint.workspace_errors import SharePointWorkspaceError, workspace_error
 from codemie_tools.sharepoint.tools_vars import SHAREPOINT_TOOL
 
 logger = logging.getLogger(__name__)
@@ -312,10 +313,10 @@ class SharePointTool(CodeMieTool, FileToolMixin):
             content = fetch_file(self._send_request, file, _WORKSPACE_DOWNLOAD_LIMIT)
             try:
                 result["workspace_path"] = writer(file.name, content)
-            except Exception:
-                raise ToolException(
-                    "SharePoint file could not be saved to the active workspace. Check that the workspace is available."
-                ) from None
+            except SharePointWorkspaceError:
+                raise
+            except Exception as exc:
+                raise workspace_error("save", exc) from None
         else:
             extension, limit = analysis_format(file.name)
             content = fetch_file(self._send_request, file, limit)

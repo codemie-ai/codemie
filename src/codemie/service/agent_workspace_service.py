@@ -318,6 +318,12 @@ class AgentWorkspaceService:
         ensure_conversation_readable(workspace, user)
         return AgentWorkspaceResponse.from_model(workspace)
 
+    def get_or_create_workspace_for_conversation(self, conversation_id: str, user: User) -> AgentWorkspace:
+        candidate = AgentWorkspace(conversation_id=conversation_id, user_id=user.id)
+        ensure_conversation_readable(candidate, user)
+        workspace = self._get_or_create_workspace(conversation_id, user)
+        return self.get_workspace(workspace.id, user)
+
     def register_generated_files(
         self,
         conversation_id: str,

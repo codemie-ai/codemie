@@ -94,6 +94,18 @@ def _uploaded_path(service: AgentWorkspaceService) -> str:
     return service._get_conversation_uploaded_files(CONVERSATION_ID)[0].path
 
 
+def test_get_or_create_workspace_rejects_foreign_conversation_before_creating(service, ability, conversation) -> None:
+    ability.return_value.can.return_value = False
+    service.repository = MagicMock()
+    service.repository.get_by_conversation_for_user.return_value = None
+
+    with pytest.raises(ValidationException):
+        service.get_or_create_workspace_for_conversation(CONVERSATION_ID, _caller())
+
+    service.repository.save_workspace.assert_not_called()
+    conversation.assert_not_called()
+
+
 def test_foreign_conversation_content_and_download_refused(service, ability, conversation) -> None:
     ability.return_value.can.return_value = False
     path = _uploaded_path(service)

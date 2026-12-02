@@ -23,7 +23,7 @@ from langchain_core.tools import BaseTool, ToolException
 
 from codemie.agents.tools.code.tools_vars import CODE_SEARCH_TOOL_V2, REPO_TREE_TOOL_V2
 from codemie.core.constants import CodeIndexType, ToolType
-from codemie.core.exceptions import ModelNotWhitelistedException, NotFoundException
+from codemie.core.exceptions import ModelNotWhitelistedException, NotFoundException, ValidationException
 from codemie.core.models import AssistantChatRequest, CodeFields, IdeChatRequest, ToolConfig
 from codemie.rest_api.models.assistant import Assistant, Context, ContextType, ToolDetails, ToolKitDetails
 from codemie.rest_api.models.conversation import Conversation
@@ -1645,11 +1645,12 @@ class TestToolkitService:
             patch.object(ToolkitService, "_get_tools", return_value=([], [])),
             patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
             patch("codemie_tools.sharepoint.tools.fetch_file", return_value=data),
-            patch("codemie.service.agent_workspace_service.AgentWorkspaceService") as service_class,
+            patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService") as service_class,
         ):
             workspace = service_class.return_value
-            workspace.get_workspace_by_conversation.return_value.id = "active-workspace"
+            workspace.get_or_create_workspace_for_conversation.return_value.id = "active-workspace"
             workspace.upsert_binary_file.side_effect = lambda _workspace_id, path, *_args, **_kwargs: Mock(path=path)
+            workspace.download_file.return_value.bytes_content.return_value = data
             (result_tool,) = ToolkitService.get_tools(
                 assistant=mock_assistant,
                 request=mock_request,
@@ -1664,10 +1665,223 @@ class TestToolkitService:
 
         path = output["workspace_path"]
         assert path.startswith("sharepoint/") and path.endswith("/report.png")
-        workspace.get_workspace_by_conversation.assert_called_once_with(mock_request.conversation_id, mock_user)
+        workspace.get_or_create_workspace_for_conversation.assert_called_once_with(
+            mock_request.conversation_id, mock_user
+        )
         workspace.upsert_binary_file.assert_called_once_with(
             "active-workspace", path, data, mock_user, mime_type="image/png"
         )
+
+    @pytest.mark.parametrize("existing", [False, True])
+    @pytest.mark.parametrize("policy", ["auto_approve", "approve_for_me", "ask_for_approval"])
+    def test_sharepoint_download_creates_or_reuses_workspace_for_each_policy(
+        self, mock_request, mock_user, existing, policy
+    ):
+        import json
+
+        from codemie.agents.tool_confirmation.confirmation_gate import call_needs_confirmation
+        from codemie.core.models import ToolCallPolicy
+        from codemie.rest_api.models.agent_workspace import AgentWorkspace
+        from codemie.service.agent_workspace_service import AgentWorkspaceService
+        from codemie_tools.sharepoint.file_retrieval import DriveFile
+        from codemie_tools.sharepoint.models import SharePointConfig
+        from codemie_tools.sharepoint.tools import SharePointTool
+
+        config = SharePointConfig(auth_type="oauth", access_token="delegated-token")
+        config.bind_delegated_user(mock_user.id)
+        tool = SharePointTool(config=config)
+        service = AgentWorkspaceService.__new__(AgentWorkspaceService)
+        service.repository = Mock()
+        service.file_repository = Mock()
+        service.file_repository.read_file.return_value.bytes_content.return_value = b"data"
+        workspace = AgentWorkspace(
+            id="workspace-id", conversation_id=mock_request.conversation_id, user_id=mock_user.id
+        )
+        store = {"workspace": workspace if existing else None, "files": {}}
+        service.repository.get_by_conversation_for_user.side_effect = lambda *_: store["workspace"]
+        service.repository.get_by_id_for_user.side_effect = lambda *_: store["workspace"]
+
+        def save_workspace(item):
+            item.id = "workspace-id"
+            store["workspace"] = item
+
+        service.repository.save_workspace.side_effect = save_workspace
+        service.repository.get_file.side_effect = lambda _id, path, **_: store["files"].get(path)
+        service.repository.save_file.side_effect = lambda item: store["files"].setdefault(item.path, item)
+        service.repository.list_files.side_effect = lambda _id: list(store["files"].values())
+        item = DriveFile("/drives/drive/items/item", "report.txt", 4, None)
+        call = {
+            "name": tool.name,
+            "args": {"method": "GET", "relative_url": item.path, "operation": "download_to_workspace"},
+        }
+
+        with (
+            patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService", return_value=service),
+            patch("codemie.service.agent_workspace_service.ensure_conversation_readable"),
+            patch.object(service, "sync_uploaded_files"),
+            patch.object(service, "_get_conversation_uploaded_file_urls", return_value=[]),
+            patch.object(service, "_get_conversation_uploaded_files", return_value=[]),
+            patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
+            patch("codemie_tools.sharepoint.tools.fetch_file", return_value=b"data"),
+        ):
+            ToolkitService._bind_sharepoint_file_operations(
+                [tool], mock_user, mock_request.conversation_id, "gpt-4", "request-id", "project"
+            )
+            assert call_needs_confirmation(ToolCallPolicy(policy), {tool.name: tool}, call) is (
+                policy != "auto_approve"
+            )
+            output = json.loads(tool.invoke(call["args"]))
+            files = service.list_files(store["workspace"].id, mock_user)
+
+        path = output["workspace_path"]
+        assert path.startswith("sharepoint/") and path.endswith("/report.txt")
+        assert [item.path for item in files] == [path]
+        assert service.repository.save_workspace.call_count == (0 if existing else 1)
+        service.file_repository.write_file.assert_called_once()
+        assert service.file_repository.write_file.call_args.kwargs["content"] == b"data"
+
+    @pytest.mark.parametrize(
+        "stage,error,expected",
+        [
+            (
+                "get_or_create_workspace_for_conversation",
+                PermissionError("secret"),
+                "Workspace creation failed: storage permission was denied",
+            ),
+            ("upsert_binary_file", PermissionError("secret"), "storage permission was denied"),
+            ("upsert_binary_file", TimeoutError("secret"), "operation timed out"),
+            ("upsert_binary_file", ConnectionError("secret"), "storage connection failed"),
+            ("upsert_binary_file", FileNotFoundError("secret"), "storage location was not found"),
+            ("upsert_binary_file", RuntimeError("storage unavailable"), "storage is unavailable"),
+            ("upsert_binary_file", RuntimeError("secret"), "cause could not be safely classified"),
+            (
+                "get_or_create_workspace_for_conversation",
+                ValidationException("Workspace 'secret' not found"),
+                "conversation is unavailable or access is denied",
+            ),
+            (
+                "upsert_binary_file",
+                ValidationException("file_path is invalid: secret"),
+                "file path is invalid or reserved",
+            ),
+            (
+                "upsert_binary_file",
+                ValidationException("Workspace 'secret' not found"),
+                "workspace is unavailable or access is denied",
+            ),
+        ],
+    )
+    def test_sharepoint_workspace_failure_reports_stage_and_type_without_secrets(
+        self, mock_user, stage, error, expected
+    ):
+        from codemie_tools.sharepoint.file_retrieval import DriveFile
+        from codemie_tools.sharepoint.models import SharePointConfig
+        from codemie_tools.sharepoint.tools import SharePointTool
+
+        config = SharePointConfig(auth_type="oauth", access_token="delegated-token")
+        config.bind_delegated_user(mock_user.id)
+        tool = SharePointTool(config=config)
+        item = DriveFile("/drives/drive/items/item", "report.txt", 4, None)
+        with (
+            patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService") as service_class,
+            patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
+            patch("codemie_tools.sharepoint.tools.fetch_file", return_value=b"data"),
+            patch("codemie_tools.sharepoint.workspace_errors.logger") as error_logger,
+        ):
+            getattr(service_class.return_value, stage).side_effect = error
+            ToolkitService._bind_sharepoint_file_operations(
+                [tool], mock_user, "conversation", "model", "request", "project"
+            )
+            result = tool.invoke(
+                {
+                    "type": "tool_call",
+                    "name": tool.name,
+                    "id": "test-call",
+                    "args": {"method": "GET", "relative_url": item.path, "operation": "download_to_workspace"},
+                }
+            )
+        assert result.status == "error"
+        assert expected in result.content
+        assert "secret" not in result.content
+        error_logger.error.assert_called_once()
+        log_args = error_logger.error.call_args.args
+        assert "secret" not in str(log_args)
+        assert log_args[4] in result.content
+        assert "Reference:" in result.content
+        assert "SharePoint workspace failure:" in log_args[0]
+        assert "workspace_path" not in result.content
+
+    @pytest.mark.parametrize("backend", ["google", "aws"])
+    @pytest.mark.parametrize(
+        "stage", ["get_or_create_workspace_for_conversation", "upsert_binary_file", "download_file"]
+    )
+    def test_sharepoint_storage_permission_errors_are_classified_at_each_stage(self, mock_user, backend, stage):
+        from botocore.exceptions import ClientError
+        from google.api_core.exceptions import Forbidden
+
+        from codemie_tools.sharepoint.file_retrieval import DriveFile
+        from codemie_tools.sharepoint.models import SharePointConfig
+        from codemie_tools.sharepoint.tools import SharePointTool
+
+        config = SharePointConfig(auth_type="oauth", access_token="delegated-token")
+        config.bind_delegated_user(mock_user.id)
+        tool = SharePointTool(config=config)
+        item = DriveFile("/drives/drive/items/item", "report.txt", 4, None)
+        if backend == "google":
+            error = Forbidden("private-secret")
+        else:
+            error = ClientError(
+                {
+                    "Error": {"Code": "AccessDenied", "Message": "private-secret"},
+                    "ResponseMetadata": {"HTTPStatusCode": 403},
+                },
+                "PutObject",
+            )
+        with (
+            patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService") as service_class,
+            patch("codemie_tools.sharepoint.tools.resolve_file", return_value=item),
+            patch("codemie_tools.sharepoint.tools.fetch_file", return_value=b"data"),
+            patch("codemie_tools.sharepoint.workspace_errors.logger") as error_logger,
+        ):
+            service = service_class.return_value
+            service.get_or_create_workspace_for_conversation.return_value.id = "workspace"
+            service.upsert_binary_file.side_effect = lambda _wid, path, *_args, **_kwargs: Mock(path=path)
+            getattr(service, stage).side_effect = error
+            ToolkitService._bind_sharepoint_file_operations(
+                [tool], mock_user, "conversation", "model", "request", "project"
+            )
+            result = tool.invoke(
+                {
+                    "type": "tool_call",
+                    "name": tool.name,
+                    "id": "call",
+                    "args": {"method": "GET", "relative_url": item.path, "operation": "download_to_workspace"},
+                }
+            )
+        assert result.status == "error"
+        assert "authorization was denied" in result.content
+        assert "private-secret" not in result.content
+        assert "private-secret" not in str(error_logger.error.call_args)
+        assert "workspace_path" not in result.content
+        if stage == "download_file":
+            service.delete_file.assert_called_once()
+
+    @pytest.mark.parametrize("failure", ["missing", "mismatch"])
+    def test_sharepoint_download_rejects_unverified_storage(self, mock_user, failure):
+        from codemie.service.sharepoint_workspace_service import save_sharepoint_file
+
+        with patch("codemie.service.sharepoint_workspace_service.AgentWorkspaceService") as service_class:
+            service = service_class.return_value
+            service.get_or_create_workspace_for_conversation.return_value.id = "workspace"
+            service.upsert_binary_file.side_effect = lambda _wid, path, *_args, **_kwargs: Mock(path=path)
+            if failure == "missing":
+                service.download_file.side_effect = FileNotFoundError("sensitive-storage-url")
+            else:
+                service.download_file.return_value.bytes_content.return_value = b"different"
+            with pytest.raises(ToolException, match="Workspace verification failed") as exc:
+                save_sharepoint_file("report.txt", b"data", mock_user, "conversation")
+            assert "sensitive-storage-url" not in str(exc.value)
+            service.delete_file.assert_called_once()
 
     @patch("codemie.service.tools.toolkit_service.ToolkitSettingService.get_workspace_image_generation_tool")
     def test_get_tools_adds_workspace_image_tool_when_enabled(
