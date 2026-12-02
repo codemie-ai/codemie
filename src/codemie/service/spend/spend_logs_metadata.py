@@ -25,8 +25,8 @@ Ten keys in **six groups**, kept apart because their failure semantics differ:
 | location | `codemie_repository`, `codemie_branch` | **normal** - present only when the CLI headers were sent |
 | client | `codemie_client` | **normal** - present only when the CLI reported which client it is |
 
-`codemie_project` names the project whose project key or project-member customer was charged; the
-own-credentials bypass is the one known exception.
+`codemie_project` names the project that paid or, when the person paid, the project a member named.
+Who paid is `end_user`, never this key.
 
 **The header value is built with `json.dumps` and never by concatenation, and that is not style.**
 LiteLLM parses this header with a swallow-everything `safe_json_loads` and then *skips the

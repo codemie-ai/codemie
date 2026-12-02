@@ -23,7 +23,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from codemie.repository.application_repository import application_repository
+from codemie.repository.budget_repository import budget_repository
+from codemie.repository.project_budget_repository import (
+    project_budget_assignment_repository,
+    project_member_budget_assignment_repository,
+)
+from codemie.repository.spend_logs_model import LiteLLMSpendLog
+from codemie.repository.spend_logs_repository import SpendLogsRepository
+from codemie.repository.user_project_repository import user_project_repository
 from codemie.service.analytics.handlers.budget_usage_service import (
     BudgetUsageService,
     _budget_category,
@@ -37,6 +48,7 @@ from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.spend.coverage import Portion, SpendDimension, SpendResult, TimeRange
 from codemie.service.spend.identity_bridge import ResolvedIdentity
 from codemie.service.spend.ledger import PersonalHolder
+from codemie.service.spend.spend_service import spend_service
 
 MODULE = "codemie.service.analytics.handlers.budget_usage_service"
 
@@ -922,6 +934,102 @@ class TestExpiredBudgetsAreHidden:
 
         assert [r["project_name"] for r in rows] == ["alpha"]
         assert self.project_rows_call.await_args.kwargs["exclude_expired"] is True
+
+
+class _SyncSessionAsAsync:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    async def execute(self, statement):
+        return self._session.execute(statement)
+
+
+class TestAProjectCallThePersonPaidForIsInThePersonalRowOnly:
+    """Both readers behind the endpoint over one ledger: personal rows and project rows share no money."""
+
+    MEMBER = "codemie.service.analytics.handlers.member_spend_service"
+    ENFORCING = "codemie.service.settings.settings.SettingsService.get_projects_enforcing_member_spend_limits"
+
+    @staticmethod
+    def _call_in_alpha(request_id: str, spend: str, end_user: str) -> LiteLLMSpendLog:
+        in_period = PERIOD.start + timedelta(days=9)
+        return LiteLLMSpendLog(
+            request_id=request_id,
+            start_time=in_period,
+            end_time=in_period,
+            spend=Decimal(spend),
+            status="success",
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            attr_source="explicit",
+            attr_form="project_scoped",
+            attr_project="alpha",
+            attr_category=BudgetCategory.PLATFORM.value,
+            attr_user_id="user-1",
+            end_user=end_user,
+        )
+
+    @pytest.fixture
+    def ledger(self):
+        engine = create_engine("sqlite://")
+        LiteLLMSpendLog.metadata.create_all(engine, tables=[LiteLLMSpendLog.__table__])
+        with Session(engine) as sync_session:
+            sync_session.add_all(
+                [
+                    self._call_in_alpha("funded", "1.00", "codemie:project:alpha:category:platform:user:user-1"),
+                    self._call_in_alpha("personally-paid", "8.00", "alice@example.com"),
+                ]
+            )
+            sync_session.commit()
+
+            async def read(holders, period):
+                sums = await SpendLogsRepository().sum_for_holders(_SyncSessionAsAsync(sync_session), holders, period)
+                return {holder: SpendResult(figure=figure) for holder, figure in sums.items()}
+
+            yield read
+
+    @pytest.mark.asyncio
+    async def test_the_amount_is_absent_from_the_project_row(self, ledger):
+        project_budget = SimpleNamespace(**vars(_budget()), created_at=None, spend_reset_at=None)
+        budgets = {"b1": _budget(), "pb-1": project_budget}
+        in_alpha = SimpleNamespace(project_name="alpha", budget_category="platform", budget_id="pb-1")
+        patches = [
+            patch(f"{MODULE}.get_async_session", _SessionTracker()),
+            patch(f"{self.MEMBER}.get_async_session", _SessionTracker()),
+            patch(
+                f"{MODULE}.daily_budget_reset_reconciliation_service.refresh_overdue",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch(f"{MODULE}.resolve_identity", new=AsyncMock(return_value=ResolvedIdentity("user-1", ALIASES))),
+            patch.object(BudgetUsageService, "_resolve_default_project", new=AsyncMock(return_value=(None, False))),
+            patch(self.ENFORCING, return_value=set()),
+            patch.object(user_project_repository, "aget_by_user_id", AsyncMock(return_value=[_membership("alpha")])),
+            patch.object(application_repository, "aget_personal_project_names", AsyncMock(return_value=set())),
+            patch.object(project_member_budget_assignment_repository, "get_active_by_user", AsyncMock(return_value=[])),
+            patch.object(
+                project_budget_assignment_repository, "get_active_for_projects", AsyncMock(return_value=[in_alpha])
+            ),
+            patch.object(
+                budget_repository, "get_user_category_assignments", AsyncMock(return_value=[_assignment("b1")])
+            ),
+            patch.object(
+                budget_repository,
+                "get_by_ids",
+                AsyncMock(side_effect=lambda session, ids, **_: {i: budgets[i] for i in ids}),
+            ),
+            patch.object(budget_repository, "get_expired_budget_ids", AsyncMock(return_value=set())),
+            patch.object(spend_service, "consumed_for_holders", new=AsyncMock(side_effect=ledger)),
+        ]
+        with contextlib.ExitStack() as stack:
+            for active in patches:
+                stack.enter_context(active)
+            _, rows = await BudgetUsageService().get_budget_usage("user-1", "alice@example.com")
+
+        assert {row["project_name"]: row["current_spending"] for row in rows} == {
+            "alice@example.com": 8.0,
+            "alpha": 1.0,
+        }
 
 
 class TestExpandProjectRows:

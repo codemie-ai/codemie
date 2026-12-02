@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from codemie.enterprise.litellm.runtime_budget_selection import RuntimeBudgetMode
 from codemie.repository.spend_logs_model import LiteLLMSpendLog as Row
 from codemie.repository.spend_logs_repository import SpendLogsRepository
+from codemie.rest_api.models.settings import LiteLLMContext
 from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.spend.coverage import TimeRange
 from codemie.service.spend.ledger import PersonalHolder, ProjectHolder
@@ -54,14 +55,14 @@ class TestTheProjectInContextIsNotAlwaysAProject:
     def test_a_real_project_is_reported(self):
         from codemie.enterprise.litellm.llm_factory import _project_in_context
 
-        ctx = SimpleNamespace(current_project="acme", credentials=None, principal_email=None)
+        ctx = LiteLLMContext(current_project="acme", credentials=None, principal_email=None)
         assert _project_in_context(ctx, "alice@example.com") == "acme"
 
     def test_the_users_own_email_is_not_reported_as_a_project(self):
         """Sent as codemie_project it would attribute her spend to a 'project' named after her."""
         from codemie.enterprise.litellm.llm_factory import _project_in_context
 
-        ctx = SimpleNamespace(current_project="alice@example.com", credentials=None, principal_email=None)
+        ctx = LiteLLMContext(current_project="alice@example.com", credentials=None, principal_email=None)
         assert _project_in_context(ctx, "alice@example.com") is None
 
     def test_the_personal_project_is_not_reported_when_the_username_is_not_the_email(self):
@@ -73,19 +74,17 @@ class TestTheProjectInContextIsNotAlwaysAProject:
         """
         from codemie.enterprise.litellm.llm_factory import _project_in_context
 
-        ctx = SimpleNamespace(
-            current_project="alice@example.com", credentials=None, principal_email="alice@example.com"
-        )
+        ctx = LiteLLMContext(current_project="alice@example.com", credentials=None, principal_email="alice@example.com")
         assert _project_in_context(ctx, "alice") is None
 
     def test_a_real_project_is_reported_whoever_the_principal_is(self):
         from codemie.enterprise.litellm.llm_factory import _project_in_context
 
-        ctx = SimpleNamespace(current_project="acme", credentials=None, principal_email="alice@example.com")
+        ctx = LiteLLMContext(current_project="acme", credentials=None, principal_email="alice@example.com")
         assert _project_in_context(ctx, "alice") == "acme"
 
     @pytest.mark.parametrize(
-        "ctx", [None, SimpleNamespace(current_project=None, credentials=None, principal_email=None)]
+        "ctx", [None, LiteLLMContext(current_project=None, credentials=None, principal_email=None)]
     )
     def test_no_context_is_no_project(self, ctx):
         from codemie.enterprise.litellm.llm_factory import _project_in_context
@@ -105,7 +104,7 @@ class TestChatCarriesEverythingButTheRunIdAtConstruction:
                 request_id="req-1",
                 user_id=USER_ID,
                 category=BudgetCategory.PLATFORM,
-                litellm_context=SimpleNamespace(current_project="acme", credentials=None, principal_email=None),
+                litellm_context=LiteLLMContext(current_project="acme", credentials=None, principal_email=None),
                 username="alice@example.com",
             )
         payload = metadata_in(spend_logs_metadata_header(**values))
@@ -116,7 +115,6 @@ class TestChatCarriesEverythingButTheRunIdAtConstruction:
     def test_a_personal_project_chat_leaves_in_principal_form(self):
         """The header boundary: no `codemie_project` when the project is her own email."""
         from codemie.enterprise.litellm.llm_factory import _spend_attribution_values
-        from codemie.rest_api.models.settings import LiteLLMContext
         from codemie.service.spend.spend_logs_metadata import spend_logs_metadata_header
 
         with patch("codemie.rest_api.security.workflow_context.get_current_workflow_id", return_value=None):
@@ -534,15 +532,20 @@ def _routing_cases():
         headers={"x-litellm-customer-id": f"codemie:project:project-a:category:cli:user:{USER_ID}"}
     )
     cli = {ProxyBudgetCategory.CLI}
+    member = {"project_names": ["project-a"]}
+    admin = {"project_names": [], "is_admin": True}
     return [
-        pytest.param("codemie-cli", cli, funded_runtime, "project-a", "project", id="funded_member"),
-        pytest.param("codemie-cli", set(), None, None, "personal", id="admin_non_member"),
-        pytest.param(None, cli, None, None, "personal", id="member_other_category"),
-        pytest.param("codemie-cli", cli, DISPATCH_RETURNS_NONE, None, "personal", id="allocation_dispatch_none"),
+        pytest.param("codemie-cli", cli, funded_runtime, member, "project-a", "project", id="funded_member"),
+        pytest.param("codemie-cli", set(), None, member, "project-a", "personal", id="member_no_allocation"),
+        pytest.param("codemie-cli", set(), None, admin, None, "personal", id="admin_non_member"),
+        pytest.param(None, cli, None, member, "project-a", "personal", id="member_other_category"),
+        pytest.param(
+            "codemie-cli", cli, DISPATCH_RETURNS_NONE, member, "project-a", "personal", id="allocation_dispatch_none"
+        ),
     ]
 
 
-ROUTING_CASE_FIELDS = "client_type, probe_scopes, runtime, expected_project, expected_budget"
+ROUTING_CASE_FIELDS = "client_type, probe_scopes, runtime, user_fields, expected_project, expected_budget"
 
 
 class _Dispatched:
@@ -556,6 +559,7 @@ async def _route_proxy_call(
     client_type,
     probe_scopes,
     runtime,
+    user_fields=None,
     *,
     llm_model: str = "gpt-4.1",
     premium_username: str | None = None,
@@ -571,9 +575,9 @@ async def _route_proxy_call(
         id=USER_ID,
         username="alice",
         email="alice@example.com",
-        project_names=["project-a"],
         admin_project_names=[],
         default_project=None,
+        **(user_fields or {"project_names": ["project-a"]}),
     )
     request_info = {
         proxy_router.REQUEST_ID: "req-1",
@@ -621,51 +625,50 @@ async def _route_proxy_call(
     return request_info, user
 
 
-class TestTheProxyNamesOnlyTheProjectItCharged:
-    """A personal-budget fallback was charged to the person, so naming the project in its header
-    filed the same call under the project as well - one call, two budgets.
+class TestTheProxyNamesTheProjectAndTheCustomerDecidesTheBudget:
+    """A personal-budget fallback names the project the member asked for and still counts in one budget.
 
     `member_other_category` is a member with only a CLI allocation making a platform call: routing
     picks `platform`, and the project has no runtime for it.
     """
 
-    async def _route(self, client_type, probe_scopes, runtime) -> tuple[dict, MagicMock]:
-        return await _route_proxy_call(client_type, probe_scopes, runtime)
+    async def _route(self, client_type, probe_scopes, runtime, user_fields) -> tuple[dict, MagicMock]:
+        return await _route_proxy_call(client_type, probe_scopes, runtime, user_fields)
 
-    async def _routed_payload(self, client_type, probe_scopes, runtime) -> tuple[dict, dict]:
+    async def _routed_payload(self, client_type, probe_scopes, runtime, user_fields) -> tuple[dict, dict]:
         import importlib
 
         proxy_router = importlib.import_module(PROXY_ROUTER)
 
-        request_info, user = await self._route(client_type, probe_scopes, runtime)
+        request_info, user = await self._route(client_type, probe_scopes, runtime, user_fields)
         headers: dict = {}
         proxy_router._apply_spend_logs_metadata_header(headers, request_info, user)
         return request_info, metadata_in(headers)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(ROUTING_CASE_FIELDS, _routing_cases())
-    async def test_routing_records_the_project_it_charged(
-        self, client_type, probe_scopes, runtime, expected_project, expected_budget
+    async def test_routing_records_the_project_the_member_named(
+        self, client_type, probe_scopes, runtime, user_fields, expected_project, expected_budget
     ):
         import importlib
 
         proxy_router = importlib.import_module(PROXY_ROUTER)
 
-        request_info, _ = await self._route(client_type, probe_scopes, runtime)
+        request_info, _ = await self._route(client_type, probe_scopes, runtime, user_fields)
         assert request_info[proxy_router.SPEND_ATTRIBUTION_PROJECT] == expected_project
         if expected_budget == "project":
             assert request_info[proxy_router.PROJECT] == "project-a"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(ROUTING_CASE_FIELDS, _routing_cases())
-    async def test_a_fallback_header_keeps_identity_but_names_no_project(
-        self, client_type, probe_scopes, runtime, expected_project, expected_budget
+    async def test_a_fallback_header_keeps_identity_and_names_the_project(
+        self, client_type, probe_scopes, runtime, user_fields, expected_project, expected_budget
     ):
         import importlib
 
         proxy_router = importlib.import_module(PROXY_ROUTER)
 
-        request_info, payload = await self._routed_payload(client_type, probe_scopes, runtime)
+        request_info, payload = await self._routed_payload(client_type, probe_scopes, runtime, user_fields)
         assert payload.get("codemie_project") == expected_project
         assert payload["codemie_user_id"] == USER_ID
         assert payload["codemie_category"] == request_info[proxy_router.SPEND_ATTRIBUTION_CATEGORY]
@@ -673,9 +676,9 @@ class TestTheProxyNamesOnlyTheProjectItCharged:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(ROUTING_CASE_FIELDS, _routing_cases())
     async def test_the_row_lands_in_exactly_one_budget(
-        self, client_type, probe_scopes, runtime, expected_project, expected_budget
+        self, client_type, probe_scopes, runtime, user_fields, expected_project, expected_budget
     ):
-        request_info, payload = await self._routed_payload(client_type, probe_scopes, runtime)
+        request_info, payload = await self._routed_payload(client_type, probe_scopes, runtime, user_fields)
         category = BudgetCategory(payload["codemie_category"])
         holders = {
             "project": ProjectHolder("project-a", category),
@@ -724,7 +727,7 @@ def _premium_auth_cases():
     )
     project_key = _credentials(PROJECT_PREMIUM_KEY, is_personal=False)
     return [
-        pytest.param(project_key, set(), None, APP_KEY, None, id="personal_fallback_with_project_premium_key"),
+        pytest.param(project_key, set(), None, APP_KEY, "project-a", id="personal_fallback_with_project_premium_key"),
         pytest.param(
             project_key,
             {ProxyBudgetCategory.PREMIUM_MODELS},
@@ -740,15 +743,13 @@ def _premium_auth_cases():
 
 
 class TestAProjectPremiumKeyNeverAuthenticatesAPersonalFallback:
-    """A call that fell back to the personal budget names no project, so the project's premium key
-    must not pay for it either: LiteLLM would charge a project whose ledger never sees the row.
-    """
+    """The person pays for a personal fallback, so the project's premium key must not authenticate it."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "user_credentials, probe_scopes, runtime, expected_key, expected_project", _premium_auth_cases()
     )
-    async def test_the_key_that_pays_matches_the_project_the_row_names(
+    async def test_the_key_that_pays_is_the_payers(
         self, user_credentials, probe_scopes, runtime, expected_key, expected_project
     ):
         import importlib
@@ -1019,3 +1020,67 @@ class TestTheProxyReportsWhereACliRequestWasMade:
     def test_a_client_reported_as_unknown_sends_no_client_key(self):
         """The CLI sends this word itself when an agent has no client type."""
         assert "codemie_client" not in self._payload_for({"X-CodeMie-Client": "unknown"})
+
+
+class TestACliCallNamesTheSameProjectInBothStores:
+    @pytest.mark.parametrize(
+        "info, expected",
+        [
+            pytest.param(
+                {
+                    "project": "alice@example.com",
+                    "spend_attribution_project": "team-a",
+                    "budget_fallback_from": "team-a",
+                    "budget_fallback_kind": "personal",
+                },
+                "team-a",
+                id="personal_pays",
+            ),
+            pytest.param(
+                {
+                    "project": "team-d",
+                    "spend_attribution_project": "team-d",
+                    "budget_fallback_from": "team-a",
+                    "budget_fallback_kind": "default_project",
+                },
+                "team-d",
+                id="the_default_project_pays",
+            ),
+            pytest.param(
+                {"project": "team-a", "spend_attribution_project": "team-a"}, "team-a", id="the_named_project_pays"
+            ),
+        ],
+    )
+    def test_the_usage_metric_and_the_spend_row(self, info, expected):
+        import importlib
+
+        from codemie.service.monitoring.llm_proxy_monitoring_service import LLMProxyMonitoringService
+
+        proxy_router = importlib.import_module("codemie.enterprise.litellm.proxy_router")
+        user = SimpleNamespace(id=USER_ID, username="alice", email="alice@example.com")
+        request = MagicMock()
+        request.headers = {"content-type": "application/json"}
+        request_info = {
+            proxy_router.REQUEST_ID: "req-1",
+            proxy_router.SPEND_ATTRIBUTION_CATEGORY: BudgetCategory.CLI.value,
+            **info,
+        }
+
+        with patch.object(proxy_router, "_apply_context_headers"):
+            headers = proxy_router._prepare_proxy_headers(request, request_info, user=user)
+        with patch.object(LLMProxyMonitoringService, "send_count_metric") as mock_send:
+            LLMProxyMonitoringService.track_usage(
+                user=user,
+                endpoint="/v1/messages",
+                request_info=request_info,
+                llm_model="gpt-4.1",
+                input_tokens=1,
+                output_tokens=1,
+                cached_tokens=0,
+                money_spent=0.1,
+                cached_tokens_money_spent=0.0,
+                status_code=200,
+            )
+
+        assert metadata_in(headers)["codemie_project"] == expected
+        assert mock_send.call_args.kwargs["attributes"]["project"] == expected

@@ -109,6 +109,7 @@ def _row(
         attr_project=project,
         attr_category=category,
         attr_user_id=user_id,
+        end_user=f"codemie:project:{project}:category:platform:user:{user_id}",
         codemie_workflow_id=workflow,
         codemie_origin=origin,
         codemie_request_id=request_id,
@@ -208,6 +209,7 @@ def _personal_row(request_id: str, owner: str, spend: str) -> Row:
     row = _row(request_id, owner, "unused", spend)
     row.attr_form = "principal"
     row.attr_project = None
+    row.end_user = owner
     return row
 
 
@@ -559,6 +561,7 @@ def _parsed_principal_row(request_id: str, principal: str) -> Row:
     row.attr_user_id = None
     row.attr_project = None
     row.attr_principal = principal
+    row.end_user = principal
     return row
 
 

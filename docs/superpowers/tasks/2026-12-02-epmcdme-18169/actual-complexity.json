@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 34,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches budget attribution (resolver, LiteLLM context, CLI proxy router, LLM factory), the spend ledger port with all its implementations (current, default, legacy, no-op, cutover), the spend-log repository predicates, the project analytics handler and the CLI usage widget." },
+    { "dimension": "technical_risk", "reason": "The change redefines the project budget holder predicate and the access rule by paying customer, and widens the caller's own-row visibility; existing ledger patterns cover the new port method, but not the paid-by-project access boundary. Mistakes would show wrong budget figures or rows to the wrong people." },
+    { "dimension": "file_change_estimate", "reason": "34 files changed (mostly modified, including 14 test files and a new project-names test) across the repository, service, enterprise, REST model, guide and test directories; the size of the change is driven largely by tests." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches the shared SpendLedger port and the spend-log repository predicates used by every holder and report",
+    "Technical Risk bumped from M to L: changes the ledger access rule (authorization boundary)"
+  ],
+  "split_recommendation": null
+}

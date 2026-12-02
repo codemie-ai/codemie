@@ -39,8 +39,8 @@ from codemie.service.spend.ledger import AccessScope, PersonTotalHolder, ReportF
 from codemie.service.spend.spend_group import SpendGroup
 
 #: The boundary the `mock_user` fixture below is entitled to: a plain member of no project at all.
-#: **Restricted with an empty project set, which matches nothing rather than everything** - the rule
-#: `AccessScope` holds and `SecureQueryBuilder`'s `minimum_should_match=0` already applied to the very
+#: **Restricted with an empty project set, which still narrows** - the rule
+#: `AccessScope` holds and `SecureQueryBuilder`'s clause already applied to the very
 #: candidate buckets this table's figures foot.
 _EXPECTED_SCOPE = AccessScope(unrestricted=False, user_id="test-user-id")
 

@@ -28,17 +28,13 @@ from enum import StrEnum
 
 from codemie.configs import logger
 from codemie.rest_api.security.user import same_project_name
+from codemie.service.budget.budget_enums import FallbackKind
 
 
 class AssetKind(StrEnum):
     PROJECT_ASSET = "project_asset"  # assistant / workflow / datasource that belongs to a project
     NO_ASSET = "no_asset"  # skill run, generation, workflow execution without an asset
     CLI = "cli"  # CLI / IDE proxy request, optionally naming a project
-
-
-class FallbackKind(StrEnum):
-    DEFAULT_PROJECT = "default_project"
-    PERSONAL = "personal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +59,8 @@ class AttributionDecision:
     candidates: tuple[str, ...] = ()
     # A funded check failed, so a later step may have paid only because funding could not be read (AR-1).
     funding_unknown: bool = False
+    # The target when a member named it, None when it is only the user's default.
+    named_project: str | None = None
 
 
 def _names(value: object) -> list[str]:
@@ -196,17 +194,19 @@ def charge_outcome(steps: Sequence[str], paying_step: str | None) -> ChargeOutco
 
 def _decision(
     inp: AttributionInput,
-    ignored: str | None,
+    selection: tuple[str | None, str | None],
     charged_index: int | None,
     candidates: list[str],
     *,
     funding_unknown: bool = False,
 ) -> AttributionDecision:
+    target, ignored = selection
     targeted = candidates[0] if candidates else None
     payable = payable_candidates(candidates, inp)
     charged = candidates[charged_index] if charged_index is not None else None
     kind = charge_outcome(payable, charged).fallback_kind
-    return AttributionDecision(charged, targeted, kind, ignored, payable, funding_unknown)
+    named = target if target in payable else None
+    return AttributionDecision(charged, targeted, kind, ignored, payable, funding_unknown, named)
 
 
 class FundingCheckAborted(Exception):
@@ -242,8 +242,8 @@ def resolve_attribution(inp: AttributionInput, is_funded: Callable[[str], bool])
             funding_unknown = True
             funded = False
         if funded:
-            return _decision(inp, ignored, index, candidates, funding_unknown=funding_unknown)
-    return _decision(inp, ignored, None, candidates, funding_unknown=funding_unknown)
+            return _decision(inp, (target, ignored), index, candidates, funding_unknown=funding_unknown)
+    return _decision(inp, (target, ignored), None, candidates, funding_unknown=funding_unknown)
 
 
 async def aresolve_attribution(
@@ -265,5 +265,5 @@ async def aresolve_attribution(
             funding_unknown = True
             funded = False
         if funded:
-            return _decision(inp, ignored, index, candidates, funding_unknown=funding_unknown)
-    return _decision(inp, ignored, None, candidates, funding_unknown=funding_unknown)
+            return _decision(inp, (target, ignored), index, candidates, funding_unknown=funding_unknown)
+    return _decision(inp, (target, ignored), None, candidates, funding_unknown=funding_unknown)

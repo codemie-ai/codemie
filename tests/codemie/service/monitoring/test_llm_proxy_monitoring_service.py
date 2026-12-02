@@ -526,3 +526,74 @@ class TestTrackUsageFallbackKind:
 
         attributes = mock_send.call_args.kwargs["attributes"]
         assert "foreign" not in attributes.values()
+
+
+class TestTheReportedProject:
+    """Every proxy metric names the project the spend row names, or the personal project when it names none."""
+
+    _track_usage = staticmethod(lambda user, info: TestTrackUsageBudgetFallback()._track(user, info))
+
+    @staticmethod
+    def _track_request(user, info):
+        LLMProxyMonitoringService._track_proxy_request(user, "/v1/messages", info, 5.0, 200)
+
+    @staticmethod
+    def _track_error(user, info):
+        LLMProxyMonitoringService._track_error(user, "/v1/messages", info, 500)
+
+    @pytest.mark.parametrize("track", ["_track_usage", "_track_request", "_track_error"])
+    @pytest.mark.parametrize(
+        "info, expected",
+        [
+            pytest.param(
+                {
+                    "project": "test_user@example.com",
+                    "spend_attribution_project": "team-a",
+                    "budget_fallback_from": "team-a",
+                    "budget_fallback_kind": "personal",
+                },
+                "team-a",
+                id="personal_pays_for_a_named_project",
+            ),
+            pytest.param(
+                {
+                    "project": "test_user@example.com",
+                    "spend_attribution_project": None,
+                    "budget_fallback_from": "team-d",
+                    "budget_fallback_kind": "personal",
+                },
+                "test_user@example.com",
+                id="personal_pays_and_none_was_named",
+            ),
+            pytest.param(
+                {
+                    "project": "team-d",
+                    "spend_attribution_project": None,
+                    "budget_fallback_from": "team-d",
+                    "budget_fallback_kind": "personal",
+                },
+                "test_user@example.com",
+                id="the_probe_found_it_funded_and_the_person_paid",
+            ),
+            pytest.param(
+                {
+                    "project": "team-d",
+                    "spend_attribution_project": "team-d",
+                    "budget_fallback_from": "team-a",
+                    "budget_fallback_kind": "default_project",
+                },
+                "team-d",
+                id="the_default_project_pays",
+            ),
+            pytest.param(
+                {"project": "team-a", "spend_attribution_project": "team-a"},
+                "team-a",
+                id="own_key",
+            ),
+        ],
+    )
+    @patch.object(LLMProxyMonitoringService, "send_count_metric")
+    def test_every_metric(self, mock_send, mock_user, cli_request_info, info, expected, track):
+        getattr(self, track)(mock_user, {**cli_request_info, **info})
+
+        assert mock_send.call_args.kwargs["attributes"]["project"] == expected

@@ -71,6 +71,15 @@ def test_fallback_records_carry_the_fallback_project():
     assert {(w["project"], w["project_how"]) for w in work} == {("nwnd-pay", "inside")}
 
 
+def test_a_fallback_record_naming_the_shared_project_counts_once_beside_the_persons_other_projects():
+    # The shared project is outside the person's top projects, and only the fallback aggregation names it.
+    u1 = person(
+        "u1@x.com", {"acme/core": (100, 0, 100, 0)}, projects={"acme-delivery": (80, 0, 80)}, fallback={"nwnd-pay": 20}
+    )
+    work = work_of(team_repo(u1, shared=["nwnd-pay", "acme-delivery"]), "u1")
+    assert {w["project"]: w["amount"] for w in work} == pytest.approx({"acme-delivery": 80.0, "nwnd-pay": 20.0})
+
+
 def test_personal_project_work_carries_the_linked_project():
     # acme/core is already charged back to the budgeted shared project "acme-delivery" for someone else.
     data = team_repo(

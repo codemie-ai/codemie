@@ -1128,6 +1128,55 @@ class TestModelConstructionWalksTheAttributionSteps:
         assert context.budget_fallback_kind == "personal"
         assert context.budget_outcome_built is True
 
+    @staticmethod
+    def _spend_project(context):
+        from codemie.enterprise.litellm.llm_factory import _spend_attribution_values
+
+        return _spend_attribution_values(
+            request_id="req-1",
+            user_id="uid-1",
+            category=_CoreBudgetCategory.PLATFORM,
+            litellm_context=context,
+            username="u",
+        )["project"]
+
+    def test_the_spend_row_names_the_project_the_member_named_when_personal_pays(self):
+        context = self._context(named_project="team-a", routing_project="elsewhere")
+
+        self._configure(context, {})
+
+        assert context.current_project == "u@example.com"
+        assert self._spend_project(context) == "team-a"
+
+    def test_the_spend_row_names_no_project_when_none_was_named_and_personal_pays(self):
+        context = self._context(
+            current_project="u@example.com", budget_candidates=["team-d"], routing_project="elsewhere"
+        )
+
+        self._configure(context, {})
+
+        assert context.budget_fallback_from == "team-d"
+        assert self._spend_project(context) is None
+
+    def test_the_spend_row_names_the_default_project_when_it_pays(self):
+        context = self._context(named_project="team-a")
+        default_runtime = ({"x-litellm-customer-id": "member-d"}, "key-d", None, True, _CoreBudgetCategory.PLATFORM)
+
+        self._configure(context, {"team-d": default_runtime})
+
+        assert self._spend_project(context) == "team-d"
+
+    def test_a_restored_personal_payer_still_names_the_project(self):
+        from codemie.core.dependecies import build_with_payer, litellm_context, restore_built_payer
+
+        token = litellm_context.set(self._context(named_project="team-a"))
+        try:
+            _, payer = build_with_payer(lambda: self._configure(litellm_context.get(), {}))
+            restore_built_payer(payer)
+            assert self._spend_project(litellm_context.get()) == "team-a"
+        finally:
+            litellm_context.reset(token)
+
     def test_the_target_paying_records_no_fallback(self):
         context = self._context()
         target_runtime = ({"x-litellm-customer-id": "member-a"}, "key-a", None, True, _CoreBudgetCategory.PLATFORM)

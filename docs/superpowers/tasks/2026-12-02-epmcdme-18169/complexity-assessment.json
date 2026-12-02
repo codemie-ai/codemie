@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Record the request's project as codemie_project on personally paid LiteLLM calls (CLI and web), and make project budget holders, the CLI usage widget and the access rule decide by the paying customer (end_user), without new indexes or migrations.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two senders (CLI proxy router, web LLM factory shared by chat, embeddings and STT), the spend log repository (project holders, access rule, CLI statement), the ledger port type and the CLI usage widget. Base L; the access rule is shared by every access-scoped ledger read." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are specific, but research contradicts two ticket statements (routing_project as a source, the admin reason in AC6) and leaves three decisions open: unfunded default project on no-project calls, the meaning of the personal filter, and ProjectSpend versus AC4." },
+    { "dimension": "technical_risk", "reason": "Closest existing pattern is the customer-prefix test in _personal_predicate, which covers the payer rule but does not fit ReadShape group keys or per-row grouped filters. The work reverses pinned 16929/16989 decisions, changes budget figures and changes a row access rule; AC8 needs a production-sized month. Base M, bumped for authorization." },
+    { "dimension": "file_change_estimate", "reason": "Estimated 7-9 source and guide files (proxy router, LLM factory, repository, ledger types, widgets, cache key version, spend metadata docstring, budget-attribution guide, possibly the access scope builder) plus about 7 existing test modules, and no new files. The count touches the XXL line for modified files, but no new files and no structural change keep it at XL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (repository holder and access predicates used by all access-scoped ledger reads)",
+    "Technical Risk bumped from M to L: affects authorization (access rule for ledger rows)"
+  ],
+  "split_recommendation": null
+}

@@ -296,7 +296,9 @@ class TestTheDefaultLedgerNarrowsItsElasticsearchQuery:
         query must be exactly what the scope itself produces."""
         clauses = self._read(ALICE_SCOPE).filter_clauses()
         expected = ALICE_SCOPE.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert expected in clauses
 
@@ -318,11 +320,24 @@ class TestTheDefaultLedgerNarrowsItsElasticsearchQuery:
     def test_a_read_with_no_caller_adds_no_clause_either(self) -> None:
         assert not [clause for clause in self._read(None).filter_clauses() if "bool" in clause]
 
-    def test_a_caller_with_no_accessible_project_matches_nothing_rather_than_everything(self) -> None:
+    def test_a_caller_with_no_accessible_project_matches_only_their_own_personally_paid_calls(self) -> None:
         clauses = self._read(NO_PROJECTS_SCOPE).filter_clauses()
         boundary = next(clause for clause in clauses if "bool" in clause)
-        assert boundary["bool"]["should"] == []
-        assert boundary["bool"]["minimum_should_match"] == 0
+        assert boundary == {
+            "bool": {
+                "should": [
+                    {
+                        "bool": {
+                            "must": [
+                                {"term": {"attributes.user_id.keyword": "carol"}},
+                                {"term": {"attributes.budget_fallback_kind.keyword": "personal"}},
+                            ]
+                        }
+                    }
+                ],
+                "minimum_should_match": 1,
+            }
+        }
 
     def test_the_holder_batch_beside_it_is_not_narrowed_by_a_leaked_default(self) -> None:
         """The two reads share one helper, and a boundary defaulted on in it would narrow a budget
@@ -614,13 +629,17 @@ class TestTheDefaultLedgerNarrowsItsHolderQueries:
         """Re-spelling the clause here is how the two halves come to disagree, so what lands in the
         query must be exactly what the scope itself produces."""
         expected = ALICE_SCOPE.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert expected in self._batch(ALICE_SCOPE).filter_clauses()
 
     def test_the_single_holder_query_carries_the_same_clause(self) -> None:
         expected = ALICE_SCOPE.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert expected in self._single(ALICE_SCOPE).filter_clauses()
 
@@ -640,10 +659,23 @@ class TestTheDefaultLedgerNarrowsItsHolderQueries:
         a read that merely forgot its boundary stays findable."""
         assert not [c for c in self._batch(None).filter_clauses() if "bool" in c]
 
-    def test_a_caller_with_no_accessible_project_matches_nothing_rather_than_everything(self) -> None:
+    def test_a_caller_with_no_accessible_project_matches_only_their_own_personally_paid_calls(self) -> None:
         boundary = next(c for c in self._batch(NO_PROJECTS_SCOPE).filter_clauses() if "bool" in c)
-        assert boundary["bool"]["should"] == []
-        assert boundary["bool"]["minimum_should_match"] == 0
+        assert boundary == {
+            "bool": {
+                "should": [
+                    {
+                        "bool": {
+                            "must": [
+                                {"term": {"attributes.user_id.keyword": "carol"}},
+                                {"term": {"attributes.budget_fallback_kind.keyword": "personal"}},
+                            ]
+                        }
+                    }
+                ],
+                "minimum_should_match": 1,
+            }
+        }
 
 
 # ---------------------------------------------------------------------------

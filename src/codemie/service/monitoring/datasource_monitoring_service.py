@@ -85,7 +85,7 @@ class DatasourceMonitoringService(BaseMonitoringService):
         """
         attributes = {
             MetricsAttributes.DATASOURCE_TYPE: index_info.index_type,
-            # Spend goes to the project whose budget paid (EPMCDME-16625), as in the other spend metrics.
+            # The request's reported project, as in the other spend metrics.
             MetricsAttributes.PROJECT: get_current_project(fallback=index_info.project_name),
             MetricsAttributes.REPO_NAME: index_info.repo_name,
             MetricsAttributes.EMBEDDINGS_MODEL: index_info.embeddings_model,

@@ -1,0 +1,470 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round: all seven fixes resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User applied the suggested actions: fix CR-002 to CR-006, CR-009, CR-011; wont-fix CR-001; accept CR-007, CR-008, CR-010"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round: all seven fixes resolved"
+    }
+  ],
+  "reviewed_head": "b777580232677d4fcf132455c70027cc4f9cdd94",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 blocking findings in the fix set (CR-002 to CR-006) and both fix-set advisories (CR-009, CR-011) are resolved by reading the current source, uncommitted on e0fa1d5088; no test was run in this round. CR-002, CR-004 and CR-006 are test gaps whose named file is not in changed_files, so they were graded on the changed test files; confidence is medium for that reason. CR-001 (security, reachability unconfirmed) is outside the fix set and was not graded.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/spend_logs_repository.py",
+      "line": 459,
+      "title": "Restricted scope without a user id",
+      "problem": "A restricted scope with no projects returned false(); it now returns and_(person, no_project_paid). AccessScope.user_id is `str | None` (ledger.py:433), and an equality against None renders IS NULL, so a restricted scope without a user id would match every row carrying no user id and no project payment. The rest of AccessScope.__post_init__ was not read because the review budget ended.",
+      "impact": "Reachability unconfirmed: if such a scope can be built, its caller sees spend rows of nobody in particular, where they previously saw none.",
+      "recommendation": "Read the rest of AccessScope.__post_init__ (ledger.py:437+). If it rejects a restricted scope with no user id, add a test pinning that; otherwise return false() for a restricted scope whose user_id is missing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "AccessScope.__post_init__ rejects a restricted scope without a user id, and test_access_scope.py:170 pins that",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/spend_logs_repository.py",
+      "line": 923,
+      "title": "Projected charged reconciliation untested",
+      "problem": "The sign of details.c.charged and the HAVING over both differences are checked only by column names in the SQL text (test_spend_logs_repository_projection.py:84-91); the executed test uses the raw read with projection off. The current code reads correctly.",
+      "impact": "If the sign or the HAVING term regressed, the production read (projection enabled) would add charged money twice or drop charged-only differences in the CLI widget, and every test would stay green.",
+      "recommendation": "Assert the remainder arithmetic in the compiled SQL (-cli_context.charged in the detail branch, and a HAVING that keeps rows when sum(charged) differs from 0), or execute the projected statement with an hour present only in the projection and assert spend and charged.",
+      "status": "resolved",
+      "check_notes": "Compiled SQL test asserts -cli_context.spend, -cli_context.charged and the HAVING over both sums; matches spend_logs_repository.py:916-935. Graded on the test file; production file unchanged.",
+      "fix": {
+        "change": "Pinned the projected CLI remainder arithmetic: negated detail spend and charged, and a HAVING that keeps charged-only differences (test only)",
+        "test": "tests/codemie/repository/test_spend_logs_repository_projection.py::test_a_projected_cli_remainder_subtracts_the_detail_and_keeps_a_charged_only_difference"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/analytics/handlers/project_handler.py",
+      "line": 254,
+      "title": "Case-variant ledger-only project is hidden",
+      "problem": "_ledger_only_rows compares names with casefold, so a ledger-only project whose name differs only in case from a listed Elasticsearch row is never added. The spec says only an exact name match adds nothing, and the resolver treats case variants as different projects (attribution_resolver.py:131). A test pins the deviation. The docstring's reason (a personal project's pot counted twice) is narrower than the rule.",
+      "impact": "That project's ledger money is missing from Total Spent by Project, its total_count and its footer (partial on AC5). Reachability unconfirmed: whether projects differing only by case exist in live data was not checked; the trigger is any such pair where the variant has ledger money only.",
+      "recommendation": "Skip a ledger name on an exact match, and ignore case only for personal projects (the case the docstring guards); change the test that pins the case-insensitive rule and add one for two projects that differ only by case.",
+      "status": "resolved",
+      "check_notes": "project_handler.py:255-273 skips exact matches and drops case variants only when a spelling is personal or its owner is unreadable; pinned test replaced, shared-pair test added.",
+      "fix": {
+        "change": "Ledger-only projects are skipped on an exact name match; case is ignored only when either spelling is a personal project or its owner lookup fails",
+        "test": "tests/codemie/service/analytics/handlers/test_project_handler.py::TestProjectsWithLedgerMoneyOnly (test_two_shared_projects_differing_only_in_case_are_two_rows, test_a_case_variant_of_a_listed_personal_project_is_not_added)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/spend/spend_service.py",
+      "line": 358,
+      "title": "Project listing success path untested",
+      "problem": "SpendService.project_names passes the caller's access scope and report filter to the ledger owning chat, but only its failure fallback is tested (test_project_names.py:148-154); the handler tests replace the method.",
+      "impact": "A regression that dropped the access scope would list project names across every caller's projects, and one that called the ledger wrongly would silently list none, because _ask turns an exception into None. Tests would stay green either way.",
+      "recommendation": "In TestTheService, mock the ledger so project_names returns ('A',); assert SpendService().project_names returns it, that the ledger was awaited once with the same period, access and report_filter, and that get_spend_ledger was asked for LLMCallClass.CHAT.",
+      "status": "resolved",
+      "check_notes": "test_project_names.py asserts ('A',), get_spend_ledger(CHAT) and one await with the same period, access and filter; matches spend_service.py:358-369. Graded on the test file.",
+      "fix": {
+        "change": "Covered the project listing success path: chat ledger, period, access and filter (test only)",
+        "test": "tests/codemie/service/spend/test_project_names.py::TestTheService::test_the_chat_ledger_is_asked_once_with_the_callers_terms"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/usage_attribution/spend_widgets/widgets.py",
+      "line": 306,
+      "title": "Personal call counted twice in CLI evidence",
+      "problem": "_add_value_context adds amount - charged to evidence['personal'] for every row, and the full amount to evidence['projects'][row.project]. A personally paid row that names a project is therefore in both, and classifier.py:212-219 adds the two. The Elasticsearch evidence this mirrors keeps them apart, per the verification lens. No test asserts value['projects'] against value['personal'].",
+      "impact": "Trigger: a repository not yet in the evidence, with a personally paid call in project X. A $10 such call gives projects=10 and personal=10 (share 0.5); with $5 of project-less spend the share is 0.4 instead of 0.67, below the 0.5 threshold, so where.shared_project is dropped and the repository can be classified wrongly in the Overview CLI widget.",
+      "recommendation": "Keep the two evidence terms from covering the same money: add to personal only when the row names no project (`if not row.project: evidence[\"personal\"] += amount - charged`). Update test_only_the_charged_part_is_project_evidence to assert projects against personal, and add a widget-level case asserting whether where.shared_project fires.",
+      "status": "resolved",
+      "check_notes": "widgets.py:306 adds to personal evidence only when the row names no project; tests assert projects against personal and whether where.shared_project fires.",
+      "fix": {
+        "change": "Personal CLI evidence counts only rows that name no project",
+        "test": "tests/codemie/service/usage_attribution/spend_widgets/test_cli_usage.py (test_only_the_charged_part_is_project_evidence, test_a_personally_paid_project_call_counts_once_in_the_shared_project_share)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/repository/test_spend_logs_holder_access_boundary.py",
+      "title": "AC9 has no budget_usage test",
+      "problem": "AC9 asks that a personally paid call on /v1/analytics/budget_usage be covered by a test. The only new coverage sums PersonalHolder and ProjectMemberHolder through the repository; no changed test runs budget_usage_service or the endpoint with such a row.",
+      "impact": "The behavior holds through the predicates, but a later change in the service could move the call between the project and personal rows without a failing test. AC9 is partial.",
+      "recommendation": "Add a test that runs budget_usage_service (or the endpoint) with a personally paid project row and asserts its amount appears only in the personal row.",
+      "status": "resolved",
+      "check_notes": "New get_budget_usage test over a real ledger table: personal row 8.0, project row alpha 1.0. Added in test_budget_usage_service.py, not the file the finding names.",
+      "fix": {
+        "change": "Covered budget_usage over a SQLite ledger: a personally paid project call is in the personal row only (test only)",
+        "test": "tests/codemie/service/analytics/handlers/test_budget_usage_service.py::TestAProjectCallThePersonPaidForIsInThePersonalRowOnly"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/spend_logs_repository.py",
+      "line": 313,
+      "title": "Project-paid call without a project customer",
+      "problem": "Project figures accept only an end_user starting with codemie:project:. A call paid by a project key without that customer would leave every project, member and group figure and count as personal in the CLI charged column.",
+      "impact": "Reachability unconfirmed: the enterprise builder returns the prefixed form (service.py:474-476) and the spec records the assumption, but whether every project runtime uses it was not read. No trigger could be built.",
+      "recommendation": "Confirm that every project runtime sets its customer id through _project_customer_id, or also match the project key.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no trigger found and the spec records the assumption",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/spend_logs_repository.py",
+      "line": 933,
+      "title": "Remainder may carry charged above spend",
+      "problem": "The HAVING keeps a remainder when missing_charged differs from 0 even if missing is 0, so charged can exceed spend, and widgets.py:306 then subtracts a negative amount from personal evidence.",
+      "impact": "Reachability unconfirmed: hourly and raw figures would have to disagree on end_user for the same identity and no trigger could be built; personal evidence would be slightly off.",
+      "recommendation": "Clamp amount - charged at zero, or keep a remainder only when spend is non-zero.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no trigger found",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/analytics/handlers/project_handler.py",
+      "line": 255,
+      "title": "Project named unknown gets an empty row",
+      "problem": "A ledger-only project literally named 'unknown' is added, but _ledger_money maps that name to no project filter (project_handler.py:379).",
+      "impact": "Trigger: a project named 'unknown' with ledger money and no 'unknown' row from Elasticsearch. The row shows no figure and marks the table total incomplete. Workaround: rename the project.",
+      "recommendation": "Skip UNATTRIBUTED_PROJECT_KEY when adding ledger-only rows.",
+      "status": "resolved",
+      "check_notes": "project_handler.py:256 skips UNATTRIBUTED_PROJECT_KEY; a test covers it.",
+      "fix": {
+        "change": "A ledger-only project named like the unattributed bucket is not added",
+        "test": "tests/codemie/service/analytics/handlers/test_project_handler.py::TestProjectsWithLedgerMoneyOnly::test_a_project_named_like_the_unattributed_bucket_is_not_added"
+      },
+      "disposition": {
+        "rationale": "user chose to fix it in this round",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/spend/spend_service.py",
+      "line": 362,
+      "title": "Listing reads only the chat ledger",
+      "problem": "project_names asks only the ledger owning LLMCallClass.CHAT, while other reads in this service fan out over _distinct_ledgers().",
+      "impact": "Reachability unconfirmed: a project with money only in another ledger would not be listed; no deployment with a separate ledger per class was found.",
+      "recommendation": "If ledgers can differ by call class, ask each distinct ledger and merge the names.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "same ledger as the CLI widget read beside it, no separate ledger known",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/enterprise/litellm/test_spend_logs_metadata_transport.py",
+      "line": 536,
+      "title": "No admin non-member routing case",
+      "problem": "The routing case admin_non_member was renamed to member_no_allocation with its expected project changed, so the table no longer has a case for an admin who is not a member.",
+      "impact": "No behavior consequence found today: the resolver reads membership only (attribution_resolver.py:81-83), so an admin non-member has no separate branch there. A later change to that rule would not fail this table.",
+      "recommendation": "Restore one admin non-member case that expects no named project.",
+      "status": "resolved",
+      "check_notes": "admin_non_member routing case restored, expecting no named project.",
+      "fix": {
+        "change": "Restored the admin non-member routing case, expecting no named project (test only)",
+        "test": "tests/enterprise/litellm/test_spend_logs_metadata_transport.py::TestTheProxyNamesTheProjectAndTheCustomerDecidesTheBudget (admin_non_member)"
+      },
+      "disposition": {
+        "rationale": "user chose to fix it in this round",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "CLI sender: personal pays after a project step -> send the first project step",
+      "status": "pass",
+      "notes": "proxy_router.py:1144 sends decision.named_project"
+    },
+    {
+      "kind": "spec",
+      "item": "Web sender: first project step only when budget_fallback_kind is personal; shared by chat, embeddings, STT; never routing_project",
+      "status": "pass",
+      "notes": "llm_factory.py:674-679; shared by chat, embeddings and STT"
+    },
+    {
+      "kind": "spec",
+      "item": "A walk with no project step sends nothing (case A)",
+      "status": "pass",
+      "notes": "named_project is None when target is not payable (attribution_resolver.py:212)"
+    },
+    {
+      "kind": "spec",
+      "item": "Username/email checks stay; default project pays sends it; end_user never changes",
+      "status": "pass",
+      "notes": "llm_factory.py:677 and proxy_router.py:456 keep the checks"
+    },
+    {
+      "kind": "spec",
+      "item": "Case B: no project named and personal pays sends nothing; member marker carried by CLI and web context",
+      "status": "pass",
+      "notes": "AttributionDecision.named_project, LiteLLMContext.named_project, utils.py:220"
+    },
+    {
+      "kind": "spec",
+      "item": "Project, member and group holders require a project customer; personal predicate unchanged",
+      "status": "pass",
+      "notes": "spend_logs_repository.py:275-314; LIKE assertion and 9.00 -> 1.00 changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Overview CLI widget: charged means a project customer paid; own-key lands in personal",
+      "status": "pass",
+      "notes": "charged column in _cli_attribution_statement; widgets.py:244-311; see CR-005 for classification evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "budget_usage: a personally paid call leaves the project row and stays in the personal one",
+      "status": "pass",
+      "notes": "follows from the ProjectMemberHolder and PersonalHolder predicates"
+    },
+    {
+      "kind": "spec",
+      "item": "Project table: ledger-only projects added by one new port listing with the same scope and filter",
+      "status": "pass",
+      "notes": "project_names through repository, ledger, cutover, registry, service; project_handler.py:230-255"
+    },
+    {
+      "kind": "spec",
+      "item": "Project table: added names join candidates before the figure is filled; zero dropped; runs with empty Elasticsearch rows",
+      "status": "pass",
+      "notes": "project_handler.py:233-238"
+    },
+    {
+      "kind": "spec",
+      "item": "Project table duplicates: an exact name match to an Elasticsearch row adds nothing",
+      "status": "partial",
+      "notes": "project_handler.py:254-255 compares casefold, not exact (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Project table: access_predicate, below-floor, crossing-window labelling, client_source",
+      "status": "pass",
+      "notes": "access_scope, split_at_floor and report_period_or_none"
+    },
+    {
+      "kind": "spec",
+      "item": "Project table: a failed listing leaves the table as Elasticsearch gave it and is logged",
+      "status": "pass",
+      "notes": "SpendService._ask fallback None; unavailable_listing test"
+    },
+    {
+      "kind": "spec",
+      "item": "Access rule: restricted caller sees own rows no project customer paid for, incl. no projects; Elasticsearch side unchanged",
+      "status": "pass",
+      "notes": "spend_logs_repository.py:456-467; see CR-001 for a scope without a user id"
+    },
+    {
+      "kind": "spec",
+      "item": "Docs: spend_logs_metadata.py, budget-attribution.md, _personal_predicate docstring",
+      "status": "pass",
+      "notes": "all three updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: personal-paid CLI/web/STT/embeddings call on X sends codemie_project=X; none when unnamed",
+      "status": "pass",
+      "notes": "sender changes with resolver, chain and factory tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: personally paid call is in the personal figure only",
+      "status": "pass",
+      "notes": "holder predicates; access boundary tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: a call paid by default project D sends codemie_project = D",
+      "status": "pass",
+      "notes": "llm_factory and proxy_router.py:1130"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Overview CLI widget shows a personally paid call as personal",
+      "status": "pass",
+      "notes": "test_cli_usage.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: project filters/grouping show X; project table lists X with ledger money only",
+      "status": "partial",
+      "notes": "X is omitted when its name differs only in case from an Elasticsearch row (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: user who left X or has no projects sees own rows in X not project-paid, none of another's",
+      "status": "pass",
+      "notes": "access_predicate; access boundary tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: a funded member's call still counts in project budget, member figure and CLI widget",
+      "status": "pass",
+      "notes": "routing case, holder rows and widget test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: EXPLAIN ANALYZE or benchmarks",
+      "status": "na",
+      "notes": "explicit non-goal (D12)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: budget_usage shows a personally paid call only in the personal row; covered by a test",
+      "status": "partial",
+      "notes": "behavior follows from predicates; only a repository-level test exists (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: Elasticsearch filter output byte-identical",
+      "status": "pass",
+      "notes": "no Elasticsearch filter code changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no UI change, own-key special case, index, migration or row rewrite",
+      "status": "pass",
+      "notes": "none of these areas change in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "D14/D15: web takes the project from budget_fallback_from only; sender and holders in one MR",
+      "status": "pass",
+      "notes": "named_project equals budget_fallback_from; both halves in this diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 7 subjects in the review range use the documented EPMCDME-####: Description form; the branch name matches the documented naming."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Avoid/Prefer tables adjudicated on the windows read; new functions typed, Apache header present. Pre-existing test hunks and budget-attribution.md edit not opened; Ruff was not run."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security-practices guide in the repo and no ref passed. Concrete-security pass over the opened code found no issue."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "The reachability budget ran out before CR-001 (restricted scope without a user id) could be settled, so it is kept unverified at major and confidence is low. All four lenses ran, but edge_case and verification_gap spent their budgets and may have left part of the diff unread. Findings: 11 total, 6 blocking and 5 advisory, including partial AC5 and AC9; 0 deferred; 13 dismissed as noise.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "data-contract"
+    ]
+  }
+}

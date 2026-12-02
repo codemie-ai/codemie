@@ -2008,6 +2008,43 @@ class TestStreamingResponseWithUsageTracking:
         assert call.args[0] == RoutingMonitoringService.send_routing_metric
         assert call.kwargs["llm_run_id"] == header_run_id
 
+    @pytest.mark.parametrize(
+        "request_info, expected",
+        [
+            pytest.param(
+                {
+                    "project": "alice@example.com",
+                    "spend_attribution_project": "team-a",
+                    "budget_fallback_from": "team-a",
+                    "budget_fallback_kind": "personal",
+                },
+                "team-a",
+                id="personal_pays_for_a_named_project",
+            ),
+            pytest.param({}, "", id="no_project"),
+        ],
+    )
+    def test_routing_metric_names_the_reported_project(self, request_info, expected):
+        from codemie.core.routing_info import RoutingInfo
+        from codemie.enterprise.litellm.proxy_router import _queue_routing_metric
+
+        mock_background_tasks = MagicMock()
+
+        _queue_routing_metric(
+            proxy_routing=RoutingInfo(routed_model="haiku", tier="efficient"),
+            user=MagicMock(),
+            session_id="s1",
+            request_info=request_info,
+            request_id="r1",
+            endpoint="/v1/chat/completions",
+            background_tasks=mock_background_tasks,
+        )
+
+        call = mock_background_tasks.add_task.call_args
+        assert call.kwargs["project"] == expected
+        assert call.kwargs["budget_fallback_from"] == request_info.get("budget_fallback_from")
+        assert call.kwargs["budget_fallback_kind"] == request_info.get("budget_fallback_kind")
+
     @pytest.mark.asyncio
     async def test_finalize_stream_usage_tracking_uses_router_session_routing_info(self):
         """_finalize_stream_usage_tracking builds the analytics routing record entirely from

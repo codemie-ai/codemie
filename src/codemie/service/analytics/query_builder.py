@@ -31,12 +31,14 @@ from codemie.core.run_attributes import PAIRS_FIELD, encode_pair
 from codemie.rest_api.security.user import User
 from codemie.service.analytics.access_filter import AccessFilter
 from codemie.service.analytics.metric_names import MetricName
+from codemie.service.budget.budget_enums import FallbackKind
 
 logger = logging.getLogger(__name__)
 
 # Elasticsearch field name constants
 PROJECT_FIELD = "attributes.project.keyword"
 USER_ID_FIELD = "attributes.user_id.keyword"
+BUDGET_FALLBACK_KIND_FIELD = "attributes.budget_fallback_kind.keyword"
 CLIENT_SOURCE_FIELD = "attributes.client_source.keyword"
 ASSISTANT_ID_FIELD = "attributes.assistant_id.keyword"
 
@@ -68,10 +70,12 @@ class SecureQueryBuilder:
     def _inject_project_filter(self) -> None:
         """Inject role-based project access filter - ALWAYS called in constructor.
 
-        Builds query with two conditions:
+        Builds query with three conditions:
         1. Plain user projects: require user_id match + project match
         2. Admin projects: only project match (see all users' data)
-        3. Super admins: NO filter applied (unrestricted access to all data)
+        3. Own calls the personal budget paid for: user_id match, in any project
+
+        Super admins: NO filter applied (unrestricted access to all data)
 
         The base security filter is ALWAYS applied and cannot be bypassed, except for
         super admins who have unrestricted access by design.
@@ -117,6 +121,7 @@ class SecureQueryBuilder:
         role-based access patterns:
         - Plain user access: user_id filter + project filter (AND logic)
         - Admin access: project filter only (no user_id restriction)
+        - Own calls the personal budget paid for, in any project
 
         Args:
             plain_projects: Projects where user sees only own data
@@ -132,7 +137,7 @@ class SecureQueryBuilder:
             ...     admin_projects=["proj-c"],
             ...     user_id="user@example.com"
             ... )
-            >>> # Returns OR query: (user_id=X AND proj=proj-a) OR (proj=proj-c)
+            >>> # Returns OR query: (user_id=X AND proj=proj-a) OR (proj=proj-c) OR (user_id=X AND kind=personal)
         """
         should_clauses = []
 
@@ -157,9 +162,18 @@ class SecureQueryBuilder:
             should_clauses.append({"terms": {PROJECT_FIELD: admin_projects}})
             logger.debug(f"Admin filter: projects_count={len(admin_projects)}, projects={admin_projects}")
 
-        # Return OR query
-        # Note: If should_clauses is empty, minimum_should_match=0 returns 0 results (safe)
-        return {"bool": {"should": should_clauses, "minimum_should_match": 1 if should_clauses else 0}}
+        # Always present, so the boundary is never an empty bool, which matches every document.
+        should_clauses.append(
+            {
+                "bool": {
+                    "must": [
+                        {"term": {USER_ID_FIELD: user_id}},
+                        {"term": {BUDGET_FALLBACK_KIND_FIELD: FallbackKind.PERSONAL.value}},
+                    ]
+                }
+            }
+        )
+        return {"bool": {"should": should_clauses, "minimum_should_match": 1}}
 
     def add_time_range(self, start: datetime, end: datetime, timestamp_field: str = "@timestamp") -> SecureQueryBuilder:
         """Add time range filter to query.

@@ -52,6 +52,7 @@ from codemie.core.constants import (
     BRANCH,
     REPOSITORY,
     PROJECT,
+    SPEND_ATTRIBUTION_PROJECT,
     INTEGRATION,
     HEADER_CODEMIE_CLI,
     HEADER_CODEMIE_CLIENT,
@@ -134,8 +135,6 @@ UNKNOWN = "unknown"
 
 #: Key under which the resolved budget category travels on `request_info` to the header builder.
 SPEND_ATTRIBUTION_CATEGORY = "spend_attribution_category"
-#: Key under which the project routing charged travels on `request_info` to the header builder.
-SPEND_ATTRIBUTION_PROJECT = "spend_attribution_project"
 
 # HTTP headers that should NOT be forwarded between proxies (hop-by-hop headers)
 # See: https://datatracker.ietf.org/doc/html/rfc2616#section-13.5.1
@@ -449,12 +448,10 @@ def _reported_client(request_info: dict) -> str | None:
 
 
 def _proxy_attribution_project(request_info: dict, user: User | None) -> str | None:
-    """The project budget routing charged this proxied call to, or None.
+    """The project this proxied call's row names, or None: the one that paid, else the one a member named.
 
-    Routing records it on `request_info[SPEND_ATTRIBUTION_PROJECT]`. A call that fell back to the
-    personal budget records None even though it named a project: LiteLLM charged the person, so
-    naming the project too would count one call in two budgets. `request_info[PROJECT]` is not read
-    here, because it still holds the named project for credential and runtime lookups.
+    Routing records it on `request_info[SPEND_ATTRIBUTION_PROJECT]`. `request_info[PROJECT]` is not read
+    here, because it holds the personal project when the personal budget pays.
 
     On the own-credentials bypass the recorded project is the request's own, and that falls back to
     the caller's **username** when no project header was sent, while a header naming the caller's
@@ -804,8 +801,8 @@ def _flag_personal_budget_fallback(
 ) -> None:
     """Record that a named project had no budget for this user, so spend goes to personal/default.
 
-    Monitoring reads the flag to attribute the usage to the personal project with the original
-    project kept as budget_fallback_from (EPMCDME-15111 AC6/AC10). request_info[PROJECT] is left
+    Monitoring reads the flag: usage that names no project is reported under the personal project, with the
+    original project kept as budget_fallback_from (EPMCDME-15111 AC6/AC10). request_info[PROJECT] is left
     untouched because credential and runtime lookups still key on it.
     """
     project = request_info.get(PROJECT)
@@ -910,8 +907,8 @@ async def _apply_budget_attribution(
             f"budget_event=cli_project_header_ignored component=proxy_router user_id={user.id!r} "
             f"username={user.username!r} ignored_project={decision.ignored_cli_project!r} reason=not_a_member"
         )
-    # When the personal budget pays, name it as the web path does (its email-named personal project), so one user's
-    # personal spend is one analytics bucket on web and CLI. The LiteLLM customer stays the username.
+    # When the personal budget pays, name it as the web path does: its email-named personal project, which metrics
+    # show when no project was named. The LiteLLM customer stays the username.
     request_info[PROJECT] = decision.charged_project or user.email or user.username
     if decision.funding_unknown and decision.fallback_kind is not None:
         # Sent with metrics so fallbacks decided while funding was unreadable can be filtered (final review AR-2).
@@ -1221,9 +1218,8 @@ async def _resolve_budget_attribution_stream(
 
     if steps:
         _record_personal_fallback_origin(request_info, decision)
-    # No project runtime was selected for the actual category. An allocation in some
-    # other category does not make this request project-funded, so the row names no project.
-    request_info[SPEND_ATTRIBUTION_PROJECT] = None
+    # The person's own customer pays; the row names the project only as where the call was made.
+    request_info[SPEND_ATTRIBUTION_PROJECT] = decision.named_project
     _flag_personal_budget_fallback(user, request_info, availability, project_budget_used=False)
     return await _create_global_budget_body_stream(
         body_bytes=body_bytes,
@@ -1712,10 +1708,12 @@ def _queue_routing_metric(
         routing=proxy_routing,
         conversation_id=session_id,
         assistant_id=request_info.get("assistant_id"),
-        project=request_info.get("project", ""),
+        project=LLMProxyMonitoringService.reported_project(request_info, user) or "",
         request_id=request_id,
         endpoint=endpoint,
         llm_run_id=request_info.get(MetricsAttributes.RUN_ID),
+        budget_fallback_from=request_info.get(MetricsAttributes.BUDGET_FALLBACK_FROM),
+        budget_fallback_kind=request_info.get(MetricsAttributes.BUDGET_FALLBACK_KIND),
     )
 
 

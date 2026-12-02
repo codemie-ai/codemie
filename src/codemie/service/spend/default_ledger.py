@@ -149,6 +149,7 @@ _ROW_AGG = "rows"
 #: would invert the dependency between a consumer and the port it reads through. `MetricsAttributes`
 #: is the one source both spellings come from, and a test asserts the two agree so they cannot drift.
 _PROJECT_FIELD = f"attributes.{MetricsAttributes.PROJECT}.keyword"
+_BUDGET_FALLBACK_KIND_FIELD = f"attributes.{MetricsAttributes.BUDGET_FALLBACK_KIND}.keyword"
 
 #: Which metric names carry each call class's money. **This mapping is the double-count guard**, so
 #: it is one table read in one place rather than a filter assembled per query.
@@ -853,8 +854,8 @@ class DefaultSpendLedger:
         way.** It is the very `bool` `SecureQueryBuilder` injects into the analytics query beside
         this one, rendered by `AccessScope` rather than re-spelled here, and it goes into the shared
         outer filter list - an `AND` - so the boundary's own `OR` cannot leak past its parentheses.
-        A **restricted** scope with no accessible project matches nothing rather than everything,
-        which is `AccessScope`'s rule and not this adapter's to soften.
+        A **restricted** scope with no accessible project matches only the caller's own personally paid
+        calls, which is `AccessScope`'s rule and not this adapter's to soften.
 
         **No grouping field here is the field the boundary is rendered against**, which is why the
         two never need reconciling: the boundary is one clause of the outer query and each value's
@@ -1086,7 +1087,11 @@ class DefaultSpendLedger:
         `elasticsearch_filter` returns `None` - matching the query builder's own admin path.
         """
         boundary = (
-            scoped_by.elasticsearch_filter(user_id_field=_USER_ID_FIELD, project_field=_PROJECT_FIELD)
+            scoped_by.elasticsearch_filter(
+                user_id_field=_USER_ID_FIELD,
+                project_field=_PROJECT_FIELD,
+                fallback_kind_field=_BUDGET_FALLBACK_KIND_FIELD,
+            )
             if scoped_by is not None
             else None
         )
@@ -1268,7 +1273,7 @@ class DefaultSpendLedger:
         Rendered by `ReportFilter` rather than re-spelled here, for the reason `AccessScope` renders
         its own boundary: one spelling of a `terms` clause per field, so the two whole-window reads
         cannot come to filter on different attributes. **Absent means unconstrained** - the opposite
-        of a restricted boundary with no project, which matches nothing - so `None` adds no clause
+        of a restricted boundary with no project, which still narrows - so `None` adds no clause
         rather than an empty `terms` that would match none.
         """
         if report_filter is None:

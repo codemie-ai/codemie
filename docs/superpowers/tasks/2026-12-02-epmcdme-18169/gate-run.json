@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18169_project-context-on-personal-spend",
+  "head": "b777580232677d4fcf132455c70027cc4f9cdd94",
+  "runner": "custom",
+  "started_at": "2026-12-02T10:55:13Z",
+  "completed_at": "2026-12-02T10:55:18Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "gitleaks-commits",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3148,
+      "command": "podman run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace -v \"<repo_path>:/workspace:ro\" ghcr.io/gitleaks/gitleaks:v8.30.1 git --no-banner --verbose --redact --no-color --config=/workspace/.gitleaks.toml --log-opts=\"b27bf5ece8acb55591900395d5820cfeb2e719e3..HEAD\" /workspace",
+      "exit_code": 0,
+      "notes": "8 commits scanned, about 50 KB, no leaks found. Podman with the Makefile's gitleaks image and .gitleaks.toml replaces `make gitleaks` (Docker, whole working tree), which was not run. Scope set by the caller."
+    },
+    {
+      "id": "gitleaks-task-files",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 753,
+      "command": "podman run --rm <-v \"<repo_path>/<f>:/scan/<f>:ro\" for each f of git ls-files -co --exclude-standard docs/superpowers/tasks/2026-12-02-epmcdme-18169> -v \"<repo_path>/.gitleaks.toml:/cfg/.gitleaks.toml:ro\" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --no-color --config=/cfg/.gitleaks.toml /scan",
+      "exit_code": 0,
+      "notes": "6 committable task files scanned, about 70 KB, no leaks found. Ignored *.local.* files not scanned. gate-run.json was written later and scanned separately, also clean. drift_detected is false by default; drift was not checked in this leaks-only run."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make ruff",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make build",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make license-check",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "codemie-pre-commit",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/pre_commit.sh",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "codemie-commit-msg",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "codemie-pre-push",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "external CI context awaited by .gitlab-ci.yml; not runnable locally",
+      "notes": "user asked to run only the leaks check"
+    },
+    {
+      "id": "compliance-report",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "external CI context awaited by .gitlab-ci.yml; not runnable locally",
+      "notes": "user asked to run only the leaks check"
+    }
+  ],
+  "failures": {}
+}

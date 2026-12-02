@@ -15,7 +15,7 @@
 """CLI ledger money survives classification, cache round-trips and unavailable reads."""
 
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -59,6 +59,7 @@ async def test_cached_cli_categories_use_ledger_money_and_keep_missing_repositor
                 branch=None,
                 client="codemie-claude",
                 spend=Decimal("6.25"),
+                charged=Decimal("0"),
             ),
         )
     )
@@ -74,6 +75,83 @@ async def test_cached_cli_categories_use_ledger_money_and_keep_missing_repositor
     assert evidence["persons"]["u"]["spend"] == 999.0
     port.cli_attribution_rows.assert_awaited_once_with(TimeRange(FLOOR, END), access=SCOPE)
     assert len(cache.store) == 1
+
+
+def _project_row(spend: str, charged: str, project: str | None = "X", repository: str | None = None) -> CliSpendRow:
+    return CliSpendRow(
+        user_id="u",
+        principal=None,
+        project=project,
+        form="project_scoped" if project else "principal",
+        repository=repository,
+        branch=None,
+        client="codemie-claude",
+        spend=Decimal(spend),
+        charged=Decimal(charged),
+    )
+
+
+async def _unclassified(port, evidence, *rows: CliSpendRow) -> CliCategorySpend:
+    port.cli_attribution_rows = AsyncMock(return_value=rows)
+    widget = CliUsageSpend(context(FakeCache()), evidence=evidence, settings=build_defaults({}).values)
+    with coverage():
+        figures = await widget.read(START, END, "analysis:v1")
+    return next(row for row in figures.categories if row.spend)
+
+
+@pytest.mark.asyncio
+async def test_a_call_in_a_project_the_person_paid_for_is_personal(port, evidence):
+    category = await _unclassified(port, evidence, _project_row("10", charged="0"))
+
+    assert (category.spend, category.cb, category.pe) == (10.0, 0.0, 10.0)
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_project_paid_for_is_charged_back(port, evidence):
+    category = await _unclassified(port, evidence, _project_row("10", charged="10"))
+
+    assert (category.spend, category.cb, category.pe) == (10.0, 10.0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_row_paid_by_both_splits_its_money(port, evidence):
+    category = await _unclassified(port, evidence, _project_row("10", charged="4"))
+
+    assert (category.spend, category.cb, category.pe) == (10.0, 4.0, 6.0)
+
+
+def test_only_the_charged_part_is_project_evidence(evidence):
+    widget = CliUsageSpend(context(FakeCache()), evidence=evidence, settings=build_defaults({}).values)
+    rows = (_project_row("10", charged="4"),)
+
+    persons, projects = widget._money_inputs(rows)
+    value = widget._classification_inputs(rows, persons)["values"][""]
+
+    assert projects["X"] == {
+        "spend": 4.0,
+        "cb": 4.0,
+        "sh": 0.0,
+        "people": {"u": [4.0, "user"]},
+        "repos": {"": [4.0, 0.0]},
+    }
+    assert (value["spend"], value["personal"]) == (10.0, 0.0)
+    assert (value["projects"], value["projects_cb"]) == ({"X": 10.0}, {"X": 4.0})
+
+
+@pytest.mark.parametrize(
+    ("project_less", "fires"), [("5", True), ("15", False)], ids=["mostly_in_the_project", "mostly_outside_it"]
+)
+def test_a_personally_paid_project_call_counts_once_in_the_shared_project_share(evidence, project_less, fires):
+    widget = CliUsageSpend(context(FakeCache()), evidence=evidence, settings=build_defaults({}).values)
+    rows = (
+        _project_row("10", charged="0", repository="acme/core"),
+        _project_row(project_less, charged="0", project=None, repository="acme/core"),
+    )
+
+    with patch.object(CliUsageSpend, "_figures", side_effect=lambda analysis: analysis):
+        analysis = widget._classify(rows)
+
+    assert ("where.shared_project" in {signal["id"] for signal in analysis.K["acme/core"]["signals"]}) is fires
 
 
 @pytest.mark.asyncio

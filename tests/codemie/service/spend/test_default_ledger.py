@@ -472,7 +472,9 @@ class TestTheGroupedDimensionRead:
 
         outer = repo.bodies[0]["query"]["bool"]["filter"]
         boundary = access.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert boundary in outer
         assert {"terms": {"attributes.user_id.keyword": [USER]}} in outer
@@ -1088,7 +1090,9 @@ class TestTheBucketedSplitIsTheCliSeriesAndThreeAbsences:
         asyncio.run(led.aggregate_by_time_bucket(PERIOD, "week", None, access, report_filter))
 
         boundary = access.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert boundary in repo.outer_filter(), "the boundary's OR stays parenthesised inside the AND"
         assert {"terms": {"attributes.user_id.keyword": [USER]}} in repo.outer_filter()
@@ -1250,7 +1254,9 @@ class TestTheSummaryCards:
 
         outer = repo.bodies[0]["query"]["bool"]["filter"]
         boundary = access.elasticsearch_filter(
-            user_id_field="attributes.user_id.keyword", project_field="attributes.project.keyword"
+            user_id_field="attributes.user_id.keyword",
+            project_field="attributes.project.keyword",
+            fallback_kind_field="attributes.budget_fallback_kind.keyword",
         )
         assert boundary in outer, "one clause in the shared filter, never one per card"
         assert {"terms": {"attributes.user_id.keyword": [USER]}} in outer

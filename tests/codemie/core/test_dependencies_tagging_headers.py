@@ -59,7 +59,7 @@ class TestAzureTaggingHeaders:
             patch("codemie.core.dependecies.AzureChatOpenAI") as mock_azure,
             patch("codemie.core.dependecies.llm_service.get_model_details", return_value=_make_model_details()),
             patch("codemie.core.dependecies.dial_credentials") as mock_creds_var,
-            patch("codemie.core.dependecies.get_current_project", return_value="my-project"),
+            patch("codemie.core.dependecies.get_billing_project", return_value="my-project"),
             patch.object(config, "APP_VERSION", "1.2.3"),
             patch.object(config, "OPENAI_API_TYPE", "azure"),
             patch.object(config, "AZURE_OPENAI_MAX_RETRIES", 3),
@@ -75,14 +75,14 @@ class TestAzureTaggingHeaders:
         assert call_kwargs["default_headers"]["X-CodeMie-Project"] == "my-project"
 
     def test_project_header_skipped_when_empty(self):
-        """X-CodeMie-Project is absent when get_current_project() returns empty string."""
+        """X-CodeMie-Project is absent when get_billing_project() returns empty string."""
         from codemie.configs.config import config
 
         with (
             patch("codemie.core.dependecies.AzureChatOpenAI") as mock_azure,
             patch("codemie.core.dependecies.llm_service.get_model_details", return_value=_make_model_details()),
             patch("codemie.core.dependecies.dial_credentials") as mock_creds_var,
-            patch("codemie.core.dependecies.get_current_project", return_value=""),
+            patch("codemie.core.dependecies.get_billing_project", return_value=""),
             patch.object(config, "APP_VERSION", "1.2.3"),
             patch.object(config, "OPENAI_API_TYPE", "azure"),
             patch.object(config, "AZURE_OPENAI_MAX_RETRIES", 3),
@@ -106,7 +106,7 @@ class TestAzureTaggingHeaders:
             patch("codemie.core.dependecies.AzureChatOpenAI") as mock_azure,
             patch("codemie.core.dependecies.llm_service.get_model_details", return_value=model),
             patch("codemie.core.dependecies.dial_credentials") as mock_creds_var,
-            patch("codemie.core.dependecies.get_current_project", return_value="proj"),
+            patch("codemie.core.dependecies.get_billing_project", return_value="proj"),
             patch.object(config, "APP_VERSION", "1.2.3"),
             patch.object(config, "OPENAI_API_TYPE", "azure"),
             patch.object(config, "AZURE_OPENAI_MAX_RETRIES", 3),
@@ -138,7 +138,7 @@ class TestVertexTaggingHeaders:
 
         with (
             patch("langchain_google_vertexai.ChatVertexAI") as mock_vertex,
-            patch("codemie.core.dependecies.get_current_project", return_value="vertex-proj"),
+            patch("codemie.core.dependecies.get_billing_project", return_value="vertex-proj"),
             patch.object(config, "APP_VERSION", "2.0.0"),
             patch.object(config, "GOOGLE_PROJECT_ID", "test-gcp-project"),
             patch.object(config, "GOOGLE_VERTEXAI_REGION", "us-central1"),
@@ -177,7 +177,7 @@ class TestAnthropicTaggingHeaders:
 
         with (
             patch("langchain_anthropic.ChatAnthropic") as mock_anthropic,
-            patch("codemie.core.dependecies.get_current_project", return_value="anthro-proj"),
+            patch("codemie.core.dependecies.get_billing_project", return_value="anthro-proj"),
             patch.object(config, "APP_VERSION", "3.0.0"),
             patch.object(config, "ANTHROPIC_MAX_RETRIES", 2),
         ):
@@ -369,7 +369,7 @@ class TestAzureEffort:
             patch("codemie.core.dependecies.AzureChatOpenAI") as mock_azure,
             patch("codemie.core.dependecies.llm_service.get_model_details", return_value=model),
             patch("codemie.core.dependecies.dial_credentials") as mock_creds_var,
-            patch("codemie.core.dependecies.get_current_project", return_value=""),
+            patch("codemie.core.dependecies.get_billing_project", return_value=""),
             patch.object(config, "OPENAI_API_TYPE", "azure"),
             patch.object(config, "AZURE_OPENAI_MAX_RETRIES", 3),
         ):
@@ -477,3 +477,21 @@ class TestVertexEffort:
                 get_vertex_llm(llm_model_details=model, effort="high")
 
         assert "thinking_budget" not in mock_claude.call_args[1]
+
+
+class TestTheTaggingHeaderNamesTheBillingProject:
+    def test_when_the_personal_budget_pays_for_a_named_project(self):
+        from codemie.core.dependecies import _build_codemie_tagging_headers, litellm_context
+        from codemie.rest_api.models.settings import LiteLLMContext
+
+        context = LiteLLMContext(
+            credentials=None,
+            current_project="u@example.com",
+            budget_fallback_kind="personal",
+            named_project="team-a",
+        )
+        token = litellm_context.set(context)
+        try:
+            assert _build_codemie_tagging_headers()["X-CodeMie-Project"] == "u@example.com"
+        finally:
+            litellm_context.reset(token)

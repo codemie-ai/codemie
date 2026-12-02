@@ -52,8 +52,8 @@ from codemie.service.spend.ledger_registry import register_ledger_coverage, rese
 from codemie.service.spend.rendering import RenderedSpend, render_spend
 
 #: The boundary the `mock_user` fixture below is entitled to: a plain member of no project at all.
-#: **Restricted with an empty project set, which matches nothing rather than everything** - the rule
-#: `AccessScope` holds and `SecureQueryBuilder`'s `minimum_should_match=0` already applied to the rows
+#: **Restricted with an empty project set, which still narrows** - the rule
+#: `AccessScope` holds and `SecureQueryBuilder`'s clause already applied to the rows
 #: this table's figures foot.
 _EXPECTED_SCOPE = AccessScope(unrestricted=False, user_id="test-user-id")
 

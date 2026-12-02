@@ -655,7 +655,7 @@ def _project_in_context(
     litellm_context: Optional["LiteLLMContext"],
     username: Optional[str],
 ) -> str | None:
-    """The project this call is being made inside, or None.
+    """The project this call's row names, or None: the one that paid, else the one a member named.
 
     **`current_project` is not always a project.** For a non-member accessing a global assistant it
     holds the user's own email, and in the user's personal project it is that project's name, which
@@ -667,11 +667,12 @@ def _project_in_context(
     scope only where the username is the email. `principal_email` is the email itself; both are
     checked, so the comparison holds whichever identity provider made the user.
     """
-    if not litellm_context or not litellm_context.current_project:
+    if not litellm_context:
         return None
-    if litellm_context.current_project in {username, litellm_context.principal_email} - {None}:
+    project = litellm_context.spend_project
+    if not project or project in {username, litellm_context.principal_email} - {None}:
         return None
-    return litellm_context.current_project
+    return project
 
 
 def _spend_attribution_values(

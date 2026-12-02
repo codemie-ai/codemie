@@ -78,8 +78,8 @@ BELOW_FLOOR_ONLY = datetime(2026, 9, 1, tzinfo=timezone.utc)
 ABOVE_FLOOR_ONLY = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
 #: The boundary the `mock_user` fixture below is entitled to: a plain member of no project at all.
-#: **Restricted with an empty project set, which matches nothing rather than everything** - the rule
-#: `AccessScope` holds and `SecureQueryBuilder`'s `minimum_should_match=0` already applied to the rows
+#: **Restricted with an empty project set, which still narrows** - the rule
+#: `AccessScope` holds and `SecureQueryBuilder`'s clause already applied to the rows
 #: this table's figures foot.
 _EXPECTED_SCOPE = AccessScope(unrestricted=False, user_id="test-user-id")
 

@@ -1899,6 +1899,35 @@ def test_upsert_chat_history_emits_one_routing_metric_per_llm_run(
     assert call_kwargs_list[1]["llm_run_id"] == "run-2"
 
 
+@patch("codemie.service.conversation_service.HeadroomMonitoringService.send_compaction_metric")
+@patch("codemie.service.conversation_service.RoutingMonitoringService.send_routing_metric")
+@pytest.mark.parametrize("per_run", [True, False])
+def test_routing_and_headroom_metrics_name_the_reported_project(
+    mock_send_routing_metric, mock_send_headroom_metric, per_run, mock_assistant, mock_admin_user
+):
+    from codemie.core.dependecies import litellm_context
+    from codemie.core.routing_info import RoutingInfo
+    from codemie.rest_api.models.settings import LiteLLMContext
+
+    routing = RoutingInfo(routed_model="haiku", tier="simple")
+    turn = {
+        "user": mock_admin_user,
+        "assistant": mock_assistant,
+        "conversation": MagicMock(),
+        "tokens_usage": TokensUsage(output_tokens=1, input_tokens=1, money_spent=0.01, routing=routing),
+        "request_id": "req-1",
+    }
+    token = litellm_context.set(LiteLLMContext(credentials=None, current_project="team-d"))
+    try:
+        ConversationService._emit_routing_metrics(llm_runs=[MagicMock(routing=routing)] if per_run else None, **turn)
+        ConversationService._emit_headroom_metric(**turn)
+    finally:
+        litellm_context.reset(token)
+
+    assert mock_send_routing_metric.call_args.kwargs["project"] == "team-d"
+    assert mock_send_headroom_metric.call_args.kwargs["project"] == "team-d"
+
+
 @patch("codemie.service.monitoring.routing_monitoring_service.RoutingMonitoringService.send_routing_metric")
 @patch(
     "codemie.service.monitoring.conversation_monitoring_service.ConversationMonitoringService.send_conversation_metric"

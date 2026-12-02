@@ -26,6 +26,7 @@ from codemie.core.workflow_models import (
 )
 from codemie.core.thread import MessageQueue
 from codemie.core.constants import ChatRole
+from codemie.core.dependecies import get_current_project
 from codemie.rest_api.security.user import User
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.service.monitoring.headroom_monitoring_service import HeadroomMonitoringService
@@ -637,7 +638,7 @@ class WorkflowExecutionService:
                 savings=headroom,
                 conversation_id=getattr(execution, "conversation_id", None),
                 assistant_id=None,
-                project=str(self.workflow_config.project or ""),
+                project=get_current_project(fallback=self.workflow_config.project),
                 request_id=self.workflow_execution_id,
             )
         except Exception as exc:

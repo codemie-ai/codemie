@@ -198,6 +198,12 @@ class TestQueries:
         assert aggs["fallback"]["aggs"]["t"]["terms"]["size"] == 3
         assert "spend" in aggs["fallback"]["aggs"]["t"]["aggs"]
 
+    def test_persons_body_counts_a_fallback_record_once(self):
+        # It is in "fallback" whatever project it names, so the projects' own money leaves it out.
+        sh = queries.persons_body(S, E, ["p"], (0, 1), 100, 10)["aggs"]["users"]["aggs"]["projects"]["aggs"]["sh"]
+        assert queries.no_fb() in sh["filter"]["bool"]["filter"]
+        assert sh["aggs"] == {"s": queries.sum_money()}
+
     def test_parse_persons_keeps_fallback_projects(self):
         bucket = {"key": "u1", "spend": {"value": 30.0}, "repos": {"buckets": []}, "projects": {"buckets": []},
                   "fallback": {"t": {"buckets": [{"key": "nwnd-pay", "spend": {"value": 12.5}}]}}}  # fmt: skip

@@ -186,7 +186,7 @@ class TestTheProjectHolders:
         assert "attr_form = 'project_scoped'" in rendered
 
 
-class TestTheProjectHoldersExcludeRowsThatChargedNoCustomer:
+class TestTheProjectHoldersCountProjectCustomersOnly:
     HOLDERS = [
         ProjectHolder("acme", BudgetCategory.PLATFORM),
         ProjectMemberHolder("acme", BudgetCategory.PLATFORM, USER),
@@ -194,12 +194,8 @@ class TestTheProjectHoldersExcludeRowsThatChargedNoCustomer:
     ]
 
     @pytest.mark.parametrize("holder", HOLDERS, ids=["project", "member", "group"])
-    def test_the_holder_drops_rows_billed_to_no_customer(self, holder):
-        assert "end_user NOT IN ('N/A', '')" in sql(predicate_for_holder(holder))
-
-    @pytest.mark.parametrize("holder", HOLDERS, ids=["project", "member", "group"])
-    def test_the_holder_does_not_match_on_a_customer_prefix(self, holder):
-        assert "LIKE" not in sql(predicate_for_holder(holder))
+    def test_the_holder_keeps_only_rows_a_project_customer_paid_for(self, holder):
+        assert "end_user LIKE 'codemie:project:' || '%%' ESCAPE '/'" in sql(predicate_for_holder(holder))
 
     def test_the_project_holder_keeps_its_project_and_category_conjuncts(self):
         rendered = sql(predicate_for_holder(ProjectHolder("acme", BudgetCategory.PLATFORM)))

@@ -1130,6 +1130,20 @@ class TestHeadroomMetric:
         summary.calculate()
         return summary
 
+    def test_names_the_reported_project(self, service):
+        from codemie.core.dependecies import litellm_context
+        from codemie.rest_api.models.settings import LiteLLMContext
+
+        token = litellm_context.set(LiteLLMContext(credentials=None, current_project="team-d"))
+        try:
+            with patch(self.HEADROOM) as headroom, patch(self.SUMMARY_MANAGER) as manager:
+                manager.get_summary.return_value = self._summary([(1000, 400)])
+                service._finish_summary()
+        finally:
+            litellm_context.reset(token)
+
+        assert headroom.send_compaction_metric.call_args.kwargs["project"] == "team-d"
+
     def test_emits_one_event_with_summed_savings_and_consumes_it(self, service):
         service.workflow_execution.conversation_id = "conv-1"
         summary = self._summary([(1000, 400), (500, 300)])

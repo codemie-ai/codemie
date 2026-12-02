@@ -226,16 +226,18 @@ def restore_built_payer(payer: BuiltPayer | None) -> None:
 
 
 def get_current_project(fallback: str | None = None) -> str:
-    """Get the billing-aware project from the current LiteLLM context.
+    """Get the project metrics report from the current LiteLLM context (`LiteLLMContext.reported_project`).
 
-    Returns the project resolved by set_llm_context (handles global-assistant
-    billing attribution, e.g. user.email instead of assistant.project).
     Falls back to *fallback* when no context has been set yet.
     """
     ctx = litellm_context.get(None)
-    if ctx and ctx.current_project:
-        return ctx.current_project
-    return fallback or ""
+    return (ctx.reported_project if ctx else None) or fallback or ""
+
+
+def get_billing_project() -> str:
+    """The project charged for the request, or the personal project when the personal budget pays."""
+    ctx = litellm_context.get(None)
+    return (ctx.current_project if ctx else None) or ""
 
 
 def get_budget_fallback_from() -> str | None:
@@ -476,7 +478,7 @@ def filter_params(base_args, optional_args, llm_model_details):
 
 def _build_codemie_tagging_headers() -> dict[str, str]:
     headers: dict[str, str] = {HEADER_CODEMIE_VERSION: config.APP_VERSION}
-    project = get_current_project()
+    project = get_billing_project()
     if project:
         headers[HEADER_CODEMIE_TAGGING_PROJECT] = project
     return headers

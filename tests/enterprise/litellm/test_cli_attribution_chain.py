@@ -217,6 +217,55 @@ class TestARegularUserNamingAProjectTheyCannotUseIsRefused:
         membership.assert_awaited_once()
 
 
+class TestTheRowNamesTheProjectAMemberNamedWhenThePersonalBudgetPays:
+    @staticmethod
+    async def _recorded_project(requested: str | None, scopes: set) -> str | None:
+        user = User(
+            id="u-1",
+            username="alice",
+            email="alice@example.com",
+            project_names=["team-a", "team-d", "alice@example.com"],
+            default_project="team-d",
+        )
+        request_info = {
+            proxy_router.REQUEST_ID: "req-1",
+            proxy_router.LLM_MODEL: "gpt-4.1",
+            proxy_router.CLIENT_TYPE: "codemie-cli",
+            proxy_router.CLI_REQUESTED_PROJECT: requested,
+        }
+        with (
+            patch(f"{PROXY_ROUTER}._probe_project_budget_scopes", new=AsyncMock(return_value=scopes)),
+            patch(
+                f"{PROXY_ROUTER}.budget_service.get_all_category_budget_ids_for_request",
+                new=AsyncMock(return_value={}),
+            ),
+            patch(f"{PROXY_ROUTER}._resolve_project_budget_runtime", new=AsyncMock(return_value=None)),
+            patch(f"{PROXY_ROUTER}._create_global_budget_body_stream", new=AsyncMock(return_value="stream")),
+        ):
+            await proxy_router._resolve_budget_attribution_stream(
+                body_bytes=b"{}", user=user, request_info=request_info
+            )
+        return request_info[proxy_router.SPEND_ATTRIBUTION_PROJECT]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "requested, expected",
+        [
+            pytest.param("team-a", "team-a", id="member_project"),
+            pytest.param("team-d", "team-d", id="the_default_by_name"),
+            pytest.param(None, None, id="no_header"),
+            pytest.param("elsewhere", None, id="not_a_member"),
+            pytest.param("Alice@Example.com", None, id="own_email_in_another_case"),
+        ],
+    )
+    async def test_nothing_is_funded(self, requested, expected):
+        assert await self._recorded_project(requested, scopes=set()) == expected
+
+    @pytest.mark.asyncio
+    async def test_the_probe_found_it_funded_and_the_runtime_did_not(self):
+        assert await self._recorded_project("team-a", scopes={BudgetCategory.CLI}) == "team-a"
+
+
 class TestTheCliStreamTriesTheDefaultProjectBeforeThePersonalBudget:
     """AR-1: when the charged project has no runtime for the request, the default project is the next step."""
 

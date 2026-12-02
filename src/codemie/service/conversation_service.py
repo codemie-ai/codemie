@@ -33,6 +33,7 @@ from codemie.chains.base import Thought
 from codemie.clients.postgres import get_session
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
+from codemie.core.dependecies import get_current_project
 from codemie.core.event_loop import run_coroutine_blocking
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import (
@@ -431,7 +432,7 @@ class ConversationService:
                     routing=run.routing,
                     conversation_id=conversation.conversation_id,
                     assistant_id=str(assistant.id),
-                    project=str(assistant.project or ""),
+                    project=get_current_project(fallback=assistant.project),
                     request_id=request_id,
                     llm_run_id=run.run_id,
                 )
@@ -443,7 +444,7 @@ class ConversationService:
                 routing=tokens_usage.routing,
                 conversation_id=conversation.conversation_id,
                 assistant_id=str(assistant.id),
-                project=str(assistant.project or ""),
+                project=get_current_project(fallback=assistant.project),
                 request_id=request_id,
             )
 
@@ -463,7 +464,7 @@ class ConversationService:
             savings=tokens_usage.headroom,
             conversation_id=conversation.conversation_id,
             assistant_id=str(assistant.id),
-            project=str(assistant.project or ""),
+            project=get_current_project(fallback=assistant.project),
             request_id=request_id,
         )
 

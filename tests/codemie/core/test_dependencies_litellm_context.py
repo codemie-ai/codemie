@@ -19,6 +19,8 @@ Tests for LiteLLM context functionality in core dependencies module.
 import contextvars
 import contextlib
 
+import pytest
+
 from codemie.core.dependecies import (
     set_litellm_context,
     litellm_context,
@@ -184,3 +186,31 @@ class TestScopedLLMContextIsolation:
 
         assert parent.current_project == "parent"
         assert get_current_project() == "parent"
+
+
+class TestTheReportedProject:
+    """Metrics name the project that paid or, when the personal budget paid, the one a member named."""
+
+    @pytest.mark.parametrize(
+        "current_project, kind, named_project, expected",
+        [
+            pytest.param("u@example.com", "personal", "team-a", "team-a", id="personal_pays_for_a_named_project"),
+            pytest.param("u@example.com", "personal", None, "u@example.com", id="personal_pays_and_none_was_named"),
+            pytest.param("team-d", "default_project", "team-a", "team-d", id="the_default_project_pays"),
+            pytest.param("team-a", None, "team-a", "team-a", id="the_named_project_pays"),
+        ],
+    )
+    def test_get_current_project(self, current_project, kind, named_project, expected):
+        from codemie.core.dependecies import get_current_project
+
+        context = LiteLLMContext(
+            credentials=None,
+            current_project=current_project,
+            budget_fallback_kind=kind,
+            named_project=named_project,
+        )
+        token = litellm_context.set(context)
+        try:
+            assert get_current_project() == expected
+        finally:
+            litellm_context.reset(token)

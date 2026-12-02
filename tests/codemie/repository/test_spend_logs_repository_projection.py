@@ -81,6 +81,27 @@ def test_cli_attribution_only_groups_uncovered_repositories_by_branch_and_client
     assert uncovered.split("GROUP BY", maxsplit=1)[1].strip() == raw.split("GROUP BY", maxsplit=1)[1].strip()
 
 
+def test_a_projected_cli_remainder_carries_both_the_spend_and_its_charged_part():
+    statement = sql(SpendLogsRepository(projection=True)._cli_attribution_statement(PERIOD, None))
+    remainder = statement.rsplit("UNION ALL", maxsplit=1)[1]
+
+    assert "FILTER (WHERE window_rows.end_user LIKE 'codemie:project:'" in statement
+    assert "sum(cli_reconciliation.spend)" in remainder
+    assert "sum(cli_reconciliation.charged)" in remainder
+    assert "end_user" not in remainder.split("GROUP BY", maxsplit=1)[1]
+
+
+def test_a_projected_cli_remainder_subtracts_the_detail_and_keeps_a_charged_only_difference():
+    statement = sql(SpendLogsRepository(projection=True)._cli_attribution_statement(PERIOD, None))
+    totals, details = statement.rsplit("UNION ALL", maxsplit=1)
+    having = details.split("HAVING", maxsplit=1)[1]
+
+    assert "cli_totals.spend AS spend, cli_totals.charged AS charged, true AS authoritative" in totals
+    assert "-cli_context.spend" in details and "-cli_context.charged" in details
+    assert "(sum(cli_reconciliation.spend) != 0 OR sum(cli_reconciliation.charged) != 0)" in having
+    assert "count(*) FILTER (WHERE cli_reconciliation.authoritative) > 0" in having
+
+
 class _CapturingSession:
     """Records each statement and answers it with a row as wide as its own column list.
 

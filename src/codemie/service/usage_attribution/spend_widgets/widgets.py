@@ -241,7 +241,7 @@ class CliUsageSpend(SpendWidget[CliUsageFigures]):
                 },
             )
             amount = float(row.spend)
-            charged = amount if row.form == "project_scoped" else 0.0
+            charged = float(row.charged)
             person["spend"] += amount
             person["cb"] += charged
             pair = person["pairs"][row.repository or ""]
@@ -261,10 +261,10 @@ class CliUsageSpend(SpendWidget[CliUsageFigures]):
                         "repos": {},
                     },
                 )
-                data["spend"] += amount
+                data["spend"] += charged
                 data["cb"] += charged
-                data["people"].setdefault(uid, [0.0, person["name"]])[0] += amount
-                data["repos"].setdefault(row.repository or "", [0.0, 0.0])[0] += amount
+                data["people"].setdefault(uid, [0.0, person["name"]])[0] += charged
+                data["repos"].setdefault(row.repository or "", [0.0, 0.0])[0] += charged
         return persons, projects
 
     def _classification_inputs(self, rows: tuple[CliSpendRow, ...], persons: dict) -> dict:
@@ -301,14 +301,15 @@ class CliUsageSpend(SpendWidget[CliUsageFigures]):
     def _add_value_context(evidence: dict[str, Any], row: CliSpendRow) -> None:
         """Accumulate the context carried by ledger rows for a newly observed repository."""
         amount = float(row.spend)
+        charged = float(row.charged)
         evidence["spend"] += amount
-        if row.form != "project_scoped":
-            evidence["personal"] += amount
+        if not row.project:
+            evidence["personal"] += amount - charged
         for field, key in (("branches", row.branch), ("clients", row.client), ("projects", row.project)):
             if key:
                 evidence[field][key] = evidence[field].get(key, 0.0) + amount
-        if row.project and row.form == "project_scoped":
-            evidence["projects_cb"][row.project] = evidence["projects_cb"].get(row.project, 0.0) + amount
+        if row.project and charged:
+            evidence["projects_cb"][row.project] = evidence["projects_cb"].get(row.project, 0.0) + charged
 
     def _classify(self, rows: tuple[CliSpendRow, ...]) -> CliUsageFigures:
         persons, projects = self._money_inputs(rows)

@@ -55,6 +55,7 @@ from codemie.service.spend.ledger import (
     AccessScope,
     PersonalHolder,
     PersonTotalHolder,
+    ProjectGroupHolder,
     ProjectHolder,
     ProjectMemberHolder,
     ReportFilter,
@@ -535,12 +536,91 @@ def own_key_session():
         yield _SyncSessionAsAsync(sync_session)
 
 
-class TestSpendBilledToNoCustomerIsNotAProjectBudgetFigure:
-    def test_the_project_holder_counts_project_funded_and_stopped_budget_rows_only(self, own_key_session) -> None:
-        assert _batched(own_key_session, PROJECT_A, None) == Decimal("9.00")
+@pytest.fixture
+def left_project_session():
+    """alice's calls in project B, which she is not a member of, and one of bob's there."""
+    engine = create_engine("sqlite://")
+    Row.metadata.create_all(engine, tables=[Row.__table__])
+    with Session(engine) as sync_session:
+        rows = [
+            _project_row("own-customer", ALICE, "B", "8.00", end_user=OWN_CUSTOMER),
+            _project_row("no-customer", ALICE, "B", "4.00"),
+            _project_row("own-key", ALICE, "B", "2.00", end_user="N/A"),
+            _project_row("project-paid", ALICE, "B", "16.00"),
+            _project_row("bobs-own-customer", BOB, "B", "32.00", end_user="bob@example.com"),
+        ]
+        rows[1].end_user = None
+        sync_session.add_all(rows)
+        sync_session.commit()
+        yield _SyncSessionAsAsync(sync_session)
+
+
+class TestACallerKeepsTheirOwnCallsTheirOwnCustomerPaidFor:
+    @pytest.mark.parametrize(
+        "scope",
+        [ALICE_SCOPE, AccessScope(unrestricted=False, user_id=ALICE)],
+        ids=["member_of_another_project", "no_projects_left"],
+    )
+    def test_after_leaving_the_project(self, left_project_session, scope) -> None:
+        assert _batched(left_project_session, ALICE_TOTAL, scope) == Decimal("8.00")
+
+    @pytest.mark.parametrize(
+        "scope",
+        [ALICE_SCOPE, AccessScope(unrestricted=False, user_id=ALICE)],
+        ids=["member_of_another_project", "no_projects_left"],
+    )
+    def test_never_another_persons(self, left_project_session, scope) -> None:
+        assert _batched(left_project_session, BOB_TOTAL, scope) == Decimal("0")
+
+    def test_a_current_member_sees_their_project_paid_calls_too(self, left_project_session) -> None:
+        member = AccessScope(unrestricted=False, user_id=ALICE, plain_projects=("B",))
+        assert _batched(left_project_session, ALICE_TOTAL, member) == Decimal("30.00")
+
+    def test_a_project_admin_sees_members_personally_paid_calls_in_it(self, left_project_session) -> None:
+        admin = AccessScope(unrestricted=False, user_id=DAVE, admin_projects=("B",))
+        assert _batched(left_project_session, BOB_TOTAL, admin) == Decimal("32.00")
+
+
+class TestTheCliAttributionReadSeparatesWhatAProjectPaid:
+    def test_the_charged_part_is_the_project_customers_money(self) -> None:
+        engine = create_engine("sqlite://")
+        Row.metadata.create_all(engine, tables=[Row.__table__])
+        with Session(engine) as sync_session:
+            rows = [
+                _project_row("funded", ALICE, "A", "1.00"),
+                _project_row("own-customer", ALICE, "A", "8.00", end_user=OWN_CUSTOMER),
+                _project_row("own-key", ALICE, "A", "2.00", end_user="N/A"),
+                _project_row("no-customer", ALICE, "A", "0.50"),
+            ]
+            rows[-1].end_user = None
+            for row in rows:
+                row.codemie_origin = "cli"
+            sync_session.add_all(rows)
+            sync_session.commit()
+
+            (read,) = asyncio.run(
+                SpendLogsRepository().cli_attribution_rows(_SyncSessionAsAsync(sync_session), PERIOD, None)
+            )
+
+        assert (read.project, read.spend, read.charged) == ("A", Decimal("11.50"), Decimal("1.00"))
+
+
+class TestAProjectBudgetFigureCountsProjectPaidRowsOnly:
+    def test_the_project_holder_counts_project_funded_rows_only(self, own_key_session) -> None:
+        assert _batched(own_key_session, PROJECT_A, None) == Decimal("1.00")
 
     def test_the_member_holder_counts_the_same_rows_for_that_member(self, own_key_session) -> None:
-        assert _batched(own_key_session, ALICE_IN_A, None) == Decimal("9.00")
+        assert _batched(own_key_session, ALICE_IN_A, None) == Decimal("1.00")
+
+    def test_the_group_holder_counts_the_same_rows(self, own_key_session) -> None:
+        group = ProjectGroupHolder(projects=frozenset({"A", "B"}), category=BudgetCategory.PLATFORM)
+        assert _batched(own_key_session, group, None) == Decimal("1.00")
+
+    def test_a_row_naming_a_project_and_paid_by_the_person_counts_once_for_the_person(self, own_key_session) -> None:
+        """The two reads behind the profile page: its project row and its personal row."""
+        personal_pot_only = Decimal("32.00")
+        assert _batched(own_key_session, ALICE_PERSONAL, None) - personal_pot_only == Decimal("8.00")
+        assert _batched(own_key_session, ALICE_IN_A, None) == Decimal("1.00")
 
     def test_the_personal_holder_keeps_its_own_customer_rows_and_never_the_own_key_ones(self, own_key_session) -> None:
         assert _batched(own_key_session, ALICE_PERSONAL, None) == Decimal("40.00")

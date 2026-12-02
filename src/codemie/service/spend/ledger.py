@@ -40,7 +40,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
-from codemie.service.budget.budget_enums import BudgetCategory
+from codemie.service.budget.budget_enums import BudgetCategory, FallbackKind
 from codemie.service.spend.coverage import SpendDimension, SpendResult, TimeRange
 from codemie.service.spend.spend_group import SpendGroup
 from codemie.service.spend.traffic_class import UNION_CLASSES, TrafficClass
@@ -56,7 +56,7 @@ from codemie.service.spend.traffic_class import UNION_CLASSES, TrafficClass
 
 @dataclass(frozen=True, slots=True)
 class CliSpendRow:
-    """Ledger money grouped by its identity, paying project and CLI context."""
+    """Ledger money grouped by its identity, project and CLI context; `charged` is the part a project paid."""
 
     user_id: str | None
     principal: str | None
@@ -66,6 +66,7 @@ class CliSpendRow:
     branch: str | None
     client: str | None
     spend: Decimal
+    charged: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,10 +400,10 @@ class AccessScope:
 
     **Why it exists.** Every Elasticsearch-backed analytics read is narrowed at construction by
     `SecureQueryBuilder`, which injects `(user_id = caller AND project IN plain) OR (project IN
-    admin)` for every caller who is not an admin or an auditor. When a money column moved from that
-    query to a ledger read, the row set stayed narrowed and the **figure stopped being** - so a plain
-    member's own row set was footed with the whole platform's spend on the same assistant or
-    workflow. This type is what carries the boundary across that seam.
+    admin) OR (user_id = caller AND paid personally)` for every caller who is not an admin or an auditor.
+    When a money column moved from that query to a ledger read, the row set stayed narrowed and the
+    **figure stopped being** - so a plain member's own row set was footed with the whole platform's
+    spend on the same assistant or workflow. This type is what carries the boundary across that seam.
 
     **The two renderings must agree, and that is pinned by a test rather than by intent.**
     `elasticsearch_filter` below reproduces `SecureQueryBuilder._build_role_based_filter` exactly,
@@ -420,10 +421,13 @@ class AccessScope:
     person's username is another's email an alias match would hand the first the second's rows - so
     those rows stay outside, below the identity floor, as they do for every holder without a user id.
 
+    **Both halves admit the caller's own calls their personal budget paid for, in any project**: by
+    `budget_fallback_kind` in Elasticsearch and by `end_user` in SQL.
+
     **An unrestricted scope carries no terms at all**, mirroring the query builder's own
     admin/auditor path, which appends no filter whatsoever. A **restricted** scope with no projects
-    of either kind matches **nothing** - the query builder's `minimum_should_match=0`, which returns
-    zero results by design and is deliberately not the same as "unconstrained".
+    of either kind matches only those own personally paid calls, which is deliberately not the same as
+    "unconstrained".
     """
 
     unrestricted: bool
@@ -473,7 +477,7 @@ class AccessScope:
             admin_projects=tuple(admin_projects),
         )
 
-    def elasticsearch_filter(self, *, user_id_field: str, project_field: str) -> dict | None:
+    def elasticsearch_filter(self, *, user_id_field: str, project_field: str, fallback_kind_field: str) -> dict | None:
         """The boundary as an Elasticsearch `bool`, or `None` when there is nothing to narrow.
 
         Field names are **arguments** rather than constants here: the analytics indices spell them
@@ -496,9 +500,17 @@ class AccessScope:
             )
         if self.admin_projects:
             should.append({"terms": {project_field: list(self.admin_projects)}})
-        # `minimum_should_match=0` over an empty `should` returns nothing, which is the query
-        # builder's own answer for a caller with no accessible projects - not "everything".
-        return {"bool": {"should": should, "minimum_should_match": 1 if should else 0}}
+        should.append(
+            {
+                "bool": {
+                    "must": [
+                        {"term": {user_id_field: self.user_id}},
+                        {"term": {fallback_kind_field: FallbackKind.PERSONAL.value}},
+                    ]
+                }
+            }
+        )
+        return {"bool": {"should": should, "minimum_should_match": 1}}
 
 
 # ---------------------------------------------------------------------------
@@ -774,7 +786,7 @@ class SpendLedger(Protocol):
         `access` is the caller's boundary, applied to the scan and the residue alike, exactly as
         `aggregate_by_dimension` applies it; `report_filter` is what the caller asked about - the
         users and projects of a dashboard filter - and narrows the same two reads. Neither is the
-        other: a boundary with no project matches nothing, a filter with no term matches everything.
+        other: a boundary with no project still narrows, a filter with no term matches everything.
         """
         ...
 
@@ -812,7 +824,7 @@ class SpendLedger(Protocol):
     async def cli_attribution_rows(
         self, period: TimeRange, *, access: AccessScope | None, known_repositories: tuple[str, ...] = ()
     ) -> tuple[CliSpendRow, ...] | None:
-        """CLI ledger money by person, paying project and repository; None when unavailable."""
+        """CLI ledger money by person, project and repository; None when unavailable."""
         ...
 
     async def aggregate_by_spend_group(

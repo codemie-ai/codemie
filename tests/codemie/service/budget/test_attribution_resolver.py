@@ -228,6 +228,31 @@ def test_decision_carries_the_project_steps_for_the_runtime():
     assert personal_default.candidates == ("team-a",)
 
 
+@pytest.mark.parametrize(
+    "inp, named",
+    [
+        pytest.param(_inp(), "team-a", id="member-asset"),
+        pytest.param(_inp(asset_project="team-d"), "team-d", id="member-asset-in-the-default"),
+        pytest.param(_inp(kind=AssetKind.CLI, asset_project=None, cli_project="TEAM-A"), "team-a", id="member-header"),
+        pytest.param(_inp(kind=AssetKind.CLI, asset_project=None), None, id="no-header"),
+        pytest.param(_inp(kind=AssetKind.CLI, asset_project=None, cli_project="other"), None, id="non-member-header"),
+        pytest.param(_inp(kind=AssetKind.CLI, asset_project=None, cli_project=EMAIL), None, id="own-email-header"),
+        pytest.param(
+            _inp(kind=AssetKind.CLI, asset_project=None, cli_project="U@Example.com"), None, id="own-email-other-case"
+        ),
+        pytest.param(_inp(kind=AssetKind.NO_ASSET, asset_project=None), None, id="no-asset"),
+        pytest.param(_inp(is_global=True), None, id="marketplace"),
+        pytest.param(_inp(asset_project=EMAIL), None, id="own-personal-project"),
+        pytest.param(_inp(asset_project="other"), None, id="non-member-asset"),
+    ],
+)
+@pytest.mark.parametrize("funded", [set(), {"team-a", "team-d"}], ids=["unfunded", "funded"])
+def test_only_a_project_a_member_named_is_the_named_project(inp, named, funded):
+    decision, _ = _run(inp, funded)
+
+    assert decision.named_project == named
+
+
 def test_no_email_user_does_not_raise():
     decision, _ = _run(_inp(email="", members=("team-a",), default=None), set())
 

@@ -30,6 +30,7 @@ from codemie.rest_api.models.base import (
 from codemie_tools.base.models import CredentialTypes
 from codemie_tools.cloud.aws.models import AWSConfig
 from codemie.rest_api.security.user import User
+from codemie.service.budget.budget_enums import FallbackKind
 
 PROJECT_NAME_TERM = "project_name.keyword"
 USER_ID_TERM = "user_id.keyword"
@@ -207,6 +208,8 @@ class LiteLLMContext(BaseModel):
     # The attribution walk's project steps (target, then default), personal excluded. Model construction walks them
     # again for the model it builds before it falls to the personal budget (AR-1). None: no attribution ran.
     budget_candidates: list[str] | None = None
+    # The project a member named for the request; None when it only went to the user's default project.
+    named_project: str | None = None
     # The project the request runs for (the asset's, as before EPMCDME-16625), which picks the deployment tags.
     # Kept apart from current_project, which names the payer, so attribution does not move a request to another
     # project's deployments. None: current_project is used.
@@ -216,6 +219,16 @@ class LiteLLMContext(BaseModel):
     budget_funding_unknown: bool = False
     # Model construction recorded the payer it actually built for; a re-decision that cannot read funding keeps it.
     budget_outcome_built: bool = False
+
+    @property
+    def spend_project(self) -> str | None:
+        """The project that paid or, when the personal budget paid, the one a member named."""
+        return self.named_project if self.budget_fallback_kind == FallbackKind.PERSONAL else self.current_project
+
+    @property
+    def reported_project(self) -> str | None:
+        """The project metrics name: the spend project, else the personal project."""
+        return self.spend_project or self.current_project
 
 
 class AzureDevOpsCredentials(BaseModel):

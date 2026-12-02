@@ -217,6 +217,7 @@ def _context_from_decision(
         budget_fallback_from=decision.targeted_project if kind else None,
         budget_fallback_kind=kind.value if kind else None,
         budget_candidates=list(decision.candidates),
+        named_project=decision.named_project,
         routing_project=routing_project,
         budget_funding_unknown=decision.funding_unknown,
     )

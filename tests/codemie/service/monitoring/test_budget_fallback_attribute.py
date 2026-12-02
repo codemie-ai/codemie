@@ -15,11 +15,16 @@
 """EPMCDME-15111 AC6: every metric of a fallback request carries budget_fallback_from."""
 
 import contextvars
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from codemie.core.dependecies import litellm_context
+from codemie.core.models import TokensUsage
+from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.models.settings import LiteLLMContext
 from codemie.service.monitoring.base_monitoring_service import send_log_metric
+from codemie.service.monitoring.conversation_monitoring_service import ConversationMonitoringService
 
 
 def _emit(ctx):
@@ -70,3 +75,42 @@ def test_fallback_kind_is_added_with_the_marker():
 
 def test_no_kind_without_a_fallback():
     assert "budget_fallback_kind" not in _emit(LiteLLMContext(credentials=None, current_project="team-a"))
+
+
+class TestAWebCallNamesTheSameProjectInBothStores:
+    @pytest.mark.parametrize(
+        "current_project, kind, expected",
+        [
+            pytest.param("alice@example.com", "personal", "team-a", id="personal_pays"),
+            pytest.param("team-d", "default_project", "team-d", id="the_default_project_pays"),
+            pytest.param("team-a", None, "team-a", id="the_named_project_pays"),
+        ],
+    )
+    def test_the_chat_metric_and_the_spend_row(self, current_project, kind, expected):
+        from codemie.enterprise.litellm.llm_factory import _spend_attribution_values
+
+        ctx = LiteLLMContext(
+            credentials=None,
+            current_project=current_project,
+            principal_email="alice@example.com",
+            budget_fallback_from="team-a" if kind else None,
+            budget_fallback_kind=kind,
+            named_project="team-a",
+        )
+        litellm_context.set(ctx)
+        with patch.object(ConversationMonitoringService, "send_count_metric") as mock_send:
+            ConversationMonitoringService.send_conversation_metric(
+                MagicMock(id="u-1", username="alice"),
+                MagicMock(project="elsewhere"),
+                TokensUsage(input_tokens=1, output_tokens=1, money_spent=0.1),
+                1.0,
+                "conversation",
+                "gpt-4.1",
+                ConversationStatus.SUCCESS,
+            )
+        row = _spend_attribution_values(
+            request_id="req-1", user_id="u-1", category=None, litellm_context=ctx, username="alice"
+        )
+
+        assert mock_send.call_args.kwargs["attributes"]["project"] == expected
+        assert row["project"] == expected

@@ -198,7 +198,7 @@ class TestTheScanIsNarrowedByBothAndBoundByTime:
 class TestWhatTheDashboardAskedFor:
     """`report_filter_predicate`: a filter, and emphatically not a boundary.
 
-    Their empty states mean opposite things - a restricted boundary with no project matches nothing,
+    Their empty states mean opposite things - a restricted boundary with no project still narrows,
     a filter with no term matches everything - so an implementation that merged them would have to
     pick one meaning and would be wrong on one of the two.
     """

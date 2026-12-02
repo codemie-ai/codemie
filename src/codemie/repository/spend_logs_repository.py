@@ -276,10 +276,8 @@ def predicate_for_holder(holder: BudgetHolder) -> ColumnElement[bool]:
     """Map a budget holder to the exact predicate that defines its spend.
 
     **Two pots exist today and these predicates keep them apart.** LiteLLM already holds a
-    person's spend in two different customers: a personal one, and a project one. A call made
-    with a project in context lands in the *project* pot only - it does not also consume the
-    caller's personal budget. A project pot also excludes rows that charged no customer - the
-    own-credentials bypass - because no project customer's counter holds them.
+    person's spend in two different customers: a personal one, and a project one. A project pot holds
+    only the rows a project customer paid for.
     """
     match holder:
         case PersonalHolder():
@@ -288,7 +286,7 @@ def predicate_for_holder(holder: BudgetHolder) -> ColumnElement[bool]:
             return and_(
                 _project_scoped_match(holder.project),
                 Row.attr_category == holder.category.value,
-                _charged_a_customer(),
+                _project_customer_paid(),
             )
         case ProjectMemberHolder():
             # Keyed on project AND user id. A pre-rollout principal row carries neither, which is
@@ -298,22 +296,27 @@ def predicate_for_holder(holder: BudgetHolder) -> ColumnElement[bool]:
                 _project_scoped_match(holder.project),
                 Row.attr_category == holder.category.value,
                 Row.attr_user_id == holder.user_id,
-                _charged_a_customer(),
+                _project_customer_paid(),
             )
         case ProjectGroupHolder():
             return and_(
                 Row.attr_form == _PROJECT_SCOPED,
                 Row.attr_project.in_(tuple(holder.projects)),
                 Row.attr_category == holder.category.value,
-                _charged_a_customer(),
+                _project_customer_paid(),
             )
         case PersonTotalHolder():
             return _person_total_predicate(holder)
     raise TypeError(f"no predicate is defined for holder {type(holder).__name__}")
 
 
-def _charged_a_customer() -> ColumnElement[bool]:
-    return Row.end_user.notin_(_NO_CUSTOMER)
+def _project_customer_paid() -> ColumnElement[bool]:
+    return Row.end_user.startswith(PROJECT_PREFIX, autoescape=True)
+
+
+def _own_customer_paid() -> ColumnElement[bool]:
+    """A customer that is not a project's was charged; a NULL `end_user` fails both comparisons."""
+    return and_(~_project_customer_paid(), Row.end_user.notin_(_NO_CUSTOMER))
 
 
 def _project_scoped_match(project: str) -> ColumnElement[bool]:
@@ -366,12 +369,9 @@ def _personal_predicate(holder: PersonalHolder) -> ColumnElement[bool]:
 
     LiteLLM charges whichever customer a request carries in `end_user`, and attribution does not
     decide that. A project with no live budget for the category routes the call to the person's
-    personal budget. Such a call now arrives `principal`, because the proxy names no project it did
-    not charge. Rows stored before that (since 2026-11-01) are still `project_scoped` with the
-    person's **own** customer - EPMCDME-15204 found every such row missing from the personal figure
-    while LiteLLM's counter held it - and they remain in this figure *and* in the project's attributed
-    one. That is why the explicit half keys on the customer, not on the form: any `end_user` that is
-    neither a project-member customer nor the `_NO_CUSTOMER` placeholder.
+    personal budget; its row is `project_scoped` with the person's **own** customer. That is why the
+    explicit half keys on the customer, not on the form: any `end_user` that is neither a project-member
+    customer nor the `_NO_CUSTOMER` placeholder.
 
     The bare `attr_user_id = :user_id AND attr_category = :category` is still the sharpest
     available mistake here: an explicit row carrying a project lands `attr_form='project_scoped'`
@@ -386,8 +386,7 @@ def _personal_predicate(holder: PersonalHolder) -> ColumnElement[bool]:
         Row.attr_source == _EXPLICIT,
         Row.attr_user_id == holder.user_id,
         Row.attr_category == holder.category.value,
-        ~Row.end_user.startswith(PROJECT_PREFIX, autoescape=True),
-        Row.end_user.notin_(_NO_CUSTOMER),
+        _own_customer_paid(),
     )
     fallback = _fallback_principal_match(holder.aliases)
     if fallback is None:
@@ -433,10 +432,11 @@ def access_predicate(scope: AccessScope) -> ColumnElement[bool] | None:
 
     **`None` means "narrow nothing", and it is the only unconstrained answer this function gives.**
     It is returned for an unrestricted scope alone, mirroring `SecureQueryBuilder`'s admin/auditor
-    path, which appends no filter at all. Every other input returns a real narrowing, and a
-    restricted scope with no projects of either kind returns a predicate that matches **nothing** -
-    the query builder's `minimum_should_match=0`. Conflating that with `None` is the one mistake here
-    that opens the whole table to a caller entitled to none of it.
+    path, which appends no filter at all. Every other input returns a real narrowing. Conflating one
+    with `None` is the one mistake here that opens the whole table to a caller entitled to none of it.
+
+    **The caller's own rows their own customer paid for stay visible in any project**, as the ES half
+    keeps their own `budget_fallback_kind = personal` documents.
 
     **The user term is `_person_total_predicate` with no alias set.** It composes from the predicate
     that already owns the bare `attr_user_id` match rather than writing a second one - this module's
@@ -457,14 +457,13 @@ def access_predicate(scope: AccessScope) -> ColumnElement[bool] | None:
     if scope.unrestricted:
         return None
 
+    person = _person_total_predicate(PersonTotalHolder(scope.user_id, None))
     if not scope.plain_projects and not scope.admin_projects:
-        # A caller entitled to no project is entitled to nothing, their own pot included - the query
-        # builder's `minimum_should_match=0`. `false()` says what it means at the call site.
-        return false()
+        return and_(person, _own_customer_paid())
 
     own = and_(
-        _person_total_predicate(PersonTotalHolder(scope.user_id, None)),
-        or_(_project_scoped_match_any(scope.plain_projects), Row.attr_form == _PRINCIPAL),
+        person,
+        or_(_project_scoped_match_any(scope.plain_projects), Row.attr_form == _PRINCIPAL, _own_customer_paid()),
     )
     if not scope.admin_projects:
         return own
@@ -491,7 +490,7 @@ def report_filter_predicate(report_filter: ReportFilter | None) -> ColumnElement
 
     **The twin of `access_predicate` in shape and its opposite in meaning, which is why the two are
     written separately and ANDed rather than merged.** A boundary says what the caller *may* see and
-    an empty one matches **nothing**; a filter says what the caller *asked for* and an empty one is
+    an empty one still **narrows**; a filter says what the caller *asked for* and an empty one is
     the whole window. One function returning "no narrowing" for both empty states would have to pick
     a meaning, and either choice is wrong on one of the two.
 
@@ -876,11 +875,15 @@ class SpendLogsRepository:
         keys = tuple(getattr(Row, name) for name in names)
         repository = Row.codemie_repository
         context = (repository, Row.codemie_branch, Row.codemie_client)
-        spend = func.sum(Row.spend).label("spend")
+        paid = _project_customer_paid()
+        money = (
+            func.sum(Row.spend).label("spend"),
+            func.coalesce(func.sum(Row.spend).filter(paid), 0).label("charged"),
+        )
         source = Row.__table__
         predicate = narrowed_by_access(traffic_class_predicate(TrafficClass.CLI), access)
         filters = (within(period), predicate)
-        detailed = select(*keys, *context, spend).where(*filters).group_by(*keys, *context)
+        detailed = select(*keys, *context, *money).where(*filters).group_by(*keys, *context)
         if known_repositories:
             # Group covered repositories without branch and client keys. This lets Postgres aggregate the
             # large covered set separately from the smaller set that still needs detailed context.
@@ -893,7 +896,7 @@ class SpendLogsRepository:
             )
             match_repository = func.coalesce(repository, "") == known.c.repository
             covered = (
-                select(*keys, repository, null().label("codemie_branch"), null().label("codemie_client"), spend)
+                select(*keys, repository, null().label("codemie_branch"), null().label("codemie_client"), *money)
                 .select_from(source.join(known, match_repository))
                 .where(*filters)
                 .group_by(*keys, repository)
@@ -906,21 +909,32 @@ class SpendLogsRepository:
             return detailed
 
         # Context is raw-only; identity and the authoritative total can use the hourly projection.
-        shape = ReadShape(predicate, (Aggregate(label="spend"),), group_by=names)
+        shape = ReadShape(
+            predicate, (Aggregate(label="spend"), Aggregate(selector=paid, label="charged")), group_by=names
+        )
         totals = read_statement(period, lambda _resolved: shape).cte("cli_totals")
         details = detailed.cte("cli_context")
         # Grouping treats NULL identity fields as equal. Subtract detail from the authoritative totals without a
         # join on four null-safe predicates. Only identities present in the authoritative read can emit a remainder.
         reconciliation = union_all(
-            select(*(totals.c[name] for name in names), totals.c.spend, true().label("authoritative")),
-            select(*(details.c[name] for name in names), -details.c.spend, false()),
+            select(
+                *(totals.c[name] for name in names),
+                totals.c.spend,
+                totals.c.charged,
+                true().label("authoritative"),
+            ),
+            select(*(details.c[name] for name in names), -details.c.spend, -details.c.charged, false()),
         ).subquery("cli_reconciliation")
         identity = tuple(reconciliation.c[name] for name in names)
         missing = func.sum(reconciliation.c.spend)
+        missing_charged = func.sum(reconciliation.c.charged)
         remainder = (
-            select(*identity, null(), null(), null(), missing)
+            select(*identity, null(), null(), null(), missing, missing_charged)
             .group_by(*identity)
-            .having(func.count().filter(reconciliation.c.authoritative) > 0, missing != 0)
+            .having(
+                func.count().filter(reconciliation.c.authoritative) > 0,
+                or_(missing != 0, missing_charged != 0),
+            )
         )
         return union_all(select(details), remainder)
 

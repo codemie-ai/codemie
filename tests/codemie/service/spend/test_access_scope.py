@@ -35,15 +35,19 @@ from unittest.mock import Mock
 import pytest
 
 from codemie.service.analytics.access_filter import AccessFilter
-from codemie.service.analytics.query_builder import PROJECT_FIELD, USER_ID_FIELD, SecureQueryBuilder
-from codemie.service.spend.default_ledger import _PROJECT_FIELD, _USER_ID_FIELD
+from codemie.service.analytics.query_builder import (
+    BUDGET_FALLBACK_KIND_FIELD,
+    PROJECT_FIELD,
+    USER_ID_FIELD,
+    SecureQueryBuilder,
+)
+from codemie.service.spend.default_ledger import _BUDGET_FALLBACK_KIND_FIELD, _PROJECT_FIELD, _USER_ID_FIELD
 from codemie.service.spend.ledger import AccessScope, ReportFilter, UserTerm
 
 #: Every shape the access context can take, named by what makes it different.
 #:
 #: `no_projects` is here because it is the case an implementation is most likely to get wrong in the
-#: **widest** direction: a caller with nothing to see must see nothing, and the query builder says so
-#: with `minimum_should_match=0`.
+#: **widest** direction: such a caller sees only their own personally paid calls.
 _MATRIX = [
     ("plain_only", ["proj-a", "proj-b"], []),
     ("admin_only", [], ["proj-c"]),
@@ -63,6 +67,12 @@ def _user(user_id: str, plain: list[str], admin: list[str], *, is_admin: bool = 
     user.is_admin = is_admin
     user.is_auditor = is_auditor
     return user
+
+
+def _rendered_filter(scope: AccessScope) -> dict | None:
+    return scope.elasticsearch_filter(
+        user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD, fallback_kind_field=BUDGET_FALLBACK_KIND_FIELD
+    )
 
 
 def _builder_filter(user) -> dict | None:
@@ -92,9 +102,7 @@ class TestTheTwoRenderingsOfOneBoundaryAreIdentical:
         user_id = f"user-{case}"
         scope = AccessScope.for_context(user_id=user_id, plain_projects=plain, admin_projects=admin, is_admin=False)
 
-        assert scope.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD) == _builder_filter(
-            _user(user_id, plain, admin)
-        )
+        assert _rendered_filter(scope) == _builder_filter(_user(user_id, plain, admin))
 
     @pytest.mark.parametrize("role", ["is_admin", "is_auditor"])
     def test_an_unrestricted_caller_is_narrowed_by_nothing_on_both_sides(self, role) -> None:
@@ -113,7 +121,7 @@ class TestTheTwoRenderingsOfOneBoundaryAreIdentical:
             is_admin=context.is_admin,
         )
 
-        assert scope.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD) is None
+        assert _rendered_filter(scope) is None
         assert _builder_filter(user) is None
 
     def test_the_scope_is_built_from_the_very_context_the_query_builder_reads(self) -> None:
@@ -129,9 +137,7 @@ class TestTheTwoRenderingsOfOneBoundaryAreIdentical:
             is_admin=context.is_admin,
         )
 
-        assert scope.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD) == _builder_filter(
-            user
-        )
+        assert _rendered_filter(scope) == _builder_filter(user)
 
 
 class TestTheFieldNamesTheTwoHalvesUseAgree:
@@ -146,18 +152,31 @@ class TestTheFieldNamesTheTwoHalvesUseAgree:
     def test_the_ledger_and_the_query_builder_name_the_same_project_field(self) -> None:
         assert _PROJECT_FIELD == PROJECT_FIELD
 
+    def test_the_ledger_and_the_query_builder_name_the_same_fallback_kind_field(self) -> None:
+        assert _BUDGET_FALLBACK_KIND_FIELD == BUDGET_FALLBACK_KIND_FIELD
 
-class TestAnEmptyScopeMatchesNothing:
+
+class TestAScopeWithNoProjectsMatchesTheCallersOwnPersonallyPaidCallsOnly:
     """The trap this whole design keeps returning to: an empty collection read as *unconstrained*."""
 
-    def test_a_restricted_caller_with_no_projects_matches_nothing_rather_than_everything(self) -> None:
+    def test_a_restricted_caller_with_no_projects(self) -> None:
         scope = AccessScope.for_context(user_id="user-x", plain_projects=[], admin_projects=[], is_admin=False)
-        rendered = scope.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD)
 
-        assert rendered is not None, "None means narrow nothing, which is the widest possible answer"
-        assert rendered["bool"]["should"] == []
-        # Zero results by design, and this is the query builder's own answer for the same caller.
-        assert rendered["bool"]["minimum_should_match"] == 0
+        assert _rendered_filter(scope) == {
+            "bool": {
+                "should": [
+                    {
+                        "bool": {
+                            "must": [
+                                {"term": {"attributes.user_id.keyword": "user-x"}},
+                                {"term": {"attributes.budget_fallback_kind.keyword": "personal"}},
+                            ]
+                        }
+                    }
+                ],
+                "minimum_should_match": 1,
+            }
+        }
 
     def test_an_unrestricted_scope_cannot_also_carry_a_narrowing_term(self) -> None:
         """A scope holding both readings has two, and the widest one wins by accident."""
@@ -197,9 +216,7 @@ class TestThePipelineIsTheOneDerivationPoint:
         user = _user("user-pipeline-plain", ["proj-a"], ["proj-c"])
         scope = self._pipeline(user).access_scope
 
-        assert scope.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD) == _builder_filter(
-            user
-        )
+        assert _rendered_filter(scope) == _builder_filter(user)
 
     @pytest.mark.parametrize("role", ["is_admin", "is_auditor"])
     def test_an_admin_or_auditor_becomes_the_unrestricted_scope(self, role) -> None:
@@ -234,11 +251,10 @@ class TestAReportFilterIsNotABoundary:
     """The two travel together on every whole-window read, and their empty states mean opposites.
 
     A boundary says what the caller **may** see; a filter says what they **asked for**. An empty
-    restricted boundary matches nothing - `minimum_should_match=0`, the query builder's own answer for
-    a caller with no accessible project - and an empty filter matches everything, which is what "no
-    filter was applied" has to mean. Merging them would force one reading onto both, and whichever way
-    it went would be wrong on one of the two reads: a widened boundary discloses, a narrowed filter
-    empties a dashboard.
+    restricted boundary matches only the caller's own personally paid calls, and an empty filter matches
+    everything, which is what "no filter was applied" has to mean. Merging them would force one reading
+    onto both, and whichever way it went would be wrong on one of the two reads: a widened boundary
+    discloses, a narrowed filter empties a dashboard.
 
     They are asserted side by side here for that reason: the pair of assertions in
     `test_the_two_empty_states_are_opposites` is the whole distinction, in one place.
@@ -288,9 +304,8 @@ class TestAReportFilterIsNotABoundary:
     def test_the_two_empty_states_are_opposites(self) -> None:
         """The one assertion the whole separation exists for, stated as the pair it is."""
         boundary = AccessScope(unrestricted=False, user_id="user-alice")
-        rendered = boundary.elasticsearch_filter(user_id_field=USER_ID_FIELD, project_field=PROJECT_FIELD)
 
-        assert rendered["bool"]["minimum_should_match"] == 0, "an empty boundary matches nothing"
+        assert _rendered_filter(boundary)["bool"]["minimum_should_match"] == 1, "an empty boundary still narrows"
         assert self._rendered(ReportFilter()) == [], "an empty filter matches everything"
 
     def test_a_filter_cannot_be_rendered_as_a_boundary(self) -> None:

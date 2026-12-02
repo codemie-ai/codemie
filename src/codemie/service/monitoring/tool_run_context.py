@@ -94,7 +94,7 @@ class ToolRunContext:
         """The fields of the context for a run started by a tool the agent configured (the tool's metadata carries the
         run's identity). The only place that reads that metadata.
 
-        The project is the request's billing project, else the metadata's, else ``project_fallback``; the workflow id
+        The project is the request's reported project, else the metadata's, else ``project_fallback``; the workflow id
         falls back to the one the workflow executor bound for this thread (``workflow_from_thread=False`` leaves it to
         the caller, who already has it).
         """

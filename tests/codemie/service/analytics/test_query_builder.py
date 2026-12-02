@@ -27,6 +27,17 @@ from codemie.service.analytics.query_builder import SecureQueryBuilder
 # =============================================================================
 
 
+def _own_personally_paid(user_id):
+    return {
+        "bool": {
+            "must": [
+                {"term": {"attributes.user_id.keyword": user_id}},
+                {"term": {"attributes.budget_fallback_kind.keyword": "personal"}},
+            ]
+        }
+    }
+
+
 class TestSecureQueryBuilder:
     """Test suite for SecureQueryBuilder role-based query construction."""
 
@@ -56,7 +67,8 @@ class TestSecureQueryBuilder:
 
         # Verify plain user condition
         should_clauses = injected_filter["bool"]["should"]
-        assert len(should_clauses) == 1
+        assert len(should_clauses) == 2
+        assert should_clauses[1] == _own_personally_paid("user-1")
         plain_clause = should_clauses[0]
         assert plain_clause["bool"]["must"][0] == {"term": {"attributes.user_id.keyword": "user-1"}}
         assert plain_clause["bool"]["must"][1] == {"terms": {"attributes.project.keyword": ["proj-a"]}}
@@ -74,9 +86,10 @@ class TestSecureQueryBuilder:
         injected_filter = query["bool"]["must"][0]
         should_clauses = injected_filter["bool"]["should"]
 
-        # Should have single clause without user_id filter
-        assert len(should_clauses) == 1
-        assert should_clauses[0] == {"terms": {"attributes.project.keyword": ["proj-c"]}}
+        assert should_clauses == [
+            {"terms": {"attributes.project.keyword": ["proj-c"]}},
+            _own_personally_paid("user-2"),
+        ]
 
     def test_inject_project_filter_mixed_roles(self):
         """Verify query structure for mixed roles."""
@@ -91,8 +104,9 @@ class TestSecureQueryBuilder:
         injected_filter = query["bool"]["must"][0]
         should_clauses = injected_filter["bool"]["should"]
 
-        # Should have TWO clauses (plain + admin)
-        assert len(should_clauses) == 2
+        # Plain, admin, own personally paid calls
+        assert len(should_clauses) == 3
+        assert should_clauses[2] == _own_personally_paid("user-3")
 
         # First clause: plain user (with user_id filter)
         plain_clause = should_clauses[0]
@@ -105,7 +119,7 @@ class TestSecureQueryBuilder:
         assert admin_clause == {"terms": {"attributes.project.keyword": ["proj-c", "proj-d"]}}
 
     def test_inject_project_filter_empty_lists(self):
-        """CRITICAL: Verify empty lists create safe query that returns 0 results."""
+        """CRITICAL: a user with no projects sees only their own personally paid calls."""
 
         user = Mock(id="user-4", project_names=[], admin_project_names=None)
         user.is_admin = False
@@ -116,9 +130,9 @@ class TestSecureQueryBuilder:
 
         injected_filter = query["bool"]["must"][0]
 
-        # Should have empty should clause with minimum_should_match: 0
-        assert injected_filter["bool"]["should"] == []
-        assert injected_filter["bool"]["minimum_should_match"] == 0  # Safe: returns 0 results
+        # An empty bool would match every document.
+        assert injected_filter["bool"]["should"] == [_own_personally_paid("user-4")]
+        assert injected_filter["bool"]["minimum_should_match"] == 1
 
     # =========================================================================
     # 2. add_project_filter() TESTS (5 tests)

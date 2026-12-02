@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from codemie.core.routing_info import RoutingInfo
 from codemie.service.analytics.metric_names import MetricName
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
+from codemie.service.monitoring.metrics_constants import MetricsAttributes
 
 if TYPE_CHECKING:
     from codemie.rest_api.security.user import User
@@ -39,7 +40,7 @@ class RoutingMonitoringService(BaseMonitoringService):
     """Emit routing_call_usage events to Elasticsearch via OpenTelemetry log exporter."""
 
     @classmethod
-    def send_routing_metric(
+    def send_routing_metric(  # noqa: PLR0913 - keyword-only, one argument per event attribute
         cls,
         *,
         user: "User",
@@ -50,6 +51,8 @@ class RoutingMonitoringService(BaseMonitoringService):
         request_id: str | None = None,
         endpoint: str | None = None,
         llm_run_id: str | None = None,
+        budget_fallback_from: str | None = None,
+        budget_fallback_kind: str | None = None,
     ) -> None:
         """Emit a routing_call_usage event if routing data is present.
 
@@ -106,6 +109,10 @@ class RoutingMonitoringService(BaseMonitoringService):
             "estimated_max_cost_usd": routing.estimated_max_cost_usd,
             "potential_savings_usd": routing.potential_savings_usd,
         }
+        if budget_fallback_from:
+            attributes[MetricsAttributes.BUDGET_FALLBACK_FROM] = budget_fallback_from
+        if budget_fallback_kind:
+            attributes[MetricsAttributes.BUDGET_FALLBACK_KIND] = budget_fallback_kind
         if routing.routing_family == _LITELLM_ROUTING_FAMILY:
             # LiteLLM reports only the classifier's cost, never its tokens.
             for key in _CLASSIFIER_TOKEN_ATTRIBUTES:

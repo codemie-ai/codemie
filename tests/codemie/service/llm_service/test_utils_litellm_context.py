@@ -1142,6 +1142,32 @@ class TestCredentialsAssetIsSeparateFromBilling:
         assert set_ctx.call_args.args[0].current_project == user.email
 
 
+class TestTheContextCarriesTheNamedProject:
+    @pytest.mark.parametrize(
+        "asset_project, is_global, expected",
+        [("team-a", False, "team-a"), ("team-a", True, None), ("elsewhere", False, None)],
+        ids=["member-asset", "marketplace", "non-member-asset"],
+    )
+    def test_from_the_decision(self, asset_project, is_global, expected):
+        from codemie.service.budget.attribution_resolver import AssetKind, AttributionInput, resolve_attribution
+        from codemie.service.llm_service.utils import _context_from_decision
+
+        decision = resolve_attribution(
+            AttributionInput(
+                kind=AssetKind.PROJECT_ASSET,
+                asset_project=asset_project,
+                is_global=is_global,
+                email="u@example.com",
+                member_projects=frozenset({"team-a", "team-d"}),
+                default_project="team-d",
+            ),
+            lambda project: False,
+        )
+        user = User(id="u-1", username="u", email="u@example.com")
+
+        assert _context_from_decision(decision, None, user).named_project == expected
+
+
 class TestLiteLLMBudgetsActive:
     """Attribution applies only to requests a LiteLLM budget pays for."""
 

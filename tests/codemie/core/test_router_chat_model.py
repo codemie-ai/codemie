@@ -493,6 +493,30 @@ class TestRoutedPayer:
         assert llm_context.budget_fallback_kind == "personal"
         assert llm_context.budget_fallback_from == "dept-a"
 
+    @pytest.mark.asyncio
+    async def test_a_candidate_paid_personally_reports_the_project_the_member_named(self, monkeypatch, llm_context):
+        from codemie.core.dependecies import get_billing_project, get_current_project
+        from codemie.core.router_chat_model import LLMParams
+
+        llm_context.named_project = "dept-a"
+        decision = RoutingDecision(
+            model="haiku", tier="efficient", decision_source="llm_classifier", routing_family="switchyard"
+        )
+        router = _make_router(decision)
+        router.candidate_models.return_value = ("haiku", "opus")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds_charging({"haiku": ("user@example.com", "personal"), "opus": ("dept-b", None)}),
+        )
+        chat_model = build_chat_model_for(
+            router, model_name="router", request_id="req-1", llm_params=LLMParams(temperature=None, top_p=None)
+        )
+
+        await chat_model._agenerate([AIMessage(content="hi")])
+
+        assert get_current_project() == "dept-a"
+        assert get_billing_project() == "user@example.com"
+
     def test_a_build_that_records_no_payer_is_not_credited_with_an_earlier_one(self, monkeypatch, llm_context):
         from codemie.core.router_chat_model import LLMParams
 

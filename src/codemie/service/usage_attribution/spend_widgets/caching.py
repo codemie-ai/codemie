@@ -30,7 +30,7 @@ from codemie.service.usage_attribution.spend_widgets.base import LockingWidgetCa
 logger = logging.getLogger(__name__)
 
 LEDGER_TTL_S = 15 * 60
-KEY_VERSION = "v4"
+KEY_VERSION = "v5"
 _LOCK_TTL_S = 30
 _LOCK_POLL_S = 0.5
 _active_reads: set[asyncio.Task[Any]] = set()

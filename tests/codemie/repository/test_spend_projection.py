@@ -243,12 +243,12 @@ class TestProjectedStatementFallsBackToRawWhole:
         ],
         ids=["project", "member"],
     )
-    def test_a_project_holder_is_answered_from_the_projection_without_no_customer_rows(self, holder):
+    def test_a_project_holder_is_answered_from_the_projection_with_project_paid_rows_only(self, holder):
         shape = ReadShape(where=predicate_for_holder(holder), aggregates=(Aggregate(label="spent"),))
 
         statement = sql(projected_statement(ALIGNED, fixed(shape)))
         assert "FROM litellm_spend_hourly" in statement
-        assert "litellm_spend_hourly.end_user != ALL (ARRAY['N/A', ''])" in statement
+        assert "litellm_spend_hourly.end_user LIKE 'codemie:project:'" in statement
 
     def test_a_named_execution_is_answered_raw(self):
         """A read keyed on one correlation id cannot be answered from rows that carry none."""

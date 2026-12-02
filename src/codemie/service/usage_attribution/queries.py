@@ -437,9 +437,19 @@ def persons_body(start: datetime, end: datetime, shared: list[str], part: Part, 
         "spend": sum_money(),
         # Records without a repository field join the empty value: no repository, not outside the limits.
         "repos": {"terms": terms(F_REPOSITORY, repos, missing=""), "aggs": dict(money(), **wp_aggs(shared))},
-        "projects": {"terms": terms(F_PROJECT, 3), "aggs": dict(money(), **wp_aggs(shared, ("cb", "sh")))},
-        # Since release 2.57.0 a record paid personally carries the person's own project; the project it was aimed at
-        # is kept only in budget_fallback_from (since EPMCDME-16625: a member's project or the default project).
+        # A record paid personally after its project could not pay counts in "fallback", whichever project it names,
+        # so "sh" leaves it out (since EPMCDME-16625 the fallback is from a member's project or the default project).
+        "projects": {
+            "terms": terms(F_PROJECT, 3),
+            "aggs": dict(
+                money(),
+                **wp_aggs(shared, ("cb",)),
+                sh={
+                    "filter": {"bool": {"filter": [who_pays_filters(shared)[SHARED_NO_BUDGET], no_fb()]}},
+                    "aggs": {"s": sum_money()},
+                },
+            ),
+        },
         "fallback": {"filter": has_fb(), "aggs": {"t": {"terms": terms(F_FALLBACK, 3), "aggs": money()}}},
     }
     sub.update(wp_aggs(shared))

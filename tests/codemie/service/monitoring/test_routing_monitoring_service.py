@@ -196,3 +196,23 @@ def test_switchyard_routing_keeps_classifier_token_attributes(mock_user):
     assert _CLASSIFIER_TOKEN_ATTRIBUTES.issubset(attrs)
     assert attrs["classifier_input_tokens"] == 10
     assert attrs["classifier_total_tokens"] == 12
+
+
+@pytest.mark.parametrize(
+    "fallback",
+    [{"budget_fallback_from": "team-a", "budget_fallback_kind": "personal"}, {}],
+    ids=["fallback", "no_fallback"],
+)
+def test_a_budget_fallback_is_recorded_when_there_is_one(fallback):
+    with patch.object(RoutingMonitoringService, "send_count_metric") as mock_send:
+        RoutingMonitoringService.send_routing_metric(
+            user=MagicMock(id="u1"),
+            routing=RoutingInfo(routed_model="haiku", tier="efficient"),
+            conversation_id=None,
+            assistant_id=None,
+            project="team-a",
+            **fallback,
+        )
+
+    attributes = mock_send.call_args.kwargs["attributes"]
+    assert {k: v for k, v in attributes.items() if k.startswith("budget_")} == fallback

@@ -184,9 +184,9 @@ class AnalyticsQueryPipeline:
         a handler calling `AccessFilter` for itself would be a second derivation, free to drift from
         the query the very rows came from.
 
-        **An empty context is a caller entitled to nothing, never to everything.** That rule lives in
-        `AccessScope` - a restricted scope with no accessible project matches no row, mirroring the
-        query builder's `minimum_should_match=0` - and it is not softened here. Admins and auditors
+        **An empty context is a caller entitled to little, never to everything.** That rule lives in
+        `AccessScope` - a restricted scope with no accessible project matches at most the caller's own
+        rows their personal budget paid for - and it is not softened here. Admins and auditors
         arrive as `is_admin=True` from the access context and become the unrestricted scope, which is
         the query builder's own early return.
         """

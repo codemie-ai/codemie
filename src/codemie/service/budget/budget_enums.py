@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import Enum, StrEnum
 
 
 class BudgetCategory(str, Enum):
@@ -43,3 +43,8 @@ class SyncStatus(str, Enum):
     NOOP = "noop"
     PENDING = "pending"
     FAILED = "failed"
+
+
+class FallbackKind(StrEnum):
+    DEFAULT_PROJECT = "default_project"
+    PERSONAL = "personal"
