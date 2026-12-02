@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Fix the circular wait in which the sync project-member budget-sync bridge blocks default-executor threads on a loop coroutine that queues its provider call back onto the same default executor: bound the bridge, isolate the provider work, stay fail-closed on timeout, and add a concurrent regression test with a small fixed default executor.",
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base M: the runtime sync bridge (ensure_project_member_runtime_ready_sync) and the single-member provider call (LiteLLMBudgetProvider.sync_member_allocation), possibly plus core event_loop and config, across the enterprise LiteLLM integration and service layers. Bumped to L because moving sync_member_allocation onto ProjectMemberSyncExecutor reaches 6+ in-loop callers (budget_service, project_budget_service, resync, provider_registry fallback), and that executor is already shared with the batch path under loop-binding and 'pool threads never call run' rules." },
+    { "dimension": "technical_risk", "reason": "Closest patterns: ProjectMemberSyncExecutor (EPMCDME-14996) for provider isolation, and the 30 s deadlines in resync_project_member_allocations_sync and run_coroutine_blocking. They cover most of the mechanics, so the base is M. They do not cover fail-closed semantics: run_coroutine_blocking returns None on timeout, which would silently bypass budget enforcement. The remaining concerns are cancellation consistency (provider updated, DB metadata not committed) and a concurrency fix on the request critical path. Bumped to L because the AC requires a concurrent starvation regression test with a fixed-size default executor and a live loop, and no existing test template covers that; the current bridge tests are mock-only." },
+    { "dimension": "requirements_clarity", "reason": "The AC are concrete (bounded completion, no bypass, unrelated executor work completes, regression test shape). The implementation approach (end-to-end async or isolated executor plus deadline), the timeout values and the timeout exception semantics are explicitly left open, so M." },
+    { "dimension": "file_change_estimate", "reason": "About 5-7 files: project_member_runtime_sync.py, budget_provider_adapter.py, possibly config.py and event_loop.py, plus updates to test_project_member_runtime_sync.py (its Thread/join mocks break), test_budget_provider_adapter.py and test_llm_factory.py, and one new concurrent regression test. Spread over src/enterprise/litellm, configs and tests." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: changing the executor of LiteLLMBudgetProvider.sync_member_allocation affects multiple budget workflows (runtime sync, resync, budget_service, project_budget_service, registry fallback)",
+    "Technical Risk bumped from M to L: the AC requires a concurrent default-executor starvation regression test, and no existing test template covers live-loop plus fixed-size-default-executor concurrency"
+  ],
+  "split_recommendation": null
+}

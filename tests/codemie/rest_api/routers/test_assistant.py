@@ -1194,7 +1194,7 @@ class TestAskAssistantSingleUserInvariant:
 
 class TestAskVirtualAssistantSingleUserInvariant:
     @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.assistant.execution.asyncio.to_thread")
+    @patch("codemie.rest_api.routers.assistant.execution.run_in_assistant_chat_executor")
     async def test_virtual_assistant_uses_single_user_throughout(
         self,
         mock_to_thread,
@@ -1226,7 +1226,7 @@ class TestAskVirtualAssistantSingleUserInvariant:
         assert passed_user is mock_user  # budget resolution uses the resolved user
 
     @pytest.mark.asyncio
-    @patch("codemie.rest_api.routers.assistant.execution.asyncio.to_thread")
+    @patch("codemie.rest_api.routers.assistant.execution.run_in_assistant_chat_executor")
     async def test_virtual_assistant_forwards_effort(self, mock_to_thread, mock_user):
         from codemie.rest_api.routers.assistant.execution import ask_virtual_assistant
         from codemie.rest_api.models.assistant import VirtualAssistantChatRequest
@@ -1293,7 +1293,10 @@ class TestAskVirtualAssistantMcpGovernance:
 
         with (
             patch("codemie.service.mcp.access_control.customer_config", mode),
-            patch("codemie.rest_api.routers.assistant.execution.asyncio.to_thread", return_value={"response": "ok"}),
+            patch(
+                "codemie.rest_api.routers.assistant.execution.run_in_assistant_chat_executor",
+                return_value={"response": "ok"},
+            ),
         ):
             await ask_virtual_assistant(raw_request, MagicMock(), request, user)
 

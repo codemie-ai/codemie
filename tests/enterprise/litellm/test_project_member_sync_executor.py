@@ -25,10 +25,13 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
+from codemie.core.event_loop import get_main_event_loop, set_main_event_loop
 from codemie.enterprise.litellm import project_member_sync_executor as executor_module
 from codemie.enterprise.litellm.project_member_sync_executor import (
     ProjectMemberSyncExecutor,
     get_project_member_sync_executor,
+    get_single_member_sync_executor,
+    run_member_sync_call,
     shutdown_project_member_sync_executor,
 )
 
@@ -359,3 +362,101 @@ async def test_singleton_shutdown_before_use_builds_no_pool_and_stays_closed(rec
     with pytest.raises(RuntimeError):
         await asyncio.wait_for(get_project_member_sync_executor().run(lambda: "late"), WAIT_TIMEOUT)
     assert recording_pool == []
+
+
+@pytest.fixture
+def fresh_executors(monkeypatch):
+    """Reset both executor singletons and restore the main loop registration afterwards."""
+    monkeypatch.setattr(executor_module, "_executor", None)
+    monkeypatch.setattr(executor_module, "_single_member_executor", None)
+    previous_loop = get_main_event_loop()
+    yield
+    set_main_event_loop(previous_loop)
+
+
+def _current_thread_name() -> str:
+    return threading.current_thread().name
+
+
+@pytest.mark.asyncio
+async def test_run_member_sync_call_on_main_loop_uses_single_member_executor(fresh_executors):
+    set_main_event_loop(asyncio.get_running_loop())
+    try:
+        thread_name = await asyncio.wait_for(run_member_sync_call(_current_thread_name), WAIT_TIMEOUT)
+    finally:
+        await shutdown_project_member_sync_executor()
+
+    assert thread_name.startswith("litellm-project-member-single-sync")
+
+
+@pytest.mark.asyncio
+async def test_run_member_sync_call_off_main_loop_uses_to_thread_without_loop_binding_error(fresh_executors):
+    main_loop = asyncio.get_running_loop()
+    set_main_event_loop(main_loop)
+    # Bind the single-member executor to the main loop first.
+    await asyncio.wait_for(run_member_sync_call(_current_thread_name), WAIT_TIMEOUT)
+    outcome: list[object] = []
+
+    def run_on_other_loop() -> None:
+        try:
+            outcome.append(asyncio.run(asyncio.wait_for(run_member_sync_call(_current_thread_name), WAIT_TIMEOUT)))
+        except BaseException as exc:  # noqa: BLE001 - captured for assertion
+            outcome.append(exc)
+
+    thread = threading.Thread(target=run_on_other_loop)
+    thread.start()
+    try:
+        await asyncio.to_thread(thread.join, WAIT_TIMEOUT)
+    finally:
+        await shutdown_project_member_sync_executor()
+
+    assert not thread.is_alive()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], str), outcome[0]
+    assert not outcome[0].startswith("litellm-project-member-single-sync")
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_both_executor_instances(fresh_executors):
+    set_main_event_loop(asyncio.get_running_loop())
+    batch = get_project_member_sync_executor()
+    single = get_single_member_sync_executor()
+    assert single is not batch
+    assert get_single_member_sync_executor() is single
+    assert await asyncio.wait_for(batch.run(lambda: "batch"), WAIT_TIMEOUT) == "batch"
+    assert await asyncio.wait_for(single.run(lambda: "single"), WAIT_TIMEOUT) == "single"
+
+    await shutdown_project_member_sync_executor()
+
+    for closed in (batch, single):
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(closed.run(lambda: "late"), WAIT_TIMEOUT)
+
+
+@pytest.mark.asyncio
+async def test_single_member_executor_size_comes_from_its_own_setting(fresh_executors, monkeypatch):
+    monkeypatch.setattr(executor_module.config, "LITELLM_PROJECT_MEMBER_SYNC_WORKERS", 3)
+    monkeypatch.setattr(executor_module.config, "LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS", 5)
+
+    assert get_single_member_sync_executor()._workers == 5
+    assert get_project_member_sync_executor()._workers == 3
+
+
+async def _failing_shutdown() -> None:
+    raise RuntimeError("batch shutdown failed")
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_single_member_executor_when_the_batch_shutdown_fails(fresh_executors, monkeypatch):
+    batch = get_project_member_sync_executor()
+    single = get_single_member_sync_executor()
+    monkeypatch.setattr(batch, "shutdown", _failing_shutdown)
+
+    try:
+        with pytest.raises(RuntimeError, match="batch shutdown failed"):
+            await shutdown_project_member_sync_executor()
+
+        with pytest.raises(RuntimeError, match="shut down"):
+            await asyncio.wait_for(single.run(lambda: "late"), WAIT_TIMEOUT)
+    finally:
+        await single.shutdown()

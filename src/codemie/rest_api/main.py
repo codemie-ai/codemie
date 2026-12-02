@@ -1181,9 +1181,9 @@ def _stop_scheduler(app: FastAPI, attr_name: str, display_name: str, method: str
 async def _shutdown_project_member_sync_executor() -> None:
     try:
         await shutdown_project_member_sync_executor()
-        logger.info("Project member sync executor shutdown complete")
+        logger.info("Project member sync executors (batch and single-member) shutdown complete")
     except Exception as e:
-        logger.error(f"Error shutting down project member sync executor: {e}", exc_info=True)
+        logger.error(f"Error shutting down project member sync executors: {e}", exc_info=True)
 
 
 async def _shutdown_services(app: FastAPI, tasks: list):

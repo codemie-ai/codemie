@@ -474,7 +474,8 @@ async def test_resync_fixed_member_prepares_before_provider_batch_and_persists_s
     assert [call.kwargs["allocation_id"] for call in mock_update_metadata.await_args_list] == ["alloc-1", "alloc-2"]
     assert all(call.kwargs["sync_status"] == SyncStatus.OK for call in mock_update_metadata.await_args_list)
     assert all(
-        call.kwargs["budget_reset_at"] == "2026-04-22T10:00:00Z" for call in mock_update_metadata.await_args_list
+        call.kwargs["columns"].budget_reset_at == "2026-04-22T10:00:00Z"
+        for call in mock_update_metadata.await_args_list
     )
 
 

@@ -518,7 +518,7 @@ class TestVirtualModelRouteRejectsMaskedSecrets:
         user.current_project = "demo"
         user.name = "Creator"
         with (
-            patch.object(execution.asyncio, "to_thread", new=AsyncMock(return_value="ok")) as to_thread,
+            patch.object(execution, "run_in_assistant_chat_executor", new=AsyncMock(return_value="ok")) as to_thread,
             patch.object(execution.asyncio, "create_task"),
             patch.object(execution.MCPAccessControlService, "sanitize_for_save", side_effect=lambda s: list(s)),
         ):

@@ -29,6 +29,7 @@ from codemie.repository.project_budget_repository import (
     project_budget_assignment_repository,
 )
 from codemie.service.budget.budget_enums import BudgetCategory, BudgetScope
+from codemie.service.budget.member_sync_inflight import forget_member_syncs
 
 # Resolution cache: (project_name, budget_category_value, user_id) → ResolvedBudgetContext | None
 # None means no project budget found for this triple → caller uses global scope.
@@ -40,8 +41,9 @@ _resolution_cache: TTLCache = TTLCache(  # type: tuple[str,str,str] → Resolved
 
 
 def clear_budget_resolution_cache() -> None:
-    """Clear the resolution cache. Used in tests and admin operations."""
+    """Clear the resolution cache and stop sharing in-flight member syncs. Used in tests and admin operations."""
     _resolution_cache.clear()
+    forget_member_syncs()
 
 
 class ResolvedBudgetContext(BaseModel):

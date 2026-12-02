@@ -27,6 +27,7 @@ from codemie.repository.project_budget_repository import (
     ProjectBudgetAssignmentRepository,
     ProjectAssignedBudgetSummaryRow,
     ProjectBudgetGroupRepository,
+    MemberAllocationColumnUpdates,
     ProjectMemberBudgetAssignmentRepository,
     ResetWindowMemberAllocationRow,
 )
@@ -516,13 +517,41 @@ async def test_update_provider_metadata_updates_row_and_budget_reset_at():
         allocation_id="alloc-1",
         provider_metadata={"provider": "litellm"},
         sync_status="ok",
-        budget_reset_at="2026-04-23T10:10:00Z",
+        columns=MemberAllocationColumnUpdates(budget_reset_at="2026-04-23T10:10:00Z"),
     )
 
     assert row.provider_metadata == {"provider": "litellm"}
     assert row.sync_status == "ok"
     assert row.budget_reset_at == "2026-04-23T10:10:00Z"
     session.add.assert_called_once_with(row)
+    session.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("effective_budget_id", "expected"),
+    [("budget-1:shared", "budget-1:shared"), (None, "previous-id")],
+)
+async def test_update_provider_metadata_sets_effective_budget_id_only_when_given(effective_budget_id, expected):
+    repo = ProjectMemberBudgetAssignmentRepository()
+    session = AsyncMock()
+    row = SimpleNamespace(
+        provider_metadata={}, sync_status=None, budget_reset_at=None, effective_budget_id="previous-id"
+    )
+    result_mock = MagicMock()
+    result_mock.scalars.return_value.first.return_value = row
+    session.execute = AsyncMock(return_value=result_mock)
+
+    await repo.update_provider_metadata(
+        session,
+        allocation_id="alloc-1",
+        provider_metadata={"provider": "litellm"},
+        sync_status="ok",
+        columns=MemberAllocationColumnUpdates(effective_budget_id=effective_budget_id),
+    )
+
+    assert row.effective_budget_id == expected
+    assert row.budget_reset_at is None
     session.flush.assert_awaited_once()
 
 

@@ -35,6 +35,7 @@ from codemie.core.constants import LITELLM_CUSTOMER_ID_HEADER
 from codemie.enterprise.litellm.project_member_sync_executor import (
     ProjectMemberSyncExecutor,
     get_project_member_sync_executor,
+    run_member_sync_call,
 )
 from codemie.service.budget.budget_enums import BudgetCategory, SyncStatus
 from codemie.service.budget.budget_models import build_override_project_budget_id, build_shared_project_budget_id
@@ -1384,7 +1385,7 @@ class LiteLLMBudgetEnforcementProvider:
             )
             return BudgetProviderMemberState(provider=_PROVIDER_NAME, sync_status=SyncStatus.FAILED)
 
-        result = await asyncio.to_thread(
+        result = await run_member_sync_call(
             service.sync_project_member_budget_assignment,
             project_budget_id=allocation.project_budget_id,
             project_name=allocation.project_name,

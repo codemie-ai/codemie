@@ -14,9 +14,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import json
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import Request, status
 from starlette.responses import StreamingResponse
@@ -56,6 +60,22 @@ consumer_executor = ThreadPoolExecutor(
     max_workers=config.THREAD_POOL_MAX_WORKERS,
     thread_name_prefix="consumer",
 )
+# The assistant chat routes run their blocking handlers here, not on the event loop's default executor and not
+# on assistant_executor: the setup thread builds models and hands work on to assistant_executor, so sharing
+# it could starve the hand-off.
+assistant_chat_executor = ThreadPoolExecutor(
+    max_workers=config.ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS,
+    thread_name_prefix="assistant-chat",
+)
+
+
+async def run_in_assistant_chat_executor[T](fn: Callable[..., T], /, *args: Any) -> T:
+    """Run a blocking assistant chat handler on assistant_chat_executor, keeping the caller's contextvars."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        assistant_chat_executor,
+        functools.partial(contextvars.copy_context().run, fn, *args),
+    )
 
 
 def raise_access_denied(action: str) -> NoReturn:

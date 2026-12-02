@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -86,3 +87,25 @@ def test_without_any_running_loop_returns_false_and_creates_no_coroutine():
         assert event_loop.run_in_background(make_coro) is False
 
     make_coro.assert_not_called()
+
+
+def test_adopt_background_holds_a_thread_future_until_it_completes():
+    future: concurrent.futures.Future[None] = concurrent.futures.Future()
+
+    event_loop.adopt_background(future)
+
+    assert future in event_loop._background_futures
+    future.set_result(None)
+    assert future not in event_loop._background_futures
+
+
+@pytest.mark.asyncio
+async def test_adopt_background_holds_an_asyncio_future_until_it_completes():
+    future = asyncio.get_running_loop().create_future()
+
+    event_loop.adopt_background(future)
+
+    assert future in event_loop._background_futures
+    future.set_result(None)
+    await asyncio.sleep(0)
+    assert future not in event_loop._background_futures

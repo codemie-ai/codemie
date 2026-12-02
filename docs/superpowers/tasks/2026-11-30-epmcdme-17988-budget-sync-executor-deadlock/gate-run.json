@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17988",
+  "head": "6454f5ee3b2c8bce489ddf1b478dd91b305c65a4",
+  "runner": "custom",
+  "started_at": "2026-11-30T21:29:05Z",
+  "completed_at": "2026-11-30T21:49:28Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9509,
+      "command": "poetry run ruff format && poetry run ruff check --fix && poetry run ruff check",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make ruff); 4072 files left unchanged, 'All checks passed!'"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 32147,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make build); built codemie-0.8.0 sdist and wheel"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8140,
+      "command": "poetry run python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make license-check); 'Checked 3734 files, 0 missing license headers'"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 106714,
+      "command": "MSYS_NO_PATHCONV=1 docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make gitleaks), MSYS_NO_PATHCONV=1 for Git Bash; output: 'no leaks found' (94.30 MB scanned)"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 892814,
+      "command": "poetry run pytest tests/",
+      "exit_code": null,
+      "notes": "Incomplete and failing: Claude Code killed the run at 47% of 38865 items (3 xdist workers) because the system was critically low on memory; not restarted, per harness instruction. Before the kill the progress lines showed 109 F and 95 E markers (about 17896 passed), which meets the guide's Fail criteria; the summary never printed, so the failing test IDs are unknown, and some E/F may come from memory pressure or the kill ('[gw2] node down: Not properly terminated'). duration_ms is an upper bound (start to post-kill check). Full suite still unverified; re-run make test (poetry run pytest tests/) with more free memory, or with -rfE to capture IDs."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "notes": "Not run: the target re-runs the full pytest suite with coverage (SONAR_SKIP_TESTS unset), and that suite was just killed for low memory. SONAR_TOKEN is unset in the process environment; the script self-skips ('Skipping Sonar scan because SONAR_TOKEN is not set.') unless .env.local supplies it (not inspected: secret-guard). Still owed before the MR."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "notes": "Composite of ruff, license, gitleaks and test; each part is recorded as its own gate."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "notes": "Skip if: not opening a merge request. MR compliance gate: needs the docker stack rebuilt from this branch, superadmin fixtures and ~/.codemie/test-harness.json; its terminal summary is required in the MR description."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "Pre-commit hook scans staged changes only and nothing is staged; branch changes are committed and covered by the gitleaks dir scan."
+    },
+    {
+      "id": "check-alembic",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 5521,
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make check-alembic). Enforced by the pre-push hook; not in the guide gate list. src/external/alembic: 229 version files OK; alembic_cli_analytics: 15 OK"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 6203,
+      "command": "for each commit in origin/main..HEAD: bash scripts/git-hooks/commit_msg.sh <message-file>",
+      "exit_code": 0,
+      "notes": "Replayed for all 9 branch commits (hooks not installed in .git/hooks). Not in the guide gate list."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 4721,
+      "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0,
+      "notes": "make is not installed on this host (make: command not found); ran the Makefile recipe verbatim instead (make ruff-changed). KRCI changed-checks enforces it; not in the guide gate list. 'strict ruff: no new issue (14 changed Python file(s) checked against the merge base 2d92c86e8947)'; the previous PLR0913 failure is resolved"
+    },
+    {
+      "id": "check-deps",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make check-deps",
+      "notes": "KRCI changed-checks runs it only when pyproject.toml or poetry.lock changes; neither changed on this branch."
+    }
+  ],
+  "failures": {
+    "unit": "........................................................................ [ 39%]\n........................................................................ [ 39%]\n........................................................................ [ 39%]\n................s.............................F......................... [ 39%]\n........................................................................ [ 40%]\n........................................................................ [ 40%]\n............................................................s........... [ 40%]\n........................................................................ [ 40%]\n.............................................................F.......... [ 40%]\n................ssssss.................................................F [ 40%]\nsF........................................sss........................... [ 41%]\n...F................................................sFF.sF.............. [ 41%]\n.............ss.................................s....................... [ 41%]\n....F...........F.........................s............................. [ 41%]\n.........................F.............................................. [ 41%]\n..............s......................................................... [ 42%]\n........................................................................ [ 42%]\n...........................................Fs...F..............s.F...... [ 42%]\n........F.....sssssssssssssssssFE....................................... [ 42%]\n........................................................................ [ 42%]\n.FsFsss................................................................. [ 42%]\n........................................................................ [ 43%]\n........................................................................ [ 43%]\nF....................................................................... [ 43%]\n................s....................................................... [ 43%]\n........................................................................ [ 43%]\n..............................................F......................... [ 44%]\n...................s....................s............................... [ 44%]\n.........................................................s.............. [ 44%]\n........................................................................ [ 44%]\n................................F....................................... [ 44%]\n........................................................................ [ 45%]\n...........................ss........................................... [ 45%]\n.................................................F...........ssssss.ssss [ 45%]\nssssssssssF.................................F......Fsssssssssss....F.... [ 45%]\n........................................................................ [ 45%]\n........................................................................ [ 45%]\n.............F...............................s.......................... [ 46%]\n........................................................................ [ 46%]\n....................................................................FsF. [ 46%]\nFs.........sF..Fs..FsF.................................................. [ 46%]\n........................................................................ [ 46%]\n........................................................................ [ 47%]\n..sFFF...................F...........................................s.F [ 47%]\n..s...s..sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 47%]\nssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 47%]\nssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss........ [ 47%]\n........................................................................ [ 47%]\n..............................................[gw2] node down: Not properly terminated\nF"
+  }
+}

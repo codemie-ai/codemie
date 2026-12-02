@@ -53,6 +53,7 @@ from codemie.rest_api.routers.utils import (
     check_user_can_access_assistant,
     get_assistant_by_id_or_raise,
     raise_access_denied,
+    run_in_assistant_chat_executor,
 )
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
@@ -154,7 +155,7 @@ async def ask_virtual_assistant(
         save_history=False,  # Enforced — virtual assistants never persist history
     )
 
-    result = await asyncio.to_thread(
+    result = await run_in_assistant_chat_executor(
         _ask_virtual_assistant,
         assistant,
         raw_request,
@@ -207,7 +208,7 @@ async def ask_assistant_by_id(
     # Prepare assistant for execution (current config or specific version)
     execution_assistant = _prepare_assistant_for_execution(assistant, request, user)
 
-    result = await asyncio.to_thread(
+    result = await run_in_assistant_chat_executor(
         _ask_assistant,
         execution_assistant,
         raw_request,
@@ -243,7 +244,7 @@ async def resume_tool_call(
     asyncio.create_task(raw_request.state.wait_for_disconnect())
     assistant = get_assistant_by_id_or_raise(assistant_id)
     # Authorisation, the consume and the pinned version are the handler's (rules 4, 5).
-    return await asyncio.to_thread(
+    return await run_in_assistant_chat_executor(
         _ask_assistant_resume,
         assistant,
         raw_request,

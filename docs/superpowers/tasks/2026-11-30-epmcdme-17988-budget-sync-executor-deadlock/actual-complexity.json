@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 26,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The change spans several subsystems and adds new concurrency abstractions. It adds a bounded ProjectMemberSyncExecutor with separate batch and single-member pools and a loop-bound semaphore, a sync-to-async bridge with a deadline and background adoption, and per-member deduplication of in-flight syncs. It also adds a dedicated assistant chat thread pool, wires the new pieces into runtime member sync and the LiteLLM budget provider adapter, invalidates in-flight syncs from the budget services, and adds an executor shutdown hook to app shutdown." },
+    { "dimension": "technical_risk", "reason": "This fixes a circular wait between default-executor threads and the main event loop on the chat-start path. No exact precedent covers it: the existing run_coroutine_blocking cancels on timeout, while the new bridge must not cancel, must stay fail-closed, and must handle cross-loop and shutdown edge cases. The fix is concurrency-critical and touches budget enforcement. It needs a new concurrent regression test that uses a small fixed default executor." },
+    { "dimension": "file_change_estimate", "reason": "26 files changed (1884 insertions, 208 deletions): 14 source files across configs, core, enterprise/litellm, repository, rest_api and service/budget, and 12 test files. 3 source modules are new (bridge, executor, in-flight registry). The test files include 2 new concurrency/executor suites and a shared helper. 16 or more files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "The diff touches the API (assistant chat routes, app lifespan), Service (budget, budget resolution, project budget), DB-Persistence (project budget repository, no schema change), Infrastructure (event loop registry, thread pools, config) and External (LiteLLM provider adapter) layers. The concern is cross-cutting but there is no UI and no migration, so this scores L rather than XL." },
+    { "dimension": "calibration", "reason": "The nearest bundled examples agree with an L score. epmcdme-10303 (XL, 27) reaches XL only through a heavyweight new SDK dependency (Dependencies 5); this diff adds no packages, only config settings (Dependencies 2), which keeps it at 25 in L. epmcdme-10401 (L, 22) has a similar multi-layer shape with fewer files." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: performance and scalability are the primary concern (executor starvation and deadlock on the chat request path)"
+  ],
+  "split_recommendation": null
+}

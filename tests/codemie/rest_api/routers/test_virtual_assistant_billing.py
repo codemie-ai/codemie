@@ -77,7 +77,7 @@ async def test_inline_assistant_keeps_the_credentials_project_and_bills_as_asset
     # Real request values: the assistant is now a validated ORM instance.
     request = VirtualAssistantChatRequest(system_prompt="p", text="hi", llm_model_type="m")
     with (
-        patch.object(execution.asyncio, "to_thread", new=AsyncMock(return_value="ok")) as to_thread,
+        patch.object(execution, "run_in_assistant_chat_executor", new=AsyncMock(return_value="ok")) as to_thread,
         patch.object(execution.asyncio, "create_task"),
         patch.object(execution.MCPAccessControlService, "sanitize_for_save", return_value=[]),
     ):
@@ -97,7 +97,7 @@ async def test_inline_assistant_reads_mcp_servers_without_orm_state_errors(serve
 
     request = VirtualAssistantChatRequest(system_prompt="p", text="hi", mcp_servers=servers, llm_model_type="m")
     with (
-        patch.object(execution.asyncio, "to_thread", new=AsyncMock(return_value="ok")) as to_thread,
+        patch.object(execution, "run_in_assistant_chat_executor", new=AsyncMock(return_value="ok")) as to_thread,
         patch.object(execution.asyncio, "create_task"),
         patch.object(execution.MCPAccessControlService, "sanitize_for_save", return_value=servers),
     ):

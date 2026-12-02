@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from decimal import Decimal
@@ -29,7 +30,12 @@ from codemie.enterprise.litellm.budget_provider_adapter import (
     _normalize_budget_reset_at,
     _normalize_personal_budget_identifier,
 )
-from codemie.enterprise.litellm.project_member_sync_executor import ProjectMemberSyncExecutor
+from codemie.core.event_loop import get_main_event_loop, set_main_event_loop
+from codemie.enterprise.litellm import project_member_sync_executor as executor_module
+from codemie.enterprise.litellm.project_member_sync_executor import (
+    ProjectMemberSyncExecutor,
+    shutdown_project_member_sync_executor,
+)
 from codemie.service.budget.budget_enums import BudgetCategory, SyncStatus
 from codemie.service.budget.provider import (
     BudgetProviderMemberState,
@@ -1284,6 +1290,116 @@ async def _run_batch(service: Any, items: list[MemberSyncItem], *, workers: int 
 
 def _existing_budget(budget_id: str) -> SimpleNamespace:
     return SimpleNamespace(budget_id=budget_id, budget_reset_at="2026-04-22T10:00:00Z", version=0)
+
+
+_SINGLE_MEMBER_THREAD_PREFIX = "litellm-project-member-single-sync"
+_WAIT_TIMEOUT = 10
+
+
+@pytest.fixture
+def fresh_executors(monkeypatch):
+    """Reset both executor singletons and restore the main loop registration afterwards."""
+    monkeypatch.setattr(executor_module, "_executor", None)
+    monkeypatch.setattr(executor_module, "_single_member_executor", None)
+    previous_loop = get_main_event_loop()
+    yield
+    set_main_event_loop(previous_loop)
+
+
+class _ThreadRecordingService(_FastPathService):
+    """Service double that records the name of the thread each member-sync call ran on."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.thread_names: list[str] = []
+
+    def sync_project_member_budget_assignment(self, **kwargs):
+        self.thread_names.append(threading.current_thread().name)
+        return super().sync_project_member_budget_assignment(**kwargs)
+
+
+def _single_member_allocation() -> tuple[SimpleNamespace, SimpleNamespace]:
+    allocation = SimpleNamespace(
+        project_budget_id="proj-budget-1",
+        project_name="proj-a",
+        budget_category="cli",
+        user_id="user-1",
+        allocated_max_budget=25.0,
+        allocated_soft_budget=20.0,
+    )
+    budget = SimpleNamespace(budget_duration="30d", budget_reset_at="2026-04-22T10:00:00Z")
+    return allocation, budget
+
+
+@pytest.mark.asyncio
+async def test_sync_member_allocation_on_main_loop_runs_on_single_member_executor(fresh_executors):
+    set_main_event_loop(asyncio.get_running_loop())
+    service = _ThreadRecordingService()
+    adapter = LiteLLMBudgetEnforcementProvider(service=service)
+    allocation, budget = _single_member_allocation()
+
+    try:
+        result = await asyncio.wait_for(
+            adapter.sync_member_allocation(allocation=allocation, budget=budget), _WAIT_TIMEOUT
+        )
+    finally:
+        await shutdown_project_member_sync_executor()
+
+    assert result.sync_status == SyncStatus.OK
+    assert len(service.thread_names) == 1
+    assert service.thread_names[0].startswith(_SINGLE_MEMBER_THREAD_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_sync_member_allocation_off_main_loop_runs_off_loop_and_does_not_raise(fresh_executors):
+    set_main_event_loop(asyncio.get_running_loop())
+    service = _ThreadRecordingService()
+    adapter = LiteLLMBudgetEnforcementProvider(service=service)
+    allocation, budget = _single_member_allocation()
+    outcome: list[object] = []
+
+    def run_on_other_loop() -> None:
+        try:
+            outcome.append(
+                asyncio.run(
+                    asyncio.wait_for(
+                        adapter.sync_member_allocation(allocation=allocation, budget=budget), _WAIT_TIMEOUT
+                    )
+                )
+            )
+        except BaseException as exc:  # noqa: BLE001 - captured for assertion
+            outcome.append(exc)
+
+    thread = threading.Thread(target=run_on_other_loop)
+    thread.start()
+    try:
+        await asyncio.to_thread(thread.join, _WAIT_TIMEOUT)
+    finally:
+        await shutdown_project_member_sync_executor()
+
+    assert not thread.is_alive()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], BudgetProviderMemberState), outcome[0]
+    assert outcome[0].sync_status == SyncStatus.OK
+    assert len(service.thread_names) == 1
+    assert not service.thread_names[0].startswith(_SINGLE_MEMBER_THREAD_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_batch_sync_member_allocations_never_touches_single_member_executor(fresh_executors):
+    set_main_event_loop(asyncio.get_running_loop())
+    shared_id = "proj-budget-1:shared"
+    service = _ThreadRecordingService(snapshot={shared_id: _existing_budget(shared_id)})
+    items = [
+        _member_sync_item(allocation_id=f"alloc-{n}", user_id=f"user-{n}", shared_budget_id=shared_id)
+        for n in range(1, 4)
+    ]
+
+    result = await _run_batch(service, items)
+
+    assert [outcome.sync_status for outcome in result] == [SyncStatus.OK] * 3
+    assert len(service.assign_calls) == 3
+    assert executor_module._single_member_executor is None
 
 
 class TestSyncMemberAllocationsFastPath:

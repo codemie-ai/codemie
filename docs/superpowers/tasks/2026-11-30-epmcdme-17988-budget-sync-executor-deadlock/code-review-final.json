@@ -1,0 +1,413 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round: CR-001..CR-010 resolved, user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-010 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round: CR-001..CR-010 resolved, user approved"
+    }
+  ],
+  "reviewed_head": "d48da09d5974fd651f365a50411d7eb1760bd380",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both blocking findings resolved at current source: CR-001 (in-flight registry moved to member_sync_inflight.py, bridge deadline and abandoned-sync logging to project_member_sync_bridge.py; runtime sync module 442 lines) and CR-002 (*args: Any). All 8 fix-set advisory findings (CR-003..CR-010) also resolved; no new findings on a check round; business and standards rows carried forward from the final round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/project_member_runtime_sync.py",
+      "line": 45,
+      "title": "Runtime sync module grows past cohesion limit",
+      "problem": "code-quality.md Module Cohesion: a new concern with its own constants and functions goes into a new module, and a file of about 500 lines should not take additions outside its core responsibility. This change adds a per-member in-flight task registry (_inflight, _forget_inflight), RUNTIME_SYNC_TIMEOUT_SECONDS and _log_abandoned_sync_completed to project_member_runtime_sync.py, taking it from 430 to 527 lines.",
+      "impact": "Partial conformance to a documented code-quality rule that no automated gate checks; the guide cites this exact pattern (timeout handling and lifecycle added to a large module) as one that was later extracted, so the module keeps accreting concerns.",
+      "recommendation": "Move the in-flight coalescing registry (_inflight, _forget_inflight, the single-flight wrapper) and optionally the bridge deadline and abandoned-sync logging into a small sibling module imported by project_member_runtime_sync.py, or record why it is this module's core responsibility.",
+      "status": "resolved",
+      "check_notes": "In-flight registry now in service/budget/member_sync_inflight.py; bridge deadline and abandoned-sync logging in project_member_sync_bridge.py; runtime sync module is 442 lines.",
+      "fix": {
+        "change": "In-flight registry moved to service/budget/member_sync_inflight.py and bridge deadline/abandon/fallback mechanics to enterprise/litellm/project_member_sync_bridge.py; project_member_runtime_sync.py back to 441 lines",
+        "test": "existing single-flight and bridge tests retargeted to the new modules in tests/enterprise/litellm/test_project_member_runtime_sync.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/utils.py",
+      "line": 69,
+      "title": "Unannotated *args on chat executor helper",
+      "problem": "code-quality.md Types And Imports requires explicit parameter and return types on public functions in new code; run_in_assistant_chat_executor[T](fn: Callable[..., T], /, *args) -> T leaves *args unannotated. Ruff selects no ANN rules (pyproject.toml:242), so no gate catches it.",
+      "impact": "A documented code-quality rule is violated on new public API that all three assistant chat routes call.",
+      "recommendation": "Annotate the variadic, e.g. `*args: Any`, or tighten with ParamSpec (`fn: Callable[P, T], *args: P.args`).",
+      "status": "resolved",
+      "check_notes": "utils.py:69 now reads `*args: Any`; Any imported at utils.py:23.",
+      "fix": {
+        "change": "run_in_assistant_chat_executor annotates *args: Any",
+        "test": "tests/codemie/rest_api/routers/test_assistant_chat_executor.py::test_helper_annotates_every_parameter_and_its_result"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/configs/config.py",
+      "line": 978,
+      "title": "Single-sync pool smaller than chat pool",
+      "problem": "Up to 32 assistant-chat threads (ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS) can bridge distinct members at once, but LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS defaults to 8, so the ninth and later concurrent member syncs queue on the executor semaphore (project_member_sync_executor.py:95) inside the 30 s bridge deadline.",
+      "impact": "Narrow trigger: more than 8 distinct members need a sync at once while LiteLLM is slow (5 s request timeout plus retries). Queued members fail closed with a timeout although no call is hung; enforcement is not bypassed and a retry joins the in-flight sync.",
+      "recommendation": "Size the single-sync default against the chat pool, or document the queueing; optionally log semaphore wait time.",
+      "status": "resolved",
+      "check_notes": "config.py:978-980 documents queueing beyond the single-sync cap against the 30 s deadline (documented option of the recommendation).",
+      "fix": {
+        "change": "config comment on LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS documents queueing against the chat pool and the 30 s deadline; default unchanged",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/project_member_runtime_sync.py",
+      "line": 132,
+      "title": "Joined sync may use pre-change budget state",
+      "problem": "ensure_project_member_runtime_ready joins any in-flight task by key (lines 132-145) without checking when it started, so a caller arriving after an allocation, budget or enforce-flag change joins a sync that read the earlier state, including a long-running abandoned one.",
+      "impact": "Narrow trigger: a budget change lands while that member's sync is in flight. The joiner gets success and stale provider limits until the next sync; the skip check at lines 183-198 catches a changed budget id or enforce flag on the next chat start.",
+      "recommendation": "Record the task start time and start a fresh sync when the member's budget state changed after it, or drop _inflight[key] when the allocation or budget is updated.",
+      "status": "resolved",
+      "check_notes": "forget_member_syncs drops in-flight entries from _invalidate_resolution_cache_for_project, clear_budget_resolution_cache and the enforce-flag resync.",
+      "fix": {
+        "change": "forget_member_syncs drops in-flight entries on budget changes: clear_budget_resolution_cache, _invalidate_resolution_cache_for_project (now also used by rebalance), resync_project_member_allocations",
+        "test": "tests/enterprise/litellm/test_project_member_runtime_sync.py::test_single_flight_caller_after_a_budget_change_starts_a_fresh_sync, ::test_resync_stops_sharing_the_projects_in_flight_syncs"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/project_member_runtime_sync.py",
+      "line": 133,
+      "title": "Done in-flight task reused before cleanup",
+      "problem": "_forget_inflight runs as a done callback scheduled with call_soon, so a caller that runs between task completion and that callback finds the finished task at line 133 and awaits it instead of starting a new sync.",
+      "impact": "Narrow trigger: a caller in the same loop iteration as the completion. On a failed sync it re-receives that error and fails closed without retrying; on success it is harmless.",
+      "recommendation": "Treat a finished task as absent: `if task is None or task.done():`.",
+      "status": "resolved",
+      "check_notes": "member_sync_inflight.py:49 treats a done task as absent and starts a fresh sync.",
+      "fix": {
+        "change": "run_once_per_member treats a finished registered task as absent",
+        "test": "tests/enterprise/litellm/test_project_member_runtime_sync.py::test_single_flight_starts_a_new_sync_when_the_registered_one_already_finished"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/project_member_runtime_sync.py",
+      "line": 491,
+      "title": "Own TimeoutError reported as bridge timeout",
+      "problem": "`except TimeoutError` after future.result(timeout=...) also catches a builtin TimeoutError raised by the coroutine itself (aliased since Python 3.11), e.g. an asyncpg connect timeout from get_async_session at lines 162 or 308, which the sync does not wrap. The handler does not check future.done().",
+      "impact": "Narrow trigger: a DB connect timeout inside the sync. The call still fails closed, but the real error is replaced by 'timed out after 30 s' with `from None`, logged as runtime_member_sync_abandoned, and adopt_background is called on an already finished future, which misleads diagnosis.",
+      "recommendation": "In the handler, re-raise when the future is already done (`if future.done(): raise`) before treating it as an abandoned sync.",
+      "status": "resolved",
+      "check_notes": "project_member_sync_bridge.py:63-64 re-raises when the future is already done.",
+      "fix": {
+        "change": "main-loop bridge re-raises a TimeoutError from an already finished future instead of reporting a bridge timeout",
+        "test": "tests/enterprise/litellm/test_project_member_runtime_sync.py::test_sync_wrapper_reraises_the_syncs_own_timeout_error"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/project_member_runtime_sync.py",
+      "line": 522,
+      "title": "Fallback timeout drops late error silently",
+      "problem": "On the asyncio.run fallback path a timed-out worker thread is left running with no runtime_member_sync_abandoned warning, and any exception it later appends to thread_error is never reported.",
+      "impact": "Narrow trigger: the fallback runs only when the main loop is not registered or running, or the caller is on it (startup, tests). The caller still fails closed; only the late outcome's observability is lost.",
+      "recommendation": "Log runtime_member_sync_abandoned on the fallback timeout and log the worker's eventual outcome, e.g. from the thread function after asyncio.run returns or raises.",
+      "status": "resolved",
+      "check_notes": "Fallback path logs runtime_member_sync_abandoned and, under a lock, the worker's late outcome (bridge.py:72-104).",
+      "fix": {
+        "change": "fallback path logs runtime_member_sync_abandoned on timeout and the worker logs its late outcome; finished/abandoned ordered under a lock",
+        "test": "tests/enterprise/litellm/test_project_member_runtime_sync.py::test_sync_wrapper_fallback_timeout_logs_the_abandoned_sync_and_its_late_outcome"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/project_member_sync_executor.py",
+      "line": 145,
+      "title": "Batch shutdown error skips single-member shutdown",
+      "problem": "shutdown_project_member_sync_executor awaits the batch executor's shutdown and then the single-member one; an exception from the first skips the second.",
+      "impact": "Reachability unconfirmed: shutdown() only sets a flag and joins the pool, and no realistic raising path was found. If it did raise, the single-member threads would be left to interpreter exit.",
+      "recommendation": "Shut both down independently (try/finally, or asyncio.gather(..., return_exceptions=True)) and log each failure.",
+      "status": "resolved",
+      "check_notes": "shutdown_project_member_sync_executor shuts the single-member executor in a finally block.",
+      "fix": {
+        "change": "shutdown_project_member_sync_executor shuts the single-member executor down in a finally block",
+        "test": "tests/enterprise/litellm/test_project_member_sync_executor.py::test_shutdown_closes_the_single_member_executor_when_the_batch_shutdown_fails"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/rest_api/routers/test_assistant_chat_executor.py",
+      "line": 56,
+      "title": "No test ties chat pool size to setting",
+      "problem": "utils.py:63-64 builds assistant_chat_executor from ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS correctly today, but no test asserts it: the config tests check only the setting's default and range, and test_assistant_chat_executor.py checks the thread prefix and that the pool differs from assistant_executor. Gap shape: regression-gap.",
+      "impact": "No behaviour consequence today. A later regression to the wrong setting or a hard-coded size would pass every test and silently change chat capacity for ask_virtual_assistant, ask_assistant_by_id and resume_tool_call.",
+      "recommendation": "Assert utils.assistant_chat_executor._max_workers == config.ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS, mirroring test_single_member_executor_size_comes_from_its_own_setting.",
+      "status": "resolved",
+      "check_notes": "test_assistant_chat_executor.py:168 asserts _max_workers equals ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS.",
+      "fix": {
+        "change": "test asserts assistant_chat_executor size equals ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS",
+        "test": "tests/codemie/rest_api/routers/test_assistant_chat_executor.py::test_assistant_chat_executor_size_comes_from_its_setting"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/enterprise/litellm/test_project_member_runtime_sync_concurrency.py",
+      "title": "Concurrency test imports private test helpers",
+      "problem": "The new concurrency test module imports _SessionTracker, _member_kwargs, _orm_budget and _project_context from test_project_member_runtime_sync.py.",
+      "impact": "No behaviour consequence today; the two test modules are coupled, so renaming a private helper in one breaks the other.",
+      "recommendation": "Move the shared helpers into a conftest.py fixture or a shared test helper module.",
+      "status": "resolved",
+      "check_notes": "Both test modules import public helpers from tests/enterprise/litellm/runtime_sync_helpers.py.",
+      "fix": {
+        "change": "shared helpers moved to tests/enterprise/litellm/runtime_sync_helpers.py with public names; both test modules import from it",
+        "test": "tests/enterprise/litellm/test_project_member_runtime_sync_concurrency.py"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Approach 1: single-member provider call on a second ProjectMemberSyncExecutor with its own size setting; routed by one function; shut down in lifespan",
+      "status": "pass",
+      "notes": "run_member_sync_call + get_single_member_sync_executor; LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS; shutdown_project_member_sync_executor closes both"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: bridge waits at most 30 s on both paths; timeout raised as RuntimeError naming project, category, user",
+      "status": "pass",
+      "notes": "RUNTIME_SYNC_TIMEOUT_SECONDS=30.0; future.result(timeout) and join(timeout) paths raise RuntimeError with member_key"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: timeout propagates like any sync failure; model creation fails, enforcement never skipped",
+      "status": "pass",
+      "notes": "llm_factory.py:1367-1369 and :1421-1423 (unchanged) log and re-raise"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 4: timed-out coroutine not cancelled; adopted via adopt_background; abandoned and completion logged",
+      "status": "pass",
+      "notes": "adopt_background in core/event_loop.py; no future.cancel(); abandoned + abandoned_completed logs"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: single-flight per (project, category, user) on the main loop; second caller awaits under asyncio.shield",
+      "status": "pass",
+      "notes": "_inflight + _forget_inflight; await asyncio.shield(task); non-main loops bypass"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 6: read session closes before the provider await; metadata and effective_budget_id written in a second session",
+      "status": "pass",
+      "notes": "provider call dedented out of the read session; update_provider_metadata(effective_budget_id=...) in a second get_async_session"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 7: three assistant chat routes on a dedicated named pool via one contextvars-copying helper; one size setting",
+      "status": "pass",
+      "notes": "assistant_chat_executor + run_in_assistant_chat_executor; ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 8: bridge comment states the default-executor invariant and names remaining entry points",
+      "status": "pass",
+      "notes": "ensure_project_member_runtime_ready_sync docstring names IDE, A2A, webhook, conversation analysis"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: single-member provider call off the default executor; assistant route waiters off it; no circular wait",
+      "status": "pass",
+      "notes": "run_member_sync_call on main loop; routes on assistant_chat_executor; both variants in the concurrency test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: bridge returns or raises within the deadline on both paths; never skips enforcement",
+      "status": "pass",
+      "notes": "bounded result()/join(); timeout tests assert project, category and user in the message"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: concurrency regression test with small fixed default executor, stubbed deps, unrelated task, test deadline",
+      "status": "pending-stage-7",
+      "notes": "test_project_member_runtime_sync_concurrency.py implements both variants; pass/fail is execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: main loop uses single-member instance; other loops use asyncio.to_thread; batch uses batch instance only",
+      "status": "pass",
+      "notes": "on/off main loop and batch-never-touches-single-member tests; fixture resets both singletons"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: timed-out call not cancelled; metadata still written; logged abandoned then completed; same-member callers share one sync",
+      "status": "pass",
+      "notes": "no cancel on timeout path; abandoned logs asserted; test_single_flight_concurrent_calls_for_one_member_share_one_sync"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: no DB session open while the coroutine awaits the provider call",
+      "status": "pass",
+      "notes": "test_runtime_sync_holds_no_session_across_the_provider_call asserts open_at_call == [0]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: successful sync, skip path, own-credentials bypass, failure behaviour and batch path unchanged",
+      "status": "pending-stage-7",
+      "notes": "skip path and llm_factory bypass untouched; existing-test edits are mock-only; suite result is Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no other entry points or adapter methods moved; projects/crud.py unchanged",
+      "status": "pass",
+      "notes": "only the three assistant routes and sync_member_allocation change"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no new error type or HTTP status for sync timeouts; no setting for the deadline",
+      "status": "pass",
+      "notes": "RuntimeError; module constant RUNTIME_SYNC_TIMEOUT_SECONDS"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no proxy-path deadline, no health/proxy httpx/DNS changes, bridges not merged, resync timeout unchanged",
+      "status": "pass",
+      "notes": "proxy_router.py and health code not in diff; resync_project_member_allocations_sync untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no setting or resizing of the default executor in production code",
+      "status": "pass",
+      "notes": "set_default_executor only in the concurrency test"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 7 subjects in 2d92c86e..HEAD follow the git-workflow.md 'EPMCDME-####: Description' format with ticket EPMCDME-17988 and a capitalised description"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "run_in_assistant_chat_executor (routers/utils.py) leaves *args unannotated; in-flight registry and bridge deadline added to project_member_runtime_sync.py, 430 -> 527 lines (Module Cohesion)"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md absent and no ref passed; no concrete security defect seen in touched code - the bridge fails closed on timeout and logs carry no credentials"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two blocking code-quality violations: run_in_assistant_chat_executor leaves *args unannotated, and the in-flight registry and bridge deadline push project_member_runtime_sync.py from 430 to 527 lines (Module Cohesion). All four lenses and the standards audit ran; every spec item passes, with AC3 and AC7 pending-stage-7 test evidence. 10 findings (2 blocking, 8 advisory), 0 deferred, 16 dismissed (code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

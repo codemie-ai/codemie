@@ -113,6 +113,14 @@ class ParentMemberResetPairRow:
     member_budget_reset_at: str | None
 
 
+@dataclass(frozen=True)
+class MemberAllocationColumnUpdates:
+    """Optional columns written with a member's provider sync state; a None field leaves its column unchanged."""
+
+    budget_reset_at: str | None = None
+    effective_budget_id: str | None = None
+
+
 class ProjectBudgetAssignmentRepository:
     """Async repository for project_budget_assignments."""
 
@@ -717,9 +725,9 @@ class ProjectMemberBudgetAssignmentRepository:
         allocation_id: str,
         provider_metadata: dict,
         sync_status: str,
-        budget_reset_at: str | None = None,
+        columns: MemberAllocationColumnUpdates | None = None,
     ) -> None:
-        """Update provider_metadata and sync_status for a single allocation."""
+        """Update provider_metadata and sync_status for a single allocation, plus any optional columns given."""
         stmt = select(ProjectMemberBudgetAssignment).where(
             ProjectMemberBudgetAssignment.id == allocation_id,
         )
@@ -728,8 +736,11 @@ class ProjectMemberBudgetAssignmentRepository:
         if row is not None:
             row.provider_metadata = provider_metadata
             row.sync_status = sync_status
-            if budget_reset_at is not None:
-                row.budget_reset_at = budget_reset_at
+            columns = columns or MemberAllocationColumnUpdates()
+            if columns.budget_reset_at is not None:
+                row.budget_reset_at = columns.budget_reset_at
+            if columns.effective_budget_id is not None:
+                row.effective_budget_id = columns.effective_budget_id
             session.add(row)
             await session.flush()
 

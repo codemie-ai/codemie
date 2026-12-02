@@ -63,9 +63,17 @@ def run_in_background(make_coro: Callable[[], Coroutine[Any, Any, Any]]) -> bool
     else:
         return False
 
+    adopt_background(future)
+    return True
+
+
+def adopt_background(future: asyncio.Future[Any] | concurrent.futures.Future[Any]) -> None:
+    """Keep an already started future referenced until it finishes, as run_in_background does for its own.
+
+    For work a caller stops waiting for but must not cancel, such as a bridged sync that outlived its deadline.
+    """
     _background_futures.add(future)
     future.add_done_callback(_background_futures.discard)
-    return True
 
 
 def run_coroutine_blocking(coro, *, timeout: float = 30.0, on_timeout: str = "operation"):

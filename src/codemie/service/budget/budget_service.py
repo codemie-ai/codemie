@@ -1811,6 +1811,8 @@ class BudgetService:
         project_member_budget_assignment_repository,
         project_budget_service,
     ) -> None:
+        from codemie.repository.project_budget_repository import MemberAllocationColumnUpdates
+
         for alloc in allocations:
             try:
                 effective_max_budget = member_effective_max_budget(alloc, budget, enforce_limit)
@@ -1827,7 +1829,7 @@ class BudgetService:
                         raw=member_state.metadata,
                     ),
                     sync_status=member_state.sync_status,
-                    budget_reset_at=member_state.budget_reset_at,
+                    columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
                 )
             except Exception as exc:
                 logger.warning(

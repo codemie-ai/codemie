@@ -34,6 +34,7 @@ from codemie.enterprise.litellm.budget_provider_adapter import PROJECT_KEY_ALIAS
 from codemie.repository.budget_repository import budget_repository
 from codemie.repository.project_enrichment_repository import project_enrichment_repository
 from codemie.repository.project_budget_repository import (
+    MemberAllocationColumnUpdates,
     project_budget_assignment_repository,
     project_budget_group_repository,
     project_member_budget_assignment_repository,
@@ -71,6 +72,7 @@ from codemie.service.activity.activity_models import (
 )
 from codemie.service.activity.activity_repository import activity_event_repository
 from codemie.service.budget.bulk_member_override import BulkMemberOverrideRunner
+from codemie.service.budget.member_sync_inflight import forget_member_syncs
 from codemie.service.budget.provider import (
     BudgetEnforcementProvider,
     BudgetProviderMemberState,
@@ -372,6 +374,8 @@ class ProjectBudgetService:
         for key in list(_resolution_cache.keys()):
             if key[0] == project_name and key[1] == budget_category:
                 _resolution_cache.pop(key, None)
+        # Member syncs already running read the old budget state; later callers start a fresh one.
+        forget_member_syncs(project_name, budget_category)
 
     @staticmethod
     def _effective_member_budget_id(
@@ -563,7 +567,7 @@ class ProjectBudgetService:
                 raw=member_state.metadata,
             ),
             sync_status=member_state.sync_status,
-            budget_reset_at=member_state.budget_reset_at,
+            columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
         )
         return member_state
 
@@ -680,7 +684,7 @@ class ProjectBudgetService:
                         )
                     },
                     sync_status=member_state.sync_status,
-                    budget_reset_at=member_state.budget_reset_at,
+                    columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
                 )
                 logger.debug(
                     f"budget_event=provider_member_budget_sync_completed component=project_budget_service "
@@ -1240,7 +1244,7 @@ class ProjectBudgetService:
                 raw=member_state.metadata,
             ),
             sync_status=member_state.sync_status,
-            budget_reset_at=member_state.budget_reset_at,
+            columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
         )
         await self._persist_child_budget_provider_state(
             session,
@@ -1597,13 +1601,7 @@ class ProjectBudgetService:
 
         # Invalidate resolution cache entries for all (project, category) entries after rebalance.
         if assignment is not None:
-            from codemie.service.budget.budget_resolution_service import _resolution_cache
-
-            proj = assignment.project_name
-            cat = assignment.budget_category
-            for key in list(_resolution_cache.keys()):
-                if key[0] == proj and key[1] == cat:
-                    _resolution_cache.pop(key, None)
+            self._invalidate_resolution_cache_for_project(assignment.project_name, assignment.budget_category)
 
         logger.info(
             f"budget_event=project_budget_rebalance_completed component=project_budget_service "
@@ -1714,7 +1712,7 @@ class ProjectBudgetService:
                         raw=member_state.metadata,
                     ),
                     sync_status=member_state.sync_status,
-                    budget_reset_at=member_state.budget_reset_at,
+                    columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
                 )
             except Exception as exc:
                 logger.warning(

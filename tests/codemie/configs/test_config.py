@@ -256,3 +256,37 @@ def test_litellm_project_member_sync_workers_accepts_values_in_range(workers):
 def test_litellm_project_member_sync_workers_rejects_values_out_of_range(workers):
     with pytest.raises(ValidationError):
         Config(LITELLM_PROJECT_MEMBER_SYNC_WORKERS=workers)
+
+
+def test_assistant_chat_thread_pool_max_workers_defaults_to_thirty_two():
+    assert Config(_env_file=()).ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS == 32
+
+
+@pytest.mark.parametrize("workers", [1, 32, 256])
+def test_assistant_chat_thread_pool_max_workers_accepts_values_in_range(workers):
+    config = Config(ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS=workers)
+
+    assert workers == config.ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS
+
+
+@pytest.mark.parametrize("workers", [0, 257])
+def test_assistant_chat_thread_pool_max_workers_rejects_values_out_of_range(workers):
+    with pytest.raises(ValidationError):
+        Config(ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS=workers)
+
+
+def test_litellm_project_member_single_sync_workers_defaults_to_eight():
+    assert Config(_env_file=()).LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS == 8
+
+
+@pytest.mark.parametrize("workers", [1, 8, 32])
+def test_litellm_project_member_single_sync_workers_accepts_values_in_range(workers):
+    config = Config(LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS=workers)
+
+    assert workers == config.LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS
+
+
+@pytest.mark.parametrize("workers", [0, 33])
+def test_litellm_project_member_single_sync_workers_rejects_values_out_of_range(workers):
+    with pytest.raises(ValidationError):
+        Config(LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS=workers)

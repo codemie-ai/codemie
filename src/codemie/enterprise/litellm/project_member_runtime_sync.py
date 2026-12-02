@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +24,7 @@ from codemie.clients.postgres import get_async_session
 from codemie.configs import logger
 from codemie.repository.budget_repository import budget_repository
 from codemie.repository.project_budget_repository import (
+    MemberAllocationColumnUpdates,
     project_member_budget_assignment_repository,
 )
 from codemie.service.budget.budget_enums import BudgetCategory, BudgetScope, SyncStatus
@@ -32,13 +34,22 @@ from codemie.service.budget.budget_models import (
     member_effective_max_budget,
 )
 from codemie.service.budget.budget_resolution_service import _resolution_cache, budget_resolution_service
+from codemie.service.budget.member_sync_inflight import (
+    MemberSyncWaitTimeoutError,
+    forget_member_syncs,
+    run_once_per_member,
+)
 from codemie.service.budget.provider import BudgetProviderMemberState
 from codemie.service.budget.provider_registry import get_active_provider
 
 from codemie.core.event_loop import get_main_event_loop
+from codemie.enterprise.litellm.project_member_sync_bridge import run_member_sync_bridged
 
 
 _ALLOWED_SYNC_STATUSES = {SyncStatus.OK.value, SyncStatus.NOOP.value}
+
+# How long ensure_project_member_runtime_ready_sync waits for the sync before it fails closed.
+RUNTIME_SYNC_TIMEOUT_SECONDS: float = 30.0
 
 
 def _metadata_value(metadata: dict[str, Any], key: str) -> Any:
@@ -91,6 +102,45 @@ def _effective_budget_id_for_member(
 
 
 async def ensure_project_member_runtime_ready(
+    *,
+    user_id: str,
+    username: str,
+    project_name: str,
+    budget_category: BudgetCategory,
+) -> None:
+    """Sync one project member's provider budget, sharing a sync already in flight for that member on the main loop.
+
+    On the main loop a second caller for the same (project, category, user) awaits the running sync instead of
+    starting another, so a retry after a bridge timeout joins the abandoned sync. Each caller waits at most
+    RUNTIME_SYNC_TIMEOUT_SECONDS and then raises MemberSyncWaitTimeoutError (a RuntimeError), so async callers such
+    as the LLM proxy fail closed like the sync bridge. A caller that times out or is cancelled leaves the shared sync
+    running. Other loops (the bridge's asyncio.run fallback) always run their own sync, bounded by the bridge.
+    """
+    start = functools.partial(
+        _ensure_project_member_runtime_ready_once,
+        user_id=user_id,
+        username=username,
+        project_name=project_name,
+        budget_category=budget_category,
+    )
+    if asyncio.get_running_loop() is not get_main_event_loop():
+        await start()
+        return
+    try:
+        await run_once_per_member(
+            (project_name, budget_category.value, user_id), start, timeout=RUNTIME_SYNC_TIMEOUT_SECONDS
+        )
+    except MemberSyncWaitTimeoutError as error:
+        # Fail closed: the request does not proceed unsynced. The shared sync keeps running for the next caller.
+        logger.warning(
+            f"budget_event=runtime_member_sync_wait_timed_out component=project_member_runtime_sync "
+            f"user_id={user_id!r} project_name={project_name!r} budget_category={budget_category.value!r} "
+            f"timeout_seconds={error.timeout}"
+        )
+        raise
+
+
+async def _ensure_project_member_runtime_ready_once(
     *,
     user_id: str,
     username: str,
@@ -195,77 +245,83 @@ async def ensure_project_member_runtime_ready(
             allocation=allocation,
             current_provider_budget_id=current_provider_budget_id,
         )
+        # In memory only, for the provider call; the write session below persists it. The read session closes
+        # without a commit, so the rows detach with their loaded columns intact and no connection is held while
+        # the provider call is pending.
         allocation.effective_budget_id = effective_budget_id
 
-        try:
-            logger.debug(
-                f"budget_event=runtime_member_sync_started component=project_member_runtime_sync "
-                f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
-                f"budget_id={resolved.budget_id!r} effective_budget_id={effective_budget_id!r} "
-                f"budget_category={budget_category.value!r} allocation_id={allocation.id!r}"
-            )
-            member_state = await get_active_provider().sync_member_allocation(
-                allocation=allocation,
-                budget=budget,
-                effective_max_budget=effective_max_budget,
-            )
-        except Exception as exc:
-            logger.error(
-                f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
-                f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
-                f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
-                f"reason=provider_sync_failed error={exc}",
-                exc_info=True,
-            )
-            raise RuntimeError(
-                f"Provider member sync failed for project={project_name!r}, "
-                f"budget_category={budget_category.value!r}, user_id={user_id!r}: {exc}"
-            ) from exc
+    allocation_id = allocation.id
+    try:
+        logger.debug(
+            f"budget_event=runtime_member_sync_started component=project_member_runtime_sync "
+            f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
+            f"budget_id={resolved.budget_id!r} effective_budget_id={effective_budget_id!r} "
+            f"budget_category={budget_category.value!r} allocation_id={allocation.id!r}"
+        )
+        member_state = await get_active_provider().sync_member_allocation(
+            allocation=allocation,
+            budget=budget,
+            effective_max_budget=effective_max_budget,
+        )
+    except Exception as exc:
+        logger.error(
+            f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
+            f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
+            f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
+            f"reason=provider_sync_failed error={exc}",
+            exc_info=True,
+        )
+        raise RuntimeError(
+            f"Provider member sync failed for project={project_name!r}, "
+            f"budget_category={budget_category.value!r}, user_id={user_id!r}: {exc}"
+        ) from exc
 
-        sync_status = str(member_state.sync_status)
-        if sync_status not in _ALLOWED_SYNC_STATUSES:
-            logger.error(
-                f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
-                f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
-                f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
-                f"reason=unexpected_sync_status sync_status={sync_status!r} error=None"
-            )
-            raise RuntimeError(
-                f"Provider member sync returned unexpected sync_status={sync_status!r} "
-                f"for project={project_name!r}, budget_category={budget_category.value!r}, user_id={user_id!r}"
-            )
-        if not member_state.provider_budget_id:
-            logger.error(
-                f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
-                f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
-                f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
-                f"reason=missing_provider_budget_id sync_status={sync_status!r} error=None"
-            )
-            raise RuntimeError(
-                f"Provider member sync missing provider_budget_id for project={project_name!r}, "
-                f"budget_category={budget_category.value!r}, user_id={user_id!r}"
-            )
+    sync_status = str(member_state.sync_status)
+    if sync_status not in _ALLOWED_SYNC_STATUSES:
+        logger.error(
+            f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
+            f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
+            f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
+            f"reason=unexpected_sync_status sync_status={sync_status!r} error=None"
+        )
+        raise RuntimeError(
+            f"Provider member sync returned unexpected sync_status={sync_status!r} "
+            f"for project={project_name!r}, budget_category={budget_category.value!r}, user_id={user_id!r}"
+        )
+    if not member_state.provider_budget_id:
+        logger.error(
+            f"budget_event=runtime_member_sync_failed component=project_member_runtime_sync "
+            f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
+            f"budget_id={resolved.budget_id!r} budget_category={budget_category.value!r} "
+            f"reason=missing_provider_budget_id sync_status={sync_status!r} error=None"
+        )
+        raise RuntimeError(
+            f"Provider member sync missing provider_budget_id for project={project_name!r}, "
+            f"budget_category={budget_category.value!r}, user_id={user_id!r}"
+        )
 
-        allocation_id = allocation.id
+    async with get_async_session() as session:
         await project_member_budget_assignment_repository.update_provider_metadata(
             session,
             allocation_id=allocation_id,
             provider_metadata=_build_member_provider_metadata(member_state, enforce_limit),
             sync_status=sync_status,
-            budget_reset_at=member_state.budget_reset_at,
+            columns=MemberAllocationColumnUpdates(
+                budget_reset_at=member_state.budget_reset_at, effective_budget_id=effective_budget_id
+            ),
         )
 
         _resolution_cache.pop((project_name, budget_category.value, user_id), None)
         await session.commit()
-        logger.debug(
-            f"budget_event=runtime_member_sync_completed component=project_member_runtime_sync "
-            f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
-            f"budget_id={resolved.budget_id!r} effective_budget_id={effective_budget_id!r} "
-            f"budget_category={budget_category.value!r} allocation_id={allocation_id!r} "
-            f"provider={member_state.provider!r} provider_member_ref={member_state.provider_member_ref!r} "
-            f"provider_budget_id={member_state.provider_budget_id!r} sync_status={sync_status!r} "
-            f"cache_invalidated=true"
-        )
+    logger.debug(
+        f"budget_event=runtime_member_sync_completed component=project_member_runtime_sync "
+        f"user_id={user_id!r} username={username!r} project_name={project_name!r} "
+        f"budget_id={resolved.budget_id!r} effective_budget_id={effective_budget_id!r} "
+        f"budget_category={budget_category.value!r} allocation_id={allocation_id!r} "
+        f"provider={member_state.provider!r} provider_member_ref={member_state.provider_member_ref!r} "
+        f"provider_budget_id={member_state.provider_budget_id!r} sync_status={sync_status!r} "
+        f"cache_invalidated=true"
+    )
 
 
 async def resync_project_member_allocations(project_name: str, enforce_limit: bool) -> None:
@@ -274,6 +330,8 @@ async def resync_project_member_allocations(project_name: str, enforce_limit: bo
     Skips allocations that have never been synced (no provider_member_ref) — they will
     pick up the new enforcement state lazily on their first LLM request.
     """
+    # Member syncs already running read the old enforcement flag; later callers start a fresh one.
+    forget_member_syncs(project_name)
     provider = get_active_provider()
     async with get_async_session() as session:
         if enforce_limit:
@@ -323,7 +381,7 @@ async def resync_project_member_allocations(project_name: str, enforce_limit: bo
                 allocation_id=allocation.id,
                 provider_metadata=metadata,
                 sync_status=sync_status,
-                budget_reset_at=member_state.budget_reset_at,
+                columns=MemberAllocationColumnUpdates(budget_reset_at=member_state.budget_reset_at),
             )
             updated += 1
         await session.commit()
@@ -380,51 +438,23 @@ def ensure_project_member_runtime_ready_sync(
     project_name: str,
     budget_category: BudgetCategory,
 ) -> None:
+    """Synchronous bridge for ensure_project_member_runtime_ready, bounded by RUNTIME_SYNC_TIMEOUT_SECONDS.
+
+    On timeout it raises RuntimeError, so the caller fails closed. The coroutine itself is not cancelled: it keeps
+    running in the background and persists the member's provider metadata when it finishes.
+
+    Invariant: nothing a bridged coroutine awaits may use the main loop's default executor (asyncio.to_thread,
+    loop.run_in_executor(None, ...), async DNS) while callers of this bridge can be default-executor threads. Such
+    callers block those threads while they wait, so the coroutine's own executor work can queue behind them until
+    the deadline. These model-building entry points still call this bridge from default-executor threads: IDE
+    (ide.py:170), A2A (a2a/server/codemie_task_manager.py:113, 303), webhook (webhook.py:85) and conversation
+    analysis (conversation_analysis_service.py:181).
+    """
     coro = ensure_project_member_runtime_ready(
         user_id=user_id,
         username=username,
         project_name=project_name,
         budget_category=budget_category,
     )
-
-    # Preferred path: dispatch to the main FastAPI event loop so that async DB
-    # operations reuse the pool connections that are bound to that loop.  This
-    # is necessary when called from a thread (e.g. asyncio.to_thread worker)
-    # because asyncio.run() would create a *new* loop that cannot reuse the
-    # pool's existing asyncpg connections.
-    #
-    # Guard: skip this path when the caller is already on the event loop thread
-    # (e.g. a sync function called directly from a lifespan coroutine).
-    # run_coroutine_threadsafe + future.result() would deadlock in that case
-    # because the loop is blocked waiting for the sync caller to return and
-    # can never schedule the new coroutine.
-    loop = get_main_event_loop()
-    try:
-        current_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        current_loop = None
-    if loop is not None and loop.is_running() and current_loop is not loop:
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
-        future.result()
-        return
-
-    # Fallback (e.g. unit tests, or main loop not yet registered): run in a
-    # fresh isolated thread so asyncio.run() starts with a clean loop context.
-    thread_error: list[Exception] = []
-
-    def _run_in_thread() -> None:
-        try:
-            asyncio.run(coro)
-        except Exception as exc:  # pragma: no cover - covered via caller propagation.
-            thread_error.append(exc)
-
-    worker = threading.Thread(
-        target=_run_in_thread,
-        name="project-member-runtime-sync",
-        daemon=False,
-    )
-    worker.start()
-    worker.join()
-
-    if thread_error:
-        raise thread_error[0]
+    member_key = f"project_name={project_name!r} budget_category={budget_category.value!r} user_id={user_id!r}"
+    run_member_sync_bridged(coro, member_key=member_key, timeout=RUNTIME_SYNC_TIMEOUT_SECONDS)

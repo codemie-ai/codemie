@@ -543,6 +543,7 @@ class Config(BaseSettings):
     CODEMIE_EXPORT_ROOT: str = "/app"
     THREAD_POOL_MAX_WORKERS: int = 20
     ASSISTANT_THREAD_POOL_MAX_WORKERS: int = 60
+    ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS: int = Field(default=32, ge=1, le=256)
     CODEMIE_STORAGE_BUCKET_NAME: str = "codemie-global-storage"
     AZURE_SPEECH_REGION: str = ""
     AZURE_SPEECH_SERVICE_KEY: str = ""
@@ -973,6 +974,10 @@ class Config(BaseSettings):
     LITELLM_FAIL_OPEN_ON_503: bool = True  # Fail open - allow requests on 503 errors
     # Worker threads (and in-flight cap) for blocking LiteLLM calls of batch project member budget sync
     LITELLM_PROJECT_MEMBER_SYNC_WORKERS: int = Field(default=8, ge=1, le=32)
+    # Worker threads (and in-flight cap) for one-member syncs started by a chat. Up to
+    # ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS chats can wait on distinct members at once; syncs beyond this cap queue,
+    # and the queue wait counts against the 30 s runtime sync deadline, after which the chat start fails closed.
+    LITELLM_PROJECT_MEMBER_SINGLE_SYNC_WORKERS: int = Field(default=8, ge=1, le=32)
 
     AI_AGENT_RECURSION_LIMIT: int = 150
     AI_AGENT_MAX_CONSECUTIVE_TOOL_ERRORS: int = 5
