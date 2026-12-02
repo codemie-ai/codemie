@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Route bare-401 MCP servers without a sign-in setup through RFC 9728 well-known metadata lookup into the existing discovered OAuth flow (tool loading and sign-in repair), keeping broker-placeholder servers and MCP-Connect's own 401s on the broker path and reporting discovery warnings on failed lookups.",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base M: MCP client 401 classification (client.py), toolkit service candidate builder, multi-server loop and ensure_discovered heal (toolkit_service.py), possibly the enterprise discovery bridge (_discovery.py); enterprise library already implements the well-known fallback and stays a callee. Bumped because one shared path feeds four entry flows: Test Integration, tool selection, assistant tool loading and sign-in initiate repair." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the header-bearing discovery candidate -> batched probe -> discovered payload; it already covers SSRF guard, trust policy, exact-resource validation and caching, so no security-gap bump. New work is deciding 401 provenance (MCP-Connect own 401 vs downstream, broker user-token placeholder servers) and reworking the broker exception that today aborts the multi-server loop; four existing tests encode current bare-401->broker behaviour. No negative cache, so probe latency lands on every bare-401 server. Edge-case ACs (AC4-AC11) are covered by existing error-path test templates (_wrapped_tool_load_error, ent fallback/all-404/timeout tests), so no test-template bump. Bumped M->L for touching the authentication routing decision." },
+    { "dimension": "file_change_estimate", "reason": "About 5-7 modified files (client.py, toolkit_service.py, maybe _discovery.py, test_client.py, test_toolkit_service_auth_resolver.py, test_oauth2_initiate_bridge.py / test_mcp_tester.py), 0-1 new, across src/codemie/service/mcp, src/codemie/enterprise/mcp_auth and tests. Codemie-only; no UI or MCP-Connect change (NG3)." },
+    { "dimension": "requirements_clarity", "reason": "11 concrete ACs, decisions D1-D9 settled, no open questions; only the provenance-detection mechanism is left to design. Calibration: total 17 sits above the bundled M anchor (epmcdme-10203, total 15) driven by auth risk and multi-flow scope, and well above the S anchor (epmcdme-10102, 11) - consistent with M." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: affects multiple workflows (Test Integration, tool selection, assistant tool loading, sign-in repair)",
+    "Technical Risk bumped from M to L: affects authentication (broker vs discovered OAuth routing decision)"
+  ],
+  "split_recommendation": null
+}

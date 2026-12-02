@@ -1,0 +1,353 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "targeted verifier: CR-001, CR-002 resolved; no new findings; confidence high; advisory CR-003..CR-005 left fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "verdict request-changes, confidence high, full roster ran; blocking CR-001, CR-002 (test signatures break code-quality.md Types And Imports); advisory CR-003..CR-005"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "targeted verifier: CR-001, CR-002 resolved; no new findings; confidence high; advisory CR-003..CR-005 left fix-later"
+    }
+  ],
+  "reviewed_head": "d0af326a4f89779c0be08f10c4835e78de95447a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of fix set CR-001, CR-002 at HEAD c5ca9bf80: both resolved on source inspection, with annotation names imported (MCPServerConfig, pytest, module-level MCPToolkitService under future annotations). Advisory CR-003 to CR-005 were outside the fix set and not re-checked; the doctor.json change in the fix-up is unrelated tooling metadata. Brief written to code-review-brief.local.md.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/mcp/test_client.py",
+      "line": 293,
+      "title": "New client tests lack type annotations",
+      "problem": "code-quality.md Types And Imports says to avoid untyped public functions in new code. The new tests test_list_tools_bare_downstream_401_keeps_http_cause(self, server_config) at :293 and test_is_downstream_server_response(self, response_kwargs, expected) at :327 have no parameter or return annotations. The existing tests in this file are untyped too, but the rule targets new code.",
+      "impact": "The change does not meet the documented typing rule. Ruff selects no ANN rules (pyproject.toml:242), so review is the only gate that catches it.",
+      "recommendation": "Annotate server_config: MCPServerConfig, response_kwargs: dict[str, object] and expected: bool, and add -> None to both tests (:293, :327).",
+      "status": "resolved",
+      "check_notes": "test_client.py:293 server_config: MCPServerConfig -> None; :327 dict[str, object], bool -> None; MCPServerConfig imported at :39",
+      "fix": {
+        "change": "Annotated the two new test_client.py tests: server_config: MCPServerConfig, response_kwargs: dict[str, object], expected: bool, -> None",
+        "test": "n/a (annotation-only); focused test_client.py suite and ruff check/format stay green"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/mcp/test_toolkit_service_auth_resolver.py",
+      "line": 2759,
+      "title": "New resolver tests lack type annotations",
+      "problem": "The new tests at :2759 and :2786 leave monkeypatch unannotated, although the file uses monkeypatch: pytest.MonkeyPatch elsewhere. The nested _probe_runner at :2764 leaves cls unannotated and returns a bare tuple. This breaks code-quality.md Types And Imports (explicit types, parameterized generics). The renamed test at :2729 kept its earlier untyped signature.",
+      "impact": "The same documented-rule violation as CR-001, and Ruff does not catch it either. 61 of the 74 tests in this file already follow the rule.",
+      "recommendation": "Annotate monkeypatch: pytest.MonkeyPatch in the new tests at :2759 and :2786, annotate cls: type[MCPToolkitService] in _probe_runner (:2764), and change its return to tuple[list[dict[str, str]], list[object]]. The renamed test at :2729 kept its earlier signature; annotating it is optional.",
+      "status": "resolved",
+      "check_notes": "monkeypatch: pytest.MonkeyPatch at :2761, :2790 and optional :2729; _probe_runner cls: type[MCPToolkitService], returns tuple[list[dict[str, str]], list[object]]",
+      "fix": {
+        "change": "Annotated monkeypatch: pytest.MonkeyPatch in the bare-401 heal-path tests (incl. renamed :2729), _probe_runner cls: type[MCPToolkitService] returning tuple[list[dict[str, str]], list[object]]",
+        "test": "n/a (annotation-only); focused test_toolkit_service_auth_resolver.py suite and ruff check/format stay green"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/mcp/toolkit_service.py",
+      "line": 674,
+      "title": "Bare-401 discovery uses unresolved templated URL",
+      "problem": "The bare-401 candidate takes mcp_resource_url from the configured server_config.url. Placeholders in url are resolved only in the prepared copy (_process_server_url_and_command, toolkit_service.py:1840). A server whose URL holds a placeholder, such as https://{{HOST}}/mcp, is therefore probed at the literal template. The challenge path shares this builder and already behaves this way.",
+      "impact": "Narrow trigger: it needs a templated URL, a bare downstream 401, no auth_config and no user.token header. Such a server gets a discovery_failed warning instead of the sign-in prompt, where today it gets the broker dialog. Servers with literal URLs are unaffected.",
+      "recommendation": "In the bare-401 branch, return None (keep the broker) when server_config.url still contains a placeholder, or pass the resolved URL. Add a test for a templated URL.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/codemie/service/mcp/test_toolkit_service_auth_resolver.py",
+      "line": 2729,
+      "title": "Spec-frozen current-behaviour tests were renamed",
+      "problem": "The spec decides to leave the 4 current-behaviour tests unchanged. The two resolver tests keep their bodies but were renamed: test_get_mcp_server_tools_does_not_discover_401_without_www_authenticate became ..._does_not_discover_tool_load_error_with_bare_401, and test_ensure_discovered_snapshot_returns_none_when_401_has_no_www_authenticate became ..._returns_none_when_tool_load_error_has_bare_401 (:2729).",
+      "impact": "No behaviour consequence: assertions and regression coverage are intact. Only traceability to the spec's test references changes. The old names would now misdescribe the behaviour, because bare 401s are now discovered.",
+      "recommendation": "Question: is renaming acceptable under the spec's leave-unchanged decision? If yes, accept and note the new names in the spec. If not, restore the original names.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/mcp/test_toolkit_service_auth_resolver.py",
+      "line": 2759,
+      "title": "Heal-path tests mock collect step, not probe",
+      "problem": "The spec's Testing section says each new case patches codemie.service.mcp.toolkit_service.run_mcp_auth_parallel_discovery_probe. The heal-path tests at :2759 and :2786 patch _run_discovery_probe_and_collect_failures instead, so on the sign-in repair path a None-header candidate never runs through the real probe-and-collect step.",
+      "impact": "Narrow gap: _run_discovery_probe_and_collect_failures (toolkit_service.py:471) runs unmocked with None-header candidates in the tool-loading tests. Only the heal path's own hand-off into it runs against a stub.",
+      "recommendation": "Patch run_mcp_auth_parallel_discovery_probe in the heal-path tests, as the spec states, and assert that the probed candidate's www_authenticate_header is None.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "MCP client unchanged; invoke_tool and the 8 broker consumers untouched",
+      "status": "pass",
+      "notes": "client.py adds only the pure helper is_downstream_server_response and a constant"
+    },
+    {
+      "kind": "spec",
+      "item": "Both call sites turn an eligible bare 401 into a discovery candidate",
+      "status": "pass",
+      "notes": "new broker except in _process_single_server_for_tools; heal path catches MCPToolLoadException and BrokerAuthRequiredException"
+    },
+    {
+      "kind": "spec",
+      "item": "Ineligible broker exceptions propagate unchanged",
+      "status": "pass",
+      "notes": "bare raise when flag off or candidate None; heal path returns None; tests assert the same exception object"
+    },
+    {
+      "kind": "spec",
+      "item": "Eligibility 1: MCP sign-in enabled",
+      "status": "pass",
+      "notes": "flag checked before candidate build on tool loading; heal path reachable only with an initialized MCP-auth flow store"
+    },
+    {
+      "kind": "spec",
+      "item": "Eligibility 2: catalog-resolved config has url and auth_config is None",
+      "status": "pass",
+      "notes": "_with_resolved_catalog_config applied; existing url/auth_config guard; catalog, auth-config, no-url and unresolved tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Eligibility 3: no user-token placeholder in configured headers",
+      "status": "pass",
+      "notes": "_legacy_token_resolver.can_handle runs on the configured config"
+    },
+    {
+      "kind": "spec",
+      "item": "Eligibility 4: cause chain 401, no WWW-Authenticate, JSON body with non-empty top-level url",
+      "status": "pass",
+      "notes": "_find_http_status_error + header None + is_downstream_server_response; parametrized client test"
+    },
+    {
+      "kind": "spec",
+      "item": "Candidate reuses existing dict with www_authenticate_header None; existing machinery unchanged",
+      "status": "pass",
+      "notes": "same dict shape; batching test mixes bare and challenged candidates"
+    },
+    {
+      "kind": "spec",
+      "item": "One sanitized log line marks a bare 401 routed to the well-known lookup",
+      "status": "pass",
+      "notes": "logger.info with _sanitize_url_for_log(server_config.url)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: bare-401 server with path-specific metadata shows the discovered prompt in Test Integration",
+      "status": "pass",
+      "notes": "MCPAuthenticationRequiredException surfaces from get_mcp_server_tools; bare-401 candidate test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: after sign-in, Test Integration succeeds and lists tools",
+      "status": "pending-stage-7",
+      "notes": "existing ent resolver path; end-to-end evidence remains for Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: catalog server gets the discovered prompt on tool load",
+      "status": "pass",
+      "notes": "candidate built from catalog-resolved config; catalog bare-401 test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: root well-known metadata used when path-specific has none",
+      "status": "pass",
+      "notes": "header None reaches the existing ent fallback; ent test_resource_metadata.py:607"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: no metadata, timeout or budget exhaustion yields discovery warning, not broker",
+      "status": "pass",
+      "notes": "failed_probe_yields_warning[timeout] asserts discovery_failed with reason"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: placeholder-header server goes straight to broker with no lookup",
+      "status": "pass",
+      "notes": "can_handle short-circuit; placeholder tests assert no probe"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: MCP-Connect's own rejection does no lookup",
+      "status": "pass",
+      "notes": "body without url is ineligible; test asserts broker re-raised and probe not called"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: 401 with challenge header behaves as today",
+      "status": "pass",
+      "notes": "MCPToolLoadException branch logic unchanged; broker branch requires header None"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: valid metadata but setup fails gives the discovery warning",
+      "status": "pass",
+      "notes": "failed_probe_yields_warning[no_trusted_authorization_server]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: MCP sign-in disabled keeps the broker",
+      "status": "pass",
+      "notes": "flag checked first; test asserts no probe and no catalog resolve"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: expired or unbound prompt, starting sign-in repeats the lookup",
+      "status": "pass",
+      "notes": "heal path builds a None-header candidate; test returns flow-healed-1"
+    },
+    {
+      "kind": "spec",
+      "item": "NG1: no operational steps",
+      "status": "pass",
+      "notes": "diff holds code, tests and guide only"
+    },
+    {
+      "kind": "spec",
+      "item": "NG2 / D6: gateway-renamed challenge header not read",
+      "status": "pass",
+      "notes": "only WWW-Authenticate is consulted"
+    },
+    {
+      "kind": "spec",
+      "item": "NG3: no MCP-Connect or UI changes",
+      "status": "pass",
+      "notes": "backend, tests and guide only"
+    },
+    {
+      "kind": "spec",
+      "item": "NG4: tool-call unauthorized replies untouched",
+      "status": "pass",
+      "notes": "invoke_tool and _is_auth_challenge_response unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "NG5: no well-known lookup for 403",
+      "status": "pass",
+      "notes": "_is_downstream_bare_401 requires status 401"
+    },
+    {
+      "kind": "spec",
+      "item": "NG6: failed lookups not remembered",
+      "status": "pass",
+      "notes": "no negative cache added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no codemie-enterprise change or pin bump",
+      "status": "pass",
+      "notes": "no ent sources or dependency manifests in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "D5: path-specific then root; metadata must name the configured URL",
+      "status": "pass",
+      "notes": "delegated to the existing ent discoverer; mcp_resource_url is server_config.url"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: check the MCP-auth flag before building the candidate",
+      "status": "pass",
+      "notes": "is_mcp_auth_enabled wrapper checked before the candidate build"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: leave the 4 current-behaviour tests unchanged",
+      "status": "partial",
+      "notes": "bodies intact, but two resolver tests were renamed; see CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "Testing: new cases patch run_mcp_auth_parallel_discovery_probe",
+      "status": "partial",
+      "notes": "two heal-path cases patch _run_discovery_probe_and_collect_failures instead; see CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "Testing: eligible, each ineligible branch, failed probe and heal flow id covered",
+      "status": "pass",
+      "notes": "all listed branches present, plus extra cases"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "d85996fda and c5ca9bf80 match `EPMCDME-####: Description` with a capitalised description; the branch name is ticket-first"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "source changes are typed and cohesive; new test signatures at test_client.py:293,:327 and test_toolkit_service_auth_resolver.py:2759,:2764,:2786 break Types And Imports"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no security-practices guide in the repo; no concrete defect seen: logged URL is sanitized, body url is only a provenance flag, probe keeps its SSRF controls"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran on a spec-backed diff, and every candidate was checked against source. 2 blocking: new test signatures break the code-quality.md Types And Imports rule, which no Ruff gate enforces (CR-001, CR-002). 3 advisory (bare-401 probe of a templated URL, a test-rename question, the heal-path test seam), 0 deferred, 16 dismissed as noise (code-review-dismissed.local.md); the 2 partial business-review rows are test-process items carried as CR-004 and CR-005.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

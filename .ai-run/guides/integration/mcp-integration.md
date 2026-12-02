@@ -44,3 +44,17 @@ An MCP server may declare usage instructions at handshake. When the `mcpServerIn
 When unset, each process uses its own key. Prompts then differ between instances and restarts, which breaks provider prompt caching, and a warning is logged once per process when instructions are first rendered. A value shorter than 32 characters fails at startup.
 
 Instructions are rendered only for servers whose tools are in the agent's final tool list. Shadowed or filtered servers contribute nothing.
+
+## Bare 401 Routing
+
+MCP-Connect turns a tools/list 401 without `WWW-Authenticate` into `BrokerAuthRequiredException`. `MCPToolkitService` sends it to the discovered OAuth flow, which falls back to the RFC 9728 well-known lookup, only when all of these hold:
+
+- MCP auth is on.
+- The server has a URL.
+- The server has no `auth_config`.
+- The headers have no `{{user.token}}` placeholder.
+- MCP-Connect's body has a top-level `url` (`client.py::is_downstream_server_response`). MCP-Connect's own 401s carry only `error`.
+
+Any other bare 401 goes to the broker login. Global-mode servers are checked against their resolved catalog config. The sign-in repair path (`ensure_discovered_snapshot_for_server`) applies the same rules.
+
+Evidence: `_build_discovery_candidate_from_challenge` and `_is_downstream_bare_401` in `src/codemie/service/mcp/toolkit_service.py`.

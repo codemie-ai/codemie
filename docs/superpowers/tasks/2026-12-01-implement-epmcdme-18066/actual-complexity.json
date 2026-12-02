@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 5,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Changes auth routing between broker login and discovered OAuth for bare 401s. The provenance check (is_downstream_server_response) relies on MCP-Connect's error-body shape, a cross-repo contract with no schema. The existing challenged-401 discovery path covers the OAuth flow itself, so base M, bumped to L for affecting authentication. This is the one dimension that disagrees with calibration example epmcdme-10203 (M, 15): that example has TR S because it carries no auth surface." },
+    { "dimension": "component_scope", "reason": "Two components: the MCPConnectClient provenance helper and the MCPToolkitService discovery-candidate resolver (_is_downstream_bare_401, _build_discovery_candidate_from_challenge, reused by ensure_discovered_snapshot_for_server), plus a guide section. Follows the existing pattern." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat shows 5 files (2 source, 2 test, 1 guide) across src/, tests/ and .ai-run/. 419 insertions, mostly parameterized eligibility and edge-case tests." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authentication (bare 401 now routed to discovered OAuth instead of broker login)"
+  ],
+  "split_recommendation": null
+}

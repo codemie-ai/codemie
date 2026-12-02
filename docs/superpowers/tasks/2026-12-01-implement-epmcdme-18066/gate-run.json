@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18066_mcp-auth-wellknown-fallback",
+  "head": "a08405ee0dd2e6e0f8b1a9ce33c3492d692c1234",
+  "runner": "poetry",
+  "started_at": "2026-12-01T16:05:26Z",
+  "completed_at": "2026-12-01T16:22:40Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1485,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "4123 files left unchanged; working tree not modified."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7754,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 995,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "3782 files checked, 0 missing headers."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 41675,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "8 generic-api-key findings, all in untracked git-ignored local files (.codex/config.toml, .mcp.json.lock, opencode.json, run_claude.sh, local/downloaded-logs-20260825-162017.json x4); none in branch diff. Unchanged from previous run. No Auto-fix defined."
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 349,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: 'scanned ~0 bytes (0) in 39.6ms' - nothing staged (branch commits already exist). Also the codemie-gitleaks pre-commit hook. Enable by staging changes before commit; full-tree coverage is the gitleaks gate."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 421775,
+      "command": "make test",
+      "exit_code": 0,
+      "notes": "41978 passed, 1132 skipped, 6 xfailed. Covers pre-push hook opt-in pytest step (CODEMIE_PREPUSH_ENABLED unset, so the hook would skip it)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage (literal). sonar gate generated coverage.xml itself."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 468570,
+      "command": "make sonar-local",
+      "exit_code": 2,
+      "notes": "Tests for coverage passed (41978 passed); then '[sonar-local] sonar-scanner was not found. Install the official SonarScanner CLI or set SONAR_SCANNER_PATH.' SONAR_TOKEN is set. Fail criterion 'Sonar prerequisites' matched; missing binary is not a Skip-if condition. Enable by installing SonarScanner CLI or setting SONAR_SCANNER_PATH. Covers pre-push hook opt-in sonar step."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 50152,
+      "command": "make verify",
+      "exit_code": 2,
+      "notes": "ruff and license (--fix, 0 headers added) passed; stopped at gitleaks (same 8 findings in git-ignored local files); its test step did not run here (unit gate passed separately)."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Skip if: not opening an MR (this subagent never opens MRs). Required before MR: docker compose stack up (only portainer_agent running now), run 'make test-harness', paste summary into MR '## Test harness'."
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 7,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: '[pre-commit] No staged Python files - skipping Ruff format/fix check.' pre-commit chain steps 'ruff check' and license check are covered by lint and license gates."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 47,
+      "command": "bash scripts/git-hooks/commit_msg.sh <commit-msg-file>",
+      "exit_code": 0,
+      "notes": "All 4 branch commits accepted (EPMCDME-18066: prefix)."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1071,
+      "command": "make check-alembic",
+      "exit_code": 0,
+      "notes": "pre-push hook step 0 (always on); also KRCI task alembic-heads. Both version dirs OK."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 578,
+      "command": "make ruff-changed",
+      "exit_code": 0,
+      "notes": "KRCI changed-checks task. 'strict ruff: no new issue (2 changed Python file(s) checked)'; previous PLR2004 failure resolved by a08405ee0. Not in guide gate list (guide/CI mismatch)."
+    },
+    {
+      "id": "check-deps",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make check-deps",
+      "exit_code": null,
+      "notes": "KRCI changed-checks runs it only when pyproject.toml or poetry.lock change; neither is in the diff."
+    },
+    {
+      "id": "pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml wait-ci-init (.wait-ci-init-template)",
+      "exit_code": null,
+      "notes": "Guide states no pipeline exists, but .gitlab-ci.yml runs pre-ci-guard (wait-ci-init) waiting on external contexts ci-pipeline and compliance-report; requires GitLab/KRCI infrastructure, only an MR pipeline can settle it."
+    }
+  ],
+  "failures": {
+    "gitleaks": "RuleID:      generic-api-key\nEntropy:     4.293661\nFile:        /workspace/run_claude.sh\nLine:        6\nFingerprint: /workspace/run_claude.sh:generic-api-key:6\n\nFinding:     \"CONTEXT7_API_KEY\": \"REDACTED\"\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     4.016284\nFile:        /workspace/opencode.json\nLine:        303\nFingerprint: /workspace/opencode.json:generic-api-key:303\n\nFinding:     ...or='invalid_target' auth_config_id=REDACTED server_name=EPAM Pr...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7284\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7284\n\nFinding:     ... error page served: auth_config_id=REDACTED target_origin=https...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7313\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7313\n\nFinding:     auth_config_id\":\"REDACTED\"\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nTags:        [decoded:base64 decode-depth:1]\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7347\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7347\n\nFinding:     ...stics: result=error auth_config_id=REDACTED opener_present=True...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7855\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7855\n\n4:06PM INF scanned ~98674702 bytes (98.67 MB) in 41.3s\n4:06PM WRN leaks found: 8\nmake: *** [Makefile:68: gitleaks] Error 1",
+    "sonar": "    response = await validation_exception_handler(_request(), RequestValidationError(errors))\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestUploadAndPrepareFiles::test_combined_kept_and_new_over_limit_raises\n  /home/taras_spashchenko/EPAM/cm/codemie/tests/codemie/service/datasource/test_file_datasource_service.py:297: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    FileDatasourceService.upload_and_prepare_files(\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestUploadAndPrepareFiles::test_raises_422_when_json_file_has_invalid_content\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/datasource/file_datasource_service.py:287: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_json_file(file.filename, content)\n\ntests/codemie/service/test_mcp_config_service_auth_crud.py::test_update_rejects_auth_config_id_change_when_credentials_exist\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/mcp_config_service.py:655: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    cls._apply_config_field_update(\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestValidateJsonFile::test_raises_422_on_missing_content_key\n  /home/taras_spashchenko/EPAM/cm/codemie/tests/codemie/service/datasource/test_file_datasource_service.py:416: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_json_file(\"file.json\", content)\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestValidateJsonFile::test_raises_422_on_missing_metadata_key\n  /home/taras_spashchenko/EPAM/cm/codemie/tests/codemie/service/datasource/test_file_datasource_service.py:422: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_json_file(\"file.json\", content)\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestValidateJsonFile::test_raises_422_on_invalid_json_bytes\n  /home/taras_spashchenko/EPAM/cm/codemie/tests/codemie/service/datasource/test_file_datasource_service.py:427: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_json_file(\"file.json\", b\"not-json-content\")\n\ntests/codemie/service/datasource/test_file_datasource_service.py::TestUploadAndPrepareFilesZip::test_upload_and_prepare_files_zip_validates_json_entries\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/datasource/file_datasource_service.py:214: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_json_file(name, content)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/mcp_config_service.py:333: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/mcp_config_service.py:726: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /home/taras_spashchenko/EPAM/cm/codemie/src/codemie/service/mcp_config_service.py:427: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.12.12-final-0 _______________\n\nCoverage XML written to file coverage.xml\n=== 41978 passed, 1132 skipped, 6 xfailed, 749 warnings in 463.00s (0:07:43) ===\n[sonar-local] sonar-scanner was not found. Install the official SonarScanner CLI or set SONAR_SCANNER_PATH.\nmake: *** [Makefile:81: sonar-local] Error 1",
+    "verify": "RuleID:      generic-api-key\nEntropy:     4.293661\nFile:        /workspace/run_claude.sh\nLine:        6\nFingerprint: /workspace/run_claude.sh:generic-api-key:6\n\nFinding:     \"CONTEXT7_API_KEY\": \"REDACTED\"\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     4.016284\nFile:        /workspace/opencode.json\nLine:        303\nFingerprint: /workspace/opencode.json:generic-api-key:303\n\nFinding:     ...or='invalid_target' auth_config_id=REDACTED server_name=EPAM Pr...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7284\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7284\n\nFinding:     ... error page served: auth_config_id=REDACTED target_origin=https...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7313\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7313\n\nFinding:     auth_config_id\":\"REDACTED\"\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nTags:        [decoded:base64 decode-depth:1]\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7347\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7347\n\nFinding:     ...stics: result=error auth_config_id=REDACTED opener_present=True...\nSecret:      REDACTED\nRuleID:      generic-api-key\nEntropy:     3.773684\nFile:        /workspace/local/downloaded-logs-20260825-162017.json\nLine:        7855\nFingerprint: /workspace/local/downloaded-logs-20260825-162017.json:generic-api-key:7855\n\n4:22PM INF scanned ~98674744 bytes (98.67 MB) in 45.3s\n4:22PM WRN leaks found: 8\nmake: *** [Makefile:68: gitleaks] Error 1"
+  }
+}

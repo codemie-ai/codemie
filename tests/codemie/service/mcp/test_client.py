@@ -28,7 +28,12 @@ import httpx
 
 from codemie.core.exceptions import MCPAuthenticationRequiredException
 from codemie.enterprise.mcp_auth.dependencies import MCPPostAuth401Result
-from codemie.service.mcp.client import BUCKET_KEY, MCPConnectClient, MCP_CONNECT_BUCKET_PLACEHOLDER
+from codemie.service.mcp.client import (
+    BUCKET_KEY,
+    MCPConnectClient,
+    MCP_CONNECT_BUCKET_PLACEHOLDER,
+    is_downstream_server_response,
+)
 from codemie.service.mcp.models import (
     MCPBridgeError,
     MCPServerConfig,
@@ -283,6 +288,47 @@ class TestMCPConnectClientListTools:
         assert exc_info.value.message == "Authentication required. Please log in to access the MCP server."
         assert exc_info.value.details == "HTTP 401"
         assert exc_info.value.auth_location == config.BROKER_AUTH_LOCATION_URL
+
+    @pytest.mark.asyncio
+    async def test_list_tools_bare_downstream_401_keeps_http_cause(self, server_config: MCPServerConfig) -> None:
+        """A bare 401 passed through from the downstream server keeps the readable HTTP error as its cause."""
+        client = MCPConnectClient()
+        downstream_url = "https://epam.infongen.com/mcp"
+        request = httpx.Request("POST", client.bridge_endpoint)
+        mock_response = httpx.Response(
+            401,
+            json={"error": "Unauthorized", "url": downstream_url},
+            request=request,
+        )
+
+        with patch("codemie.service.mcp.client.httpx.AsyncClient") as mock_client:
+            mock_client.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_response)
+
+            with pytest.raises(BrokerAuthRequiredException) as exc_info:
+                await client.list_tools(server_config)
+
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, httpx.HTTPStatusError)
+        assert cause.response.json()["url"] == downstream_url
+        assert is_downstream_server_response(cause.response) is True
+
+    @pytest.mark.parametrize(
+        ("response_kwargs", "expected"),
+        [
+            ({"json": {"error": "x", "url": "https://h/mcp"}}, True),
+            ({"json": {"error": "Invalid access token"}}, False),
+            ({"json": {"url": ""}}, False),
+            ({"json": {"url": "  "}}, False),
+            ({"json": {"url": 5}}, False),
+            ({"json": []}, False),
+            ({"content": b"<html>"}, False),
+        ],
+    )
+    def test_is_downstream_server_response(self, response_kwargs: dict[str, object], expected: bool) -> None:
+        """Only MCP-Connect's passed-through downstream body (top-level non-blank url) counts as downstream."""
+        response = httpx.Response(401, **response_kwargs)
+
+        assert is_downstream_server_response(response) is expected
 
     @pytest.mark.asyncio
     async def test_list_tools_json_error(self, server_config):

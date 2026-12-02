@@ -34,6 +34,7 @@ import asyncio
 import hashlib
 import re
 from concurrent.futures import ThreadPoolExecutor
+from http import HTTPStatus
 from typing import ClassVar, Any, Tuple
 from urllib.parse import urlsplit
 
@@ -50,7 +51,7 @@ from codemie.rest_api.security.user_context import get_current_auth_token, get_c
 from codemie.service.mcp.auth_warnings import clear_mcp_auth_warnings, record_mcp_auth_warnings
 from codemie.service.mcp.server_instructions import MCPServerInstructions, make_server_instructions
 from codemie.service.mcp.tools_result import MCPToolsResult
-from codemie.service.mcp.client import MCPConnectClient
+from codemie.service.mcp.client import WWW_AUTHENTICATE_HEADER, MCPConnectClient, is_downstream_server_response
 from codemie.service.mcp.auth_protocol import AuthResolverProtocol
 from codemie.service.security.principal_token_resolver import resolve_current_bearer_token
 from codemie.service.security.token_exchange_service import token_exchange_service
@@ -117,6 +118,13 @@ async def run_mcp_auth_parallel_discovery_probe(
         allowed_private_networks=allowed_private_networks,
         trust_policy_service=trust_policy_service,
     )
+
+
+def is_mcp_auth_enabled() -> bool:
+    """Call enterprise MCP auth flag lazily so core toolkit import does not load enterprise discovery code."""
+    from codemie.enterprise.mcp_auth.dependencies import is_mcp_auth_enabled as _is_mcp_auth_enabled
+
+    return _is_mcp_auth_enabled()
 
 
 async def build_mcp_auth_discovered_auth_gate_payloads(**kwargs: Any) -> list[dict[str, Any]]:
@@ -398,6 +406,8 @@ class MCPToolkitService:
         """Process one enabled server. Returns (tools, auth_failure, discovery_candidate).
 
         Raises MCPToolLoadException when no auth failure or discovery candidate is resolvable.
+        Re-raises BrokerAuthRequiredException unless MCP auth is on and it carries the downstream
+        server's own bare 401, which becomes a well-known metadata discovery candidate.
         """
         try:
             server_tools = cls._process_single_mcp_server(
@@ -431,6 +441,15 @@ class MCPToolkitService:
             if auth_payload is not None:
                 return None, auth_payload, None
             disc_candidate = cls._build_discovery_candidate_from_challenge(resolved_server, exc)
+            if disc_candidate is None:
+                raise
+            return None, None, disc_candidate
+        except BrokerAuthRequiredException as exc:
+            if not is_mcp_auth_enabled():
+                raise
+            disc_candidate = cls._build_discovery_candidate_from_challenge(
+                cls._with_resolved_catalog_config(mcp_server), exc
+            )
             if disc_candidate is None:
                 raise
             return None, None, disc_candidate
@@ -625,20 +644,28 @@ class MCPToolkitService:
     def _build_discovery_candidate_from_challenge(
         cls,
         mcp_server: MCPServerDetails,
-        exc: MCPToolLoadException,
+        exc: MCPToolLoadException | BrokerAuthRequiredException,
     ) -> dict[str, Any] | None:
         server_config = mcp_server.config
         if server_config is None or server_config.auth_config is not None or not server_config.url:
             return None
 
-        cause = exc.__cause__
-        if not isinstance(cause, httpx.HTTPStatusError):
-            return None
+        if isinstance(exc, BrokerAuthRequiredException):
+            if not cls._is_downstream_bare_401(server_config, exc):
+                return None
+            # No challenge header: the discovery probe falls back to the RFC 9728 well-known lookup.
+            www_authenticate = None
+            sanitized_url = cls._sanitize_url_for_log(server_config.url)
+            logger.info(f"Bare 401 routed to well-known metadata lookup: url={sanitized_url}")
+        else:
+            cause = exc.__cause__
+            if not isinstance(cause, httpx.HTTPStatusError):
+                return None
 
-        response = cause.response
-        www_authenticate = response.headers.get("WWW-Authenticate")
-        if response.status_code != 401 or not www_authenticate:
-            return None
+            response = cause.response
+            www_authenticate = response.headers.get("WWW-Authenticate")
+            if response.status_code != 401 or not www_authenticate:
+                return None
 
         return {
             "server_name": mcp_server.name,
@@ -649,6 +676,23 @@ class MCPToolkitService:
             "www_authenticate_header": www_authenticate,
             "allow_issuer_prefix_match": server_config.allow_issuer_prefix_match,
         }
+
+    @classmethod
+    def _is_downstream_bare_401(cls, server_config: MCPServerConfig, exc: BrokerAuthRequiredException) -> bool:
+        """Tell the downstream server's own bare 401 apart from a broker login demand.
+
+        Legacy ``{{user.token}}`` servers authenticate through the broker, and a 401 that
+        MCP-Connect raised itself carries no downstream ``url``; both keep the broker login.
+        """
+        if cls._legacy_token_resolver.can_handle(server_config):
+            return False
+        cause = cls._find_http_status_error(exc)
+        return (
+            cause is not None
+            and cause.response.status_code == HTTPStatus.UNAUTHORIZED
+            and cause.response.headers.get(WWW_AUTHENTICATE_HEADER) is None
+            and is_downstream_server_response(cause.response)
+        )
 
     @staticmethod
     def _mcp_server_from_config(mcp_config: Any) -> MCPServerDetails:
@@ -687,11 +731,11 @@ class MCPToolkitService:
                 skip_auth_resolution=True,
             )
             return None
-        except MCPToolLoadException as exc:
+        except (MCPToolLoadException, BrokerAuthRequiredException) as exc:
             candidate = cls._build_discovery_candidate_from_challenge(mcp_server, exc)
             if candidate is None:
                 return None
-        except (MCPAuthenticationRequiredException, BrokerAuthRequiredException):
+        except MCPAuthenticationRequiredException:
             return None
 
         auth_failures, _ = cls._run_discovery_probe_and_collect_failures(

@@ -53,6 +53,7 @@ X_MCP_CONNECT_BUCKET: Final[str] = "X-MCP-Connect-Bucket"
 BUCKET_KEY: Final[str] = 'BUCKET_KEY'
 WWW_AUTHENTICATE_HEADER: Final[str] = "WWW-Authenticate"
 AUTH_DISCOVERY_STATUS_CODES: Final[frozenset[int]] = frozenset({401, 403})
+MCP_CONNECT_DOWNSTREAM_URL_KEY: Final[str] = "url"
 
 
 class MCPConnectClient:
@@ -414,6 +415,25 @@ def _error_message_from_http_status_error(error: httpx.HTTPStatusError) -> str:
         return error.response.json().get('error', error.response.text[:500])
     except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
         return error.response.text[:500]
+
+
+def is_downstream_server_response(response: httpx.Response) -> bool:
+    """Tell whether an MCP-Connect error response was passed through from the downstream MCP server.
+
+    MCP-Connect builds a downstream error as ``{"error": ..., "url": <server url>}``
+    (mcpc ``utils/errors.py:243-246``, ``build_downstream_error_response``) and flattens that
+    body to the top level of its reply (mcpc ``main.py:234-235``). Its own 401s carry only
+    ``error`` (mcpc ``server/middleware.py:48-66``), so a non-blank top-level ``url`` is the
+    provenance marker.
+    """
+    try:
+        body = response.json()
+    except ValueError:  # json.JSONDecodeError and UnicodeDecodeError both subclass ValueError
+        return False
+    if not isinstance(body, dict):
+        return False
+    downstream_url = body.get(MCP_CONNECT_DOWNSTREAM_URL_KEY)
+    return isinstance(downstream_url, str) and bool(downstream_url.strip())
 
 
 def _get_headers(bucket_no: int, server_config: MCPServerConfig) -> dict[str, str]:

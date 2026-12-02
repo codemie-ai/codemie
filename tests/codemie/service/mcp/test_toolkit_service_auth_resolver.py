@@ -18,6 +18,8 @@ import asyncio
 import hashlib
 import math
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -38,6 +40,7 @@ from codemie.service.mcp.models import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.mcp.toolkit_service import LegacyTokenResolver, MCPToolkitService
+from codemie.service.security.token_providers.base_provider import BrokerAuthRequiredException
 
 
 @pytest.fixture(autouse=True)
@@ -128,6 +131,24 @@ def _wrapped_tool_load_error(
     tool_error = MCPToolLoadException(server_name, RuntimeError("generic wrapper"))
     tool_error.__cause__ = http_error
     return tool_error
+
+
+BARE_401_SERVER_URL = "https://mcp.example.com/api/mcp"
+DOWNSTREAM_BARE_401_BODY = {"error": "Unauthorized", "url": BARE_401_SERVER_URL}
+
+
+def _bare_401_broker_error(body: object = None, *, with_cause: bool = True) -> BrokerAuthRequiredException:
+    """Broker exception shaped as client.py:207-212 raises it; default body is MCP-Connect's downstream shape."""
+    broker_error = BrokerAuthRequiredException(
+        message="Authentication required. Please log in to access the MCP server.",
+        auth_location="https://broker.example.com/login",
+        details="HTTP 401",
+    )
+    if with_cause:
+        request = httpx.Request("POST", "https://bridge.example.com/bridge")
+        response = httpx.Response(401, json=DOWNSTREAM_BARE_401_BODY if body is None else body, request=request)
+        broker_error.__cause__ = httpx.HTTPStatusError("401 Unauthorized", request=request, response=response)
+    return broker_error
 
 
 def _wrapped_client_value_error_tool_load_error(server_name: str, status_code: int) -> MCPToolLoadException:
@@ -564,7 +585,7 @@ def test_get_mcp_server_tools_does_not_discover_auth_configured_or_403_challenge
     mock_probe.assert_not_called()
 
 
-def test_get_mcp_server_tools_does_not_discover_401_without_www_authenticate() -> None:
+def test_get_mcp_server_tools_does_not_discover_tool_load_error_with_bare_401() -> None:
     challenged = _build_mcp_server(
         name="missing-www-authenticate",
         url="https://mcp.example.com/api/mcp",
@@ -581,6 +602,212 @@ def test_get_mcp_server_tools_does_not_discover_401_without_www_authenticate() -
                     MCPToolkitService.get_mcp_server_tools([challenged], user_id="user-1")
 
     mock_probe.assert_not_called()
+
+
+def _build_bare_401_server(**overrides: object) -> MCPServerDetails:
+    return _build_mcp_server(
+        **{
+            "name": "bare-401",
+            "mcp_config_id": "mcp-bare",
+            "url": BARE_401_SERVER_URL,
+            "transport_type": "streamable-http",
+            **overrides,
+        }
+    )
+
+
+@contextmanager
+def _patched_tool_loading(
+    process_side_effect: object,
+    *,
+    probe_side_effect: object = None,
+    resolve_side_effect: object = lambda s: s,
+    mcp_auth_enabled: bool = True,
+) -> Iterator[SimpleNamespace]:
+    """Patch the seams a bare-401 tool-loading test crosses; yields the probe and catalog-resolution mocks."""
+    with (
+        patch.object(MCPToolkitService, "get_instance", return_value=MagicMock()),
+        patch.object(MCPToolkitService, "_process_single_mcp_server", side_effect=process_side_effect),
+        patch("codemie.service.mcp.toolkit_service.is_mcp_auth_enabled", return_value=mcp_auth_enabled),
+        patch.object(MCPAccessControlService, "resolve_catalog_config", side_effect=resolve_side_effect) as resolve,
+        patch(
+            "codemie.service.mcp.toolkit_service.run_mcp_auth_parallel_discovery_probe",
+            side_effect=probe_side_effect,
+        ) as probe,
+    ):
+        yield SimpleNamespace(probe=probe, resolve=resolve)
+
+
+def _capturing_probe(captured_candidates: list[dict[str, object]]):
+    async def _probe(candidates: list[dict[str, object]], **_kwargs: object) -> list[object]:
+        captured_candidates.extend(candidates)
+        return []
+
+    return _probe
+
+
+def _assert_bare_401_keeps_broker(
+    mcp_server: MCPServerDetails,
+    broker_error: BrokerAuthRequiredException,
+    resolve_side_effect: object = lambda s: s,
+) -> None:
+    with _patched_tool_loading(broker_error, resolve_side_effect=resolve_side_effect) as mocks:
+        with pytest.raises(BrokerAuthRequiredException) as exc_info:
+            MCPToolkitService.get_mcp_server_tools([mcp_server], user_id="user-1")
+
+    assert exc_info.value is broker_error
+    mocks.probe.assert_not_called()
+
+
+def test_get_mcp_server_tools_bare_downstream_401_becomes_discovery_candidate() -> None:
+    captured_candidates: list[dict[str, object]] = []
+
+    with _patched_tool_loading(_bare_401_broker_error(), probe_side_effect=_capturing_probe(captured_candidates)):
+        with pytest.raises(MCPAuthenticationRequiredException):
+            MCPToolkitService.get_mcp_server_tools([_build_bare_401_server()], user_id="user-1")
+
+    assert len(captured_candidates) == 1
+    candidate = captured_candidates[0]
+    assert candidate["www_authenticate_header"] is None
+    assert candidate["mcp_resource_url"] == BARE_401_SERVER_URL
+    assert candidate["mcp_config_id"] == "mcp-bare"
+
+
+def test_get_mcp_server_tools_catalog_bare_401_uses_resolved_config() -> None:
+    catalog_url = "https://catalog.example.com/api/mcp"
+    catalog_server = MCPServerDetails(name="catalog-bare", enabled=True, mcp_config_id="mcp-catalog", config=None)
+    resolved_server = _build_bare_401_server(name="catalog-bare", mcp_config_id="mcp-catalog", url=catalog_url)
+    captured_candidates: list[dict[str, object]] = []
+
+    with _patched_tool_loading(
+        _bare_401_broker_error(),
+        probe_side_effect=_capturing_probe(captured_candidates),
+        resolve_side_effect=lambda _s: resolved_server,
+    ):
+        with pytest.raises(MCPAuthenticationRequiredException):
+            MCPToolkitService.get_mcp_server_tools([catalog_server], user_id="user-1")
+
+    assert [candidate["mcp_resource_url"] for candidate in captured_candidates] == [catalog_url]
+    assert captured_candidates[0]["mcp_config_id"] == "mcp-catalog"
+    assert captured_candidates[0]["www_authenticate_header"] is None
+
+
+@pytest.mark.parametrize(
+    ("mcp_server", "broker_error", "resolve_side_effect"),
+    [
+        pytest.param(
+            _build_bare_401_server(headers={"Authorization": "Bearer {{user.token}}"}),
+            _bare_401_broker_error(),
+            lambda s: s,
+            id="legacy-token-placeholder",
+        ),
+        pytest.param(
+            _build_bare_401_server(),
+            _bare_401_broker_error({"error": "Invalid access token"}),
+            lambda s: s,
+            id="mcp-connect-own-401",
+        ),
+        pytest.param(
+            _build_bare_401_server(auth_config={"id": "auth-1", "auth_type": "oauth2"}),
+            _bare_401_broker_error(),
+            lambda s: s,
+            id="auth-config-set",
+        ),
+        pytest.param(
+            _build_bare_401_server(url=None),
+            _bare_401_broker_error(),
+            lambda s: s,
+            id="no-url",
+        ),
+        pytest.param(
+            _build_bare_401_server(),
+            _bare_401_broker_error(with_cause=False),
+            lambda s: s,
+            id="no-http-cause",
+        ),
+        pytest.param(
+            MCPServerDetails(name="catalog-unresolved", enabled=True, mcp_config_id="mcp-gone", config=None),
+            _bare_401_broker_error(),
+            lambda _s: None,
+            id="catalog-unresolved",
+        ),
+    ],
+)
+def test_get_mcp_server_tools_bare_401_ineligible_keeps_broker(
+    mcp_server: MCPServerDetails,
+    broker_error: BrokerAuthRequiredException,
+    resolve_side_effect: object,
+) -> None:
+    _assert_bare_401_keeps_broker(mcp_server, broker_error, resolve_side_effect)
+
+
+def test_get_mcp_server_tools_catalog_broker_server_bare_401_keeps_broker() -> None:
+    catalog_server = MCPServerDetails(name="catalog-broker", enabled=True, mcp_config_id="mcp-broker", config=None)
+    resolved_server = _build_bare_401_server(
+        name="catalog-broker",
+        mcp_config_id="mcp-broker",
+        headers={"Authorization": "Bearer {{user.token}}"},
+    )
+
+    _assert_bare_401_keeps_broker(catalog_server, _bare_401_broker_error(), lambda _s: resolved_server)
+
+
+def test_get_mcp_server_tools_bare_401_mcp_auth_disabled_keeps_broker() -> None:
+    broker_error = _bare_401_broker_error()
+
+    with _patched_tool_loading(broker_error, mcp_auth_enabled=False) as mocks:
+        with pytest.raises(BrokerAuthRequiredException) as exc_info:
+            MCPToolkitService.get_mcp_server_tools([_build_bare_401_server()], user_id="user-1")
+
+    assert exc_info.value is broker_error
+    mocks.probe.assert_not_called()
+    mocks.resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("failure_reason", ["timeout", "no_trusted_authorization_server"])
+def test_get_mcp_server_tools_bare_401_failed_probe_yields_warning(failure_reason: str) -> None:
+    from codemie.service.mcp.auth_warnings import get_mcp_auth_warnings
+
+    discovery_result = SimpleNamespace(server_name="bare-401", status="discovery_failed", failure_reason=failure_reason)
+
+    async def _probe(candidates: list[dict[str, object]], **_kwargs: object) -> list[object]:
+        return [discovery_result]
+
+    with _patched_tool_loading(_bare_401_broker_error(), probe_side_effect=_probe):
+        with pytest.raises(MCPAuthenticationRequiredException) as exc_info:
+            MCPToolkitService.get_mcp_server_tools([_build_bare_401_server()], user_id="user-1")
+
+    warnings = get_mcp_auth_warnings(clear=True)
+    assert len(warnings) == 1
+    assert warnings[0]["status"] == "discovery_failed"
+    assert warnings[0]["mcp_config_id"] == "mcp-bare"
+    assert f"Discovery failed: {failure_reason}." in warnings[0]["error_context"]
+    assert exc_info.value.payload["servers"] == warnings
+
+
+def test_get_mcp_server_tools_batches_bare_and_challenged_401() -> None:
+    bare = _build_bare_401_server()
+    challenged = _build_bare_401_server(
+        name="challenged",
+        mcp_config_id="mcp-challenged",
+        url="https://challenged.example.com/api/mcp",
+    )
+    challenge = 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"'
+
+    def _process_server(*, mcp_server: MCPServerDetails, **_: object) -> list[MagicMock]:
+        if mcp_server.name == "bare-401":
+            raise _bare_401_broker_error()
+        raise _wrapped_tool_load_error(mcp_server.name, 401, challenge)
+
+    captured_candidates: list[dict[str, object]] = []
+
+    with _patched_tool_loading(_process_server, probe_side_effect=_capturing_probe(captured_candidates)) as mocks:
+        with pytest.raises(MCPAuthenticationRequiredException):
+            MCPToolkitService.get_mcp_server_tools([bare, challenged], user_id="user-1")
+
+    assert mocks.probe.call_count == 1
+    assert [candidate["server_name"] for candidate in captured_candidates] == ["bare-401", "challenged"]
+    assert [candidate["www_authenticate_header"] for candidate in captured_candidates] == [None, challenge]
 
 
 def test_get_mcp_server_tools_does_not_discover_url_less_http_metadata() -> None:
@@ -2499,7 +2726,9 @@ def test_ensure_discovered_snapshot_returns_none_when_no_401(monkeypatch) -> Non
     assert result is None
 
 
-def test_ensure_discovered_snapshot_returns_none_when_401_has_no_www_authenticate(monkeypatch) -> None:
+def test_ensure_discovered_snapshot_returns_none_when_tool_load_error_has_bare_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from codemie.service.mcp.models import MCPToolLoadException
     from codemie.service.mcp.toolkit_service import MCPToolkitService
 
@@ -2527,6 +2756,58 @@ def test_ensure_discovered_snapshot_returns_none_when_401_has_no_www_authenticat
     )
 
     assert result is None
+
+
+def test_ensure_discovered_snapshot_returns_flow_id_on_bare_downstream_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    mcp_config = _make_mcp_config_for_c(config_id="cfg-bare", name="bare", url=BARE_401_SERVER_URL)
+    broker_error = _bare_401_broker_error()
+    captured_candidates: list[dict[str, object]] = []
+
+    def _probe_runner(
+        cls: type[MCPToolkitService], *, discovery_candidates: list[dict[str, object]], **_kwargs: object
+    ) -> tuple[list[dict[str, str]], list[object]]:
+        captured_candidates.extend(discovery_candidates)
+        return [{"discovered_flow_id": "flow-healed-1"}], []
+
+    monkeypatch.setattr(
+        MCPToolkitService,
+        "_process_single_mcp_server",
+        classmethod(lambda cls, **kwargs: (_ for _ in ()).throw(broker_error)),
+    )
+    monkeypatch.setattr(MCPToolkitService, "_run_discovery_probe_and_collect_failures", classmethod(_probe_runner))
+
+    result = MCPToolkitService.ensure_discovered_snapshot_for_server(
+        mcp_config=mcp_config,
+        user_id="user-1",
+        session_binding_hash="binding-hash-1",
+    )
+
+    assert result == "flow-healed-1"
+    assert len(captured_candidates) == 1
+    assert captured_candidates[0]["www_authenticate_header"] is None
+
+
+def test_ensure_discovered_snapshot_placeholder_bare_401_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    mcp_config = _make_mcp_config_for_c(config_id="cfg-broker", name="broker", url=BARE_401_SERVER_URL)
+    mcp_config.config.headers = {"Authorization": "Bearer {{user.token}}"}
+    broker_error = _bare_401_broker_error()
+    probe_runner = MagicMock()
+
+    monkeypatch.setattr(
+        MCPToolkitService,
+        "_process_single_mcp_server",
+        classmethod(lambda cls, **kwargs: (_ for _ in ()).throw(broker_error)),
+    )
+    monkeypatch.setattr(MCPToolkitService, "_run_discovery_probe_and_collect_failures", probe_runner)
+
+    result = MCPToolkitService.ensure_discovered_snapshot_for_server(
+        mcp_config=mcp_config,
+        user_id="user-1",
+        session_binding_hash="binding-hash-1",
+    )
+
+    assert result is None
+    probe_runner.assert_not_called()
 
 
 def test_ensure_discovered_snapshot_returns_none_on_mcp_auth_required(monkeypatch) -> None:
