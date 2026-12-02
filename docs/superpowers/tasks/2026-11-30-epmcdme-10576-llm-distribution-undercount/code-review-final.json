@@ -1,0 +1,80 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fix-later accepted; no blocking findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fix-later accepted; no blocking findings"
+    }
+  ],
+  "reviewed_head": "f46346cc732b98d35d97335c495430a7a5c83261",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran; acceptance n/a (no spec), blind/verification-gap not in balanced profile. 1 advisory kept (empty-key bucket may skew page size/total); 2 dismissed (alias-across-pages is pre-existing design, workflow docs do emit llm_model at workflow_monitoring_service.py:148).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/analytics/handlers/llm_handler.py",
+      "line": 176,
+      "title": "Empty-key bucket dropped after pagination slice",
+      "problem": "The parser skips null/empty-key buckets after the ES page is fetched, so a page may return fewer rows than per_page and a cardinality-based total may count the dropped bucket.",
+      "impact": "Narrow trigger: only when docs with missing or empty llm_model exist; at most one row of drift. Reachability unconfirmed. Skipping empty keys is the requested behavior.",
+      "recommendation": "Optionally exclude empty llm_model in the ES query so page size and total stay consistent.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 subject in range matches the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2 changed files (llm_handler.py 6-line change in a 187-line module, plus its test file); no Module Cohesion, typing or license-header rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security guides cover dependency and image remediation only; no dependency or image files changed; no concrete security issue seen in the change list"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran; acceptance n/a (no spec), blind/verification-gap not in balanced profile. 1 advisory kept (empty-key bucket may skew page size/total); 2 dismissed (alias-across-pages is pre-existing design, workflow docs do emit llm_model at workflow_monitoring_service.py:148).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

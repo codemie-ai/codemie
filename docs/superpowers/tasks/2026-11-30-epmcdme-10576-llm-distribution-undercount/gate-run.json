@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-10576_llm-distribution-undercount",
+  "head": "f46346cc732b98d35d97335c495430a7a5c83261",
+  "runner": "poetry",
+  "started_at": "2026-11-30T16:00:12Z",
+  "completed_at": "2026-11-30T16:10:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "command": "make ruff (run as ruff format --check + ruff check on changed files)",
+      "status": "PASS",
+      "exit_code": 0,
+      "notes": "scoped to 2 changed files"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "command": "make license-check",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "command": "pytest tests/codemie/service/analytics tests/codemie/rest_api/routers/test_analytics.py",
+      "status": "PASS",
+      "exit_code": 0,
+      "notes": "2266 passed, 5 skipped; scoped per caller"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make build",
+      "notes": "out of caller scope"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make gitleaks",
+      "notes": "needs Docker; not run; CI owes it"
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "environment limitation on Windows ('C:\\Program' not recognized); CI owes it"
+    }
+  ],
+  "failures": {}
+}

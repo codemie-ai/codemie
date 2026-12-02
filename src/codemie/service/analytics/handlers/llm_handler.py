@@ -47,6 +47,7 @@ MODEL_NAME_MAPPING: dict[str, list[str]] = {
     "claude-4-5-sonnet": [
         "claude-4-5-sonnet",
         "claude-sonnet-4-5-20250929",
+        "claude-sonnet-4-5",
     ],
     "claude-4-5-haiku-20251001": [
         "converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -148,6 +149,7 @@ class LLMHandler:
                     MetricName.CLI_TOOL_USAGE_TOTAL.value,
                     MetricName.CLI_AGENT_USAGE_TOTAL.value,
                     MetricName.LLM_PROXY_REQUESTS_TOTAL.value,
+                    MetricName.WORKFLOW_EXECUTION_TOTAL.value,
                 ],
                 time_period=time_period,
                 start_date=start_date,
@@ -194,7 +196,9 @@ class LLMHandler:
     def _parse_llms_usage_result(self, result: dict) -> list[dict]:
         """Parse result for LLMs usage."""
         buckets = result.get("aggregations", {}).get("paginated_results", {}).get("buckets", [])
-        rows = [{"model_name": bucket["key"], "total_requests": bucket["doc_count"]} for bucket in buckets]
+        rows = [
+            {"model_name": bucket["key"], "total_requests": bucket["doc_count"]} for bucket in buckets if bucket["key"]
+        ]
         logger.debug(f"Parsed llms-usage result: total_model_buckets={len(buckets)}, rows_parsed={len(rows)}")
         return rows
 
