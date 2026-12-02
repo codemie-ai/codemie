@@ -290,7 +290,6 @@ def _built_s_kwargs(*, assistant_policy, request_policy=None, floor=None, name="
                 assistant, request, allow_tool_confirmation=True
             ),
             build_context=context,
-            is_root=False,
             create_subagent_executors=lambda **_: [],
             get_subagent_descriptions=lambda a, u: {},
         )

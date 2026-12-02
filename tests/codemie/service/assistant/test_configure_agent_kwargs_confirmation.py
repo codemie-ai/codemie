@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
+from codemie.configs import config
 from codemie.core.models import ToolCallPolicy
 from codemie.rest_api.models.assistant import ToolPermissionsConfig
 from codemie.service.assistant.assistant_engine_builder import (
@@ -51,7 +51,6 @@ def _run_configure(*, request_policy, assistant_policy):
                 assistant, request, allow_tool_confirmation=True
             ),
             build_context=SubagentBuildContext(),
-            is_root=True,
             create_subagent_executors=lambda **_: [],
             get_subagent_descriptions=lambda a, u: {},
         )
@@ -98,7 +97,7 @@ def test_no_request_policy_auto_approve_assistant_leaves_confirmation_off():
     )
 
 
-def _run_configure_full(*, request_policy, assistant_policy):
+def _run_configure_full(*, request_policy, assistant_policy, smart_tool_selection_enabled=False):
     """Return the full agent_kwargs dict (not just require_tool_confirmation)."""
     agent_kwargs = {}
     assistant = MagicMock()
@@ -120,12 +119,11 @@ def _run_configure_full(*, request_policy, assistant_policy):
             request_uuid="uuid-1",
             thread_generator=MagicMock(),
             llm_model="gpt-4",
-            smart_tool_selection_enabled=False,
+            smart_tool_selection_enabled=smart_tool_selection_enabled,
             resolved_policy=LangGraphAssistantBuilder.resolve_tool_policy(
                 assistant, request, allow_tool_confirmation=True
             ),
             build_context=SubagentBuildContext(),
-            is_root=True,
             create_subagent_executors=lambda **_: [],
             get_subagent_descriptions=lambda a, u: {},
         )
@@ -164,7 +162,7 @@ def test_tool_call_policy_uses_assistant_policy_when_no_request_override():
     assert kwargs["tool_call_policy"] == ToolCallPolicy.APPROVE_FOR_ME
 
 
-def _configure_with(*, resolved, is_root, children):
+def _configure_with(*, resolved, children):
     agent_kwargs = {}
     tree = LangGraphAssistantBuilder.configure_agent_kwargs(
         agent_kwargs=agent_kwargs,
@@ -177,7 +175,6 @@ def _configure_with(*, resolved, is_root, children):
         smart_tool_selection_enabled=False,
         resolved_policy=resolved,
         build_context=SubagentBuildContext(),
-        is_root=is_root,
         create_subagent_executors=lambda **_: list(children),
         get_subagent_descriptions=lambda a, u: {"S": "s"},
     )
@@ -196,7 +193,7 @@ def test_tree_flag_is_own_or_any_child_and_subagents_are_the_executors():
     auto = ResolvedToolPolicy(policy=ToolCallPolicy.AUTO_APPROVE, requires_confirmation=False)
     quiet, loud = _handle(tree=False), _handle(tree=True)
 
-    tree, kwargs = _configure_with(resolved=auto, is_root=True, children=[quiet, loud])
+    tree, kwargs = _configure_with(resolved=auto, children=[quiet, loud])
 
     assert tree is True
     assert kwargs["require_tool_confirmation"] is False
@@ -204,7 +201,7 @@ def test_tree_flag_is_own_or_any_child_and_subagents_are_the_executors():
     # The built agents travel beside their graphs, so the status report can ask their tools what they wrote
     assert kwargs["subagent_agents"] == [quiet.agent, loud.agent]
 
-    tree, _ = _configure_with(resolved=auto, is_root=True, children=[quiet])
+    tree, _ = _configure_with(resolved=auto, children=[quiet])
     assert tree is False
 
 
@@ -227,7 +224,6 @@ def test_building_a_confirming_tree_creates_no_conversation_row(can_resume_pause
             smart_tool_selection_enabled=False,
             resolved_policy=asks,
             build_context=SubagentBuildContext(can_resume_pause=can_resume_pause),
-            is_root=True,
             create_subagent_executors=lambda **_: [_handle(tree=True)],
             get_subagent_descriptions=lambda a, u: {},
         )
@@ -265,7 +261,6 @@ def _configure(resolved: ResolvedToolPolicy, handles):
         smart_tool_selection_enabled=False,
         resolved_policy=resolved,
         build_context=SubagentBuildContext(),
-        is_root=False,
         create_subagent_executors=lambda **_: list(handles),
         get_subagent_descriptions=lambda a, u: {},
     )
@@ -296,3 +291,38 @@ def test_a_confirming_child_raises_the_flag_and_its_siblings_are_not_rebuilt():
     assert tree is True
     assert agent_kwargs["tree_requires_confirmation"] is True
     assert agent_kwargs["subagents"] == ["s1-graph", "s2-graph"]
+
+
+@pytest.mark.parametrize(
+    ("smart_on", "expected_limit"),
+    [(True, None), (False, config.TOOL_SELECTION_LIMIT)],
+    ids=["smart-on-uncapped", "smart-off-config-limit"],
+)
+def test_omitted_tool_selection_limit_is_derived_from_smart_flag(smart_on, expected_limit):
+    """The builder is the single source of the limit rule: Smart ON is uncapped, OFF is the config limit."""
+    kwargs = _run_configure_full(
+        request_policy=None,
+        assistant_policy=ToolCallPolicy.AUTO_APPROVE,
+        smart_tool_selection_enabled=smart_on,
+    )
+    assert kwargs["tool_selection_limit"] == expected_limit
+
+
+def test_explicit_tool_selection_limit_is_forwarded_unchanged():
+    agent_kwargs = {}
+    LangGraphAssistantBuilder.configure_agent_kwargs(
+        agent_kwargs=agent_kwargs,
+        assistant=MagicMock(),
+        user=MagicMock(),
+        request=MagicMock(),
+        request_uuid="uuid-1",
+        thread_generator=MagicMock(),
+        llm_model="gpt-4",
+        smart_tool_selection_enabled=True,
+        resolved_policy=ResolvedToolPolicy(ToolCallPolicy.AUTO_APPROVE, False),
+        build_context=SubagentBuildContext(),
+        tool_selection_limit=7,
+        create_subagent_executors=lambda **_: [],
+        get_subagent_descriptions=lambda a, u: {},
+    )
+    assert agent_kwargs["tool_selection_limit"] == 7

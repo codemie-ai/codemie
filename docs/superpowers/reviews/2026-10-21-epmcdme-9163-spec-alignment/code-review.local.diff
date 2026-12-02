@@ -1,0 +1,3146 @@
+diff --git a/.ai-run/guides/development/security-patterns.md b/.ai-run/guides/development/security-patterns.md
+index b192c19fb..a4835c651 100644
+--- a/.ai-run/guides/development/security-patterns.md
++++ b/.ai-run/guides/development/security-patterns.md
+@@ -34,3 +34,20 @@ never actually sent.
+ | Guessing what a malformed payload meant | Reject it explicitly (error or `None`) |
+ 
+ Evidence: strict UTF-8 decode with explicit rejection at `src/codemie/triggers/bindings/gitlab_webhook_security.py:68`.
++
++## Smart Tool Selection Permission Boundary
++
++Known design trade-off (EPMCDME-9163), not an oversight: with Smart Tool Selection ON, the tool lookup is not scoped to the assistant's manually configured toolkits. Any indexed tool can reach an assistant when the query ranks it, and it runs with the invoking user's credentials, so a shared assistant scoped to read-only tools can gain write tools.
++
++| Gated under Smart ON | Not gated under Smart ON |
++|---|---|
++| Web search and web scraper tools (`webSearch` customer flag and request `enable_web_search`) | Jira, GitLab, Slack, cloud, email and FileSystem write tools |
++| Code executor (`dynamicCodeInterpreter` flag, request `enable_code_interpreter`, operator setting) | Any tool without a flag mapping |
++| Workspace image generation (assistant `enable_image_generation`, not disabled by the request; owner sign-off 2026-10-20) | |
++| Git tools (stay manual-gated) | |
++
++Evidence: `gated_tool_names` in `src/codemie/service/tools/smart_toolkit_universe.py`.
++
++Author integration settings reach only the tools the author selected. A lookup tool gets the author's `settings` and `auto_credentials_lookup`, toolkit-level and tool-level, only when the author selected a tool with the same name in the same-name toolkit (matched by toolkit and tool name). Lookup tools the author did not select get no author settings, even in an author-configured toolkit. They resolve credentials like any lookup tool, from the invoking user's and project defaults. A lookup toolkit that mixes both becomes two entries with the same toolkit name: a `ToolKitDetails` with the author's settings and only the selected tools, and a plain `ToolKit` with the rest. Feature-flag tools and skill tools are never merged into an entry that carries settings. Evidence: `apply_author_integration_settings` in `src/codemie/service/tools/smart_toolkit_universe.py` and `ToolkitService._add_flag_tools`.
++
++Closing the gap needs a product decision (a deny-by-default allowlist of tool categories, or per-user entitlements), not a code-only fix. Do not widen or narrow this gating as a side effect of another change; raise it with the owner and record the sign-off.
+diff --git a/docs/superpowers/specs/smart-tools-runtime-behavior.md b/docs/superpowers/specs/smart-tools-runtime-behavior.md
+new file mode 100644
+index 000000000..b2377977b
+--- /dev/null
++++ b/docs/superpowers/specs/smart-tools-runtime-behavior.md
+@@ -0,0 +1,158 @@
++# Smart Tools runtime behavior (backend)
++
++Ticket: EPMCDME-9163. Describes what the backend does with Smart Tools ON and OFF, and what the
++`tool_selection_limit` means at each stage.
++
++## Effective smart mode
++
++- Derivation, unchanged: `smart_tool_selection_enabled = config.TOOL_SELECTION_ENABLED and assistant.smart_tool_selection_enabled`
++  (`src/codemie/service/assistant_service.py`, `build_agent`).
++- `assistant.smart_tool_selection_enabled` stays a stable boolean. The API schema does not change.
++- `config.TOOL_SELECTION_LIMIT` is 3 and is the OFF limit.
++
++## Limit semantics per stage
++
++| Stage | Smart ON | Smart OFF |
++|---|---|---|
++| Agent assembly (`LangGraphAssistantBuilder.configure_agent_kwargs`, the only place the rule is derived) | `tool_selection_limit=None`, forwarded as-is | `tool_selection_limit=config.TOOL_SELECTION_LIMIT` (3) |
++| `LangGraphAgent.__init__` (`resolve_tool_selection_limit`) | Explicit `None` is kept (uncapped). Omitted or non-positive resolves to `config.TOOL_SELECTION_LIMIT` | Explicit value is kept; omitted or non-positive resolves to `config.TOOL_SELECTION_LIMIT` |
++| `create_smart_react_agent` | Selector `default_limit` becomes `config.TOOL_SELECTION_LIMIT` for `None` or non-positive values, used only as a bounded fallback count | Selector `default_limit` = limit |
++| `SmartToolSelector.select_tools(limit)` | `None` is uncapped: ranked, available tools are returned up to `TOOL_SELECTION_MAX_BOUND_TOOLS` (128), with a warning reporting the dropped count. Omitted or `0` uses `default_limit` (`0` never reaches the lookup as a zero search) | Truncates to `limit`; omitted or `0` uses `default_limit` |
++| Selector search over-fetch | Lookup receives `limit=None` | Lookup receives `limit * 2` (6 for the default) |
++| Empty selection fallback | `get_default_tools(count=default_limit)`, never `None` (`None` would return the whole registry) | `get_default_tools(count=limit)` |
++| `ToolkitLookupService.get_tools_by_query(limit)` | `None` builds `SearchAndRerankTool(top_k=None)`. Omitted default is still 5 | Same as before |
++| `SearchAndRerankTool` KNN | `k` = `MAX_KNN_CANDIDATES` (10000); `num_candidates = min(3 * k, 10000)` = 10000; `similarity = TOOL_SELECTION_MIN_SIMILARITY` (0.3) when set | `k = top_k * 3`, no `similarity` |
++| `SearchAndRerankTool` text search | `size = TEXT_SEARCH_SIZE` (100), unchanged; can still contribute up to 100 hits that the similarity cutoff does not filter | Same |
++| RRF rerank | Returns all fused results (`top_k` is `None`) | Returns `top_k` |
++
++No fixed numeric substitute is used for `None` in the lookup or the selector. The ON path is bounded by
++relevance and by a provider-safety ceiling:
++
++| Setting (`src/codemie/configs/config.py`) | Default | Meaning |
++|---|---|---|
++| `TOOL_SELECTION_MIN_SIMILARITY` | `0.3` | Minimum KNN similarity for `top_k=None` requests. `None` disables the cutoff. Env-overridable; validated as `None` or a cosine in [-1, 1] |
++| `TOOL_SELECTION_MAX_BOUND_TOOLS` | `128` | Most tools bound under Smart ON (the OpenAI and Azure maximum), applied in the selector, in `get_tools`, and on the supervisor toolset when the assistant has subagents (`_cap_supervisor_tools` reserves the handoff tools' slots and keeps the rest in assembly order, with a warning when it cuts). Validated as at least 1 |
++
++- Metric: the tools index uses **cosine**. `get_elasticsearch` (`core/dependecies.py`) passes no
++  `distance_strategy`, and langchain-elasticsearch defaults to `DistanceStrategy.COSINE`, so `similarity` is a
++  raw cosine value. `0.3` was not calibrated against a live index: calibrate it per deployment with a few
++  known queries ("create jira ticket", "search code", "send email").
++- Each Smart ON request still makes two relevance-bounded lookups (one in `get_tools`, one in the selector).
++  No cache is added. The selector re-selects only while no tools are selected, so it runs once per run.
++
++## Toolkit universe (`ToolkitService.get_tools`)
++
++Smart ON:
++
++- Manual tool picks are ignored. The toolkit universe is the **relevance-bounded lookup plus skill toolkits**.
++  The lookup query is `ToolkitLookupService.build_search_query_with_history(request)`.
++- The lookup (`get_tools_by_query(limit=None, max_tools=TOOL_SELECTION_MAX_BOUND_TOOLS,
++  exclude_tool_names=<gated tools>)`) drops the gated tools below from the flat reranked tool list, then keeps
++  the first `TOOL_SELECTION_MAX_BOUND_TOOLS` tools in rank order (with a warning when it cuts), and only then
++  groups them by toolkit. A toolkit's low-ranked tools therefore never crowd out higher-ranked tools in later
++  toolkits, and gated tools take no slot. The result is filtered by the gates again, so the gate holds
++  whatever the lookup returns; toolkits left empty are dropped.
++- Author integration settings apply only to the lookup tools the author selected, matched by
++  (toolkit name, tool name). Those tools go into a `ToolKitDetails` entry carrying the author toolkit's
++  `settings` and `auto_credentials_lookup`, and each keeps its own tool-level ones. Lookup tools the author did
++  not select get no author settings, toolkit-level or tool-level, and resolve credentials like any lookup tool
++  (user and project defaults). A lookup toolkit that mixes both is split into two entries with the same name:
++  the author `ToolKitDetails` with only the selected tools, and a plain `ToolKit` with the rest. Downstream
++  code handles the duplicate name: `get_core_tools` resolves each entry with its own details, `has_toolkit`
++  and the FileAnalysis check use `any`, and `add_tools_with_creds` builds each toolkit name once (its
++  `filter_tools` already unions the tools of all same-name entries). Manual tools missing from the lookup are
++  never added back.
++- Skill toolkits (resolved through `SkillContributionsResolver`) are appended whole when their name is new.
++  When the name is already in the universe, the skill contributes only the tools missing from it, as a copy of
++  the skill toolkit holding just those tools (a second entry with the same name, see above). The copy keeps the
++  skill toolkit's own details, so skill tools never inherit a lookup or author entry's settings. Smart OFF keeps
++  the skip-by-name merge.
++- Code tools are not gated by `assistant.toolkits`. They are added whenever a CODE context exists.
++- Git tools stay gated by `assistant.toolkits` under smart ON, by decision (earlier review cycle; treated as a
++  security exception because git tools include write-capable actions and need repo credentials). This is an
++  accepted exception to the story's "all relevant integrations" criterion, confirmed by the author on 2026-10-15. A CODE context
++  with no manual `GIT` entry gets code tools and no git tools. The git branch of `add_context_tools` is not
++  threaded with the smart flag. Pinned by
++  `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_code_context_without_manual_toolkits_adds_no_git_tools`.
++- Lookup results are filtered before the augment step by the gates below. Each gated tool is blocked
++  under the same condition that adds it on the manual path. The manual toolkit list is not an upper bound.
++
++| Gated tools (name) | Allowed only when | Source of the condition |
++|---|---|---|
++| `config.DYNAMIC_WEB_SEARCH_TOOLS` (`google_search_tool_json`, `tavily_search_results_json`, `web_scrapper`) | customer feature `webSearch` AND request `enable_web_search` | `_augment_toolkits_with_feature_flags` |
++| `config.DYNAMIC_CODE_INTERPRETER_TOOLS` (`code_executor`) | customer feature `dynamicCodeInterpreter` AND request `enable_code_interpreter` AND `FileSystemToolkit._is_code_executor_enabled()` | `_augment_toolkits_with_feature_flags` |
++| `GENERATE_WORKSPACE_IMAGE_TOOL_V2` (`generate_workspace_image_v2`) | assistant `enable_image_generation is True` AND a request that does not set `enable_image_generation=False` | `_append_workspace_image_tool_if_enabled` |
++
++Tools not in this table are ungated by feature flags. This includes the other FileSystem tools and every
++other lookup toolkit, because no flag or entitlement mapping exists for them in the code. There is no
++per-user entitlement check: the per-user inputs are the request opt-ins above.
++- Feature-flag additions (web search adds the Research tools, code interpreter adds the FileSystem
++  `code_executor`) apply on top of the universe. Under Smart ON they are decided by **tool presence** only:
++  each flag tool missing from the universe is added on its own, so a lookup that ranked only `web_scrapper`
++  still gets Google and Tavily search. Missing tools go into a copy of the same-name plain lookup `ToolKit`
++  when one exists, otherwise into a new entry; an entry that carries settings (`ToolKitDetails`) is never
++  extended. Smart OFF keeps the old rule, where an existing same-name toolkit or any present flag tool blocks
++  the addition.
++
++Smart OFF:
++
++- The universe is `_merge_skill_toolkits(assistant)` (manual toolkits plus skill toolkits). Unchanged.
++- No semantic lookup runs.
++- Code-tool inclusion still follows `assistant.toolkits`.
++
++## Fallbacks
++
++| Condition | Behavior |
++|---|---|
++| Empty or absent query | No lookup. Universe is `_merge_skill_toolkits(assistant)`. Deterministic, no exception |
++| Lookup raises (for example ES error) | `ToolkitLookupService.get_tools_by_query` returns `[]` (existing broad except); universe is `_merge_skill_toolkits(assistant)` |
++| Lookup returns `[]` (disabled lookup, nothing above the similarity cutoff, or everything gated) | Universe is `_merge_skill_toolkits(assistant)` |
++| The fallback is empty too | No core toolkits; a `SmartToolLookup` warning is logged |
++| Selector raises | `select_tools` returns `([], [])` and the agent falls back to bounded defaults |
++| Selection returns no tools | `get_default_tools(count=<bounded count>)` |
++
++## Acceptance matrix
++
++| Requirement | Test |
++|---|---|
++| ON forwards `tool_selection_limit=None`; OFF forwards the config limit (builder is the single source) | `tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py::test_omitted_tool_selection_limit_is_derived_from_smart_flag`, `tests/codemie/service/test_assistant_service_smart_mode.py::TestConfigureLanggraphAgentToolSelectionLimit` |
++| Limit normalisation (`NOT_GIVEN`/non-positive gives the default, `None` stays uncapped) | `tests/codemie/core/test_not_given.py::test_resolve_tool_selection_limit` |
++| Explicit `None` survives `LangGraphAgent`; omitted resolves to config | `tests/codemie/service/test_assistant_service_smart_mode.py::TestLangGraphAgentToolSelectionLimit` |
++| ON returns all ranked relevant tools; the lookup gets `limit=None` | `tests/codemie/agents/test_smart_tool_selection.py::TestUncappedToolSelection` |
++| ON selection is capped at 128 tools with a warning | `tests/codemie/agents/test_smart_tool_selection.py::TestUncappedToolSelection::test_uncapped_selection_respects_provider_ceiling` |
++| ON supervisor (subagents) toolset is capped at 128 tools, handoff tools kept; OFF is never capped | `tests/codemie/agents/test_langgraph_supervisor_tool_ceiling.py` |
++| ON lookup blocks the workspace image tool unless the assistant enables image generation and the request does not disable it | `tests/codemie/service/tools/test_smart_toolkit_universe.py::TestImageGenerationGate` |
++| ON fallback is bounded, never `None` | `tests/codemie/agents/test_smart_tool_selection.py::TestUncappedToolSelection::test_none_limit_fallback_is_bounded_default`, `::test_smart_react_agent_zero_limit_gets_bounded_default_count` (0 and `None`) |
++| Lookup `limit=None` reaches the real `SearchAndRerankTool` and returns toolkits; omitted default is 5 | `tests/codemie/service/tools/test_toolkit_lookup_service.py::TestToolkitLookupLimit` |
++| `top_k=None` uses the candidate ceiling; text search size unchanged | `tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py::TestUncappedTopK` |
++| `top_k=None` KNN carries the similarity cutoff; `top_k=int` does not | `tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py::TestRelevanceBoundedKnn` |
++| ON ignores manual tool picks; the lookup runs with `limit=None` | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_get_tools_smart_on_ignores_manual_toolkit_subset` |
++| ON keeps skill toolkits next to the lookup, including skill tools missing from a same-name lookup toolkit | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_with_query_keeps_skill_toolkits`, `::test_smart_on_skill_tool_already_in_lookup_is_not_duplicated`, `::TestMergeSkillToolkits::test_get_tools_smart_selection_keeps_skill_toolkits` |
++| ON lookup tools the author selected inherit the author's integration settings; unselected tools get none, a mixed toolkit is split, and a duplicated toolkit name is built once | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_lookup_toolkit_inherits_author_toolkit_settings`, `::test_smart_on_lookup_tool_inherits_author_tool_settings`, `::test_smart_on_author_tool_in_another_toolkit_is_not_inherited`, `::test_smart_on_partial_selection_splits_author_and_plain_entries`, `::test_smart_on_unselected_tools_of_author_toolkit_get_no_settings`, `::test_add_tools_with_creds_builds_a_duplicated_toolkit_name_once`, `tests/codemie/service/tools/test_toolkit_web_search_flag.py::test_smart_on_flag_tools_are_not_merged_into_an_author_settings_entry` |
++| ON empty, failed or fully gated lookup falls back to `_merge_skill_toolkits`, with a warning when that is empty | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_lookup_failure_falls_back_to_assistant_toolkits`, `::test_smart_on_lookup_filtered_to_empty_falls_back`, `::test_smart_on_empty_fallback_logs_warning` |
++| ON `get_tools` lookup is capped at 128 tools over the ranked tool order, gated tools take no slot, exactly the ceiling is not truncated | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_lookup_capped_at_max_bound_tools_with_gated_tools_excluded`, `tests/codemie/service/tools/test_toolkit_lookup_service.py::TestToolkitLookupRankedCap` |
++| ON adds flag tools by tool presence; OFF still blocks on a same-name toolkit | `tests/codemie/service/tools/test_toolkit_web_search_flag.py::test_smart_on_code_interpreter_added_when_lookup_returns_file_system_without_executor`, `::test_smart_on_research_added_when_lookup_returns_research_without_web_search`, `::test_smart_off_existing_file_system_still_blocks_code_interpreter`, `::test_smart_on_lookup_with_only_web_scrapper_still_gets_the_search_tools`, `::test_smart_on_web_search_tool_in_another_toolkit_does_not_block_the_others` |
++| OFF preserves manual toolkits and the skill merge | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_get_tools_smart_off_preserves_manual_toolkits` |
++| ON includes feature-flag toolkits | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_includes_feature_flag_toolkits` |
++| ON empty query is deterministic, does not raise, and falls back to `_merge_skill_toolkits` | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_empty_query_falls_back_deterministically`, `::test_smart_on_empty_query_falls_back_to_merged_skill_toolkits` |
++| ON code tools are not gated by manual config | `tests/codemie/service/tools/test_toolkit_service.py::TestToolkitService::test_smart_on_code_tools_not_gated_by_manual_config` |
++| End-to-end ON is uncapped through selector and mocked-ES lookup | `tests/codemie/agents/test_smart_tool_selection.py::TestSmartModeAcceptance::test_smart_on_uses_dynamic_runtime_unbounded_selection` |
++| End-to-end OFF keeps the legacy cap and over-fetch | `tests/codemie/agents/test_smart_tool_selection.py::TestSmartModeAcceptance::test_smart_off_uses_legacy_manual_behavior` |
++
++## Known consequences of ON
++
++- Code tools appear with a CODE context under ON even when the manual toolkit list is empty.
++
++## Verification commands
++
++```
++poetry run pytest tests/codemie/agents/test_smart_tool_selection.py \
++  tests/codemie/service/tools/test_toolkit_service.py \
++  tests/codemie/service/tools/test_toolkit_lookup_service.py \
++  tests/codemie/service/tools/test_toolkit_web_search_flag.py \
++  tests/codemie/configs/test_config_tool_selection.py \
++  tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py \
++  tests/codemie/service/test_assistant_service_smart_mode.py \
++  tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py \
++  tests/codemie/core/test_not_given.py -v
++```
+diff --git a/src/codemie/agents/langgraph_agent.py b/src/codemie/agents/langgraph_agent.py
+index b9ca4ef7c..9668eebf6 100644
+--- a/src/codemie/agents/langgraph_agent.py
++++ b/src/codemie/agents/langgraph_agent.py
+@@ -114,11 +114,34 @@ from codemie.service.llm_service.llm_service import LLMService
+ from codemie.service.llm_service.utils import set_llm_context
+ from codemie.templates.agents.assistant_base import markdown_response_prompt, supervisor_result_synthesis_prompt
+ from codemie.core.exceptions import MCPAuthenticationRequiredException, TokenLimitExceededException
++from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit, resolve_tool_selection_limit
+ from codemie.core.otel_tracing import get_otel_context_for_thread, propagated_span, record_exception_on_span, traced
+ 
+ __all__ = ["LangGraphAgent", "_SupervisorChunkContext", "_SupervisorHandoffTracker"]
+ 
+ 
++def _cap_supervisor_tools(
++    tools: list[BaseTool],
++    handoff_tools: list[BaseTool],
++    smart_tool_selection_enabled: bool,
++    max_tools: int,
++) -> list[BaseTool]:
++    """Supervisor toolset: under Smart ON, at most `max_tools` tools, keeping every handoff tool.
++
++    Handoff tools are what the supervisor delegates through, so their slots are reserved; the rest are kept
++    in assembly order (lookup tools first, in ranked order). Smart OFF binds the toolset unchanged.
++    """
++    if not smart_tool_selection_enabled:
++        return tools + handoff_tools
++    room = max(max_tools - len(handoff_tools), 0)
++    if len(tools) > room:
++        logger.warning(
++            f"SmartToolSelection: Supervisor toolset capped at the provider tool ceiling. "
++            f"Max={max_tools}, Handoffs={len(handoff_tools)}, Dropped={len(tools) - room}"
++        )
++    return tools[:room] + handoff_tools
++
++
+ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
+     # When this agent is run as part of a workflow (instead of natively within LangGraph),
+     # LangGraph overrides the max_concurrency of all subgraphs.
+@@ -162,7 +185,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
+         assistant: Optional[AssistantBase] = None,
+         override_global_checkpointer: bool = True,
+         smart_tool_selection_enabled: Optional[bool] = False,
+-        tool_selection_limit: Optional[int] = None,
++        tool_selection_limit: ToolSelectionLimit = NOT_GIVEN,
+         subagents: Optional[list] = None,
+         subagent_descriptions: Optional[dict[str, str]] = None,
+         trace_context=None,
+@@ -217,7 +240,9 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
+         # 1. Dynamic tool selection (selecting subset from available tools)
+         # 2. Smart tool lookup (finding tools when no toolkits configured)
+         self.smart_tool_selection_enabled = smart_tool_selection_enabled
+-        self.tool_selection_limit = tool_selection_limit or config.TOOL_SELECTION_LIMIT
++        # None (smart mode) means uncapped and must survive construction. Omitted and 0 keep the pre-smart
++        # meaning of "no limit given" (as do negatives) and resolve to the config value.
++        self.tool_selection_limit = resolve_tool_selection_limit(tool_selection_limit, config.TOOL_SELECTION_LIMIT)
+         self.require_tool_confirmation = require_tool_confirmation
+         self.tool_call_policy = tool_call_policy
+         self.is_subagent = is_subagent
+@@ -296,7 +321,13 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
+ 
+     def _build_supervisor_agent(self, llm, system_prompt: str):
+         handoff_tools = self._create_handoff_tools()
+-        all_tools = (self.tools or []) + handoff_tools
++        # The supervisor binds its tools directly (no SmartToolSelector), so Smart ON caps them here.
++        all_tools = _cap_supervisor_tools(
++            self.tools or [],
++            handoff_tools,
++            smart_tool_selection_enabled=self.smart_tool_selection_enabled,
++            max_tools=config.TOOL_SELECTION_MAX_BOUND_TOOLS,
++        )
+         # EPMCDME-14859: a resolved handoff whose sub-agent itself called a tool is replayed to
+         # the supervisor with that nested exchange positioned before the supervisor's own
+         # handoff call (see _pop_matching_supervisor_call in supervisor/history.py) so nothing is
+diff --git a/src/codemie/agents/smart_react_agent.py b/src/codemie/agents/smart_react_agent.py
+index ba969474b..0021002ff 100644
+--- a/src/codemie/agents/smart_react_agent.py
++++ b/src/codemie/agents/smart_react_agent.py
+@@ -36,6 +36,7 @@ from codemie.agents.smart_tool_selector import SmartToolSelector
+ from codemie.agents.smart_tool_state import SmartToolState, ToolRegistry
+ from codemie.configs import config
+ from codemie.configs.logger import logger
++from codemie.core.not_given import resolve_tool_selection_limit
+ 
+ 
+ def create_smart_react_agent(
+@@ -46,7 +47,7 @@ def create_smart_react_agent(
+     response_format: Optional[Union[dict, BaseModel]] = None,
+     name: Optional[str] = None,
+     tool_selection_enabled: bool = False,
+-    tool_selection_limit: int = 3,
++    tool_selection_limit: int | None = 3,
+     parallel_tool_calls: Optional[bool] = None,
+     pre_model_hook: Optional[Callable[[dict], dict]] = None,
+ ):
+@@ -93,7 +94,8 @@ def create_smart_react_agent(
+     tool_registry_obj = ToolRegistry(tools)
+     tool_selector = SmartToolSelector(
+         tool_registry=tool_registry_obj.registry,
+-        default_limit=tool_selection_limit,
++        # None (uncapped smart mode) and non-positive limits still need a bounded fallback count for empty selections.
++        default_limit=_bounded_limit(tool_selection_limit),
+     )
+     logger.info(f"SmartReactAgent: Dynamic tool selection enabled (total={len(tools)}, limit={tool_selection_limit})")
+ 
+@@ -155,7 +157,7 @@ def _build_smart_react_workflow(
+     tools: list[BaseTool],
+     tool_registry_obj: ToolRegistry,
+     tool_selector: SmartToolSelector,
+-    tool_selection_limit: int,
++    tool_selection_limit: int | None,
+     prompt: Optional[str],
+     response_format: Optional[Union[dict, BaseModel]],
+     name: Optional[str],
+@@ -215,10 +217,16 @@ def _build_smart_react_workflow(
+     return workflow
+ 
+ 
++def _bounded_limit(tool_selection_limit: int | None) -> int:
++    """Bounded tool count: the explicit limit, or the configured default if it is uncapped (None) or non-positive."""
++    default = config.TOOL_SELECTION_LIMIT
++    return resolve_tool_selection_limit(tool_selection_limit, default) or default
++
++
+ def _execute_tool_selection(
+     state: SmartToolState,
+     tool_selector: SmartToolSelector,
+-    tool_selection_limit: int,
++    tool_selection_limit: int | None,
+ ) -> dict:
+     """Select relevant tools based on the current message."""
+     messages = state.get("messages", [])
+@@ -227,7 +235,7 @@ def _execute_tool_selection(
+     if not last_message:
+         # No messages yet, use default tools
+         logger.debug("ToolSelectionNode: No messages, using default tools")
+-        tool_ids, tool_instances = tool_selector.get_default_tools(count=tool_selection_limit)
++        tool_ids, tool_instances = tool_selector.get_default_tools(count=tool_selector.default_limit)
+     else:
+         # Extract query from last message and select tools
+         tool_ids, tool_instances = _select_tools_for_message(
+@@ -249,7 +257,7 @@ def _execute_tool_selection(
+ def _select_tools_for_message(
+     last_message,
+     tool_selector: SmartToolSelector,
+-    tool_selection_limit: int,
++    tool_selection_limit: int | None,
+     message_history: list,
+ ) -> tuple[list[str], list[BaseTool]]:
+     """Select tools based on the message content using semantic search."""
+@@ -266,7 +274,7 @@ def _select_tools_for_message(
+     # Fallback if selection returns no tools
+     if not tool_instances:
+         logger.warning("ToolSelectionNode: Selection returned no tools, using defaults")
+-        return tool_selector.get_default_tools(count=tool_selection_limit)
++        return tool_selector.get_default_tools(count=tool_selector.default_limit)
+ 
+     return tool_ids, tool_instances
+ 
+diff --git a/src/codemie/agents/smart_tool_selector.py b/src/codemie/agents/smart_tool_selector.py
+index 312277162..72907bded 100644
+--- a/src/codemie/agents/smart_tool_selector.py
++++ b/src/codemie/agents/smart_tool_selector.py
+@@ -20,9 +20,12 @@ Elasticsearch-based semantic search infrastructure via ToolkitLookupService.
+ 
+ from typing import Optional
+ 
++from langchain_core.messages import BaseMessage
+ from langchain_core.tools import BaseTool
+ 
++from codemie.configs import config
+ from codemie.configs.logger import logger
++from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit, resolve_tool_selection_limit
+ 
+ # Import directly to avoid circular import with service/__init__.py
+ from codemie_tools.base.models import ToolKit
+@@ -69,8 +72,8 @@ class SmartToolSelector:
+     def select_tools(
+         self,
+         query: str,
+-        limit: Optional[int] = None,
+-        history: Optional[list] = None,
++        limit: ToolSelectionLimit = NOT_GIVEN,
++        history: list[BaseMessage] | None = None,
+     ) -> tuple[list[str], list[BaseTool]]:
+         """
+         Select relevant tools using semantic search.
+@@ -82,7 +85,8 @@ class SmartToolSelector:
+ 
+         Args:
+             query: User query or task description
+-            limit: Maximum number of tools to select (uses default_limit if None)
++            limit: Maximum number of tools to select. Omitted or 0 uses default_limit; an explicit None is
++                uncapped (every ranked, available tool is eligible, bounded only by the search ceilings).
+             history: Optional conversation history for building context-aware queries
+ 
+         Returns:
+@@ -97,7 +101,8 @@ class SmartToolSelector:
+             >>> print([t.name for t in tools])
+             ['search_code', 'read_file', 'list_files']
+         """
+-        limit = limit or self.default_limit
++        # Omitted and non-positive (0) limits keep the pre-smart meaning of "no limit given": use default_limit.
++        limit = resolve_tool_selection_limit(limit, self.default_limit)
+ 
+         # Build context-aware query if history is provided
+         search_query = self._build_search_query(query, history)
+@@ -115,7 +120,7 @@ class SmartToolSelector:
+         try:
+             # Get more results than needed for better selection quality
+             # The reranking in ToolkitLookupService will help surface the best matches
+-            search_limit = limit * 2
++            search_limit = None if limit is None else limit * 2
+ 
+             toolkits = ToolkitLookupService.get_tools_by_query(
+                 query=search_query,
+@@ -208,7 +213,7 @@ class SmartToolSelector:
+ 
+         return query
+ 
+-    def _extract_tool_names(self, toolkits: list[ToolKit], limit: int) -> list[str]:
++    def _extract_tool_names(self, toolkits: list[ToolKit], limit: int | None) -> list[str]:
+         """
+         Extract tool names from ToolKit objects.
+ 
+@@ -234,25 +239,49 @@ class SmartToolSelector:
+         tool_names = []
+ 
+         for toolkit in toolkits:
++            if self._limit_reached(tool_names, limit):
++                break
++
+             if not hasattr(toolkit, 'tools'):
+                 logger.warning(f"SmartToolSelector: ToolKit object missing 'tools' attribute. Toolkit={toolkit}")
+                 continue
+ 
+-            for tool in toolkit.tools:
+-                if len(tool_names) >= limit:
+-                    break
++            self._append_tool_names(toolkit.tools, tool_names, limit)
+ 
+-                if hasattr(tool, 'name'):
+-                    tool_names.append(tool.name)
+-                else:
+-                    logger.warning(f"SmartToolSelector: Tool object missing 'name' attribute. Tool={tool}")
++        logger.debug(f"SmartToolSelector: Extracted {len(tool_names)} tool names from {len(toolkits)} toolkits")
+ 
+-            if len(tool_names) >= limit:
++        if limit is not None:
++            return tool_names[:limit]
++        return self._apply_provider_ceiling(tool_names)
++
++    @staticmethod
++    def _apply_provider_ceiling(tool_names: list[str]) -> list[str]:
++        """Keep at most TOOL_SELECTION_MAX_BOUND_TOOLS ranked names, so uncapped selection stays bindable."""
++        ceiling = config.TOOL_SELECTION_MAX_BOUND_TOOLS
++        if len(tool_names) <= ceiling:
++            return tool_names
++        logger.warning(
++            f"SmartToolSelector: Uncapped selection exceeds the provider ceiling, keeping the top ranked tools. "
++            f"Ceiling={ceiling}, Dropped={len(tool_names) - ceiling}"
++        )
++        return tool_names[:ceiling]
++
++    @staticmethod
++    def _limit_reached(tool_names: list[str], limit: int | None) -> bool:
++        """Return True when a limit is set and already met."""
++        return limit is not None and len(tool_names) >= limit
++
++    @classmethod
++    def _append_tool_names(cls, tools: list[BaseTool], tool_names: list[str], limit: int | None) -> None:
++        """Append names of the given tools to tool_names, stopping once the limit is reached."""
++        for tool in tools:
++            if cls._limit_reached(tool_names, limit):
+                 break
+ 
+-        logger.debug(f"SmartToolSelector: Extracted {len(tool_names)} tool names from {len(toolkits)} toolkits")
+-
+-        return tool_names[:limit]
++            if hasattr(tool, 'name'):
++                tool_names.append(tool.name)
++            else:
++                logger.warning(f"SmartToolSelector: Tool object missing 'name' attribute. Tool={tool}")
+ 
+     def get_default_tools(self, count: int = 2) -> tuple[list[str], list[BaseTool]]:
+         """
+diff --git a/src/codemie/configs/config.py b/src/codemie/configs/config.py
+index 22b8ad2ed..fb4e2f26a 100644
+--- a/src/codemie/configs/config.py
++++ b/src/codemie/configs/config.py
+@@ -808,6 +808,13 @@ class Config(BaseSettings):
+     TOOL_SELECTION_THRESHOLD: int = 3
+     # Maximum number of tools to select per query
+     TOOL_SELECTION_LIMIT: int = 3
++    # Minimum KNN similarity for the uncapped (Smart ON) tool lookup, so it returns relevant tools rather than the
++    # whole index. Raw cosine (the tools index uses the ElasticsearchStore default metric); calibrate per
++    # deployment. None disables the cutoff; any other value must be a cosine similarity in [-1, 1].
++    TOOL_SELECTION_MIN_SIMILARITY: float | None = Field(default=0.3, ge=-1.0, le=1.0)
++    # Provider-safety ceiling on tools bound in Smart ON (uncapped) mode: OpenAI and Azure reject more than 128.
++    # At least 1: a zero or negative ceiling would empty or mis-slice the Smart ON universe.
++    TOOL_SELECTION_MAX_BOUND_TOOLS: int = Field(default=128, ge=1)
+     # Tool search configuration for semantic tool indexing and selection
+     TOOLS_INDEX_NAME: str = "codemie_tools"
+ 
+diff --git a/src/codemie/core/not_given.py b/src/codemie/core/not_given.py
+new file mode 100644
+index 000000000..3efcbcf5a
+--- /dev/null
++++ b/src/codemie/core/not_given.py
+@@ -0,0 +1,36 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++from __future__ import annotations
++
++from enum import Enum
++
++
++class _NotGiven(Enum):
++    NOT_GIVEN = "not_given"
++
++
++# Marks an argument the caller did not pass, so an explicit None (e.g. an uncapped tool selection limit) stays
++# distinct. An enum member (not a bare object()) so type checkers can narrow it out of the union.
++NOT_GIVEN = _NotGiven.NOT_GIVEN
++
++# tool_selection_limit: a count, None for uncapped (smart mode), or NOT_GIVEN to use the default.
++ToolSelectionLimit = int | None | _NotGiven
++
++
++def resolve_tool_selection_limit(limit: ToolSelectionLimit, default: int) -> int | None:
++    """Normalise a tool selection limit: NOT_GIVEN or non-positive gives default, None stays uncapped."""
++    if limit is NOT_GIVEN or (limit is not None and limit <= 0):
++        return default
++    return limit
+diff --git a/src/codemie/service/assistant/assistant_engine_builder.py b/src/codemie/service/assistant/assistant_engine_builder.py
+index 3147ae9ea..f812e5ece 100644
+--- a/src/codemie/service/assistant/assistant_engine_builder.py
++++ b/src/codemie/service/assistant/assistant_engine_builder.py
+@@ -18,7 +18,9 @@ from typing import Any, Callable
+ 
+ from langgraph.graph.state import CompiledStateGraph
+ 
++from codemie.configs import config
+ from codemie.configs.logger import logger
++from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit
+ from codemie.core.models import AssistantChatRequest, ToolCallPolicy
+ from codemie.core.utils import dedupe_preserve_order
+ from codemie.core.thread import MessageQueue
+@@ -288,10 +290,17 @@ class LangGraphAssistantBuilder:
+         smart_tool_selection_enabled: bool,
+         *,
+         allow_tool_confirmation: bool = False,
++        tool_selection_limit: ToolSelectionLimit = NOT_GIVEN,
+         create_subagent_executors: Callable[..., list[CompiledStateGraph[Any, Any, Any, Any]]],
+         get_subagent_descriptions: Callable[[Assistant, User], dict[str, str]],
+     ) -> None:
+         agent_kwargs["smart_tool_selection_enabled"] = smart_tool_selection_enabled
++        # Not given: derive from the smart flag (None when ON, config limit when OFF),
++        # so an omitted argument can never contradict the flag.
++        if tool_selection_limit is NOT_GIVEN:
++            tool_selection_limit = None if smart_tool_selection_enabled else config.TOOL_SELECTION_LIMIT
++        # None is the uncapped smart-mode limit and is forwarded as-is (no numeric substitute).
++        agent_kwargs["tool_selection_limit"] = tool_selection_limit
+ 
+         from codemie.service.tool_permissions_service import ToolPermissionsService
+ 
+diff --git a/src/codemie/service/search_and_rerank/tool.py b/src/codemie/service/search_and_rerank/tool.py
+index 13d437f3a..ed58cdb61 100644
+--- a/src/codemie/service/search_and_rerank/tool.py
++++ b/src/codemie/service/search_and_rerank/tool.py
+@@ -24,6 +24,7 @@ from typing import List, Tuple, Any, ClassVar
+ 
+ from langchain_core.documents import Document
+ 
++from codemie.configs import config
+ from codemie.configs.logger import logger
+ from codemie.core.dependecies import get_embeddings_model
+ from codemie.service.llm_service.llm_service import llm_service
+@@ -58,7 +59,7 @@ class SearchAndRerankTool(SearchAndRerankBase):
+     """
+ 
+     query: str
+-    top_k: int
++    top_k: int | None
+     index_name: str
+     tool_names_filter: List[str] | None = None
+ 
+@@ -71,7 +72,7 @@ class SearchAndRerankTool(SearchAndRerankBase):
+         """Validate attributes after dataclass initialization."""
+         if not self.query:
+             raise ValueError("Query cannot be empty")
+-        if self.top_k <= 0:
++        if self.top_k is not None and self.top_k <= 0:
+             raise ValueError("top_k must be a positive integer")
+         if not self.index_name:
+             raise ValueError("index_name cannot be empty")
+@@ -137,7 +138,12 @@ class SearchAndRerankTool(SearchAndRerankBase):
+             query_vector = embeddings.embed_query(self.query)
+ 
+             # Calculate KNN parameters
+-            knn_top_k = self.top_k * self.KNN_MULTIPLIER
++            # top_k=None (no caller cap) searches up to the candidate ceiling.
++            knn_top_k = (
++                self.MAX_KNN_CANDIDATES
++                if self.top_k is None
++                else min(self.top_k * self.KNN_MULTIPLIER, self.MAX_KNN_CANDIDATES)
++            )
+             num_candidates = min(self.KNN_MULTIPLIER * knn_top_k, self.MAX_KNN_CANDIDATES)
+ 
+             # Build filter for tool names if provided
+@@ -154,6 +160,9 @@ class SearchAndRerankTool(SearchAndRerankBase):
+                 "num_candidates": num_candidates,
+                 "query_vector": query_vector,
+             }
++            # The uncapped lookup is bounded by relevance: only tools above the minimum similarity come back.
++            if self.top_k is None and config.TOOL_SELECTION_MIN_SIMILARITY is not None:
++                knn["similarity"] = config.TOOL_SELECTION_MIN_SIMILARITY
+ 
+             # Execute KNN search
+             search_results = self.es.search(
+diff --git a/src/codemie/service/tools/smart_toolkit_universe.py b/src/codemie/service/tools/smart_toolkit_universe.py
+new file mode 100644
+index 000000000..677562cc3
+--- /dev/null
++++ b/src/codemie/service/tools/smart_toolkit_universe.py
+@@ -0,0 +1,166 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Smart ON toolkit universe: shaping the semantic lookup result into the toolkits an assistant gets.
++
++`ToolkitService.get_tools` runs the lookup and the fallback; the helpers here gate, cap and annotate the
++lookup result. The permission boundary is described in the Smart Tool Selection Permission Boundary
++section of `.ai-run/guides/development/security-patterns.md`.
++"""
++
++from __future__ import annotations
++
++from typing import Any
++
++from codemie_tools.base.models import Tool, ToolKit
++
++from codemie.configs import config
++from codemie.configs.customer_config import customer_config
++from codemie.configs.logger import logger
++from codemie.core.models import AssistantChatRequest
++from codemie.rest_api.models.assistant import Assistant, ToolDetails, ToolKitDetails
++from codemie.service.skills.skill_contributions import SkillContributionsResolver
++
++
++def gated_tool_names(request: AssistantChatRequest | None, assistant: Assistant) -> set[str]:
++    """Names of the lookup tools whose gate is closed for this customer, assistant and request.
++
++    Each gated tool is blocked under the same condition that dynamically adds it on the manual path:
++    web search tools (`config.DYNAMIC_WEB_SEARCH_TOOLS`) need the `webSearch` customer flag and the
++    request's `enable_web_search`; the code executor (`config.DYNAMIC_CODE_INTERPRETER_TOOLS`) needs
++    `dynamicCodeInterpreter`, the request's `enable_code_interpreter`, and the operator-level code executor
++    setting; the workspace image tool needs the assistant's `enable_image_generation` and a request that does
++    not explicitly disable it (`_append_workspace_image_tool_if_enabled`). Tools with no such mapping are never
++    gated.
++    """
++    from codemie_tools.data_management.file_system.toolkit import FileSystemToolkit
++    from codemie_tools.data_management.workspace.tools_vars import GENERATE_WORKSPACE_IMAGE_TOOL_V2
++
++    web_search_allowed = (
++        request is not None and request.enable_web_search is True and customer_config.is_feature_enabled("webSearch")
++    )
++    code_interpreter_allowed = (
++        request is not None
++        and request.enable_code_interpreter is True
++        and customer_config.is_feature_enabled("dynamicCodeInterpreter")
++        and FileSystemToolkit.is_code_executor_enabled()
++    )
++    image_generation_allowed = (
++        request is not None
++        and getattr(assistant, "enable_image_generation", None) is True
++        and getattr(request, "enable_image_generation", None) is not False
++    )
++
++    blocked: set[str] = set()
++    if not web_search_allowed:
++        blocked.update(config.DYNAMIC_WEB_SEARCH_TOOLS)
++    if not code_interpreter_allowed:
++        blocked.update(config.DYNAMIC_CODE_INTERPRETER_TOOLS)
++    if not image_generation_allowed:
++        blocked.add(GENERATE_WORKSPACE_IMAGE_TOOL_V2.name)
++    return blocked
++
++
++def remove_gated_tools(toolkits: list[ToolKit], blocked: set[str]) -> list[ToolKit]:
++    """Drop the `blocked` tools from the lookup result; a toolkit left with no tools is dropped."""
++    filtered: list[ToolKit] = []
++    for toolkit in toolkits:
++        kept = [tool for tool in toolkit.tools if tool.name not in blocked]
++        if len(kept) == len(toolkit.tools):
++            filtered.append(toolkit)
++        elif kept:
++            filtered.append(toolkit.model_copy(update={"tools": kept}))
++        else:
++            logger.debug(f"SmartToolLookup: Dropped toolkit '{toolkit.toolkit}' whose tools are all gated")
++    return filtered
++
++
++def apply_author_integration_settings(lookup: list[ToolKit], assistant_toolkits: list[ToolKitDetails]) -> list[ToolKit]:
++    """Carry the author's integration settings onto the lookup tools the author selected.
++
++    A lookup tool matches when the author selected a tool with the same name in the same-name toolkit. Matching
++    tools are moved into a `ToolKitDetails` entry that carries the author toolkit's `settings` and
++    `auto_credentials_lookup`, and each keeps its own tool-level ones, so it runs against the integration the
++    author chose. Lookup tools the author did not select stay in a plain `ToolKit` entry with no author settings
++    and resolve credentials like any lookup tool. A toolkit that mixes both becomes two entries with the same
++    toolkit name. Manual tools missing from the lookup are never added back.
++    """
++    author_toolkits = {tk.toolkit: tk for tk in assistant_toolkits}
++    author_tools = {(tk.toolkit, tool.name): tool for tk in assistant_toolkits for tool in tk.tools}
++
++    result: list[ToolKit] = []
++    for toolkit in lookup:
++        selected = [tool for tool in toolkit.tools if (toolkit.toolkit, tool.name) in author_tools]
++        if not selected:
++            result.append(toolkit)
++            continue
++        fields = {field: getattr(toolkit, field) for field in ToolKit.model_fields}
++        fields["tools"] = [_tool_details_from(tool, author_tools[(toolkit.toolkit, tool.name)]) for tool in selected]
++        fields["label"] = toolkit.label or ""
++        fields["settings_config"] = bool(toolkit.settings_config)
++        fields.update(_author_integration_fields(author_toolkits.get(toolkit.toolkit)))
++        result.append(ToolKitDetails(**fields))
++
++        unselected = [tool for tool in toolkit.tools if (toolkit.toolkit, tool.name) not in author_tools]
++        if unselected:
++            result.append(toolkit.model_copy(update={"tools": unselected}))
++    return result
++
++
++def add_skill_toolkits(toolkits: list[ToolKit], assistant: Assistant) -> list[ToolKit]:
++    """Add the toolkits and tools the assistant's skills require that the universe does not hold yet.
++
++    A skill toolkit whose name is new is appended whole. A skill toolkit whose name is already present
++    contributes only its missing tools, as a copy of the skill toolkit holding just those tools. The copy keeps
++    the skill toolkit's own details, so skill tools never inherit the settings of a lookup or author entry.
++    """
++    if not assistant.skill_ids:
++        return list(toolkits)
++
++    skills = SkillContributionsResolver.resolve_skills_for_assistant(assistant)
++
++    merged = list(toolkits)
++    names = {tk.toolkit for tk in merged}
++    present = {(tk.toolkit, tool.name) for tk in merged for tool in tk.tools}
++    for skill in skills:
++        for toolkit in skill.toolkits or []:
++            missing = [tool for tool in toolkit.tools if (toolkit.toolkit, tool.name) not in present]
++            if toolkit.toolkit not in names:
++                merged.append(toolkit)
++            elif missing:
++                merged.append(toolkit.model_copy(update={"tools": missing}))
++            else:
++                continue
++            names.add(toolkit.toolkit)
++            present.update((toolkit.toolkit, tool.name) for tool in toolkit.tools)
++            logger.debug(
++                f"Skill '{skill.name}' contributed toolkit '{toolkit.toolkit}' to assistant '{assistant.name}'"
++            )
++    return merged
++
++
++def _tool_details_from(tool: Tool, author_tool: ToolDetails | None) -> ToolDetails:
++    fields = {field: getattr(tool, field) for field in Tool.model_fields}
++    fields["settings_config"] = bool(tool.settings_config)
++    fields.update(_author_integration_fields(author_tool))
++    return ToolDetails(**fields)
++
++
++def _author_integration_fields(author_entry: ToolKitDetails | ToolDetails | None) -> dict[str, Any]:
++    if author_entry is None:
++        return {}
++    return {
++        "settings": author_entry.settings,
++        "auto_credentials_lookup": author_entry.auto_credentials_lookup,
++    }
+diff --git a/src/codemie/service/tools/toolkit_lookup_service.py b/src/codemie/service/tools/toolkit_lookup_service.py
+index a77dadde8..6794c59ed 100644
+--- a/src/codemie/service/tools/toolkit_lookup_service.py
++++ b/src/codemie/service/tools/toolkit_lookup_service.py
+@@ -13,6 +13,7 @@
+ # limitations under the License.
+ 
+ import uuid
++from collections.abc import Collection
+ from typing import List, Optional
+ 
+ from codemie_tools.base.models import Tool, ToolKit
+@@ -279,12 +280,39 @@ class ToolkitLookupService:
+         toolkit_meta["tools"] = [tool]
+         return ToolKit(**toolkit_meta)
+ 
++    @classmethod
++    def _ranked_single_tool_toolkits(cls, reranked_docs: list, exclude_tool_names: Collection[str]) -> List[ToolKit]:
++        """Reconstruct one single-tool ToolKit per reranked document, in rank order, minus excluded tools."""
++        ranked: List[ToolKit] = []
++        for idx, doc in enumerate(reranked_docs):
++            doc_metadata = doc.metadata
++            try:
++                single_tool_toolkit = cls._reconstruct_toolkit_from_metadata(doc_metadata)
++            except Exception as reconstruction_error:
++                logger.error(
++                    f"Failed to process tool metadata: {reconstruction_error}. Metadata={doc_metadata}",
++                    exc_info=True,
++                )
++                continue
++
++            tool = single_tool_toolkit.tools[0]  # Will always have exactly one tool
++            if tool.name in exclude_tool_names:
++                continue
++            ranked.append(single_tool_toolkit)
++            logger.debug(
++                f"Selected tool #{idx + 1}. Toolkit={single_tool_toolkit.toolkit}, Tool={tool.name}, "
++                f"ToolLabel={tool.label}"
++            )
++        return ranked
++
+     @classmethod
+     def get_tools_by_query(
+         cls,
+         query: str,
+-        limit: int = 5,
++        limit: int | None = 5,
+         tool_names_filter: Optional[List[str]] = None,
++        max_tools: int | None = None,
++        exclude_tool_names: Collection[str] | None = None,
+     ) -> List[ToolKit]:
+         """Get relevant tools by search query as ToolKit objects.
+ 
+@@ -297,9 +325,14 @@ class ToolkitLookupService:
+ 
+         Args:
+             query: Search query text (e.g., "search for code", "list git branches")
+-            limit: Maximum number of tools to retrieve (default: 5)
++            limit: Maximum number of tools to retrieve (default: 5). None means no caller cap; the
++                   reranker and Elasticsearch candidate ceilings still apply.
+             tool_names_filter: Optional list of tool names to filter results.
+                                If provided, only tools with names in this list will be returned.
++            max_tools: Optional cap on the number of tools returned, applied over the flat reranked tool
++                       order before grouping, so the top ranked tools survive whatever toolkit they are in.
++            exclude_tool_names: Tool names dropped from the reranked results before the cap is applied,
++                                so excluded tools never take a slot.
+ 
+         Returns:
+             List of ToolKit objects, each containing one or more Tools from search results.
+@@ -326,48 +359,33 @@ class ToolkitLookupService:
+             # Execute search and get reranked documents
+             reranked_docs = search_and_rerank.execute()
+ 
++            ranked = cls._ranked_single_tool_toolkits(reranked_docs, exclude_tool_names or ())
++            if max_tools is not None and len(ranked) > max_tools:
++                logger.warning(
++                    f"ToolLookup: Lookup exceeds the tool ceiling, keeping the top ranked tools. "
++                    f"Ceiling={max_tools}, Dropped={len(ranked) - max_tools}"
++                )
++                ranked = ranked[:max_tools]
++
+             # Group tools by toolkit to avoid duplicates
+             # Key: toolkit name, Value: dict with toolkit metadata and list of tools
+             toolkit_groups = {}
+-
+-            for idx, doc in enumerate(reranked_docs):
+-                doc_metadata = doc.metadata
+-
+-                try:
+-                    # Use _reconstruct_toolkit_from_metadata to parse document
+-                    single_tool_toolkit = cls._reconstruct_toolkit_from_metadata(doc_metadata)
+-
+-                    toolkit_name = single_tool_toolkit.toolkit
+-                    tool = single_tool_toolkit.tools[0]  # Will always have exactly one tool
+-                    tool_name = tool.name
+-
+-                    # Group by toolkit name
+-                    if toolkit_name not in toolkit_groups:
+-                        # Store toolkit metadata (without tools) for grouping
+-                        toolkit_groups[toolkit_name] = {
+-                            "metadata": {
+-                                "toolkit": single_tool_toolkit.toolkit,
+-                                **{
+-                                    k: v
+-                                    for k, v in single_tool_toolkit.model_dump().items()
+-                                    if k not in ["toolkit", "tools"]
+-                                },
++            for single_tool_toolkit in ranked:
++                toolkit_name = single_tool_toolkit.toolkit
++                if toolkit_name not in toolkit_groups:
++                    # Store toolkit metadata (without tools) for grouping
++                    toolkit_groups[toolkit_name] = {
++                        "metadata": {
++                            "toolkit": single_tool_toolkit.toolkit,
++                            **{
++                                k: v
++                                for k, v in single_tool_toolkit.model_dump().items()
++                                if k not in ["toolkit", "tools"]
+                             },
+-                            "tools": [],
+-                        }
+-
+-                    # Add tool to toolkit group
+-                    toolkit_groups[toolkit_name]["tools"].append(tool)
+-
+-                    logger.debug(
+-                        f"Selected tool #{idx + 1}. Toolkit={toolkit_name}, Tool={tool_name}, ToolLabel={tool.label}"
+-                    )
+-
+-                except Exception as reconstruction_error:
+-                    logger.error(
+-                        f"Failed to process tool metadata: {reconstruction_error}. Metadata={doc_metadata}",
+-                        exc_info=True,
+-                    )
++                        },
++                        "tools": [],
++                    }
++                toolkit_groups[toolkit_name]["tools"].append(single_tool_toolkit.tools[0])
+ 
+             # Reconstruct ToolKit objects from grouped data
+             selected_toolkits = []
+diff --git a/src/codemie/service/tools/toolkit_service.py b/src/codemie/service/tools/toolkit_service.py
+index 52efdd945..9ce1f294d 100644
+--- a/src/codemie/service/tools/toolkit_service.py
++++ b/src/codemie/service/tools/toolkit_service.py
+@@ -75,6 +75,7 @@ from codemie.service.provider import ProviderToolkitsFactory
+ from codemie.service.script_tool_calls.binding import bind_script_registries
+ from codemie.service.tools.plugin_tools_delegate import PluginToolsDelegate
+ from codemie.service.tools.plugin_utils import cleanup_plugin_tool_name
++from codemie.service.tools import smart_toolkit_universe
+ from codemie.service.tools.toolkit_lookup_service import ToolkitLookupService
+ 
+ # NOTE: Kept as a module attribute for backward compatibility with unit tests
+@@ -229,12 +230,14 @@ class ToolkitService:
+         user: User,
+         llm_model: str,
+         request_uuid: str,
++        smart_tool_selection_enabled: bool = False,
+     ) -> list[ToolKit]:
+         """
+         Augment toolkits based on feature flags in request.
+ 
+         Dynamically adds Research or FileSystem toolkits if requested via flags
+-        and not already present.
++        and not already present. Under Smart ON only the flag tools themselves decide: each missing flag
++        tool is added, into the same-name plain lookup toolkit when there is one.
+ 
+         Args:
+             selected_toolkits: Current list of toolkits
+@@ -243,6 +246,7 @@ class ToolkitService:
+             user: The user making the request
+             llm_model: The LLM model being used
+             request_uuid: Unique request identifier
++            smart_tool_selection_enabled: Whether the toolkits come from the Smart ON lookup
+ 
+         Returns:
+             Updated list of toolkits with dynamically added ones
+@@ -270,21 +274,22 @@ class ToolkitService:
+         # Only add if explicitly requested in the API request AND customer config allows it
+         enable_web_search = request.enable_web_search is True and customer_config.is_feature_enabled("webSearch")
+ 
+-        if (
+-            enable_web_search
+-            and not has_toolkit(ToolSet.RESEARCH)
+-            and not has_any_tool(config.DYNAMIC_WEB_SEARCH_TOOLS)
++        # Smart ON adds each missing flag tool (_add_flag_tools skips present ones): one lookup web tool must not
++        # block the others. Smart OFF keeps the old rule, where a same-name toolkit or any flag tool blocks.
++        if enable_web_search and (
++            smart_tool_selection_enabled
++            or (not has_toolkit(ToolSet.RESEARCH) and not has_any_tool(config.DYNAMIC_WEB_SEARCH_TOOLS))
+         ):
+             logger.debug(f"Dynamically adding Research toolkit for assistant '{assistant.name}' based on feature flag")
+-            research_toolkit = ToolKit(
+-                toolkit=ToolSet.RESEARCH,
+-                tools=[
++            cls._add_flag_tools(
++                toolkits,
++                ToolSet.RESEARCH,
++                [
+                     Tool.from_metadata(GOOGLE_SEARCH_RESULTS_TOOL),
+                     Tool.from_metadata(TAVILY_SEARCH_TOOL),
+                     Tool.from_metadata(WEB_SCRAPPER_TOOL),
+                 ],
+             )
+-            toolkits.append(research_toolkit)
+ 
+         # Code Interpreter feature flag
+         # Only add if explicitly requested in the API request AND customer config allows it
+@@ -292,29 +297,42 @@ class ToolkitService:
+         enable_code_interpreter = (
+             request.enable_code_interpreter is True
+             and customer_config.is_feature_enabled("dynamicCodeInterpreter")
+-            and FileSystemToolkit._is_code_executor_enabled()
++            and FileSystemToolkit.is_code_executor_enabled()
+         )
+ 
+-        if (
+-            enable_code_interpreter
+-            and not has_toolkit(ToolSet.FILE_SYSTEM)
+-            and not has_any_tool(config.DYNAMIC_CODE_INTERPRETER_TOOLS)
++        if enable_code_interpreter and (
++            smart_tool_selection_enabled
++            or (not has_toolkit(ToolSet.FILE_SYSTEM) and not has_any_tool(config.DYNAMIC_CODE_INTERPRETER_TOOLS))
+         ):
+             logger.debug(
+                 f"Dynamically adding FileSystem toolkit (code interpreter) for assistant "
+                 f"'{assistant.name}' based on feature flag"
+             )
+             # Add FileSystem toolkit with code interpreter tools
+-            file_system_toolkit = ToolKit(
+-                toolkit=ToolSet.FILE_SYSTEM,
+-                tools=[
+-                    Tool.from_metadata(CODE_EXECUTOR_TOOL),
+-                ],
+-            )
+-            toolkits.append(file_system_toolkit)
++            cls._add_flag_tools(toolkits, ToolSet.FILE_SYSTEM, [Tool.from_metadata(CODE_EXECUTOR_TOOL)])
+ 
+         return toolkits
+ 
++    @staticmethod
++    def _add_flag_tools(toolkits: list[ToolKit], toolset: str, flag_tools: list[Tool]) -> None:
++        """Add the flag tools missing from every toolkit, in place.
++
++        They go into a copy of the first same-name plain `ToolKit`, else into a new entry. Entries that carry
++        integration settings (`ToolKitDetails`: author or skill toolkits) are never extended, so flag tools do
++        not inherit an integration chosen for other tools.
++        """
++        same_name = [i for i, tk in enumerate(toolkits) if tk.toolkit == toolset or str(tk.toolkit) == toolset]
++        present = {tool.name for tk in toolkits for tool in tk.tools}
++        missing = [tool for tool in flag_tools if tool.name not in present]
++        if not missing:
++            return
++        index = next((i for i in same_name if type(toolkits[i]) is ToolKit), None)
++        if index is None:
++            toolkits.append(ToolKit(toolkit=toolset, tools=missing))
++            return
++        existing = toolkits[index]
++        toolkits[index] = existing.model_copy(update={"tools": [*existing.tools, *missing]})
++
+     @classmethod
+     def _append_workspace_image_tool_if_enabled(
+         cls,
+@@ -420,13 +438,18 @@ class ToolkitService:
+         Returns:
+             Merged list of ToolKitDetails with unique toolkit entries
+         """
++        return cls._add_skill_toolkits(list(assistant.toolkits or []), assistant)
++
++    @classmethod
++    def _add_skill_toolkits(cls, toolkits: list[ToolKit], assistant: Assistant) -> list[ToolKit]:
++        """Append the toolkits contributed by the assistant's skills whose name is not already in `toolkits`."""
+         if not assistant.skill_ids:
+-            return list(assistant.toolkits or [])
++            return list(toolkits)
+ 
+         skills = SkillContributionsResolver.resolve_skills_for_assistant(assistant)
+ 
+-        existing_toolkit_names = {tk.toolkit for tk in (assistant.toolkits or [])}
+-        merged = list(assistant.toolkits or [])
++        existing_toolkit_names = {tk.toolkit for tk in toolkits}
++        merged = list(toolkits)
+ 
+         for skill in skills:
+             for toolkit in skill.toolkits or []:
+@@ -439,6 +462,43 @@ class ToolkitService:
+ 
+         return merged
+ 
++    @classmethod
++    def _smart_toolkit_universe(cls, assistant: Assistant, request: AssistantChatRequest) -> list[ToolKit]:
++        """Smart ON toolkit universe: the relevance-bounded lookup plus skill toolkits, with author settings.
++
++        Manual tool picks are ignored. An empty query, or a lookup that fails or returns nothing usable,
++        falls back to the assistant's own toolkits merged with its skill toolkits.
++        """
++        query = ToolkitLookupService.build_search_query_with_history(request)
++        lookup: list[ToolKit] = []
++        if query:
++            blocked = smart_toolkit_universe.gated_tool_names(request, assistant)
++            # The ceiling is applied over the ranked tool order inside the lookup, with gated tools excluded
++            # first so they take no slot. The result is filtered again so the gate holds whatever is returned.
++            lookup = ToolkitLookupService.get_tools_by_query(
++                query=query,
++                limit=None,
++                max_tools=config.TOOL_SELECTION_MAX_BOUND_TOOLS,
++                exclude_tool_names=blocked,
++            )
++            lookup = smart_toolkit_universe.remove_gated_tools(lookup, blocked)
++
++        if not lookup:
++            fallback = cls._merge_skill_toolkits(assistant)
++            if not fallback:
++                logger.warning(
++                    f"SmartToolLookup: Lookup and fallback are both empty, no core toolkits. "
++                    f"AssistantId={assistant.id}, HasQuery={bool(query)}"
++                )
++            return fallback
++
++        logger.info(
++            f"SmartToolLookup: Semantic search selected {len(lookup)} toolkits "
++            f"with {sum(len(tk.tools) for tk in lookup)} total tools"
++        )
++        with_settings = smart_toolkit_universe.apply_author_integration_settings(lookup, assistant.toolkits or [])
++        return smart_toolkit_universe.add_skill_toolkits(with_settings, assistant)
++
+     @classmethod
+     def _merge_skill_mcp_servers(cls, assistant: Assistant) -> list:
+         """Merge assistant MCP servers with required MCP servers from attached skills.
+@@ -496,8 +556,11 @@ class ToolkitService:
+         status, and the caller (build_agent / build_agent_for_workflow) applies one aggregate connect
+         gate after assembly via oauth_connect_gate, so all unconnected providers are prompted together.
+ 
+-        When smart_tool_selection_enabled=True (or TOOL_SELECTION_ENABLED=True):
+-        Uses semantic search with request.text to find relevant tools when no toolkits configured
++        When smart_tool_selection_enabled=True, manual tool picks are ignored. The toolkit universe is the
++        relevance-bounded semantic lookup (request text plus history) plus the assistant's skill toolkits.
++        Lookup toolkits and tools whose names match the assistant's own carry the author's integration
++        settings. An empty query, or a lookup that fails or returns nothing, falls back to
++        `_merge_skill_toolkits(assistant)`.
+ 
+         Args:
+             assistant: The assistant to collect tools for
+@@ -521,24 +584,22 @@ class ToolkitService:
+         tools = []
+         # Don't pass optional `skill_contributions` positionally so unit tests that assert
+         # `_merge_skill_toolkits(assistant)` (without the second arg) keep working.
+-        selected_toolkits = cls._merge_skill_toolkits(assistant)
++        if smart_tool_selection_enabled:
++            selected_toolkits = cls._smart_toolkit_universe(assistant, request)
++        else:
++            selected_toolkits = cls._merge_skill_toolkits(assistant)
+ 
+         logger.debug(f"Initializing toolkits for assistant `{assistant.name}. Selected toolkits: {selected_toolkits}")
+-        # Try to lookup tools for user request if assistant doesn't have configured tools
+-        if not selected_toolkits and smart_tool_selection_enabled:
+-            # Smart tool lookup flow: use semantic search to find relevant tools when no toolkits configured
+-            # Build context-aware query from current request and recent chat history
+-            query = ToolkitLookupService.build_search_query_with_history(request)
+-            if query:
+-                selected_toolkits = ToolkitLookupService.get_tools_by_query(query=query)
+-                logger.info(
+-                    f"SmartToolLookup: Semantic search selected {len(selected_toolkits)} toolkits "
+-                    f"with {sum(len(tk.tools) for tk in selected_toolkits)} total tools"
+-                )
+ 
+         # Dynamically add toolkits based on feature flags in request
+         selected_toolkits = cls._augment_toolkits_with_feature_flags(
+-            selected_toolkits, request, assistant, user, llm_model, request_uuid
++            selected_toolkits,
++            request,
++            assistant,
++            user,
++            llm_model,
++            request_uuid,
++            smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
+         )
+ 
+         tools.extend(
+@@ -567,6 +628,7 @@ class ToolkitService:
+                 is_react,
+                 exclude_extra_context_tools,
+                 request_headers=request_headers,
++                smart_tool_selection_enabled=smart_tool_selection_enabled,
+             )
+         )
+         logger.debug(f"Initialized context tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
+@@ -1171,10 +1233,15 @@ class ToolkitService:
+             request_headers=request_headers,
+             conversation_id=request.conversation_id if request else None,
+         )
++        # Smart ON can hold two entries with one toolkit name (author-selected and other lookup tools).
++        # filter_tools already unions the tools of every same-name entry, so each toolkit is built once.
++        built_toolkits: set[str] = set()
+         for toolkit in toolkits_to_process:
+-            toolkit_method = toolkit_methods.get(
+-                toolkit.toolkit if isinstance(toolkit.toolkit, ToolSet) else str(toolkit.toolkit)
+-            )
++            toolkit_name = toolkit.toolkit if isinstance(toolkit.toolkit, ToolSet) else str(toolkit.toolkit)
++            if toolkit_name in built_toolkits:
++                continue
++            built_toolkits.add(toolkit_name)
++            toolkit_method = toolkit_methods.get(toolkit_name)
+             if toolkit_method:
+                 all_toolkit_tools = toolkit_method(assistant, user, llm_model, request_uuid, request)
+                 if skip_filtering:
+@@ -1210,6 +1277,7 @@ class ToolkitService:
+         is_react: bool = True,
+         exclude_extra_context_tools: bool = False,
+         request_headers: dict[str, str] | None = None,
++        smart_tool_selection_enabled: bool = False,
+     ):
+         """Adds tools based on the context of the assistant.
+ 
+@@ -1248,7 +1316,15 @@ class ToolkitService:
+                 )
+             elif context.context_type == ContextType.CODE:
+                 has_code_context = True
+-                cls._add_code_tools(tools, context, assistant, request, is_react, exclude_extra_context_tools)
++                cls._add_code_tools(
++                    tools,
++                    context,
++                    assistant,
++                    request,
++                    is_react,
++                    exclude_extra_context_tools,
++                    smart_tool_selection_enabled=smart_tool_selection_enabled,
++                )
+ 
+                 cls._add_git_related_tools(
+                     tools=tools,
+@@ -1555,6 +1631,7 @@ class ToolkitService:
+         request: AssistantChatRequest,
+         is_react: bool = True,
+         exclude_extra_context_tools: bool = False,
++        smart_tool_selection_enabled: bool = False,
+     ):
+         """Adds Code tools to the list of tools.
+ 
+@@ -1568,6 +1645,9 @@ class ToolkitService:
+         """
+ 
+         def tool_exists(tool_name: str) -> bool:
++            # Smart ON: manual toolkit configuration does not gate code tools.
++            if smart_tool_selection_enabled:
++                return True
+             return any(tool_name == tool.name for toolkit in assistant.toolkits for tool in toolkit.tools)
+ 
+         code_fields = cls._get_code_fields(assistant, context)
+diff --git a/src/codemie_tools/data_management/file_system/toolkit.py b/src/codemie_tools/data_management/file_system/toolkit.py
+index 34b5801ea..eb1886468 100644
+--- a/src/codemie_tools/data_management/file_system/toolkit.py
++++ b/src/codemie_tools/data_management/file_system/toolkit.py
+@@ -82,7 +82,7 @@ class FileSystemToolkit(BaseToolkit):
+         return os.getenv("FILE_SYSTEM_TOOLS_ENABLED", "false").lower() == "true"
+ 
+     @staticmethod
+-    def _is_code_executor_enabled() -> bool:
++    def is_code_executor_enabled() -> bool:
+         """
+         Check if the Code Executor tool should be enabled.
+ 
+@@ -95,7 +95,7 @@ class FileSystemToolkit(BaseToolkit):
+ 
+     @classmethod
+     def get_tools_ui_info(cls, is_admin: bool = False):
+-        code_executor_enabled = cls._is_code_executor_enabled()
++        code_executor_enabled = cls.is_code_executor_enabled()
+ 
+         # Only show all tools if user is admin AND environment variable is enabled
+         if is_admin and cls._is_file_system_tools_enabled():
+@@ -122,7 +122,7 @@ class FileSystemToolkit(BaseToolkit):
+             ),
+         ]
+ 
+-        if self._is_code_executor_enabled():
++        if self.is_code_executor_enabled():
+             tools.append(
+                 CodeExecutorTool(
+                     file_repository=self.file_repository,
+diff --git a/tests/codemie/agents/test_langgraph_supervisor_tool_ceiling.py b/tests/codemie/agents/test_langgraph_supervisor_tool_ceiling.py
+new file mode 100644
+index 000000000..6ffdf31a6
+--- /dev/null
++++ b/tests/codemie/agents/test_langgraph_supervisor_tool_ceiling.py
+@@ -0,0 +1,93 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Smart ON supervisor path: the bound toolset stays within the provider tool ceiling."""
++
++from unittest.mock import MagicMock, patch
++
++from langchain_core.tools import BaseTool
++
++from codemie.agents.langgraph_agent import LangGraphAgent, _cap_supervisor_tools
++
++
++def _tools(prefix: str, count: int) -> list[BaseTool]:
++    tools = []
++    for i in range(count):
++        tool = MagicMock(spec=BaseTool)
++        tool.name = f"{prefix}_{i}"
++        tools.append(tool)
++    return tools
++
++
++def _names(tools: list[BaseTool]) -> list[str]:
++    return [tool.name for tool in tools]
++
++
++class TestCapSupervisorTools:
++    def test_smart_on_caps_tools_and_keeps_every_handoff_tool(self):
++        tools = _tools("tool", 130)
++        handoffs = _tools("handoff", 2)
++
++        bound = _cap_supervisor_tools(tools, handoffs, smart_tool_selection_enabled=True, max_tools=128)
++
++        assert len(bound) == 128
++        assert _names(bound) == _names(tools[:126]) + _names(handoffs)
++
++    def test_smart_on_at_ceiling_is_not_truncated(self):
++        tools = _tools("tool", 126)
++        handoffs = _tools("handoff", 2)
++
++        with patch("codemie.agents.langgraph_agent.logger") as mock_logger:
++            bound = _cap_supervisor_tools(tools, handoffs, smart_tool_selection_enabled=True, max_tools=128)
++
++        assert _names(bound) == _names(tools) + _names(handoffs)
++        mock_logger.warning.assert_not_called()
++
++    def test_smart_on_truncation_logs_dropped_count(self):
++        with patch("codemie.agents.langgraph_agent.logger") as mock_logger:
++            _cap_supervisor_tools(_tools("tool", 130), _tools("handoff", 2), True, max_tools=128)
++
++        mock_logger.warning.assert_called_once()
++        assert "Dropped=4" in mock_logger.warning.call_args.args[0]
++
++    def test_smart_off_is_never_capped(self):
++        tools = _tools("tool", 130)
++        handoffs = _tools("handoff", 2)
++
++        bound = _cap_supervisor_tools(tools, handoffs, smart_tool_selection_enabled=False, max_tools=128)
++
++        assert _names(bound) == _names(tools) + _names(handoffs)
++
++
++class TestBuildSupervisorAgentCeiling:
++    def test_smart_on_supervisor_binds_at_most_the_ceiling(self):
++        agent = object.__new__(LangGraphAgent)
++        agent.tools = _tools("tool", 130)
++        agent.subagents = [MagicMock()]
++        agent.smart_tool_selection_enabled = True
++        agent.output_schema = None
++        agent.require_tool_confirmation = False
++        handoffs = _tools("handoff", 2)
++
++        with (
++            patch.object(LangGraphAgent, "_create_handoff_tools", return_value=handoffs),
++            patch("codemie.agents.langgraph_agent.create_supervisor") as mock_create_supervisor,
++            patch("codemie.agents.langgraph_agent.config") as mock_config,
++        ):
++            mock_config.TOOL_SELECTION_MAX_BOUND_TOOLS = 128
++            agent._build_supervisor_agent(MagicMock(), "prompt")
++
++        bound = mock_create_supervisor.call_args.kwargs["tools"]
++        assert len(bound) == 128
++        assert _names(bound)[-2:] == _names(handoffs)
+diff --git a/tests/codemie/agents/test_smart_tool_selection.py b/tests/codemie/agents/test_smart_tool_selection.py
+index 3a43e4c79..96b1c6c43 100644
+--- a/tests/codemie/agents/test_smart_tool_selection.py
++++ b/tests/codemie/agents/test_smart_tool_selection.py
+@@ -22,14 +22,17 @@ This module tests the complete smart tool selection implementation including:
+ """
+ 
+ import pytest
+-from unittest.mock import Mock, patch
++from unittest.mock import MagicMock, Mock, patch
+ from pydantic import BaseModel
+ 
+ from langchain_core.tools import tool
+ 
+ from codemie.agents.smart_tool_state import ToolRegistry, add_tool_ids
+ from codemie.agents.smart_tool_selector import SmartToolSelector
++from codemie.service.search_and_rerank.tool import SearchAndRerankTool
+ from codemie.agents.smart_react_agent import create_smart_react_agent
++from codemie.configs import config
++from codemie.service.assistant.assistant_engine_builder import LangGraphAssistantBuilder
+ 
+ 
+ # Test tools
+@@ -428,3 +431,231 @@ class TestEndToEndSmartToolSelection:
+ 
+         assert agent is not None
+         # Further testing would require mocking the full LangGraph execution
++
++
++def _make_numbered_tools(count: int) -> list:
++    """Build N distinct tools so ranking and truncation can be observed."""
++    from langchain_core.tools import StructuredTool
++
++    return [
++        StructuredTool.from_function(
++            func=lambda query: query,
++            name=f"numbered_tool_{i}",
++            description=f"Numbered tool {i}",
++        )
++        for i in range(count)
++    ]
++
++
++class TestUncappedToolSelection:
++    """Smart ON runtime selection: an explicit None limit is uncapped; omitted falls back to default_limit."""
++
++    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
++    def test_select_tools_without_limit_passes_unbounded_search_limit(self, mock_get_tools):
++        from codemie_tools.base.models import Tool, ToolKit
++
++        mock_get_tools.return_value = [ToolKit(toolkit="code", tools=[Tool(name="search_code", description="s")])]
++        registry = ToolRegistry([search_code, read_file, list_files])
++        selector = SmartToolSelector(registry.registry, default_limit=3)
++
++        selector.select_tools(query="search code", limit=None)
++
++        assert mock_get_tools.call_args.kwargs['limit'] is None
++
++    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
++    def test_select_tools_omitted_limit_uses_default_limit(self, mock_get_tools):
++        mock_get_tools.return_value = []
++        registry = ToolRegistry([search_code, read_file, list_files])
++        selector = SmartToolSelector(registry.registry, default_limit=3)
++
++        selector.select_tools(query="search code")
++
++        assert mock_get_tools.call_args.kwargs['limit'] == 6  # default_limit * 2 search over-fetch
++
++    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
++    def test_select_tools_without_limit_returns_all_ranked_available_tools(self, mock_get_tools):
++        from codemie_tools.base.models import Tool, ToolKit
++
++        tools = _make_numbered_tools(12)
++        mock_get_tools.return_value = [
++            ToolKit(toolkit="numbered", tools=[Tool(name=t.name, description=t.description) for t in tools])
++        ]
++        registry = ToolRegistry(tools)
++        selector = SmartToolSelector(registry.registry, default_limit=3)
++
++        tool_ids, tool_instances = selector.select_tools(query="numbered", limit=None)
++
++        assert [t.name for t in tool_instances] == [t.name for t in tools]
++        assert len(tool_ids) == 12
++
++    @patch('codemie.agents.smart_tool_selector.logger')
++    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
++    def test_uncapped_selection_respects_provider_ceiling(self, mock_get_tools, mock_logger):
++        from codemie_tools.base.models import Tool, ToolKit
++
++        tools = _make_numbered_tools(130)
++        mock_get_tools.return_value = [
++            ToolKit(toolkit="numbered", tools=[Tool(name=t.name, description=t.description) for t in tools])
++        ]
++        selector = SmartToolSelector(ToolRegistry(tools).registry, default_limit=3)
++
++        _, tool_instances = selector.select_tools(query="numbered", limit=None)
++
++        assert config.TOOL_SELECTION_MAX_BOUND_TOOLS == 128
++        assert [t.name for t in tool_instances] == [t.name for t in tools[:128]]
++        assert mock_get_tools.call_args.kwargs['limit'] is None
++        warnings = [call.args[0] for call in mock_logger.warning.call_args_list]
++        assert any("Dropped=2" in message for message in warnings)
++
++    def test_none_limit_fallback_is_bounded_default(self):
++        from codemie.agents.smart_react_agent import _select_tools_for_message
++
++        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
++        selector = SmartToolSelector(registry.registry, default_limit=2)
++        last_message = Mock(content="anything")
++
++        with (
++            patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query', return_value=[]),
++            patch.object(selector, 'get_default_tools', wraps=selector.get_default_tools) as spy_defaults,
++        ):
++            tool_ids, tool_instances = _select_tools_for_message(
++                last_message=last_message,
++                tool_selector=selector,
++                tool_selection_limit=None,
++                message_history=[],
++            )
++
++        spy_defaults.assert_called_once_with(count=2)
++        assert len(tool_instances) == 2
++
++    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
++    def test_select_tools_zero_limit_means_default_limit(self, mock_get_tools):
++        mock_get_tools.return_value = []
++        registry = ToolRegistry([search_code, read_file, list_files])
++        selector = SmartToolSelector(registry.registry, default_limit=3)
++
++        selector.select_tools(query="search code", limit=0)
++
++        # An explicit 0 keeps its pre-smart meaning ("no limit given"): the default count, never a zero search.
++        assert mock_get_tools.call_args.kwargs['limit'] == 6
++
++    @pytest.mark.parametrize("limit", [0, None], ids=["zero", "uncapped-none"])
++    def test_smart_react_agent_zero_limit_gets_bounded_default_count(self, limit):
++        # None is what LangGraphAgent forwards under Smart ON; the fallback count must still be bounded.
++        with patch('codemie.agents.smart_react_agent.SmartToolSelector') as selector_cls:
++            create_smart_react_agent(
++                model=Mock(),
++                tools=_make_numbered_tools(5),
++                tool_selection_enabled=True,
++                tool_selection_limit=limit,
++            )
++
++        assert selector_cls.call_args.kwargs['default_limit'] == config.TOOL_SELECTION_LIMIT
++
++    def test_none_limit_reaches_select_tools_uncapped_on_selection_node(self):
++        from codemie.agents.smart_react_agent import _execute_tool_selection
++
++        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
++        selector = SmartToolSelector(registry.registry, default_limit=2)
++        state = {"messages": [Mock(content="search code")]}
++
++        with patch.object(selector, 'select_tools', return_value=([], [])) as spy_select:
++            _execute_tool_selection(state=state, tool_selector=selector, tool_selection_limit=None)
++
++        assert spy_select.call_args.kwargs['limit'] is None
++
++    def test_none_limit_empty_message_fallback_uses_bounded_default_count(self):
++        from codemie.agents.smart_react_agent import _execute_tool_selection
++
++        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
++        selector = SmartToolSelector(registry.registry, default_limit=2)
++
++        with patch.object(selector, 'get_default_tools', wraps=selector.get_default_tools) as spy_defaults:
++            _execute_tool_selection(state={"messages": []}, tool_selector=selector, tool_selection_limit=None)
++
++        spy_defaults.assert_called_once_with(count=2)
++
++
++def _wire_es_lookup(mocker, tools):
++    """Mock only the embeddings, llm and ES client; the real lookup and SearchAndRerankTool run on top."""
++    llm = mocker.patch("codemie.service.search_and_rerank.tool.llm_service")
++    llm.default_embedding_model = "test-embedding-model"
++    llm.get_embedding_deployment_name.return_value = "test-embedding-deployment"
++    embeddings = mocker.patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
++    embeddings.return_value.embed_query.return_value = [0.1, 0.2]
++    hits = [
++        {
++            "_source": {
++                "text": t.name,
++                "metadata": {"name": t.name, "toolkit": "numbered", "description": t.description},
++            },
++            "_score": 1.0 - i / 100,
++            "_id": str(i),
++        }
++        for i, t in enumerate(tools)
++    ]
++    es_mock = mocker.patch("codemie.service.search_and_rerank.SearchAndRerankBase.es", new_callable=mocker.PropertyMock)
++    es_mock.return_value.search.return_value = {"hits": {"hits": hits}}
++    lookup_config = mocker.patch("codemie.service.tools.toolkit_lookup_service.config")
++    lookup_config.TOOL_SELECTION_ENABLED = True
++    lookup_config.TOOLS_INDEX_NAME = "codemie_tools"
++    return es_mock
++
++
++def _builder_derived_limit(*, smart_on: bool):
++    """The tool selection limit the agent builder derives from the smart flag (the single source of the rule)."""
++    agent_kwargs = {}
++    assistant = MagicMock()
++    assistant.tool_permissions = None
++    request = MagicMock()
++    request.tool_call_policy = None
++    customer_config_mock = MagicMock()
++    customer_config_mock.get_feature_setting.return_value = None
++    with (
++        patch("codemie.service.tool_permissions_service.customer_config", customer_config_mock),
++        patch("codemie.service.conversation_service.ConversationService.find_or_create_conversation"),
++    ):
++        LangGraphAssistantBuilder.configure_agent_kwargs(
++            agent_kwargs=agent_kwargs,
++            assistant=assistant,
++            user=MagicMock(),
++            request=request,
++            request_uuid="uuid-limit",
++            thread_generator=MagicMock(),
++            llm_model="gpt-4",
++            smart_tool_selection_enabled=smart_on,
++            create_subagent_executors=lambda **_: [],
++            get_subagent_descriptions=lambda a, u: {},
++        )
++    return agent_kwargs["tool_selection_limit"]
++
++
++class TestSmartModeAcceptance:
++    """Acceptance matrix for the Smart Tools runtime contract (EPMCDME-9163)."""
++
++    def test_smart_on_uses_dynamic_runtime_unbounded_selection(self, mocker):
++        tools = _make_numbered_tools(12)
++        es_mock = _wire_es_lookup(mocker, tools)
++        registry = ToolRegistry(tools)
++        selector = SmartToolSelector(registry.registry, default_limit=config.TOOL_SELECTION_LIMIT)
++
++        limit = _builder_derived_limit(smart_on=True)
++        _, selected = selector.select_tools(query="find numbered tools", limit=limit)
++
++        assert limit is None
++        assert [t.name for t in selected] == [t.name for t in tools]
++        assert es_mock.return_value.search.call_args_list[0][1]["knn"]["k"] == SearchAndRerankTool.MAX_KNN_CANDIDATES
++
++    def test_smart_off_uses_legacy_manual_behavior(self, mocker):
++        tools = _make_numbered_tools(12)
++        es_mock = _wire_es_lookup(mocker, tools)
++        registry = ToolRegistry(tools)
++        selector = SmartToolSelector(registry.registry, default_limit=config.TOOL_SELECTION_LIMIT)
++
++        limit = _builder_derived_limit(smart_on=False)
++        _, selected = selector.select_tools(query="find numbered tools", limit=limit)
++
++        assert limit == config.TOOL_SELECTION_LIMIT
++        assert [t.name for t in selected] == [t.name for t in tools[: config.TOOL_SELECTION_LIMIT]]
++        # Legacy over-fetch: search_limit = limit * 2 and KNN k = search_limit * KNN_MULTIPLIER.
++        assert es_mock.return_value.search.call_args_list[0][1]["knn"]["k"] == limit * 2 * 3
+diff --git a/tests/codemie/configs/test_config_tool_selection.py b/tests/codemie/configs/test_config_tool_selection.py
+new file mode 100644
+index 000000000..d27b6431b
+--- /dev/null
++++ b/tests/codemie/configs/test_config_tool_selection.py
+@@ -0,0 +1,63 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Smart Tool Selection settings (TOOL_SELECTION_*): range validation."""
++
++from __future__ import annotations
++
++import os
++
++import pytest
++from pydantic import ValidationError
++
++from codemie.configs.config import Config
++
++
++@pytest.fixture
++def build_config(monkeypatch):
++    """Builds a Config from explicit overrides: no TOOL_SELECTION_* variable and no .env file is read."""
++    for name in list(os.environ):
++        if name.startswith("TOOL_SELECTION_"):
++            monkeypatch.delenv(name)
++    return lambda **overrides: Config(_env_file=None, **overrides)
++
++
++def test_defaults_are_valid(build_config):
++    c = build_config()
++
++    assert c.TOOL_SELECTION_MAX_BOUND_TOOLS == 128
++    assert c.TOOL_SELECTION_MIN_SIMILARITY == 0.3
++
++
++@pytest.mark.parametrize("ceiling", [0, -1])
++def test_max_bound_tools_below_one_is_rejected(build_config, ceiling):
++    with pytest.raises(ValidationError, match="TOOL_SELECTION_MAX_BOUND_TOOLS"):
++        build_config(TOOL_SELECTION_MAX_BOUND_TOOLS=ceiling)
++
++
++def test_max_bound_tools_of_one_is_accepted(build_config):
++    assert build_config(TOOL_SELECTION_MAX_BOUND_TOOLS=1).TOOL_SELECTION_MAX_BOUND_TOOLS == 1
++
++
++@pytest.mark.parametrize("similarity", [-1.01, 1.01, 2.0])
++def test_min_similarity_outside_cosine_range_is_rejected(build_config, similarity):
++    with pytest.raises(ValidationError, match="TOOL_SELECTION_MIN_SIMILARITY"):
++        build_config(TOOL_SELECTION_MIN_SIMILARITY=similarity)
++
++
++@pytest.mark.parametrize("similarity", [None, -1.0, 0.0, 1.0])
++def test_min_similarity_none_or_within_cosine_range_is_accepted(build_config, similarity):
++    c = build_config(TOOL_SELECTION_MIN_SIMILARITY=similarity)
++
++    assert similarity == c.TOOL_SELECTION_MIN_SIMILARITY
+diff --git a/tests/codemie/core/test_not_given.py b/tests/codemie/core/test_not_given.py
+new file mode 100644
+index 000000000..91ba3f3dd
+--- /dev/null
++++ b/tests/codemie/core/test_not_given.py
+@@ -0,0 +1,27 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++
++import pytest
++
++from codemie.core.not_given import NOT_GIVEN, resolve_tool_selection_limit
++
++
++@pytest.mark.parametrize(
++    ("limit", "default", "expected"),
++    [(NOT_GIVEN, 3, 3), (0, 3, 3), (-1, 3, 3), (None, 3, None), (5, 3, 5)],
++    ids=["not-given", "zero", "negative", "uncapped", "positive"],
++)
++def test_resolve_tool_selection_limit(limit, default, expected):
++    assert resolve_tool_selection_limit(limit, default) == expected
+diff --git a/tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py b/tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py
+index 4c9443c1c..dac59aa30 100644
+--- a/tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py
++++ b/tests/codemie/service/assistant/test_configure_agent_kwargs_confirmation.py
+@@ -14,6 +14,9 @@
+ 
+ from unittest.mock import MagicMock, patch
+ 
++import pytest
++
++from codemie.configs import config
+ from codemie.core.models import ToolCallPolicy
+ from codemie.rest_api.models.assistant import ToolPermissionsConfig
+ from codemie.service.assistant.assistant_engine_builder import LangGraphAssistantBuilder
+@@ -89,7 +92,7 @@ def test_no_request_policy_auto_approve_assistant_leaves_confirmation_off():
+     )
+ 
+ 
+-def _run_configure_full(*, request_policy, assistant_policy):
++def _run_configure_full(*, request_policy, assistant_policy, smart_tool_selection_enabled=False):
+     """Return the full agent_kwargs dict (not just require_tool_confirmation)."""
+     agent_kwargs = {}
+     assistant = MagicMock()
+@@ -112,7 +115,7 @@ def _run_configure_full(*, request_policy, assistant_policy):
+             request_uuid="uuid-1",
+             thread_generator=MagicMock(),
+             llm_model="gpt-4",
+-            smart_tool_selection_enabled=False,
++            smart_tool_selection_enabled=smart_tool_selection_enabled,
+             allow_tool_confirmation=True,
+             create_subagent_executors=lambda **_: [],
+             get_subagent_descriptions=lambda a, u: {},
+@@ -213,3 +216,47 @@ def test_auto_approve_does_not_persist_conversation():
+             get_subagent_descriptions=lambda a, u: {},
+         )
+     ensure_mock.assert_not_called()
++
++
++@pytest.mark.parametrize(
++    ("smart_on", "expected_limit"),
++    [(True, None), (False, config.TOOL_SELECTION_LIMIT)],
++    ids=["smart-on-uncapped", "smart-off-config-limit"],
++)
++def test_omitted_tool_selection_limit_is_derived_from_smart_flag(smart_on, expected_limit):
++    """The builder is the single source of the limit rule: Smart ON is uncapped, OFF is the config limit."""
++    kwargs = _run_configure_full(
++        request_policy=None,
++        assistant_policy=ToolCallPolicy.AUTO_APPROVE,
++        smart_tool_selection_enabled=smart_on,
++    )
++    assert kwargs["tool_selection_limit"] == expected_limit
++
++
++def test_explicit_tool_selection_limit_is_forwarded_unchanged():
++    agent_kwargs = {}
++    assistant = MagicMock()
++    assistant.tool_permissions = ToolPermissionsConfig(tool_call_policy=ToolCallPolicy.AUTO_APPROVE)
++    request = MagicMock()
++    request.tool_call_policy = None
++    customer_config_mock = MagicMock()
++    customer_config_mock.is_feature_enabled.return_value = True
++    customer_config_mock.get_feature_setting.return_value = None
++    with (
++        patch("codemie.service.tool_permissions_service.customer_config", customer_config_mock),
++        patch("codemie.service.conversation_service.ConversationService.find_or_create_conversation"),
++    ):
++        LangGraphAssistantBuilder.configure_agent_kwargs(
++            agent_kwargs=agent_kwargs,
++            assistant=assistant,
++            user=MagicMock(),
++            request=request,
++            request_uuid="uuid-1",
++            thread_generator=MagicMock(),
++            llm_model="gpt-4",
++            smart_tool_selection_enabled=True,
++            tool_selection_limit=7,
++            create_subagent_executors=lambda **_: [],
++            get_subagent_descriptions=lambda a, u: {},
++        )
++    assert agent_kwargs["tool_selection_limit"] == 7
+diff --git a/tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py b/tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py
+index 02c43b732..a96b669be 100644
+--- a/tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py
++++ b/tests/codemie/service/search_and_rerank/test_search_and_rerank_tool.py
+@@ -741,3 +741,90 @@ class TestSearchAndRerankTool:
+ 
+         # Assertions - should return empty list or handle error
+         assert isinstance(result, list)
++
++
++class TestUncappedTopK:
++    """top_k=None means no caller cap: KNN is bounded only by the candidate ceiling, text search is unchanged."""
++
++    @pytest.fixture
++    def empty_es_response(self):
++        return {"hits": {"hits": []}}
++
++    def test_none_top_k_is_accepted(self):
++        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
++
++        assert tool.top_k is None
++
++    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
++    @patch("codemie.service.search_and_rerank.tool.llm_service")
++    def test_search_tool_none_top_k_uses_candidate_ceiling(
++        self, mock_llm_service, mock_embeddings, mocker, empty_es_response
++    ):
++        mock_llm_service.default_embedding_model = "test-embedding-model"
++        mock_llm_service.get_embedding_deployment_name.return_value = "test-embedding-deployment"
++        mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
++        es_mock = mocker.patch(
++            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
++        )
++        es_mock.return_value.search.return_value = empty_es_response
++        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
++
++        tool._knn_vector_search()
++        knn_call = es_mock.return_value.search.call_args[1]
++
++        assert knn_call['knn']['k'] == SearchAndRerankTool.MAX_KNN_CANDIDATES == 10_000
++        assert knn_call['knn']['num_candidates'] == 10_000
++        assert knn_call['size'] == 10_000
++
++    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
++    @patch("codemie.service.search_and_rerank.tool.llm_service")
++    def test_none_top_k_text_search_size_unchanged(self, mock_llm_service, mock_embeddings, mocker, empty_es_response):
++        es_mock = mocker.patch(
++            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
++        )
++        es_mock.return_value.search.return_value = empty_es_response
++        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
++
++        tool._text_search()
++
++        assert es_mock.return_value.search.call_args[1]['size'] == SearchAndRerankTool.TEXT_SEARCH_SIZE == 100
++
++
++class TestRelevanceBoundedKnn:
++    """The uncapped (top_k=None) KNN lookup is bounded by a minimum cosine similarity (review fix D2)."""
++
++    @staticmethod
++    def _knn_body(mocker, top_k):
++        es_mock = mocker.patch(
++            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
++        )
++        es_mock.return_value.search.return_value = {"hits": {"hits": []}}
++        with (
++            patch("codemie.service.search_and_rerank.tool.llm_service") as mock_llm_service,
++            patch("codemie.service.search_and_rerank.tool.get_embeddings_model") as mock_embeddings,
++        ):
++            mock_llm_service.default_embedding_model = "test-embedding-model"
++            mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
++            SearchAndRerankTool(query="test query", top_k=top_k, index_name="tools_index")._knn_vector_search()
++        return es_mock.return_value.search.call_args[1]["knn"]
++
++    def test_none_top_k_sends_similarity_cutoff(self, mocker):
++        from codemie.configs import config
++
++        knn = self._knn_body(mocker, top_k=None)
++
++        assert knn["similarity"] == config.TOOL_SELECTION_MIN_SIMILARITY
++
++    def test_int_top_k_sends_no_similarity_cutoff(self, mocker):
++        knn = self._knn_body(mocker, top_k=5)
++
++        assert "similarity" not in knn
++
++    def test_none_top_k_without_threshold_sends_no_cutoff(self, mocker):
++        from codemie.configs import config
++
++        mocker.patch.object(config, "TOOL_SELECTION_MIN_SIMILARITY", None)
++
++        knn = self._knn_body(mocker, top_k=None)
++
++        assert "similarity" not in knn
+diff --git a/tests/codemie/service/test_assistant_service_smart_mode.py b/tests/codemie/service/test_assistant_service_smart_mode.py
+new file mode 100644
+index 000000000..560872620
+--- /dev/null
++++ b/tests/codemie/service/test_assistant_service_smart_mode.py
+@@ -0,0 +1,189 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""
++Smart tool selection runtime contract in agent assembly (EPMCDME-9163).
++
++Smart ON passes ``tool_selection_limit=None`` end to end (no fixed cap); Smart OFF keeps
++``config.TOOL_SELECTION_LIMIT``. An omitted limit on LangGraphAgent resolves to the config value,
++while an explicit ``None`` is kept.
++"""
++
++from unittest.mock import MagicMock, Mock, patch
++
++import pytest
++
++from codemie.agents.langgraph_agent import LangGraphAgent
++from codemie.configs import config
++from codemie.core.models import AssistantChatRequest
++from codemie.rest_api.models.assistant import Assistant
++from codemie.rest_api.security.user import User
++from codemie.service.assistant_service import AssistantService
++
++
++class TestConfigureLanggraphAgentToolSelectionLimit:
++    @pytest.mark.parametrize(
++        ("smart_on", "expected_limit"),
++        [(True, None), (False, config.TOOL_SELECTION_LIMIT)],
++    )
++    @patch('codemie.service.assistant_service.AssistantService._create_subagent_executors')
++    def test_omitted_limit_is_derived_from_smart_flag(self, mock_create_subagents, smart_on, expected_limit):
++        """No caller-supplied limit must never contradict the flag: smart ON is uncapped, OFF is the config limit."""
++        mock_create_subagents.return_value = None
++        assistant = Mock(spec=Assistant)
++        assistant.tool_permissions = None
++        agent_kwargs = {}
++
++        AssistantService._configure_langgraph_agent(
++            agent_kwargs=agent_kwargs,
++            assistant=assistant,
++            user=Mock(spec=User),
++            request=AssistantChatRequest(text='Test', file_names=[]),
++            request_uuid='req-omitted-limit',
++            thread_generator=None,
++            llm_model='claude-sonnet-4',
++            smart_tool_selection_enabled=smart_on,
++        )
++
++        assert agent_kwargs['tool_selection_limit'] == expected_limit
++
++
++def _build_langgraph_agent(**overrides) -> LangGraphAgent:
++    user = MagicMock()
++    user.id = 'test_user_id'
++    user.username = 'testuser'
++    request = MagicMock(spec=AssistantChatRequest)
++    request.conversation_id = 'test_conv_id'
++    request.history = []
++    request.system_prompt = None
++    request.metadata = None
++    request.file_names = None
++    kwargs = {
++        'agent_name': 'SmartAgent',
++        'description': 'Smart agent',
++        'tools': [],
++        'request': request,
++        'system_prompt': 'You are a helpful assistant.',
++        'request_uuid': 'test_uuid',
++        'user': user,
++        'llm_model': 'gpt-4',
++        'assistant': MagicMock(),
++    }
++    kwargs.update(overrides)
++    with patch("codemie.core.dependecies.get_llm_by_credentials"):
++        return LangGraphAgent(**kwargs)
++
++
++class TestLangGraphAgentToolSelectionLimit:
++    def test_explicit_none_limit_is_kept(self):
++        agent = _build_langgraph_agent(smart_tool_selection_enabled=True, tool_selection_limit=None)
++
++        assert agent.smart_tool_selection_enabled is True
++        assert agent.tool_selection_limit is None
++
++    def test_omitted_limit_resolves_to_config_value(self):
++        agent = _build_langgraph_agent(smart_tool_selection_enabled=False)
++
++        assert agent.smart_tool_selection_enabled is False
++        assert agent.tool_selection_limit == config.TOOL_SELECTION_LIMIT
++
++    def test_explicit_limit_is_kept(self):
++        agent = _build_langgraph_agent(tool_selection_limit=7)
++
++        assert agent.tool_selection_limit == 7
++
++    def test_zero_limit_keeps_pre_smart_meaning_of_default(self):
++        agent = _build_langgraph_agent(smart_tool_selection_enabled=True, tool_selection_limit=0)
++
++        assert agent.tool_selection_limit == config.TOOL_SELECTION_LIMIT
++
++    @patch('codemie.agents.langgraph_agent.create_smart_react_agent')
++    def test_smart_on_forwards_uncapped_limit_to_react_agent(self, mock_create):
++        agent = _build_langgraph_agent(smart_tool_selection_enabled=True, tool_selection_limit=None)
++
++        agent._build_single_agent(Mock(), 'prompt', 'agent', False)
++
++        assert mock_create.call_args.kwargs['tool_selection_limit'] is None
++
++
++@pytest.mark.parametrize(
++    ("smart_on", "expected_limit"),
++    [(True, None), (False, 3)],
++    ids=["smart-on-uncapped", "smart-off-config"],
++)
++@patch("codemie.service.assistant_service.AssistantService._existing_context_keys", return_value=set())
++@patch("codemie.service.assistant_service.Conversation.find_by_id", return_value=None)
++@patch("codemie.service.assistant_service.AIToolsAgent")
++@patch("codemie.service.assistant_service.LangGraphAgent")
++@patch("codemie.service.assistant_service.config")
++@patch("codemie.service.assistant_service.ToolkitService.get_tools", return_value=[])
++@patch("codemie.service.assistant_service.llm_service")
++@patch("codemie.service.assistant_service.set_llm_context")
++@patch("codemie.service.assistant_service.build_unique_file_objects", return_value={})
++@patch("codemie.service.assistant_service.BedrockOrchestratorService.is_bedrock_assistant", return_value=False)
++@patch("codemie.service.assistant_service.AssistantService._create_subagent_executors", return_value=[])
++def test_build_agent_hands_limit_derived_from_flag_to_langgraph_agent(
++    _subagents,
++    _bedrock,
++    _files,
++    _llm_ctx,
++    mock_llm_service,
++    _get_tools,
++    mock_config,
++    mock_langgraph,
++    _aitools,
++    _find,
++    _keys,
++    smart_on,
++    expected_limit,
++):
++    mock_config.TOOL_SELECTION_ENABLED = True
++    mock_config.TOOL_SELECTION_LIMIT = 3
++    mock_config.ENABLE_LANGGRAPH_AITOOLS_AGENT = True
++    mock_llm_service.get_react_llms.return_value = []
++    mock_llm_service.default_llm_model = "claude-sonnet-4"
++    assistant = Mock(spec=Assistant)
++    assistant.id = "asst-smart"
++    assistant.name = "Smart Assistant"
++    assistant.description = "d"
++    assistant.system_prompt = "You are a helpful assistant"
++    assistant.context = []
++    assistant.toolkits = []
++    assistant.llm_model_type = "claude-sonnet-4"
++    assistant.temperature = 0.7
++    assistant.top_p = 0.9
++    assistant.project = "test-project"
++    assistant.bedrock = None
++    assistant.smart_tool_selection_enabled = smart_on
++    assistant.prompt_variables = []
++    assistant.is_global = False
++    assistant.mcp_servers = []
++    assistant.tool_permissions = None
++    user = Mock(spec=User)
++    user.id = "user-smart"
++    user.name = "Test User"
++    user.full_name = "Test User"
++    user.username = "test@email.com"
++
++    AssistantService.build_agent(
++        assistant=assistant,
++        request=AssistantChatRequest(text="Hello", file_names=[]),
++        user=user,
++        request_uuid="req-smart",
++        thread_generator=None,
++        tool_callbacks=None,
++    )
++
++    assert mock_langgraph.call_args.kwargs["smart_tool_selection_enabled"] is smart_on
++    assert mock_langgraph.call_args.kwargs["tool_selection_limit"] == expected_limit
+diff --git a/tests/codemie/service/tools/test_smart_toolkit_universe.py b/tests/codemie/service/tools/test_smart_toolkit_universe.py
+new file mode 100644
+index 000000000..e681ff9fe
+--- /dev/null
++++ b/tests/codemie/service/tools/test_smart_toolkit_universe.py
+@@ -0,0 +1,56 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Smart ON lookup gates: tools that the manual path adds only under a condition are blocked otherwise."""
++
++from unittest.mock import Mock
++
++import pytest
++from codemie_tools.data_management.workspace.tools_vars import GENERATE_WORKSPACE_IMAGE_TOOL_V2
++
++from codemie.core.models import AssistantChatRequest
++from codemie.rest_api.models.assistant import Assistant
++from codemie.service.tools.smart_toolkit_universe import gated_tool_names
++
++IMAGE_TOOL = GENERATE_WORKSPACE_IMAGE_TOOL_V2.name
++
++
++def _assistant(enable_image_generation):
++    assistant = Mock(spec=Assistant)
++    assistant.enable_image_generation = enable_image_generation
++    return assistant
++
++
++def _request(enable_image_generation):
++    request = Mock(spec=AssistantChatRequest)
++    request.enable_web_search = None
++    request.enable_code_interpreter = None
++    request.enable_image_generation = enable_image_generation
++    return request
++
++
++class TestImageGenerationGate:
++    @pytest.mark.parametrize("request_flag", [None, True])
++    def test_image_tool_allowed_when_assistant_enables_it_and_request_does_not_disable(self, request_flag):
++        assert IMAGE_TOOL not in gated_tool_names(_request(request_flag), _assistant(True))
++
++    @pytest.mark.parametrize("assistant_flag", [False, None])
++    def test_image_tool_blocked_when_assistant_does_not_enable_it(self, assistant_flag):
++        assert IMAGE_TOOL in gated_tool_names(_request(True), _assistant(assistant_flag))
++
++    def test_image_tool_blocked_when_request_explicitly_disables_it(self):
++        assert IMAGE_TOOL in gated_tool_names(_request(False), _assistant(True))
++
++    def test_image_tool_blocked_without_request(self):
++        assert IMAGE_TOOL in gated_tool_names(None, _assistant(True))
+diff --git a/tests/codemie/service/tools/test_toolkit_lookup_service.py b/tests/codemie/service/tools/test_toolkit_lookup_service.py
+index f243d5d4f..1860e642d 100644
+--- a/tests/codemie/service/tools/test_toolkit_lookup_service.py
++++ b/tests/codemie/service/tools/test_toolkit_lookup_service.py
+@@ -513,3 +513,131 @@ class TestToolkitLookupService:
+             assert doc.metadata["name"] in doc.page_content
+             assert "tokenized name" in doc.page_content
+             assert doc.metadata["description"] in doc.page_content
++
++
++class TestToolkitLookupLimit:
++    """get_tools_by_query limit semantics: omitted keeps the default of 5; None is uncapped (no caller cap)."""
++
++    @pytest.fixture
++    def es_hits_response(self):
++        return {
++            "hits": {
++                "hits": [
++                    {
++                        "_source": {
++                            "text": "test tool content",
++                            "metadata": {"name": "test_tool", "toolkit": "test_toolkit", "description": "Test tool"},
++                        },
++                        "_score": 0.95,
++                        "_id": "1",
++                    },
++                    {
++                        "_source": {
++                            "text": "another tool content",
++                            "metadata": {
++                                "name": "another_tool",
++                                "toolkit": "another_toolkit",
++                                "description": "Another test tool",
++                            },
++                        },
++                        "_score": 0.85,
++                        "_id": "2",
++                    },
++                ]
++            }
++        }
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
++    def test_get_tools_by_query_default_limit_still_five(self, mock_search_and_rerank_class, mock_config):
++        mock_config.TOOL_SELECTION_ENABLED = True
++        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
++        mock_search_and_rerank_class.return_value.execute.return_value = []
++
++        ToolkitLookupService.get_tools_by_query("test query")
++
++        assert mock_search_and_rerank_class.call_args.kwargs["top_k"] == 5
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
++    @patch("codemie.service.search_and_rerank.tool.llm_service")
++    def test_get_tools_by_query_accepts_none_limit(
++        self, mock_llm_service, mock_embeddings, mock_config, mocker, es_hits_response
++    ):
++        mock_config.TOOL_SELECTION_ENABLED = True
++        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
++        mock_llm_service.default_embedding_model = "test-embedding-model"
++        mock_llm_service.get_embedding_deployment_name.return_value = "test-embedding-deployment"
++        mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
++        es_mock = mocker.patch(
++            "codemie.service.search_and_rerank.SearchAndRerankBase.es", new_callable=mocker.PropertyMock
++        )
++        es_mock.return_value.search.return_value = es_hits_response
++
++        # Only the ES client and embeddings are mocked; the real SearchAndRerankTool runs. A TypeError
++        # inside it would be swallowed by the lookup's broad except and surface as [].
++        result = ToolkitLookupService.get_tools_by_query("test query", limit=None)
++
++        assert {tk.toolkit for tk in result} == {"test_toolkit", "another_toolkit"}
++        assert sum(len(tk.tools) for tk in result) == 2
++
++
++class TestToolkitLookupRankedCap:
++    """get_tools_by_query max_tools caps over the flat reranked tool order, before grouping by toolkit."""
++
++    @staticmethod
++    def _ranked_docs(pairs):
++        return [
++            Document(page_content=name, metadata={"name": name, "toolkit": toolkit, "description": name})
++            for toolkit, name in pairs
++        ]
++
++    def _query(self, mock_search_and_rerank_class, mock_config, pairs, **kwargs):
++        mock_config.TOOL_SELECTION_ENABLED = True
++        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
++        mock_search_and_rerank_class.return_value.execute.return_value = self._ranked_docs(pairs)
++        return ToolkitLookupService.get_tools_by_query("query", limit=None, **kwargs)
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
++    def test_cap_keeps_top_ranked_tools_across_toolkits(self, mock_search_and_rerank_class, mock_config):
++        # Rank order interleaves toolkits: a1 (best), b1, a2, b2, a3 (worst).
++        pairs = [("tk_a", "a1"), ("tk_b", "b1"), ("tk_a", "a2"), ("tk_b", "b2"), ("tk_a", "a3")]
++
++        with patch("codemie.service.tools.toolkit_lookup_service.logger") as mock_logger:
++            result = self._query(mock_search_and_rerank_class, mock_config, pairs, max_tools=3)
++
++        assert [(tk.toolkit, [t.name for t in tk.tools]) for tk in result] == [("tk_a", ["a1", "a2"]), ("tk_b", ["b1"])]
++        warnings = [call.args[0] for call in mock_logger.warning.call_args_list]
++        assert any("Ceiling=3" in message and "Dropped=2" in message for message in warnings)
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
++    def test_cap_at_exact_count_does_not_truncate_or_warn(self, mock_search_and_rerank_class, mock_config):
++        pairs = [("tk_a", "a1"), ("tk_b", "b1")]
++
++        with patch("codemie.service.tools.toolkit_lookup_service.logger") as mock_logger:
++            result = self._query(mock_search_and_rerank_class, mock_config, pairs, max_tools=2)
++
++        assert sum(len(tk.tools) for tk in result) == 2
++        mock_logger.warning.assert_not_called()
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
++    def test_excluded_tools_do_not_take_cap_slots(self, mock_search_and_rerank_class, mock_config):
++        pairs = [("research", "web_scrapper"), ("tk_a", "a1"), ("tk_b", "b1"), ("tk_a", "a2")]
++
++        result = self._query(
++            mock_search_and_rerank_class, mock_config, pairs, max_tools=2, exclude_tool_names={"web_scrapper"}
++        )
++
++        assert [(tk.toolkit, [t.name for t in tk.tools]) for tk in result] == [("tk_a", ["a1"]), ("tk_b", ["b1"])]
++
++    @patch("codemie.service.tools.toolkit_lookup_service.config")
++    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
++    def test_no_cap_by_default(self, mock_search_and_rerank_class, mock_config):
++        pairs = [("tk_a", f"a{i}") for i in range(10)]
++
++        result = self._query(mock_search_and_rerank_class, mock_config, pairs)
++
++        assert sum(len(tk.tools) for tk in result) == 10
+diff --git a/tests/codemie/service/tools/test_toolkit_service.py b/tests/codemie/service/tools/test_toolkit_service.py
+index 726668669..61634827f 100644
+--- a/tests/codemie/service/tools/test_toolkit_service.py
++++ b/tests/codemie/service/tools/test_toolkit_service.py
+@@ -1299,6 +1299,7 @@ class TestToolkitService:
+         """Test get_tools with smart lookup enabled."""
+         # Setup
+         mock_config.TOOLS_SMART_LOOKUP_ENABLED = True
++        mock_config.TOOL_SELECTION_MAX_BOUND_TOOLS = 128
+         mock_assistant.toolkits = []  # No configured tools
+         mock_assistant.skill_ids = []  # No attached skills
+ 
+@@ -1323,7 +1324,11 @@ class TestToolkitService:
+ 
+         # Assertions
+         mock_lookup_service.build_search_query_with_history.assert_called_once_with(mock_request)
+-        mock_lookup_service.get_tools_by_query.assert_called_once_with(query="test query")
++        mock_lookup_service.get_tools_by_query.assert_called_once()
++        call_kwargs = mock_lookup_service.get_tools_by_query.call_args.kwargs
++        assert call_kwargs["query"] == "test query"
++        assert call_kwargs["limit"] is None
++        assert call_kwargs["max_tools"] == 128
+ 
+     @patch("codemie.service.tools.toolkit_service.ToolkitSettingService.get_workspace_image_generation_tool")
+     def test_get_tools_adds_workspace_image_tool_when_enabled(
+@@ -1434,6 +1439,639 @@ class TestToolkitService:
+         assert result == [mock_tool]
+         mock_get_workspace_image_tool.assert_called_once_with(mock_assistant, mock_user, mock_request)
+ 
++    # Smart Tool Selection scope (EPMCDME-9163): ON is an uncapped lookup independent of manual toolkits;
++    # OFF keeps the manual selection path unchanged.
++
++    @staticmethod
++    def _smart_lookup_toolkits():
++        return [
++            ToolKit(toolkit="search_tk_a", tools=[Tool(name="search_a", description="a", label="A")]),
++            ToolKit(toolkit="search_tk_b", tools=[Tool(name="search_b", description="b", label="B")]),
++        ]
++
++    @staticmethod
++    def _manual_toolkit():
++        return Mock(toolkit="manual_toolkit", tools=[])
++
++    def _run_get_tools(self, assistant, request, user, smart: bool):
++        with (
++            patch.object(ToolkitService, "get_core_tools", return_value=[]) as core,
++            patch.object(ToolkitService, "add_context_tools", return_value=[]),
++            patch.object(ToolkitService, "_get_tools", return_value=[]),
++            patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as lookup,
++        ):
++            lookup.build_search_query_with_history.return_value = "smart query"
++            lookup.get_tools_by_query.return_value = self._smart_lookup_toolkits()
++            ToolkitService.get_tools(
++                assistant=assistant,
++                request=request,
++                user=user,
++                llm_model="gpt-4",
++                request_uuid="smart-scope-uuid",
++                smart_tool_selection_enabled=smart,
++            )
++        return core, lookup
++
++    def test_get_tools_smart_on_ignores_manual_toolkit_subset(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.toolkits = [self._manual_toolkit()]
++        mock_assistant.skill_ids = []
++        mock_assistant.context = []
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        core, lookup = self._run_get_tools(mock_assistant, mock_request, mock_user, smart=True)
++
++        lookup.get_tools_by_query.assert_called_once()
++        assert lookup.get_tools_by_query.call_args.kwargs["query"] == "smart query"
++        assert lookup.get_tools_by_query.call_args.kwargs["limit"] is None
++        names = [tk.toolkit for tk in core.call_args.kwargs["assistant_toolkits"]]
++        assert names == ["search_tk_a", "search_tk_b"]
++        assert "manual_toolkit" not in names
++
++    def test_get_tools_smart_off_preserves_manual_toolkits(self, mock_assistant, mock_request, mock_user):
++        manual = self._manual_toolkit()
++        mock_assistant.toolkits = [manual]
++        mock_assistant.skill_ids = []
++        mock_assistant.context = []
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        with patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[manual]) as merge:
++            core, lookup = self._run_get_tools(mock_assistant, mock_request, mock_user, smart=False)
++
++        merge.assert_called_once_with(mock_assistant)
++        lookup.get_tools_by_query.assert_not_called()
++        assert core.call_args.kwargs["assistant_toolkits"] == [manual]
++
++    def test_smart_on_includes_feature_flag_toolkits(self, mock_assistant, mock_request, mock_user):
++        from codemie.configs.customer_config import CustomerConfig
++
++        mock_assistant.toolkits = [self._manual_toolkit()]
++        mock_assistant.skill_ids = []
++        mock_assistant.context = []
++        mock_request.enable_web_search = True
++        mock_request.enable_code_interpreter = None
++
++        with patch.object(CustomerConfig, "is_feature_enabled", return_value=True):
++            core, _ = self._run_get_tools(mock_assistant, mock_request, mock_user, smart=True)
++
++        names = [tk.toolkit for tk in core.call_args.kwargs["assistant_toolkits"]]
++        assert ToolSet.RESEARCH in names
++        assert "search_tk_a" in names
++
++    def test_smart_on_empty_query_falls_back_deterministically(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.toolkits = []
++        mock_assistant.skill_ids = []
++        mock_assistant.context = []
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        results = []
++        for _ in range(2):
++            with (
++                patch.object(ToolkitService, "get_core_tools", return_value=[]) as core,
++                patch.object(ToolkitService, "add_context_tools", return_value=[]),
++                patch.object(ToolkitService, "_get_tools", return_value=[]),
++                patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as lookup,
++            ):
++                lookup.build_search_query_with_history.return_value = None
++                ToolkitService.get_tools(
++                    assistant=mock_assistant,
++                    request=mock_request,
++                    user=mock_user,
++                    llm_model="gpt-4",
++                    request_uuid="empty-query-uuid",
++                    smart_tool_selection_enabled=True,
++                )
++                lookup.get_tools_by_query.assert_not_called()
++                results.append(core.call_args.kwargs["assistant_toolkits"])
++
++        assert results[0] == results[1] == []
++
++    def test_smart_on_empty_query_falls_back_to_merged_skill_toolkits(self, mock_assistant, mock_request, mock_user):
++        merged = ToolKitDetails(toolkit="author_tk", tools=[ToolDetails(name="author_tool")])
++        with patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[merged]) as merge:
++            core = self._run_smart(mock_assistant, mock_request, mock_user, lookup_toolkits=[], query=None)
++
++        merge.assert_called_once_with(mock_assistant)
++        assert core.call_args.kwargs["assistant_toolkits"] == [merged]
++
++    # Smart ON universe = lookup + skill toolkits, with the author's integration settings (review fix D1).
++
++    def _run_smart(self, assistant, request, user, lookup_toolkits, query="smart query"):
++        request.enable_web_search = None
++        request.enable_code_interpreter = None
++        # The skill tools are built from the spec'd user mock, whose User validator reads `roles` unless
++        # config.ENV is "local"; an earlier test can leave ENV changed, so keep them out of the universe tests.
++        with (
++            patch.object(ToolkitService, "get_core_tools", return_value=[]) as core,
++            patch.object(ToolkitService, "add_context_tools", return_value=[]),
++            patch.object(ToolkitService, "_get_tools", return_value=[]),
++            patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as lookup,
++            patch("codemie.service.tools.toolkit_service.create_skill_tool_if_needed", return_value=None),
++            patch(
++                "codemie.service.tools.toolkit_service.create_skill_companion_file_tool_if_needed", return_value=None
++            ),
++        ):
++            lookup.build_search_query_with_history.return_value = query
++            lookup.get_tools_by_query.return_value = lookup_toolkits
++            ToolkitService.get_tools(
++                assistant=assistant,
++                request=request,
++                user=user,
++                llm_model="gpt-4",
++                request_uuid="smart-universe-uuid",
++                smart_tool_selection_enabled=True,
++            )
++        return core
++
++    @staticmethod
++    def _pinned_settings():
++        from codemie.rest_api.models.settings import SettingsBase
++
++        return SettingsBase.model_construct(id="pinned-int", project_name="test-project")
++
++    @staticmethod
++    def _toolkit_named(core, name):
++        return next(tk for tk in core.call_args.kwargs["assistant_toolkits"] if tk.toolkit == name)
++
++    def test_smart_on_lookup_toolkit_inherits_author_toolkit_settings(self, mock_assistant, mock_request, mock_user):
++        pinned = self._pinned_settings()
++        mock_assistant.toolkits = [
++            ToolKitDetails(
++                toolkit="search_tk_a",
++                tools=[ToolDetails(name="search_a"), ToolDetails(name="manual_only")],
++                settings=pinned,
++                auto_credentials_lookup=False,
++            )
++        ]
++
++        core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        toolkit = self._toolkit_named(core, "search_tk_a")
++        assert toolkit.settings is pinned
++        assert toolkit.auto_credentials_lookup is False
++        assert [tool.name for tool in toolkit.tools] == ["search_a"]
++        untouched = self._toolkit_named(core, "search_tk_b")
++        assert getattr(untouched, "settings", None) is None
++
++    def test_smart_on_lookup_tool_inherits_author_tool_settings(self, mock_assistant, mock_request, mock_user):
++        pinned = self._pinned_settings()
++        mock_assistant.toolkits = [
++            ToolKitDetails(
++                toolkit="search_tk_b",
++                tools=[ToolDetails(name="search_b", settings=pinned, auto_credentials_lookup=False)],
++            )
++        ]
++
++        core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        toolkit = self._toolkit_named(core, "search_tk_b")
++        assert toolkit.settings is None
++        assert toolkit.auto_credentials_lookup is True
++        (tool,) = toolkit.tools
++        assert tool.name == "search_b"
++        assert tool.settings is pinned
++        assert tool.auto_credentials_lookup is False
++
++    def test_smart_on_author_tool_in_another_toolkit_is_not_inherited(self, mock_assistant, mock_request, mock_user):
++        # The author map is keyed by (toolkit, tool name): a same-name tool in another toolkit is not a match.
++        pinned = self._pinned_settings()
++        mock_assistant.toolkits = [
++            ToolKitDetails(
++                toolkit="author_tk",
++                tools=[ToolDetails(name="search_b", settings=pinned, auto_credentials_lookup=False)],
++            )
++        ]
++
++        core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        toolkit = self._toolkit_named(core, "search_tk_b")
++        assert type(toolkit) is ToolKit
++        assert getattr(toolkit.tools[0], "settings", None) is None
++        names = [tk.toolkit for tk in core.call_args.kwargs["assistant_toolkits"]]
++        assert "author_tk" not in names
++
++    def test_smart_on_partial_selection_splits_author_and_plain_entries(self, mock_assistant, mock_request, mock_user):
++        pinned = self._pinned_settings()
++        mock_assistant.toolkits = [
++            ToolKitDetails(
++                toolkit="search_tk_a",
++                tools=[ToolDetails(name="search_a")],
++                settings=pinned,
++                auto_credentials_lookup=False,
++            )
++        ]
++        lookup = [
++            ToolKit(
++                toolkit="search_tk_a",
++                tools=[Tool(name="search_a", description="a"), Tool(name="search_x", description="x")],
++            )
++        ]
++
++        core = self._run_smart(mock_assistant, mock_request, mock_user, lookup)
++
++        entries = [tk for tk in core.call_args.kwargs["assistant_toolkits"] if tk.toolkit == "search_tk_a"]
++        assert len(entries) == 2
++        selected, unselected = entries
++        assert isinstance(selected, ToolKitDetails)
++        assert selected.settings is pinned
++        assert selected.auto_credentials_lookup is False
++        assert [tool.name for tool in selected.tools] == ["search_a"]
++        assert type(unselected) is ToolKit
++        assert [tool.name for tool in unselected.tools] == ["search_x"]
++        assert getattr(unselected.tools[0], "settings", None) is None
++
++    def test_smart_on_unselected_tools_of_author_toolkit_get_no_settings(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.toolkits = [
++            ToolKitDetails(
++                toolkit="search_tk_a",
++                tools=[ToolDetails(name="manual_only")],
++                settings=self._pinned_settings(),
++                auto_credentials_lookup=False,
++            )
++        ]
++
++        core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        toolkit = self._toolkit_named(core, "search_tk_a")
++        assert type(toolkit) is ToolKit
++        assert [tool.name for tool in toolkit.tools] == ["search_a"]
++
++    def test_add_tools_with_creds_builds_a_duplicated_toolkit_name_once(self, mock_assistant, mock_user):
++        entries = [
++            ToolKitDetails(toolkit=ToolSet.RESEARCH, tools=[ToolDetails(name="google_search_tool_json")]),
++            ToolKit(toolkit=ToolSet.RESEARCH, tools=[Tool(name="web_scrapper", description="w")]),
++        ]
++        factory = Mock(return_value=[])
++        with patch.object(ToolkitService, "get_toolkit_methods", return_value={ToolSet.RESEARCH: factory}):
++            ToolkitService.add_tools_with_creds(mock_assistant, mock_user, "gpt-4", "uuid", augmented_toolkits=entries)
++
++        factory.assert_called_once()
++
++    def test_smart_on_lookup_failure_falls_back_to_assistant_toolkits(self, mock_assistant, mock_request, mock_user):
++        merged = ToolKitDetails(toolkit="author_tk", tools=[ToolDetails(name="author_tool")])
++        with patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[merged]) as merge:
++            core = self._run_smart(mock_assistant, mock_request, mock_user, lookup_toolkits=[])
++
++        merge.assert_called_once_with(mock_assistant)
++        assert core.call_args.kwargs["assistant_toolkits"] == [merged]
++
++    def test_smart_on_lookup_filtered_to_empty_falls_back(self, mock_assistant, mock_request, mock_user):
++        gated_only = [ToolKit(toolkit=ToolSet.FILE_SYSTEM, tools=[Tool(name="code_executor", description="c")])]
++        merged = ToolKitDetails(toolkit="author_tk", tools=[ToolDetails(name="author_tool")])
++        with patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[merged]):
++            core = self._run_smart(mock_assistant, mock_request, mock_user, lookup_toolkits=gated_only)
++
++        assert core.call_args.kwargs["assistant_toolkits"] == [merged]
++
++    def test_smart_on_with_query_keeps_skill_toolkits(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.skill_ids = ["skill-1"]
++        skill = Mock()
++        skill.name = "skill"
++        skill.toolkits = [
++            ToolKitDetails(toolkit="skill_tk", tools=[ToolDetails(name="skill_tool")]),
++            ToolKitDetails(toolkit="search_tk_a", tools=[ToolDetails(name="skill_dup")]),
++        ]
++        with patch(
++            "codemie.service.tools.toolkit_service.SkillContributionsResolver.resolve_skills_for_assistant",
++            return_value=[skill],
++        ):
++            core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        toolkits = core.call_args.kwargs["assistant_toolkits"]
++        assert [tk.toolkit for tk in toolkits] == ["search_tk_a", "search_tk_b", "skill_tk", "search_tk_a"]
++        # The skill's tool missing from the same-name lookup toolkit is kept, in an entry carrying the
++        # skill toolkit's own details rather than merged into the lookup entry.
++        search_tk_a_tools = [t.name for tk in toolkits if tk.toolkit == "search_tk_a" for t in tk.tools]
++        assert search_tk_a_tools == ["search_a", "skill_dup"]
++        assert toolkits[-1] is not skill.toolkits[1]
++        assert isinstance(toolkits[-1], ToolKitDetails)
++
++    def test_smart_on_skill_tool_already_in_lookup_is_not_duplicated(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.skill_ids = ["skill-1"]
++        skill = Mock()
++        skill.name = "skill"
++        skill.toolkits = [ToolKitDetails(toolkit="search_tk_a", tools=[ToolDetails(name="search_a")])]
++        with patch(
++            "codemie.service.tools.toolkit_service.SkillContributionsResolver.resolve_skills_for_assistant",
++            return_value=[skill],
++        ):
++            core = self._run_smart(mock_assistant, mock_request, mock_user, self._smart_lookup_toolkits())
++
++        names = [tk.toolkit for tk in core.call_args.kwargs["assistant_toolkits"]]
++        assert names == ["search_tk_a", "search_tk_b"]
++
++    def test_smart_on_lookup_capped_at_max_bound_tools_with_gated_tools_excluded(
++        self, mock_assistant, mock_request, mock_user
++    ):
++        # The ceiling is applied inside the lookup over the ranked tool order; gated tools are excluded there
++        # so they do not take ceiling slots.
++        with patch("codemie.service.tools.toolkit_service.config") as mock_config:
++            mock_config.TOOL_SELECTION_MAX_BOUND_TOOLS = 7
++            mock_config.DYNAMIC_WEB_SEARCH_TOOLS = ["web_scrapper"]
++            mock_config.DYNAMIC_CODE_INTERPRETER_TOOLS = ["code_executor"]
++            with patch("codemie.service.tools.smart_toolkit_universe.config", mock_config):
++                core, lookup = self._run_get_tools(mock_assistant, mock_request, mock_user, smart=True)
++
++        kwargs = lookup.get_tools_by_query.call_args.kwargs
++        assert kwargs["limit"] is None
++        assert kwargs["max_tools"] == 7
++        # The mock assistant does not enable image generation, so the workspace image tool is gated too.
++        assert set(kwargs["exclude_tool_names"]) == {"web_scrapper", "code_executor", "generate_workspace_image_v2"}
++
++    def test_smart_on_empty_fallback_logs_warning(self, mock_assistant, mock_request, mock_user):
++        with (
++            patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[]),
++            patch("codemie.service.tools.toolkit_service.logger") as mock_logger,
++        ):
++            core = self._run_smart(mock_assistant, mock_request, mock_user, lookup_toolkits=[])
++
++        assert core.call_args.kwargs["assistant_toolkits"] == []
++        warnings = [call.args[0] for call in mock_logger.warning.call_args_list]
++        assert any("SmartToolLookup" in message for message in warnings)
++
++    @patch("codemie.service.tools.toolkit_service.CodeToolkit")
++    def test_smart_on_code_tools_not_gated_by_manual_config(self, mock_code_toolkit, mock_assistant, mock_request):
++        mock_assistant.toolkits = []
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++        context = Mock()
++
++        with patch.object(ToolkitService, "_get_code_fields", return_value=Mock()):
++            tools_on: list = []
++            ToolkitService._add_code_tools(
++                tools_on, context, mock_assistant, mock_request, True, False, smart_tool_selection_enabled=True
++            )
++            on_read_files = mock_code_toolkit.read_files_tool.called
++
++            mock_code_toolkit.reset_mock()
++            tools_off: list = []
++            ToolkitService._add_code_tools(
++                tools_off, context, mock_assistant, mock_request, True, False, smart_tool_selection_enabled=False
++            )
++            off_read_files = mock_code_toolkit.read_files_tool.called
++
++        assert on_read_files is True
++        assert off_read_files is False
++        assert len(tools_on) > len(tools_off)
++
++    def test_get_tools_forwards_smart_flag_to_add_context_tools(self, mock_assistant, mock_request, mock_user):
++        mock_assistant.toolkits = []
++        mock_assistant.skill_ids = []
++        mock_assistant.context = [Context(context_type=ContextType.CODE, name="test-repo")]
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        for smart in (True, False):
++            with (
++                patch.object(ToolkitService, "get_core_tools", return_value=[]),
++                patch.object(ToolkitService, "add_context_tools", return_value=[]) as add_context,
++                patch.object(ToolkitService, "_get_tools", return_value=[]),
++                patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as lookup,
++            ):
++                lookup.build_search_query_with_history.return_value = None
++                ToolkitService.get_tools(
++                    assistant=mock_assistant,
++                    request=mock_request,
++                    user=mock_user,
++                    llm_model="gpt-4",
++                    request_uuid="forward-flag-uuid",
++                    smart_tool_selection_enabled=smart,
++                )
++
++            assert add_context.call_args.kwargs["smart_tool_selection_enabled"] is smart
++
++    @patch("codemie.service.tools.toolkit_service.CodeToolkit")
++    def test_add_context_tools_smart_on_adds_code_tools_without_manual_toolkits(
++        self, mock_code_toolkit, mock_assistant, mock_request, mock_user
++    ):
++        mock_assistant.toolkits = []
++        mock_assistant.context = [Context(context_type=ContextType.CODE, name="test-repo")]
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        results = {}
++        for smart in (True, False):
++            mock_code_toolkit.reset_mock()
++            with (
++                patch.object(ToolkitService, "_ensure_context_retrieval_available"),
++                patch.object(ToolkitService, "_get_code_fields", return_value=Mock()),
++            ):
++                results[smart] = ToolkitService.add_context_tools(
++                    mock_assistant,
++                    mock_request,
++                    "gpt-4",
++                    mock_user,
++                    "context-flag-uuid",
++                    smart_tool_selection_enabled=smart,
++                )
++
++        assert len(results[True]) > len(results[False])
++
++    # Smart ON lookup results are filtered by the same customer flags and request opt-ins that gate the
++    # dynamically added Research and code-interpreter toolkits (EPMCDME-9163 review CR-005).
++
++    @staticmethod
++    def _web_search_lookup_toolkit():
++        return ToolKit(
++            toolkit=ToolSet.RESEARCH,
++            tools=[
++                Tool(name="google_search_tool_json", description="g", label="G"),
++                Tool(name="tavily_search_results_json", description="t", label="T"),
++                Tool(name="web_scrapper", description="w", label="W"),
++            ],
++        )
++
++    @staticmethod
++    def _code_interpreter_lookup_toolkit():
++        return ToolKit(
++            toolkit=ToolSet.FILE_SYSTEM,
++            tools=[
++                Tool(name="code_executor", description="c", label="C"),
++                Tool(name="read_file", description="r", label="R"),
++            ],
++        )
++
++    def _run_smart_with_lookup(self, assistant, request, user, lookup_toolkits, flags=(), executor_enabled=True):
++        from codemie.configs.customer_config import CustomerConfig
++
++        with (
++            patch.object(CustomerConfig, "is_feature_enabled", side_effect=lambda key: key in flags),
++            patch(
++                "codemie_tools.data_management.file_system.toolkit.FileSystemToolkit.is_code_executor_enabled",
++                return_value=executor_enabled,
++            ),
++            patch.object(ToolkitService, "get_core_tools", return_value=[]) as core,
++            patch.object(ToolkitService, "add_context_tools", return_value=[]),
++            patch.object(ToolkitService, "_get_tools", return_value=[]),
++            patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as lookup,
++        ):
++            lookup.build_search_query_with_history.return_value = "smart query"
++            lookup.get_tools_by_query.return_value = lookup_toolkits
++            ToolkitService.get_tools(
++                assistant=assistant,
++                request=request,
++                user=user,
++                llm_model="gpt-4",
++                request_uuid="cr005-uuid",
++                smart_tool_selection_enabled=True,
++            )
++        return {tool.name for tk in core.call_args.kwargs["assistant_toolkits"] for tool in tk.tools}
++
++    @staticmethod
++    def _prepare_smart_assistant(mock_assistant):
++        mock_assistant.toolkits = []
++        mock_assistant.skill_ids = []
++        mock_assistant.context = []
++
++    def test_smart_on_drops_web_search_tools_without_customer_flag(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = True
++        mock_request.enable_code_interpreter = None
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._web_search_lookup_toolkit()],
++            flags=(),
++        )
++
++        assert not names & {"google_search_tool_json", "tavily_search_results_json", "web_scrapper"}
++
++    def test_smart_on_drops_web_search_tools_without_request_opt_in(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._web_search_lookup_toolkit()],
++            flags=("webSearch",),
++        )
++
++        assert not names & {"google_search_tool_json", "tavily_search_results_json", "web_scrapper"}
++
++    def test_smart_on_keeps_web_search_tools_when_flag_and_opt_in(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = True
++        mock_request.enable_code_interpreter = None
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._web_search_lookup_toolkit()],
++            flags=("webSearch",),
++        )
++
++        assert {"google_search_tool_json", "tavily_search_results_json", "web_scrapper"} <= names
++
++    def test_smart_on_drops_code_executor_without_customer_flag(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = True
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._code_interpreter_lookup_toolkit()],
++            flags=(),
++        )
++
++        assert "code_executor" not in names
++        assert "read_file" in names  # FileSystem tools with no flag mapping stay ungated
++
++    def test_smart_on_drops_code_executor_when_operator_disabled(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = True
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._code_interpreter_lookup_toolkit()],
++            flags=("dynamicCodeInterpreter",),
++            executor_enabled=False,
++        )
++
++        assert "code_executor" not in names
++
++    def test_smart_on_drops_code_executor_without_request_opt_in(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            [self._code_interpreter_lookup_toolkit()],
++            flags=("dynamicCodeInterpreter",),
++        )
++
++        assert "code_executor" not in names
++
++    def test_smart_on_keeps_ungated_lookup_tools_with_all_flags_off(self, mock_assistant, mock_request, mock_user):
++        self._prepare_smart_assistant(mock_assistant)
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++
++        names = self._run_smart_with_lookup(
++            mock_assistant,
++            mock_request,
++            mock_user,
++            self._smart_lookup_toolkits() + [self._code_interpreter_lookup_toolkit()],
++            flags=(),
++        )
++
++        assert {"search_a", "search_b", "read_file"} <= names
++
++    # CR-006 (decision: git tools stay manual-gated under smart ON; see the smart-tools runtime spec).
++
++    def test_smart_on_code_context_without_manual_toolkits_adds_no_git_tools(
++        self, mock_assistant, mock_request, mock_user
++    ):
++        mock_assistant.toolkits = []
++        mock_assistant.skill_ids = []
++        mock_assistant.context = [Context(context_type=ContextType.CODE, name="repo")]
++        mock_request.enable_web_search = None
++        mock_request.enable_code_interpreter = None
++        code_tool = Mock()
++        code_tool.name = "search_code"
++        git_tool = Mock()
++        git_tool.name = "git_status"
++
++        def add_code_tools(tools, *args, **kwargs):
++            tools.append(code_tool)
++
++        with (
++            patch.object(ToolkitService, "_ensure_context_retrieval_available"),
++            patch.object(ToolkitService, "_add_code_tools", side_effect=add_code_tools),
++            patch.object(ToolkitService, "_get_code_fields", return_value=Mock()),
++            patch("codemie.service.tools.toolkit_service.ToolkitSettingService") as settings,
++        ):
++            settings.get_git_tools_with_creds.return_value = [git_tool]
++            tools = ToolkitService.add_context_tools(
++                mock_assistant,
++                mock_request,
++                "gpt-4",
++                mock_user,
++                "cr006-uuid",
++                True,
++                False,
++                smart_tool_selection_enabled=True,
++            )
++
++        assert code_tool in tools
++        assert git_tool not in tools
++        settings.get_git_tools_with_creds.assert_not_called()
++
+ 
+ class TestGetPluginToolsDelegate:
+     """Tests for _get_plugin_tools_delegate method."""
+@@ -1883,10 +2521,10 @@ class TestMergeSkillToolkits:
+ 
+         mock_merge.assert_called_once_with(assistant)
+ 
+-    def test_get_tools_smart_selection_skipped_when_skills_provide_toolkits(self):
+-        """Smart tool lookup is skipped when skill-merged toolkits are non-empty"""
++    def test_get_tools_smart_selection_keeps_skill_toolkits(self):
++        """Smart ON: the lookup runs uncapped and skill toolkits are kept alongside its result (review fix D1)"""
+         assistant = self._make_assistant(skill_ids=["skill-1"], toolkits=[])
+-        merged_toolkit = self._make_toolkit("git")
++        skill = self._make_skill("skill", toolkits=[ToolKitDetails(toolkit="git", tools=[])])
+ 
+         mock_request = Mock(spec=AssistantChatRequest)
+         mock_request.text = "test"
+@@ -1905,11 +2543,17 @@ class TestMergeSkillToolkits:
+         mock_user.is_admin_or_maintainer = False
+         mock_user.roles = []
+ 
+-        with patch.object(ToolkitService, "_merge_skill_toolkits", return_value=[merged_toolkit]):
+-            with patch.object(ToolkitService, "get_core_tools", return_value=[]):
++        lookup_result = [ToolKit(toolkit="search_tk", tools=[Tool(name="search_tool", description="s")])]
++        with patch(
++            "codemie.service.tools.toolkit_service.SkillContributionsResolver.resolve_skills_for_assistant",
++            return_value=[skill],
++        ):
++            with patch.object(ToolkitService, "get_core_tools", return_value=[]) as core:
+                 with patch.object(ToolkitService, "add_context_tools", return_value=[]):
+                     with patch.object(ToolkitService, "_get_tools", return_value=[]):
+                         with patch("codemie.service.tools.toolkit_service.ToolkitLookupService") as mock_lookup:
++                            mock_lookup.build_search_query_with_history.return_value = "test"
++                            mock_lookup.get_tools_by_query.return_value = lookup_result
+                             ToolkitService.get_tools(
+                                 assistant=assistant,
+                                 request=mock_request,
+@@ -1919,8 +2563,11 @@ class TestMergeSkillToolkits:
+                                 smart_tool_selection_enabled=True,
+                             )
+ 
+-        # Smart lookup should NOT be called because selected_toolkits is non-empty
+-        mock_lookup.get_tools_by_query.assert_not_called()
++        # Smart ON runs the uncapped lookup and keeps the skill toolkits next to its result
++        mock_lookup.get_tools_by_query.assert_called_once()
++        assert mock_lookup.get_tools_by_query.call_args.kwargs["limit"] is None
++        names = [tk.toolkit for tk in core.call_args.kwargs["assistant_toolkits"]]
++        assert names == ["search_tk", "git"]
+ 
+ 
+ # =============================================================================
+diff --git a/tests/codemie/service/tools/test_toolkit_web_search_flag.py b/tests/codemie/service/tools/test_toolkit_web_search_flag.py
+index b8655736a..fea9d4f61 100644
+--- a/tests/codemie/service/tools/test_toolkit_web_search_flag.py
++++ b/tests/codemie/service/tools/test_toolkit_web_search_flag.py
+@@ -12,10 +12,12 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-from unittest.mock import Mock
++from unittest.mock import Mock, patch
+ 
+ import pytest
+-from codemie_tools.base.models import ToolSet
++from codemie_tools.base.models import Tool, ToolKit, ToolSet
++from codemie_tools.data_management.code_executor.tools_vars import CODE_EXECUTOR_TOOL
++from codemie_tools.research.tools_vars import GOOGLE_SEARCH_RESULTS_TOOL, TAVILY_SEARCH_TOOL, WEB_SCRAPPER_TOOL
+ 
+ from codemie.configs.component_resolution import clear_snapshot, publish_snapshot
+ from codemie.core.models import AssistantChatRequest
+@@ -77,3 +79,116 @@ def test_declaration_exists_for_the_pilot_flag():
+     declaration = by_component_id("features:webSearch")
+     assert declaration is not None
+     assert {field.name for field in declaration.fields} == {"enabled"}
++
++
++# Smart ON (review fix #7): a same-name lookup toolkit must not block the feature-flag tools.
++
++
++def _flag_request(*, web_search=None, code_interpreter=None):
++    request = Mock(spec=AssistantChatRequest)
++    request.enable_web_search = web_search
++    request.enable_code_interpreter = code_interpreter
++    return request
++
++
++def _augment_with_flags_on(toolkits, request, assistant, user, **kwargs):
++    from codemie.configs.customer_config import CustomerConfig
++
++    with (
++        patch.object(CustomerConfig, "is_feature_enabled", return_value=True),
++        patch(
++            "codemie_tools.data_management.file_system.toolkit.FileSystemToolkit.is_code_executor_enabled",
++            return_value=True,
++        ),
++    ):
++        return ToolkitService._augment_toolkits_with_feature_flags(
++            toolkits, request, assistant, user, "gpt-4", "test-uuid", **kwargs
++        )
++
++
++def _tool_names_of(toolkits, toolset):
++    matching = [tk for tk in toolkits if tk.toolkit == toolset]
++    assert len(matching) == 1
++    return [tool.name for tool in matching[0].tools]
++
++
++def test_smart_on_code_interpreter_added_when_lookup_returns_file_system_without_executor(assistant, user):
++    lookup = [ToolKit(toolkit=ToolSet.FILE_SYSTEM, tools=[Tool(name="read_file", description="r")])]
++
++    toolkits = _augment_with_flags_on(
++        lookup, _flag_request(code_interpreter=True), assistant, user, smart_tool_selection_enabled=True
++    )
++
++    assert _tool_names_of(toolkits, ToolSet.FILE_SYSTEM) == ["read_file", CODE_EXECUTOR_TOOL.name]
++    assert lookup[0].tools[0].name == "read_file" and len(lookup[0].tools) == 1
++
++
++def test_smart_on_research_added_when_lookup_returns_research_without_web_search(assistant, user):
++    lookup = [ToolKit(toolkit=ToolSet.RESEARCH, tools=[Tool(name="wikipedia_search", description="w")])]
++
++    toolkits = _augment_with_flags_on(
++        lookup, _flag_request(web_search=True), assistant, user, smart_tool_selection_enabled=True
++    )
++
++    assert _tool_names_of(toolkits, ToolSet.RESEARCH) == [
++        "wikipedia_search",
++        GOOGLE_SEARCH_RESULTS_TOOL.name,
++        TAVILY_SEARCH_TOOL.name,
++        WEB_SCRAPPER_TOOL.name,
++    ]
++
++
++def test_smart_off_existing_file_system_still_blocks_code_interpreter(assistant, user):
++    manual = [ToolKit(toolkit=ToolSet.FILE_SYSTEM, tools=[Tool(name="read_file", description="r")])]
++
++    toolkits = _augment_with_flags_on(manual, _flag_request(code_interpreter=True), assistant, user)
++
++    assert _tool_names_of(toolkits, ToolSet.FILE_SYSTEM) == ["read_file"]
++
++
++def test_smart_on_flag_tools_are_not_merged_into_an_author_settings_entry(assistant, user):
++    from codemie.rest_api.models.assistant import ToolDetails, ToolKitDetails
++    from codemie.rest_api.models.settings import SettingsBase
++
++    pinned = SettingsBase.model_construct(id="pinned-int", project_name="test-project")
++    author_entry = ToolKitDetails(
++        toolkit=ToolSet.RESEARCH, tools=[ToolDetails(name="wikipedia_search")], settings=pinned
++    )
++
++    toolkits = _augment_with_flags_on(
++        [author_entry], _flag_request(web_search=True), assistant, user, smart_tool_selection_enabled=True
++    )
++
++    research = [tk for tk in toolkits if tk.toolkit == ToolSet.RESEARCH]
++    assert len(research) == 2
++    assert research[0] is author_entry
++    assert type(research[1]) is ToolKit
++    assert [tool.name for tool in research[1].tools] == [
++        GOOGLE_SEARCH_RESULTS_TOOL.name,
++        TAVILY_SEARCH_TOOL.name,
++        WEB_SCRAPPER_TOOL.name,
++    ]
++
++
++def test_smart_on_lookup_with_only_web_scrapper_still_gets_the_search_tools(assistant, user):
++    lookup = [ToolKit(toolkit=ToolSet.RESEARCH, tools=[Tool.from_metadata(WEB_SCRAPPER_TOOL)])]
++
++    toolkits = _augment_with_flags_on(
++        lookup, _flag_request(web_search=True), assistant, user, smart_tool_selection_enabled=True
++    )
++
++    assert _tool_names_of(toolkits, ToolSet.RESEARCH) == [
++        WEB_SCRAPPER_TOOL.name,
++        GOOGLE_SEARCH_RESULTS_TOOL.name,
++        TAVILY_SEARCH_TOOL.name,
++    ]
++
++
++def test_smart_on_web_search_tool_in_another_toolkit_does_not_block_the_others(assistant, user):
++    lookup = [ToolKit(toolkit="custom", tools=[Tool.from_metadata(TAVILY_SEARCH_TOOL)])]
++
++    toolkits = _augment_with_flags_on(
++        lookup, _flag_request(web_search=True), assistant, user, smart_tool_selection_enabled=True
++    )
++
++    assert _tool_names_of(toolkits, ToolSet.RESEARCH) == [GOOGLE_SEARCH_RESULTS_TOOL.name, WEB_SCRAPPER_TOOL.name]

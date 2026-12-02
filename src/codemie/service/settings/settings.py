@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, UTC
 from typing import Any, List, Optional, Dict, Type, TypeVar, Union
 from urllib.parse import urlparse
@@ -78,13 +80,32 @@ from codemie.service.oauth.folded_credentials import (
     oauth_provider,
 )
 from codemie.service.settings.base_settings import BaseSettingsService, SearchFields
+from codemie.rest_api.security.user_context import get_current_user
 from codemie.service.settings.settings_handler import build_settings_handlers
+from codemie.service.settings.settings_util import user_can_access_setting
 
 # Type variable for generic credential return types
 T = TypeVar('T')
 
+_require_invoking_user_access: ContextVar[bool] = ContextVar("require_invoking_user_access", default=False)
+
 
 class SettingsService(BaseSettingsService):
+    @staticmethod
+    @contextmanager
+    def require_invoking_user_access():
+        """Within this scope a resolved setting is returned only if the invoking user may use it.
+
+        Used for tools the assistant author did not choose: they resolve from the invoking user's and the
+        project's settings, so a project credential must not reach a user who cannot access that project.
+        Fails closed when no user is in context.
+        """
+        token = _require_invoking_user_access.set(True)
+        try:
+            yield
+        finally:
+            _require_invoking_user_access.reset(token)
+
     URL: str = "url"
     TOKEN: str = "token"
     NAME: str = "name"
@@ -1977,8 +1998,20 @@ class SettingsService(BaseSettingsService):
             search_fields=search_fields, assistant_id=assistant_id, setting_id=setting_id
         )
 
+        if settings and _require_invoking_user_access.get() and not cls._invoking_user_can_use(settings):
+            return None
+
         cls._decrypt_credentials(settings)
         return settings
+
+    @staticmethod
+    def _invoking_user_can_use(setting) -> bool:
+        user = get_current_user()
+        if not user:
+            logger.warning("No current user in context while an access check is required; skipping the setting")
+            return False
+        # marketplace=True: the setting's own project must be reachable by the user, whatever the assistant's project
+        return user_can_access_setting(setting, user, None, marketplace=True)
 
     @classmethod
     def _decrypt_credentials(cls, settings):

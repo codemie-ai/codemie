@@ -204,7 +204,7 @@ def _run_ce(standalone, available=False, flag=False, op=False, cluster=False):
         patch("codemie.configs.code_executor_availability.code_executor_available", return_value=available),
         patch("codemie.configs.customer_config.CustomerConfig.configured_feature_enabled", return_value=flag),
         patch(
-            "codemie_tools.data_management.file_system.toolkit.FileSystemToolkit._is_code_executor_enabled",
+            "codemie_tools.data_management.file_system.toolkit.FileSystemToolkit.is_code_executor_enabled",
             return_value=op,
         ),
         patch(

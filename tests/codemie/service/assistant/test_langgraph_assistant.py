@@ -935,7 +935,6 @@ class TestConfigureAgentKwargsConfirmationAggregation:
                 False,
                 resolved_policy=resolved_policy,
                 build_context=SubagentBuildContext(),
-                is_root=True,
                 create_subagent_executors=lambda **_kwargs: handles,
                 get_subagent_descriptions=lambda *_a, **_k: {},
             )

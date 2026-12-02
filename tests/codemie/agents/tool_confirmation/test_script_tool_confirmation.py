@@ -69,7 +69,6 @@ def _require_tool_confirmation(policy: ToolCallPolicy) -> bool:
                 assistant, request, allow_tool_confirmation=True
             ),
             build_context=SubagentBuildContext(),
-            is_root=True,
             create_subagent_executors=lambda **_: [],
             get_subagent_descriptions=lambda a, u: {},
         )

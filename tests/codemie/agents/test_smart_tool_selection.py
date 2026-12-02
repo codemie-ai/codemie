@@ -22,14 +22,22 @@ This module tests the complete smart tool selection implementation including:
 """
 
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from pydantic import BaseModel
 
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, tool
 
 from codemie.agents.smart_tool_state import ToolRegistry, add_tool_ids
 from codemie.agents.smart_tool_selector import SmartToolSelector
+from codemie.service.search_and_rerank.tool import SearchAndRerankTool
 from codemie.agents.smart_react_agent import create_smart_react_agent
+from codemie.configs import config
+from codemie.core.models import ToolCallPolicy
+from codemie.service.assistant.assistant_engine_builder import (
+    LangGraphAssistantBuilder,
+    ResolvedToolPolicy,
+    SubagentBuildContext,
+)
 
 
 # Test tools
@@ -568,3 +576,357 @@ class TestDeterministicToolIdsAndHygiene:
             )
 
         log_error.assert_not_called()
+
+
+def _make_numbered_tools(count: int) -> list:
+    """Build N distinct tools so ranking and truncation can be observed."""
+    from langchain_core.tools import StructuredTool
+
+    return [
+        StructuredTool.from_function(
+            func=lambda query: query,
+            name=f"numbered_tool_{i}",
+            description=f"Numbered tool {i}",
+        )
+        for i in range(count)
+    ]
+
+
+class TestUncappedToolSelection:
+    """Smart ON runtime selection: an explicit None limit is uncapped; omitted falls back to default_limit."""
+
+    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
+    def test_select_tools_without_limit_passes_unbounded_search_limit(self, mock_get_tools):
+        from codemie_tools.base.models import Tool, ToolKit
+
+        mock_get_tools.return_value = [ToolKit(toolkit="code", tools=[Tool(name="search_code", description="s")])]
+        registry = ToolRegistry([search_code, read_file, list_files])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        selector.select_tools(query="search code", limit=None)
+
+        assert mock_get_tools.call_args.kwargs['limit'] is None
+
+    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
+    def test_select_tools_omitted_limit_uses_default_limit(self, mock_get_tools):
+        mock_get_tools.return_value = []
+        registry = ToolRegistry([search_code, read_file, list_files])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        selector.select_tools(query="search code")
+
+        assert mock_get_tools.call_args.kwargs['limit'] == 6  # default_limit * 2 search over-fetch
+
+    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
+    def test_select_tools_without_limit_returns_all_ranked_available_tools(self, mock_get_tools):
+        from codemie_tools.base.models import Tool, ToolKit
+
+        tools = _make_numbered_tools(12)
+        mock_get_tools.return_value = [
+            ToolKit(toolkit="numbered", tools=[Tool(name=t.name, description=t.description) for t in tools])
+        ]
+        registry = ToolRegistry(tools)
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        tool_ids, tool_instances = selector.select_tools(query="numbered", limit=None)
+
+        assert [t.name for t in tool_instances] == [t.name for t in tools]
+        assert len(tool_ids) == 12
+
+    @patch('codemie.agents.smart_tool_selector.logger')
+    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
+    def test_uncapped_selection_respects_provider_ceiling(self, mock_get_tools, mock_logger):
+        from codemie_tools.base.models import Tool, ToolKit
+
+        tools = _make_numbered_tools(130)
+        mock_get_tools.return_value = [
+            ToolKit(toolkit="numbered", tools=[Tool(name=t.name, description=t.description) for t in tools])
+        ]
+        selector = SmartToolSelector(ToolRegistry(tools).registry, default_limit=3)
+
+        _, tool_instances = selector.select_tools(query="numbered", limit=None)
+
+        assert config.TOOL_SELECTION_MAX_BOUND_TOOLS == 128
+        assert [t.name for t in tool_instances] == [t.name for t in tools[:128]]
+        assert mock_get_tools.call_args.kwargs['limit'] is None
+        warnings = [call.args[0] for call in mock_logger.warning.call_args_list]
+        assert any("Dropped=2" in message for message in warnings)
+
+    def test_none_limit_fallback_is_bounded_default(self):
+        from codemie.agents.smart_react_agent import _select_tools_for_message
+
+        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
+        selector = SmartToolSelector(registry.registry, default_limit=2)
+        last_message = Mock(content="anything")
+
+        with (
+            patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query', return_value=[]),
+            patch(
+                'codemie.agents.smart_tool_selector.ToolkitLookupService.indexed_tool_names',
+                return_value=frozenset(t.name for t in registry.tools),
+            ),
+            patch.object(selector, 'get_default_tools', wraps=selector.get_default_tools) as spy_defaults,
+        ):
+            tool_ids, tool_instances = _select_tools_for_message(
+                last_message=last_message,
+                tool_selector=selector,
+                tool_selection_limit=None,
+                message_history=[],
+            )
+
+        spy_defaults.assert_called_once_with(count=2)
+        assert len(tool_instances) == 2
+
+    @staticmethod
+    def _select_uncapped(selector, indexed, ranked_names, limit=None):
+        from codemie_tools.base.models import Tool, ToolKit
+
+        from codemie.agents.smart_react_agent import _select_tools_for_message
+
+        ranked = [ToolKit(toolkit="ranked", tools=[Tool(name=n, description=n) for n in ranked_names])]
+        with (
+            patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query', return_value=ranked),
+            patch(
+                'codemie.agents.smart_tool_selector.ToolkitLookupService.indexed_tool_names',
+                return_value=indexed,
+            ),
+        ):
+            _, tool_instances = _select_tools_for_message(
+                last_message=Mock(content="q"),
+                tool_selector=selector,
+                tool_selection_limit=limit,
+                message_history=[],
+            )
+        return [t.name for t in tool_instances]
+
+    def test_uncapped_selection_keeps_unindexed_tools_bound(self):
+        """KB, MCP, skill and user-input tools are absent from the index, so a lookup can never return them."""
+
+        def tool(name):
+            return StructuredTool.from_function(func=lambda: name, name=name, description=name)
+
+        registry = ToolRegistry([tool("get_wiki"), tool("search_kb_team_docs"), tool("mcp_jira_search"), tool("skill")])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        names = self._select_uncapped(selector, frozenset({"get_wiki"}), ["get_wiki"])
+
+        assert set(names) == {"get_wiki", "search_kb_team_docs", "mcp_jira_search", "skill"}
+
+    def test_unindexed_tools_bound_even_when_nothing_is_ranked(self):
+        def tool(name):
+            return StructuredTool.from_function(func=lambda: name, name=name, description=name)
+
+        registry = ToolRegistry([tool("get_wiki"), tool("skill")])
+        selector = SmartToolSelector(registry.registry, default_limit=1)
+
+        names = self._select_uncapped(selector, frozenset({"get_wiki"}), [])
+
+        assert "skill" in names
+
+    def test_unindexed_tools_take_slots_ahead_of_ranked_tools_at_the_ceiling(self):
+        def tool(name):
+            return StructuredTool.from_function(func=lambda: name, name=name, description=name)
+
+        ranked_tools = _make_numbered_tools(config.TOOL_SELECTION_MAX_BOUND_TOOLS)
+        registry = ToolRegistry([*ranked_tools, tool("skill")])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        names = self._select_uncapped(selector, frozenset(t.name for t in ranked_tools), [t.name for t in ranked_tools])
+
+        assert len(names) == config.TOOL_SELECTION_MAX_BOUND_TOOLS
+        assert names[0] == "skill"
+        assert ranked_tools[-1].name not in names
+
+    def test_user_input_tool_ranks_after_assistant_tools_and_before_ranked_tools(self):
+        def tool(name):
+            return StructuredTool.from_function(func=lambda: name, name=name, description=name)
+
+        ranked_tools = _make_numbered_tools(config.TOOL_SELECTION_MAX_BOUND_TOOLS)
+        # request_user_input is registered before the assistant's own tools, yet must come after them.
+        registry = ToolRegistry([*ranked_tools, tool("request_user_input"), tool("skill"), tool("mcp_jira_search")])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        names = self._select_uncapped(selector, frozenset(t.name for t in ranked_tools), [t.name for t in ranked_tools])
+
+        assert names[:3] == ["skill", "mcp_jira_search", "request_user_input"]
+        assert names[3] == ranked_tools[0].name
+        assert len(names) == config.TOOL_SELECTION_MAX_BOUND_TOOLS
+
+    def test_ceiling_reports_dropped_tools_once_without_details(self):
+        ranked_tools = _make_numbered_tools(config.TOOL_SELECTION_MAX_BOUND_TOOLS + 2)
+        names = [t.name for t in ranked_tools]
+        notified = Mock()
+        selector = SmartToolSelector(ToolRegistry(ranked_tools).registry, default_limit=3, on_tools_dropped=notified)
+
+        self._select_uncapped(selector, frozenset(names), names)
+        self._select_uncapped(selector, frozenset(names), names)
+
+        notified.assert_called_once_with()
+
+    def test_selection_within_the_ceiling_reports_nothing(self):
+        ranked_tools = _make_numbered_tools(5)
+        names = [t.name for t in ranked_tools]
+        notified = Mock()
+        selector = SmartToolSelector(ToolRegistry(ranked_tools).registry, default_limit=3, on_tools_dropped=notified)
+
+        self._select_uncapped(selector, frozenset(names), names)
+
+        notified.assert_not_called()
+
+    def test_failing_notice_callback_does_not_break_selection(self):
+        ranked_tools = _make_numbered_tools(config.TOOL_SELECTION_MAX_BOUND_TOOLS + 1)
+        names = [t.name for t in ranked_tools]
+        selector = SmartToolSelector(
+            ToolRegistry(ranked_tools).registry, default_limit=3, on_tools_dropped=Mock(side_effect=RuntimeError)
+        )
+
+        selected = self._select_uncapped(selector, frozenset(names), names)
+
+        assert len(selected) == config.TOOL_SELECTION_MAX_BOUND_TOOLS
+
+    def test_selection_is_kept_when_the_index_content_is_unknown(self):
+        registry = ToolRegistry([search_code, read_file])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        names = self._select_uncapped(selector, None, ["search_code"])
+
+        assert names == ["search_code"]
+
+    def test_capped_selection_does_not_add_unindexed_tools(self):
+        def tool(name):
+            return StructuredTool.from_function(func=lambda: name, name=name, description=name)
+
+        registry = ToolRegistry([tool("get_wiki"), tool("skill")])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        names = self._select_uncapped(selector, frozenset({"get_wiki"}), ["get_wiki"], limit=1)
+
+        assert names == ["get_wiki"]
+
+    @patch('codemie.agents.smart_tool_selector.ToolkitLookupService.get_tools_by_query')
+    def test_select_tools_zero_limit_means_default_limit(self, mock_get_tools):
+        mock_get_tools.return_value = []
+        registry = ToolRegistry([search_code, read_file, list_files])
+        selector = SmartToolSelector(registry.registry, default_limit=3)
+
+        selector.select_tools(query="search code", limit=0)
+
+        # An explicit 0 keeps its pre-smart meaning ("no limit given"): the default count, never a zero search.
+        assert mock_get_tools.call_args.kwargs['limit'] == 6
+
+    @pytest.mark.parametrize("limit", [0, None], ids=["zero", "uncapped-none"])
+    def test_smart_react_agent_zero_limit_gets_bounded_default_count(self, limit):
+        # None is what LangGraphAgent forwards under Smart ON; the fallback count must still be bounded.
+        with patch('codemie.agents.smart_react_agent.SmartToolSelector') as selector_cls:
+            create_smart_react_agent(
+                model=Mock(),
+                tools=_make_numbered_tools(5),
+                tool_selection_enabled=True,
+                tool_selection_limit=limit,
+            )
+
+        assert selector_cls.call_args.kwargs['default_limit'] == config.TOOL_SELECTION_LIMIT
+
+    def test_none_limit_reaches_select_tools_uncapped_on_selection_node(self):
+        from codemie.agents.smart_react_agent import _execute_tool_selection
+
+        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
+        selector = SmartToolSelector(registry.registry, default_limit=2)
+        state = {"messages": [Mock(content="search code")]}
+
+        with patch.object(selector, 'select_tools', return_value=([], [])) as spy_select:
+            _execute_tool_selection(state=state, tool_selector=selector, tool_selection_limit=None)
+
+        assert spy_select.call_args.kwargs['limit'] is None
+
+    def test_none_limit_empty_message_fallback_uses_bounded_default_count(self):
+        from codemie.agents.smart_react_agent import _execute_tool_selection
+
+        registry = ToolRegistry([search_code, read_file, list_files, get_weather])
+        selector = SmartToolSelector(registry.registry, default_limit=2)
+
+        with patch.object(selector, 'get_default_tools', wraps=selector.get_default_tools) as spy_defaults:
+            _execute_tool_selection(state={"messages": []}, tool_selector=selector, tool_selection_limit=None)
+
+        spy_defaults.assert_called_once_with(count=2)
+
+
+def _wire_es_lookup(mocker, tools):
+    """Mock only the embeddings, llm and ES client; the real lookup and SearchAndRerankTool run on top."""
+    llm = mocker.patch("codemie.service.search_and_rerank.tool.llm_service")
+    llm.default_embedding_model = "test-embedding-model"
+    llm.get_embedding_deployment_name.return_value = "test-embedding-deployment"
+    embeddings = mocker.patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
+    embeddings.return_value.embed_query.return_value = [0.1, 0.2]
+    hits = [
+        {
+            "_source": {
+                "text": t.name,
+                "metadata": {"name": t.name, "toolkit": "numbered", "description": t.description},
+            },
+            "_score": 1.0 - i / 100,
+            "_id": str(i),
+        }
+        for i, t in enumerate(tools)
+    ]
+    es_mock = mocker.patch("codemie.service.search_and_rerank.SearchAndRerankBase.es", new_callable=mocker.PropertyMock)
+    es_mock.return_value.search.return_value = {"hits": {"hits": hits}}
+    lookup_config = mocker.patch("codemie.service.tools.toolkit_lookup_service.config")
+    lookup_config.TOOL_SELECTION_ENABLED = True
+    lookup_config.TOOLS_INDEX_NAME = "codemie_tools"
+    return es_mock
+
+
+def _builder_derived_limit(*, smart_on: bool):
+    """The tool selection limit the agent builder derives from the smart flag (the single source of the rule)."""
+    agent_kwargs = {}
+    assistant = MagicMock()
+    assistant.tool_permissions = None
+    request = MagicMock()
+    request.tool_call_policy = None
+    LangGraphAssistantBuilder.configure_agent_kwargs(
+        agent_kwargs=agent_kwargs,
+        assistant=assistant,
+        user=MagicMock(),
+        request=request,
+        request_uuid="uuid-limit",
+        thread_generator=MagicMock(),
+        llm_model="gpt-4",
+        smart_tool_selection_enabled=smart_on,
+        resolved_policy=ResolvedToolPolicy(ToolCallPolicy.AUTO_APPROVE, False),
+        build_context=SubagentBuildContext(),
+        create_subagent_executors=lambda **_: [],
+        get_subagent_descriptions=lambda a, u: {},
+    )
+    return agent_kwargs["tool_selection_limit"]
+
+
+class TestSmartModeAcceptance:
+    """Acceptance matrix for the Smart Tools runtime contract (EPMCDME-9163)."""
+
+    def test_smart_on_uses_dynamic_runtime_unbounded_selection(self, mocker):
+        tools = _make_numbered_tools(12)
+        es_mock = _wire_es_lookup(mocker, tools)
+        registry = ToolRegistry(tools)
+        selector = SmartToolSelector(registry.registry, default_limit=config.TOOL_SELECTION_LIMIT)
+
+        limit = _builder_derived_limit(smart_on=True)
+        _, selected = selector.select_tools(query="find numbered tools", limit=limit)
+
+        assert limit is None
+        assert [t.name for t in selected] == [t.name for t in tools]
+        assert es_mock.return_value.search.call_args_list[0][1]["knn"]["k"] == SearchAndRerankTool.MAX_KNN_CANDIDATES
+
+    def test_smart_off_uses_legacy_manual_behavior(self, mocker):
+        tools = _make_numbered_tools(12)
+        es_mock = _wire_es_lookup(mocker, tools)
+        registry = ToolRegistry(tools)
+        selector = SmartToolSelector(registry.registry, default_limit=config.TOOL_SELECTION_LIMIT)
+
+        limit = _builder_derived_limit(smart_on=False)
+        _, selected = selector.select_tools(query="find numbered tools", limit=limit)
+
+        assert limit == config.TOOL_SELECTION_LIMIT
+        assert [t.name for t in selected] == [t.name for t in tools[: config.TOOL_SELECTION_LIMIT]]
+        # Legacy over-fetch: search_limit = limit * 2 and KNN k = search_limit * KNN_MULTIPLIER.
+        assert es_mock.return_value.search.call_args_list[0][1]["knn"]["k"] == limit * 2 * 3

@@ -199,7 +199,6 @@ def test_unbuilt_sub_assistant_is_absent_from_supervisor_descriptions():
                 parent, request, allow_tool_confirmation=True
             ),
             build_context=SubagentBuildContext(),
-            is_root=True,
             create_subagent_executors=LangGraphAssistantBuilder.create_subagent_executors,
             get_subagent_descriptions=LangGraphAssistantBuilder.get_subagent_descriptions_with_contributions,
         )

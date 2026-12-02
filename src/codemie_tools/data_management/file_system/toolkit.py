@@ -85,7 +85,7 @@ class FileSystemToolkit(BaseToolkit):
         return os.getenv("FILE_SYSTEM_TOOLS_ENABLED", "false").lower() == "true"
 
     @staticmethod
-    def _is_code_executor_enabled() -> bool:
+    def is_code_executor_enabled() -> bool:
         """
         Check if the Code Executor tool should be enabled.
 
@@ -104,7 +104,7 @@ class FileSystemToolkit(BaseToolkit):
 
         if config.STANDALONE:
             return code_executor_available(config)
-        return cls._is_code_executor_enabled()
+        return cls.is_code_executor_enabled()
 
     @classmethod
     def _is_image_generation_offered(cls) -> bool:

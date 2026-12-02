@@ -27,3 +27,5 @@ class AgentToolsResult:
 
     tools: list[BaseTool] = field(default_factory=list)
     mcp_instructions: list[MCPServerInstructions] = field(default_factory=list)
+    #: The Smart ON lookup ceiling cut ranked tools off before assembly, so the user is owed the generic notice.
+    tools_truncated: bool = False

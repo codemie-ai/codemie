@@ -18,16 +18,28 @@ This module provides intelligent tool selection by leveraging Codemie's existing
 Elasticsearch-based semantic search infrastructure via ToolkitLookupService.
 """
 
+from collections.abc import Callable
 from typing import Optional
 
+from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 
+from codemie.agents.tools.interactive.request_user_input import REQUEST_USER_INPUT_TOOL_NAME
+from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit, resolve_tool_selection_limit
 
 # Import directly to avoid circular import with service/__init__.py
 from codemie_tools.base.models import ToolKit
 
 from codemie.service.tools import ToolkitLookupService
+
+
+# Fixed on purpose: no counts, tool names or provider details reach the user.
+TOOLS_LEFT_OUT_NOTICE = (
+    "Some tools were left out of this request because too many were available. "
+    "If something is missing, please narrow your request and ask again.\n\n"
+)
 
 
 class SmartToolSelector:
@@ -50,6 +62,7 @@ class SmartToolSelector:
         self,
         tool_registry: dict[str, BaseTool],
         default_limit: int = 3,
+        on_tools_dropped: Callable[[], None] | None = None,
     ):
         """
         Initialize smart tool selector.
@@ -57,9 +70,12 @@ class SmartToolSelector:
         Args:
             tool_registry: Full registry of tools (ID -> BaseTool mapping)
             default_limit: Default number of tools to select per query
+            on_tools_dropped: Called once, with no arguments, the first time the provider ceiling drops tools
         """
         self.tool_registry = tool_registry
         self.default_limit = default_limit
+        self._on_tools_dropped = on_tools_dropped
+        self._drop_reported = False
 
         # Build reverse mapping: tool name -> tool ID
         self.name_to_id = {tool.name: tool_id for tool_id, tool in tool_registry.items()}
@@ -69,8 +85,8 @@ class SmartToolSelector:
     def select_tools(
         self,
         query: str,
-        limit: Optional[int] = None,
-        history: Optional[list] = None,
+        limit: ToolSelectionLimit = NOT_GIVEN,
+        history: list[BaseMessage] | None = None,
     ) -> tuple[list[str], list[BaseTool]]:
         """
         Select relevant tools using semantic search.
@@ -82,7 +98,8 @@ class SmartToolSelector:
 
         Args:
             query: User query or task description
-            limit: Maximum number of tools to select (uses default_limit if None)
+            limit: Maximum number of tools to select. Omitted or 0 uses default_limit; an explicit None is
+                uncapped (every ranked, available tool is eligible, bounded only by the search ceilings).
             history: Optional conversation history for building context-aware queries
 
         Returns:
@@ -97,7 +114,8 @@ class SmartToolSelector:
             >>> print([t.name for t in tools])
             ['search_code', 'read_file', 'list_files']
         """
-        limit = limit or self.default_limit
+        # Omitted and non-positive (0) limits keep the pre-smart meaning of "no limit given": use default_limit.
+        limit = resolve_tool_selection_limit(limit, self.default_limit)
 
         # Build context-aware query if history is provided
         search_query = self._build_search_query(query, history)
@@ -115,7 +133,7 @@ class SmartToolSelector:
         try:
             # Get more results than needed for better selection quality
             # The reranking in ToolkitLookupService will help surface the best matches
-            search_limit = limit * 2
+            search_limit = None if limit is None else limit * 2
 
             toolkits = ToolkitLookupService.get_tools_by_query(
                 query=search_query,
@@ -208,7 +226,7 @@ class SmartToolSelector:
 
         return query
 
-    def _extract_tool_names(self, toolkits: list[ToolKit], limit: int) -> list[str]:
+    def _extract_tool_names(self, toolkits: list[ToolKit], limit: int | None) -> list[str]:
         """
         Extract tool names from ToolKit objects.
 
@@ -234,25 +252,113 @@ class SmartToolSelector:
         tool_names = []
 
         for toolkit in toolkits:
+            if self._limit_reached(tool_names, limit):
+                break
+
             if not hasattr(toolkit, 'tools'):
                 logger.warning(f"SmartToolSelector: ToolKit object missing 'tools' attribute. Toolkit={toolkit}")
                 continue
 
-            for tool in toolkit.tools:
-                if len(tool_names) >= limit:
-                    break
-
-                if hasattr(tool, 'name'):
-                    tool_names.append(tool.name)
-                else:
-                    logger.warning(f"SmartToolSelector: Tool object missing 'name' attribute. Tool={tool}")
-
-            if len(tool_names) >= limit:
-                break
+            self._append_tool_names(toolkit.tools, tool_names, limit)
 
         logger.debug(f"SmartToolSelector: Extracted {len(tool_names)} tool names from {len(toolkits)} toolkits")
 
-        return tool_names[:limit]
+        if limit is not None:
+            return tool_names[:limit]
+        capped = self._apply_provider_ceiling(tool_names)
+        if len(capped) < len(tool_names):
+            self._report_dropped_tools()
+        return capped
+
+    def _report_dropped_tools(self) -> None:
+        """Tell the user, once per selector and without details, that the ceiling left some tools out."""
+        if self._drop_reported or self._on_tools_dropped is None:
+            return
+        self._drop_reported = True
+        try:
+            self._on_tools_dropped()
+        except Exception:
+            logger.warning("SmartToolSelector: Could not report dropped tools", exc_info=True)
+
+    def bind_unindexed_tools(self, tool_ids: list[str]) -> list[str]:
+        """Add the registry tools the lookup index cannot return to a ranked selection.
+
+        The lookup only ranks indexed tools, so the assistant's own datasource (knowledge base, repo), MCP, skill and
+        user-input tools would never be bound. They are always bound, ahead of the ranked tools, and the ranked tools
+        give way to them when the provider ceiling is reached. Without a known index content the selection is kept.
+
+        Priority when the ceiling is reached: the assistant's own unindexed tools, then `request_user_input`, then the
+        ranked tools. Tools the user adds in the chat (EPMCDME-15574) go between the first two once they exist.
+        """
+        indexed = ToolkitLookupService.indexed_tool_names()
+        if indexed is None:
+            return tool_ids
+
+        unindexed = [(tid, tool.name) for tid, tool in self.tool_registry.items() if tool.name not in indexed]
+        always = [tid for tid, name in unindexed if name != REQUEST_USER_INPUT_TOOL_NAME] + [
+            tid for tid, name in unindexed if name == REQUEST_USER_INPUT_TOOL_NAME
+        ]
+        ceiling = config.TOOL_SELECTION_MAX_BOUND_TOOLS
+        if len(always) > ceiling:
+            logger.warning(
+                f"SmartToolSelector: Unindexed tools exceed the provider ceiling, keeping the first ones. "
+                f"Ceiling={ceiling}, Dropped={len(always) - ceiling}"
+            )
+            always = always[:ceiling]
+            self._report_dropped_tools()
+        always_ids = set(always)
+        ranked = [tid for tid in tool_ids if tid not in always_ids]
+        room = ceiling - len(always)
+        if len(ranked) > room:
+            self._report_dropped_tools()
+        return always + ranked[:room]
+
+    @staticmethod
+    def order_by_ceiling_priority(tools: list[BaseTool]) -> list[BaseTool]:
+        """Order assembled tools for a ceiling cut: the assistant's own unindexed tools, `request_user_input`, ranked.
+
+        Same priority as `bind_unindexed_tools`, for callers that bind an assembled toolset without a selector (the
+        supervisor). Without a known index content the order is kept. The sort is stable, so each group keeps its order.
+        """
+        indexed = ToolkitLookupService.indexed_tool_names()
+        if indexed is None:
+            return list(tools)
+
+        def rank(tool: BaseTool) -> int:
+            if tool.name in indexed:
+                return 2
+            return 1 if tool.name == REQUEST_USER_INPUT_TOOL_NAME else 0
+
+        return sorted(tools, key=rank)
+
+    @staticmethod
+    def _apply_provider_ceiling(tool_names: list[str]) -> list[str]:
+        """Keep at most TOOL_SELECTION_MAX_BOUND_TOOLS ranked names, so uncapped selection stays bindable."""
+        ceiling = config.TOOL_SELECTION_MAX_BOUND_TOOLS
+        if len(tool_names) <= ceiling:
+            return tool_names
+        logger.warning(
+            f"SmartToolSelector: Uncapped selection exceeds the provider ceiling, keeping the top ranked tools. "
+            f"Ceiling={ceiling}, Dropped={len(tool_names) - ceiling}"
+        )
+        return tool_names[:ceiling]
+
+    @staticmethod
+    def _limit_reached(tool_names: list[str], limit: int | None) -> bool:
+        """Return True when a limit is set and already met."""
+        return limit is not None and len(tool_names) >= limit
+
+    @classmethod
+    def _append_tool_names(cls, tools: list[BaseTool], tool_names: list[str], limit: int | None) -> None:
+        """Append names of the given tools to tool_names, stopping once the limit is reached."""
+        for tool in tools:
+            if cls._limit_reached(tool_names, limit):
+                break
+
+            if hasattr(tool, 'name'):
+                tool_names.append(tool.name)
+            else:
+                logger.warning(f"SmartToolSelector: Tool object missing 'name' attribute. Tool={tool}")
 
     def get_default_tools(self, count: int = 2) -> tuple[list[str], list[BaseTool]]:
         """

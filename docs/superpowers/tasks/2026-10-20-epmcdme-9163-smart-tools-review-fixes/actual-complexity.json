@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-10-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 30,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Changes span several subsystems: the agent runtime (langgraph agent, smart react agent, smart tool selector), the tool service layer (toolkit service, toolkit lookup service, smart toolkit universe), the assistant engine builder, search-and-rerank, config, a new core NOT_GIVEN sentinel, and the codemie_tools FileSystemToolkit. That is 4+ components in several subsystems plus a new shared abstraction (ToolSelectionLimit / resolve_tool_selection_limit). Scored XL without the extra 'multiple agents' bump: both agent classes sit on one Smart ON selection path, so bumping would inflate the score." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the manual-path dynamic-tool gating (webSearch / dynamicCodeInterpreter feature flags plus request flags). The fixes reuse that pattern, but they enforce a permission boundary under Smart ON: feature-flag gating of lookup tools, and applying the author's integration settings and credentials only to tools the author selected. This is authorization-sensitive, so it was bumped from M to L. Existing tests cover the error and edge paths, so no further bump." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 30 files changed (+2989/-128) for the whole branch, which includes earlier-run task docs. The 22 changed files listed (13 source/docs, 9 tests) also fall in the 16+ band, so XXL either way. Note this inflates the total compared with the review-fix work alone." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authorization (Smart ON feature-flag gating and author integration settings/credential scope)"
+  ],
+  "split_recommendation": null
+}

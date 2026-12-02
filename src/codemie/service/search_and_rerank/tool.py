@@ -24,6 +24,7 @@ from typing import List, Tuple, Any, ClassVar
 
 from langchain_core.documents import Document
 
+from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.dependecies import get_embeddings_model
 from codemie.service.llm_service.llm_service import llm_service
@@ -60,7 +61,7 @@ class SearchAndRerankTool(SearchAndRerankBase):
     """
 
     query: str
-    top_k: int
+    top_k: int | None
     index_name: str
     tool_names_filter: List[str] | None = None
 
@@ -73,7 +74,7 @@ class SearchAndRerankTool(SearchAndRerankBase):
         """Validate attributes after dataclass initialization."""
         if not self.query:
             raise ValueError("Query cannot be empty")
-        if self.top_k <= 0:
+        if self.top_k is not None and self.top_k <= 0:
             raise ValueError("top_k must be a positive integer")
         if not self.index_name:
             raise ValueError("index_name cannot be empty")
@@ -99,6 +100,9 @@ class SearchAndRerankTool(SearchAndRerankBase):
         text_results = self._text_search()
         logger.debug(f"Tool text search returned {len(text_results)} results")
 
+        if self._relevance_bounded:
+            text_results = self._within_knn_hits(text_results, knn_results)
+
         # Combine results
         all_results = knn_results + text_results
 
@@ -112,6 +116,26 @@ class SearchAndRerankTool(SearchAndRerankBase):
         logger.debug(f"Tool RRF reranking returned {len(reranked_docs)} documents")
 
         return reranked_docs
+
+    @property
+    def _relevance_bounded(self) -> bool:
+        """The uncapped lookup (top_k=None) is bounded by the minimum similarity cutoff."""
+        return self.top_k is None and config.TOOL_SELECTION_MIN_SIMILARITY is not None
+
+    @staticmethod
+    def _within_knn_hits(
+        text_results: list[tuple[Document, Any, Any]], knn_results: list[tuple[Document, Any, Any]]
+    ) -> list[tuple[Document, Any, Any]]:
+        """Keep only the text hits the KNN branch also returned.
+
+        The similarity cutoff is applied to KNN alone, while text search matches any common word in a description
+        and has no cutoff. Fusing it unfiltered would let it add tools the cutoff rejected, so in the bounded case
+        text hits may only reorder what KNN found.
+        """
+        knn_ids = {doc_id for _, _, doc_id in knn_results}
+        kept = [result for result in text_results if result[2] in knn_ids]
+        logger.debug(f"Tool text search kept {len(kept)} of {len(text_results)} hits within the KNN relevance cutoff")
+        return kept
 
     @observe(name="rrf_fusion")
     def _rrf_fusion(self, search_results: list[tuple[Document, Any, Any]]) -> list[Document]:
@@ -142,7 +166,12 @@ class SearchAndRerankTool(SearchAndRerankBase):
             query_vector = embeddings.embed_query(self.query)
 
             # Calculate KNN parameters
-            knn_top_k = self.top_k * self.KNN_MULTIPLIER
+            # top_k=None (no caller cap) searches up to the candidate ceiling.
+            knn_top_k = (
+                self.MAX_KNN_CANDIDATES
+                if self.top_k is None
+                else min(self.top_k * self.KNN_MULTIPLIER, self.MAX_KNN_CANDIDATES)
+            )
             num_candidates = min(self.KNN_MULTIPLIER * knn_top_k, self.MAX_KNN_CANDIDATES)
 
             # Build filter for tool names if provided
@@ -159,6 +188,9 @@ class SearchAndRerankTool(SearchAndRerankBase):
                 "num_candidates": num_candidates,
                 "query_vector": query_vector,
             }
+            # The uncapped lookup is bounded by relevance: only tools above the minimum similarity come back.
+            if self._relevance_bounded:
+                knn["similarity"] = config.TOOL_SELECTION_MIN_SIMILARITY
 
             # Execute KNN search
             search_results = self.es.search(

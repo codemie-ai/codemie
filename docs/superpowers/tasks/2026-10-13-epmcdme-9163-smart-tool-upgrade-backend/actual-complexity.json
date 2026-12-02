@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Eight source modules across several subsystems: agent runtime (langgraph_agent.py, smart_react_agent.py, smart_tool_selector.py), assistant assembly (assistant_service.py, assistant/assistant_engine_builder.py), tool assembly (tools/toolkit_service.py, tools/toolkit_lookup_service.py) and search (search_and_rerank/tool.py). ToolkitService.get_tools is the shared tool-assembly path for every chat and workflow build, so the change touches core shared code. No new abstraction, no cross-service boundary."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No precedent for uncapped (limit=None) smart selection. With smart ON the lookup runs KNN with k=MAX_KNN_CANDIDATES (10000) and num_candidates=10000 on the chat hot path, and result size is bounded only by the reranker and the ES ceilings (performance-critical). Feature-flag gating of code_executor and web search is a security-sensitive control. Rollback is available through the global TOOL_SELECTION_ENABLED flag and the per-assistant smart flag. Edge and error cases (None, 0, empty query, lookup or selector raising) are covered by existing parametrized and error-path tests, so no extra bump for test coverage."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "15 files per diffstat (about 13 modified and 2 new by path heuristics: the spec doc and test_assistant_service_smart_mode.py). Spans agents, service/assistant, service/tools, service/search_and_rerank, tests and docs. Note: the changed_files input lists 14 paths while the diffstat reports 15; the diffstat count was used."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: performance is the primary concern of the change (uncapped smart-ON selection with 10000 KNN candidates and unbounded result size on the chat path)",
+    "Component Scope: touches core shared utilities (ToolkitService.get_tools, ToolkitLookupService). Reflected in the XL score, not double-counted as a separate bump"
+  ],
+  "split_recommendation": null
+}

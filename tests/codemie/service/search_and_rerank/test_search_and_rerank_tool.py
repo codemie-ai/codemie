@@ -781,3 +781,130 @@ class TestSearchAndRerankToolSpendOrigin:
 
             assert observed == [TrafficOrigin.SEARCH_EMBEDDING]
             assert current_origin() == TrafficOrigin.MARKETPLACE_VALIDATION
+
+
+class TestUncappedTopK:
+    """top_k=None means no caller cap: KNN is bounded only by the candidate ceiling, text search is unchanged."""
+
+    @pytest.fixture
+    def empty_es_response(self):
+        return {"hits": {"hits": []}}
+
+    def test_none_top_k_is_accepted(self):
+        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
+
+        assert tool.top_k is None
+
+    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
+    @patch("codemie.service.search_and_rerank.tool.llm_service")
+    def test_search_tool_none_top_k_uses_candidate_ceiling(
+        self, mock_llm_service, mock_embeddings, mocker, empty_es_response
+    ):
+        mock_llm_service.default_embedding_model = "test-embedding-model"
+        mock_llm_service.get_embedding_deployment_name.return_value = "test-embedding-deployment"
+        mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = empty_es_response
+        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
+
+        tool._knn_vector_search()
+        knn_call = es_mock.return_value.search.call_args[1]
+
+        assert knn_call['knn']['k'] == SearchAndRerankTool.MAX_KNN_CANDIDATES == 10_000
+        assert knn_call['knn']['num_candidates'] == 10_000
+        assert knn_call['size'] == 10_000
+
+    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
+    @patch("codemie.service.search_and_rerank.tool.llm_service")
+    def test_none_top_k_text_search_size_unchanged(self, mock_llm_service, mock_embeddings, mocker, empty_es_response):
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = empty_es_response
+        tool = SearchAndRerankTool(query="test query", top_k=None, index_name="tools_index")
+
+        tool._text_search()
+
+        assert es_mock.return_value.search.call_args[1]['size'] == SearchAndRerankTool.TEXT_SEARCH_SIZE == 100
+
+
+class TestRelevanceBoundedKnn:
+    """The uncapped (top_k=None) KNN lookup is bounded by a minimum cosine similarity (review fix D2)."""
+
+    @staticmethod
+    def _knn_body(mocker, top_k):
+        es_mock = mocker.patch(
+            'codemie.service.search_and_rerank.SearchAndRerankBase.es', new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = {"hits": {"hits": []}}
+        with (
+            patch("codemie.service.search_and_rerank.tool.llm_service") as mock_llm_service,
+            patch("codemie.service.search_and_rerank.tool.get_embeddings_model") as mock_embeddings,
+        ):
+            mock_llm_service.default_embedding_model = "test-embedding-model"
+            mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
+            SearchAndRerankTool(query="test query", top_k=top_k, index_name="tools_index")._knn_vector_search()
+        return es_mock.return_value.search.call_args[1]["knn"]
+
+    def test_none_top_k_sends_similarity_cutoff(self, mocker):
+        from codemie.configs import config
+
+        knn = self._knn_body(mocker, top_k=None)
+
+        assert knn["similarity"] == config.TOOL_SELECTION_MIN_SIMILARITY
+
+    def test_int_top_k_sends_no_similarity_cutoff(self, mocker):
+        knn = self._knn_body(mocker, top_k=5)
+
+        assert "similarity" not in knn
+
+    def test_none_top_k_without_threshold_sends_no_cutoff(self, mocker):
+        from codemie.configs import config
+
+        mocker.patch.object(config, "TOOL_SELECTION_MIN_SIMILARITY", None)
+
+        knn = self._knn_body(mocker, top_k=None)
+
+        assert "similarity" not in knn
+
+
+class TestRelevanceBoundedFusion:
+    """The uncapped lookup must not let text search add tools the KNN similarity cutoff rejected."""
+
+    @staticmethod
+    def _hit(doc_id, name="tool"):
+        from langchain_core.documents import Document
+
+        return (Document(page_content="", metadata={"name": name, "toolkit": "tk"}), 1.0, doc_id)
+
+    def _execute(self, top_k, knn_ids, text_ids):
+        tool = SearchAndRerankTool(query="test query", top_k=top_k, index_name="tools_index")
+        with (
+            patch.object(tool, "_knn_vector_search", return_value=[self._hit(i, f"t{i}") for i in knn_ids]),
+            patch.object(tool, "_text_search", return_value=[self._hit(i, f"t{i}") for i in text_ids]),
+        ):
+            return {doc.metadata["name"] for doc in tool.execute()}
+
+    def test_uncapped_fusion_keeps_only_documents_the_knn_cutoff_returned(self):
+        names = self._execute(top_k=None, knn_ids=["a", "b"], text_ids=[f"x{i}" for i in range(60)] + ["a"])
+
+        assert names == {"ta", "tb"}
+
+    def test_uncapped_fusion_returns_nothing_when_no_knn_hit_clears_the_cutoff(self):
+        assert self._execute(top_k=None, knn_ids=[], text_ids=["a", "b"]) == set()
+
+    def test_capped_fusion_still_includes_text_only_hits(self):
+        names = self._execute(top_k=5, knn_ids=["a"], text_ids=["x1", "x2"])
+
+        assert {"ta", "tx1", "tx2"} <= names
+
+    def test_uncapped_fusion_without_a_cutoff_keeps_text_only_hits(self, monkeypatch):
+        from codemie.configs import config
+
+        monkeypatch.setattr(config, "TOOL_SELECTION_MIN_SIMILARITY", None)
+
+        names = self._execute(top_k=None, knn_ids=["a"], text_ids=["x1"])
+
+        assert {"ta", "tx1"} <= names

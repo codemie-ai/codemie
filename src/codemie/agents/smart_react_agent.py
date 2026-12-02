@@ -38,6 +38,7 @@ from codemie.agents.smart_tool_state import SmartToolState, ToolRegistry
 from codemie.agents.tool_confirmation.call_identity import confirmation_state_schema
 from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie.core.not_given import resolve_tool_selection_limit
 
 # Builds an agent's ``post_model_hook`` for the tools bound to it, or ``None`` for no hook.
 PostModelHookFactory = Callable[[list[BaseTool]], Callable[..., Any] | None]
@@ -51,10 +52,11 @@ def create_smart_react_agent(
     response_format: Optional[Union[dict, BaseModel]] = None,
     name: Optional[str] = None,
     tool_selection_enabled: bool = False,
-    tool_selection_limit: int = 3,
+    tool_selection_limit: int | None = 3,
     parallel_tool_calls: Optional[bool] = None,
     pre_model_hook: Optional[Callable[[dict], dict]] = None,
     post_model_hook_factory: PostModelHookFactory | None = None,
+    on_tools_dropped: Callable[[], None] | None = None,
 ):
     """
     Create a ReAct agent with smart tool selection.
@@ -79,6 +81,7 @@ def create_smart_react_agent(
         parallel_tool_calls: Whether to enable parallel tool calling (None = use model default)
         post_model_hook_factory: Builds the tool-call confirmation gate for the tools actually bound (all tools,
             or one selection); ``None`` for no hook
+        on_tools_dropped: Called once when the provider tool ceiling leaves tools out of a selection
 
     Returns:
         Compiled StateGraph with smart tool selection capabilities
@@ -102,7 +105,9 @@ def create_smart_react_agent(
     tool_registry_obj = ToolRegistry(tools)
     tool_selector = SmartToolSelector(
         tool_registry=tool_registry_obj.registry,
-        default_limit=tool_selection_limit,
+        # None (uncapped smart mode) and non-positive limits still need a bounded fallback count for empty selections.
+        default_limit=_bounded_limit(tool_selection_limit),
+        on_tools_dropped=on_tools_dropped,
     )
     logger.info(f"SmartReactAgent: Dynamic tool selection enabled (total={len(tools)}, limit={tool_selection_limit})")
 
@@ -168,12 +173,12 @@ def _create_standard_react_agent(
     return compiled
 
 
-def _build_smart_react_workflow(
+def _build_smart_react_workflow(  # noqa: PLR0913 - dependencies passed explicitly by callers
     model: BaseChatModel,
     tools: list[BaseTool],
     tool_registry_obj: ToolRegistry,
     tool_selector: SmartToolSelector,
-    tool_selection_limit: int,
+    tool_selection_limit: int | None,
     prompt: Optional[str],
     response_format: Optional[Union[dict, BaseModel]],
     name: Optional[str],
@@ -235,10 +240,16 @@ def _build_smart_react_workflow(
     return workflow
 
 
+def _bounded_limit(tool_selection_limit: int | None) -> int:
+    """Bounded tool count: the explicit limit, or the configured default if it is uncapped (None) or non-positive."""
+    default = config.TOOL_SELECTION_LIMIT
+    return resolve_tool_selection_limit(tool_selection_limit, default) or default
+
+
 def _execute_tool_selection(
     state: SmartToolState,
     tool_selector: SmartToolSelector,
-    tool_selection_limit: int,
+    tool_selection_limit: int | None,
 ) -> dict:
     """Select relevant tools based on the current message."""
     messages = state.get("messages", [])
@@ -247,7 +258,7 @@ def _execute_tool_selection(
     if not last_message:
         # No messages yet, use default tools
         logger.debug("ToolSelectionNode: No messages, using default tools")
-        tool_ids, tool_instances = tool_selector.get_default_tools(count=tool_selection_limit)
+        tool_ids, tool_instances = tool_selector.get_default_tools(count=tool_selector.default_limit)
     else:
         # Extract query from last message and select tools
         tool_ids, tool_instances = _select_tools_for_message(
@@ -269,7 +280,7 @@ def _execute_tool_selection(
 def _select_tools_for_message(
     last_message,
     tool_selector: SmartToolSelector,
-    tool_selection_limit: int,
+    tool_selection_limit: int | None,
     message_history: list,
 ) -> tuple[list[str], list[BaseTool]]:
     """Select tools based on the message content using semantic search."""
@@ -286,7 +297,13 @@ def _select_tools_for_message(
     # Fallback if selection returns no tools
     if not tool_instances:
         logger.warning("ToolSelectionNode: Selection returned no tools, using defaults")
-        return tool_selector.get_default_tools(count=tool_selection_limit)
+        tool_ids, tool_instances = tool_selector.get_default_tools(count=tool_selector.default_limit)
+
+    if tool_selection_limit is None:
+        # Uncapped (Smart ON): the assistant's own datasource, MCP, skill and user-input tools are not indexed, so
+        # the ranked selection cannot contain them. Keep them bound.
+        tool_ids = tool_selector.bind_unindexed_tools(tool_ids)
+        tool_instances = [tool_selector.tool_registry[tid] for tid in tool_ids]
 
     return tool_ids, tool_instances
 

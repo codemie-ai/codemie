@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import uuid
+from collections.abc import Callable, Collection
 from typing import List, Optional
 
 from codemie_tools.base.models import Tool, ToolKit
@@ -76,6 +77,25 @@ class ToolkitLookupService:
         tools_metadata = ToolsInfoService.get_tools_info(show_for_ui=True)
         logger.info(f"Retrieved metadata for {len(tools_metadata)} toolkits")
         return tools_metadata
+
+    _indexed_tool_names: frozenset[str] | None = None
+
+    @classmethod
+    def indexed_tool_names(cls) -> frozenset[str] | None:
+        """Names of the tools the lookup index holds, or None when they cannot be determined.
+
+        The index is built once at startup from `ToolsInfoService.get_tools_info(show_for_ui=True)`, so the set is
+        read the same way and cached. Tools outside it (knowledge base, MCP, skill and user-input tools, repo-renamed
+        code tools) can never be returned by a lookup.
+        """
+        if cls._indexed_tool_names is None:
+            try:
+                cls._indexed_tool_names = frozenset(
+                    tool["name"] for toolkit in cls._get_tools_metadata() for tool in toolkit.get("tools", [])
+                )
+            except Exception as e:
+                logger.warning(f"ToolSearch: Could not determine the indexed tool names: {e}")
+        return cls._indexed_tool_names
 
     @classmethod
     def _index_documents(cls, documents: List[Document]) -> int:
@@ -287,12 +307,40 @@ class ToolkitLookupService:
         return ToolKit(**toolkit_meta)
 
     @classmethod
-    def get_tools_by_query(
+    def _ranked_single_tool_toolkits(cls, reranked_docs: list, exclude_tool_names: Collection[str]) -> List[ToolKit]:
+        """Reconstruct one single-tool ToolKit per reranked document, in rank order, minus excluded tools."""
+        ranked: List[ToolKit] = []
+        for idx, doc in enumerate(reranked_docs):
+            doc_metadata = doc.metadata
+            try:
+                single_tool_toolkit = cls._reconstruct_toolkit_from_metadata(doc_metadata)
+            except Exception as reconstruction_error:
+                logger.error(
+                    f"Failed to process tool metadata: {reconstruction_error}. Metadata={doc_metadata}",
+                    exc_info=True,
+                )
+                continue
+
+            tool = single_tool_toolkit.tools[0]  # Will always have exactly one tool
+            if tool.name in exclude_tool_names:
+                continue
+            ranked.append(single_tool_toolkit)
+            logger.debug(
+                f"Selected tool #{idx + 1}. Toolkit={single_tool_toolkit.toolkit}, Tool={tool.name}, "
+                f"ToolLabel={tool.label}"
+            )
+        return ranked
+
+    @classmethod
+    def get_tools_by_query(  # noqa: PLR0913 - dependencies passed explicitly by callers
         cls,
         query: str,
-        limit: int = 5,
+        limit: int | None = 5,
         tool_names_filter: Optional[List[str]] = None,
-    ) -> List[ToolKit]:
+        max_tools: int | None = None,
+        exclude_tool_names: Collection[str] | None = None,
+        on_truncated: Callable[[], None] | None = None,
+    ) -> list[ToolKit]:
         """Get relevant tools by search query as ToolKit objects.
 
         Uses SearchAndRerankTool to perform hybrid search with reranking, then
@@ -304,9 +352,16 @@ class ToolkitLookupService:
 
         Args:
             query: Search query text (e.g., "search for code", "list git branches")
-            limit: Maximum number of tools to retrieve (default: 5)
+            limit: Maximum number of tools to retrieve (default: 5). None means no caller cap; the
+                   reranker and Elasticsearch candidate ceilings still apply.
             tool_names_filter: Optional list of tool names to filter results.
                                If provided, only tools with names in this list will be returned.
+            max_tools: Optional cap on the number of tools returned, applied over the flat reranked tool
+                       order before grouping, so the top ranked tools survive whatever toolkit they are in.
+            exclude_tool_names: Tool names dropped from the reranked results before the cap is applied,
+                                so excluded tools never take a slot.
+            on_truncated: Called once, with no arguments, when `max_tools` cut ranked tools off, so the caller
+                          can tell the user.
 
         Returns:
             List of ToolKit objects, each containing one or more Tools from search results.
@@ -333,48 +388,35 @@ class ToolkitLookupService:
             # Execute search and get reranked documents
             reranked_docs = search_and_rerank.execute()
 
+            ranked = cls._ranked_single_tool_toolkits(reranked_docs, exclude_tool_names or ())
+            if max_tools is not None and len(ranked) > max_tools:
+                logger.warning(
+                    f"ToolLookup: Lookup exceeds the tool ceiling, keeping the top ranked tools. "
+                    f"Ceiling={max_tools}, Dropped={len(ranked) - max_tools}"
+                )
+                ranked = ranked[:max_tools]
+                if on_truncated is not None:
+                    on_truncated()
+
             # Group tools by toolkit to avoid duplicates
             # Key: toolkit name, Value: dict with toolkit metadata and list of tools
             toolkit_groups = {}
-
-            for idx, doc in enumerate(reranked_docs):
-                doc_metadata = doc.metadata
-
-                try:
-                    # Use _reconstruct_toolkit_from_metadata to parse document
-                    single_tool_toolkit = cls._reconstruct_toolkit_from_metadata(doc_metadata)
-
-                    toolkit_name = single_tool_toolkit.toolkit
-                    tool = single_tool_toolkit.tools[0]  # Will always have exactly one tool
-                    tool_name = tool.name
-
-                    # Group by toolkit name
-                    if toolkit_name not in toolkit_groups:
-                        # Store toolkit metadata (without tools) for grouping
-                        toolkit_groups[toolkit_name] = {
-                            "metadata": {
-                                "toolkit": single_tool_toolkit.toolkit,
-                                **{
-                                    k: v
-                                    for k, v in single_tool_toolkit.model_dump().items()
-                                    if k not in ["toolkit", "tools"]
-                                },
+            for single_tool_toolkit in ranked:
+                toolkit_name = single_tool_toolkit.toolkit
+                if toolkit_name not in toolkit_groups:
+                    # Store toolkit metadata (without tools) for grouping
+                    toolkit_groups[toolkit_name] = {
+                        "metadata": {
+                            "toolkit": single_tool_toolkit.toolkit,
+                            **{
+                                k: v
+                                for k, v in single_tool_toolkit.model_dump().items()
+                                if k not in ["toolkit", "tools"]
                             },
-                            "tools": [],
-                        }
-
-                    # Add tool to toolkit group
-                    toolkit_groups[toolkit_name]["tools"].append(tool)
-
-                    logger.debug(
-                        f"Selected tool #{idx + 1}. Toolkit={toolkit_name}, Tool={tool_name}, ToolLabel={tool.label}"
-                    )
-
-                except Exception as reconstruction_error:
-                    logger.error(
-                        f"Failed to process tool metadata: {reconstruction_error}. Metadata={doc_metadata}",
-                        exc_info=True,
-                    )
+                        },
+                        "tools": [],
+                    }
+                toolkit_groups[toolkit_name]["tools"].append(single_tool_toolkit.tools[0])
 
             # Reconstruct ToolKit objects from grouped data
             selected_toolkits = []
@@ -441,7 +483,7 @@ class ToolkitLookupService:
         return combined_query
 
     @classmethod
-    def _extract_history_messages(cls, request: AssistantChatRequest) -> List[str]:
+    def _extract_history_messages(cls, request: AssistantChatRequest) -> list[str]:
         """Extract recent message content from chat history.
 
         Args:

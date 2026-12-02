@@ -29,7 +29,7 @@ def code_executor_available(cfg) -> bool:
     flag = customer_config.configured_feature_enabled("dynamicCodeInterpreter")
     if not cfg.STANDALONE:
         return flag
-    return flag and FileSystemToolkit._is_code_executor_enabled() and cluster_connection_configured()
+    return flag and FileSystemToolkit.is_code_executor_enabled() and cluster_connection_configured()
 
 
 def warn_code_executor_unavailable() -> None:
@@ -46,7 +46,7 @@ def warn_code_executor_unavailable() -> None:
         text
         for ok, text in (
             (customer_config.configured_feature_enabled("dynamicCodeInterpreter"), "feature flag off"),
-            (FileSystemToolkit._is_code_executor_enabled(), "operator not enabled (CODE_EXECUTOR_ENABLED)"),
+            (FileSystemToolkit.is_code_executor_enabled(), "operator not enabled (CODE_EXECUTOR_ENABLED)"),
             (
                 cluster_connection_configured(),
                 "no cluster connection (CODE_EXECUTOR_KUBECONFIG_PATH or in-cluster environment)",

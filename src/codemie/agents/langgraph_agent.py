@@ -16,7 +16,7 @@ import json
 import re
 from collections import deque
 from time import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Annotated, Any, List, Optional
 import uuid
 from uuid import UUID
@@ -96,6 +96,7 @@ from codemie.agents.assistant_agent import TaskResult
 from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
 from codemie.agents.callbacks.tool_error_capture_callback import ToolErrorCaptureCallback
 from codemie.agents.smart_react_agent import create_smart_react_agent
+from codemie.agents.smart_tool_selector import TOOLS_LEFT_OUT_NOTICE, SmartToolSelector
 from codemie.agents.utils import suppress_stdout, validate_json_schema
 from codemie.agents.utils import get_run_config, ExecutionErrorEnum, mark_trace_cancelled_by_hedging
 from codemie.chains.base import StreamedGenerationResult, GenerationResult, ThoughtAuthorType
@@ -142,9 +143,37 @@ from codemie.core.exceptions import (
     StreamAbortedException,
     TokenLimitExceededException,
 )
+from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit, resolve_tool_selection_limit
 from codemie.core.otel_tracing import get_otel_context_for_thread, propagated_span, record_exception_on_span, traced
 
 __all__ = ["LangGraphAgent", "_SupervisorChunkContext", "_SupervisorHandoffTracker"]
+
+
+def _cap_supervisor_tools(
+    tools: list[BaseTool],
+    handoff_tools: list[BaseTool],
+    smart_tool_selection_enabled: bool,
+    max_tools: int,
+    on_dropped: Callable[[], None] | None = None,
+) -> list[BaseTool]:
+    """Supervisor toolset: under Smart ON, at most `max_tools` tools, keeping every handoff tool.
+
+    Handoff tools are what the supervisor delegates through, so their slots are reserved. The rest give way in
+    the selector's priority: the assistant's own tools (knowledge base, MCP, skills) first, then
+    `request_user_input`, then the ranked lookup tools. Smart OFF binds the toolset unchanged.
+    """
+    if not smart_tool_selection_enabled:
+        return tools + handoff_tools
+    room = max(max_tools - len(handoff_tools), 0)
+    tools = SmartToolSelector.order_by_ceiling_priority(tools)
+    if len(tools) > room:
+        logger.warning(
+            f"SmartToolSelection: Supervisor toolset capped at the provider tool ceiling. "
+            f"Max={max_tools}, Handoffs={len(handoff_tools)}, Dropped={len(tools) - room}"
+        )
+        if on_dropped is not None:
+            on_dropped()
+    return tools[:room] + handoff_tools
 
 
 class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
@@ -159,6 +188,10 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
     #: The origin in force where this agent was built, replayed on the thread that runs it. Class
     #: level so an agent assembled without `__init__` still answers None rather than raising.
     _origin: TrafficOrigin | None = None
+
+    #: The tools-left-out notice went out. Class level for the same reason as `_origin`.
+    _tools_left_out_notified: bool = False
+    tools_dropped_at_lookup: bool = False
 
     @staticmethod
     def _is_conversation_replay_v2_enabled() -> bool:
@@ -203,7 +236,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         assistant: Optional[AssistantBase] = None,
         override_global_checkpointer: bool = True,
         smart_tool_selection_enabled: Optional[bool] = False,
-        tool_selection_limit: Optional[int] = None,
+        tool_selection_limit: ToolSelectionLimit = NOT_GIVEN,
         subagents: Optional[list] = None,
         subagent_agents: list["LangGraphAgent"] | None = None,
         subagent_descriptions: Optional[dict[str, str]] = None,
@@ -216,6 +249,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         received_request: AssistantChatRequest | None = None,
         billing_assistant: Optional[AssistantBase] = None,
         headroom_config: ResolvedHeadroomConfig | None = None,
+        tools_dropped_at_lookup: bool = False,
     ):
         ensure_langgraph_supervisor_compatibility()
 
@@ -283,7 +317,9 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         # 1. Dynamic tool selection (selecting subset from available tools)
         # 2. Smart tool lookup (finding tools when no toolkits configured)
         self.smart_tool_selection_enabled = smart_tool_selection_enabled
-        self.tool_selection_limit = tool_selection_limit or config.TOOL_SELECTION_LIMIT
+        # None (smart mode) means uncapped and must survive construction. Omitted and 0 keep the pre-smart
+        # meaning of "no limit given" (as do negatives) and resolve to the config value.
+        self.tool_selection_limit = resolve_tool_selection_limit(tool_selection_limit, config.TOOL_SELECTION_LIMIT)
         self.require_tool_confirmation = require_tool_confirmation
         self.tool_call_policy = tool_call_policy
         self.is_subagent = is_subagent
@@ -295,6 +331,8 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         self.can_resume_pause = bool(can_resume_pause and thread_generator)
         # The request as the handler received it, before conversation overrides: what a pause stores (rule 4).
         self.received_request = received_request
+        # The Smart ON lookup ceiling already cut ranked tools off; init_agent tells the user.
+        self.tools_dropped_at_lookup = tools_dropped_at_lookup
         self._pending_tool_confirmation = False
         self.tool_pending_events: dict[str, ToolCallPendingEvent] = {}
 
@@ -377,7 +415,14 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
 
     def _build_supervisor_agent(self, llm, system_prompt: str):
         handoff_tools = self._create_handoff_tools()
-        all_tools = (self.tools or []) + handoff_tools
+        # The supervisor binds its tools directly (no SmartToolSelector), so Smart ON caps them here.
+        all_tools = _cap_supervisor_tools(
+            self.tools or [],
+            handoff_tools,
+            smart_tool_selection_enabled=self.smart_tool_selection_enabled,
+            max_tools=config.TOOL_SELECTION_MAX_BOUND_TOOLS,
+            on_dropped=self._notify_tools_dropped,
+        )
         # EPMCDME-14859: a resolved handoff whose sub-agent itself called a tool is replayed to
         # the supervisor with that nested exchange positioned before the supervisor's own
         # handoff call (see _pop_matching_supervisor_call in supervisor/history.py) so nothing is
@@ -431,13 +476,26 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
                 self.headroom_pre_model_hook,
             ),
             post_model_hook_factory=self._guarded_post_model_hook,
+            on_tools_dropped=self._notify_tools_dropped,
         )
 
     def _guarded_post_model_hook(self, tools: list[BaseTool]):
         """The confirmation gate behind a truncation check: a cut-off tool call is never executed (EPMCDME-16835)."""
         return with_truncation_guard(self, self._confirmation_hook(tools))
 
+    def _notify_tools_dropped(self) -> None:
+        """Stream the fixed notice that the tool ceiling left some tools out (no counts, names or provider details).
+
+        Sent once per agent, whichever ceiling (lookup, selector or supervisor) cuts tools first.
+        """
+        if self.thread_generator is None or self._tools_left_out_notified:
+            return
+        self._tools_left_out_notified = True
+        self.thread_generator.send(StreamedGenerationResult(generated_chunk=TOOLS_LEFT_OUT_NOTICE).model_dump_json())
+
     def init_agent(self):
+        if self.tools_dropped_at_lookup:
+            self._notify_tools_dropped()
         llm, parallel_tool_calling = self._prepare_llm_for_agent()
 
         self.callbacks = self.configure_callbacks()

@@ -18,7 +18,9 @@ from copy import deepcopy
 from functools import partial
 from typing import Any, Callable
 
+from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie.core.not_given import NOT_GIVEN, ToolSelectionLimit
 from codemie.core.models import AssistantChatRequest, ToolCallPolicy
 from codemie.core.utils import dedupe_preserve_order
 from codemie.core.thread import MessageQueue
@@ -356,7 +358,7 @@ class LangGraphAssistantBuilder:
         *,
         resolved_policy: ResolvedToolPolicy,
         build_context: SubagentBuildContext,
-        is_root: bool,
+        tool_selection_limit: ToolSelectionLimit = NOT_GIVEN,
         create_subagent_executors: Callable[..., list[SubagentHandle]],
         get_subagent_descriptions: Callable[[Assistant, User], dict[str, str]],
     ) -> bool:
@@ -369,6 +371,12 @@ class LangGraphAssistantBuilder:
         agent_kwargs["tool_call_policy"] = resolved_policy.policy
         # Every gate of the tree pauses only in a run that can be resumed; elsewhere it answers as unavailable.
         agent_kwargs["can_resume_pause"] = build_context.can_resume_pause
+        # Not given: derive from the smart flag (None when ON, config limit when OFF),
+        # so an omitted argument can never contradict the flag.
+        if tool_selection_limit is NOT_GIVEN:
+            tool_selection_limit = None if smart_tool_selection_enabled else config.TOOL_SELECTION_LIMIT
+        # None is the uncapped smart-mode limit and is forwarded as-is (no numeric substitute).
+        agent_kwargs["tool_selection_limit"] = tool_selection_limit
 
         handles = create_subagent_executors(
             assistant=assistant,

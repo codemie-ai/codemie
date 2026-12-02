@@ -559,7 +559,6 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         smart_tool_selection_enabled: bool,
         resolved_policy: ResolvedToolPolicy,
         build_context: SubagentBuildContext | None = None,
-        is_root: bool = True,
     ) -> bool:
         """Configure LangGraph kwargs; returns ``tree_requires_confirmation``."""
         return LangGraphAssistantBuilder.configure_agent_kwargs(
@@ -573,7 +572,6 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             smart_tool_selection_enabled=smart_tool_selection_enabled,
             resolved_policy=resolved_policy,
             build_context=build_context or SubagentBuildContext(),
-            is_root=is_root,
             create_subagent_executors=cls._create_subagent_executors,
             get_subagent_descriptions=cls._get_subagent_descriptions,
         )
@@ -610,7 +608,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         ).agent
 
     @classmethod
-    def build_agent_handle(
+    def build_agent_handle(  # noqa: PLR0913 - dependencies passed explicitly by callers
         cls,
         assistant: Assistant,
         request: AssistantChatRequest,
@@ -778,9 +776,9 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
                 smart_tool_selection_enabled,
                 resolved_policy=resolved_policy,
                 build_context=build_context,
-                is_root=not is_subagent,
             )
             agent_kwargs["is_subagent"] = is_subagent
+            agent_kwargs["tools_dropped_at_lookup"] = agent_tools.tools_truncated
             if not is_subagent:
                 agent_kwargs["received_request"] = received_request
             if (headroom_config := resolve_headroom_config(assistant)) is not None:

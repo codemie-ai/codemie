@@ -1,0 +1,93 @@
+{
+  "decision": "request-changes",
+  "rationale": "Acceptance was not dispatched (no spec ArtifactRef), so confidence is low; no lens failed or was truncated and the diff is not oversized. Six blocking findings: an untested uncapped-None runtime path (CR-001), Optional annotations violating the code-quality standard (CR-002), explicit limit 0 selecting zero tools (CR-003), and three findings resting on unconfirmed reachability or intent: the configure-helper default (CR-004), feature-flag bypass via lookup results (CR-005) and git tools staying manually gated under smart ON (CR-006). Deferred 0; 13 dismissed as spec-documented smart-ON consequences (manual toolkits not gating the lookup, uncapped result size, silent empty fallbacks, ungated code tools), refuted, or cosmetic; callers were not enumerated and _initialize_toolkit_tools was not read.",
+  "confidence": "low",
+  "risk_flags": ["security"],
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 6 commit subjects in 22dca0f3..HEAD match the EPMCDME-9163: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "fail",
+      "notes": "Optional[X] in new signatures at smart_tool_selector.py:75, langgraph_agent.py:165, toolkit_lookup_service.py:286, smart_react_agent.py:219; code-quality.md prefers X | None"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No changed path touches auth, secrets or untrusted-input parsing; no credential logging, lossy decode, shell/eval use or SQL f-string found"
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/agents/langgraph_agent.py",
+      "line": 358,
+      "title": "Uncapped None-limit runtime path has no regression test",
+      "problem": "Smart ON's explicit None limit is kept by LangGraphAgent.__init__ (langgraph_agent.py:221-224) and forwarded at line 358 to create_smart_react_agent. Existing tests (test_assistant_service_smart_mode.py:114-130) assert only the constructor attribute and SmartToolSelector is called directly. No test asserts that the forwarded None reaches select_tools as limit=None, that build_agent passes None when smart is on, or that the empty-message fallback in _execute_tool_selection (smart_react_agent.py:233-238) uses the bounded default count. Sources: verification-gap, blind.",
+      "impact": "A later change that drops or re-defaults the forwarded value would silently cap Smart ON at config.TOOL_SELECTION_LIMIT (3) while every test stays green.",
+      "recommendation": "Add tests: a LangGraphAgent with smart on and tool_selection_limit=None whose selection node receives None (patch create_smart_react_agent and assert the forwarded kwarg, then assert select_tools gets limit=None); a build_agent test with smart on asserting the constructed agent receives None; and an empty-message _execute_tool_selection test with limit None asserting get_default_tools count equals default_limit."
+    },
+    {
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/agents/smart_tool_selector.py",
+      "line": 75,
+      "title": "Optional[X] in new signatures violates code-quality standard",
+      "problem": "code-quality.md prefers X | None over typing.Optional[X]. The new signatures still use Optional: smart_tool_selector.py:75 (select_tools limit typed Optional[int] | object alongside the sentinel), langgraph_agent.py:165 (LangGraphAgent constructor, same sentinel pattern), toolkit_lookup_service.py:286 (get_tools_by_query limit), and smart_react_agent.py:219 with the threaded parameters at 227 and 260 (_fallback_count and helpers). The sentinel unions also hide the sentinel from type checkers and generated docs. Sources: standards, blind.",
+      "impact": "A blocking code-quality standard violation sits in the new API surface, and sentinel-typed parameters are invisible to type checkers and generated docs.",
+      "recommendation": "Annotate each changed parameter as int | None. For sentinel-accepting signatures use int | object | None, or a dedicated sentinel type, and drop Optional from the changed signatures at the four locations listed above."
+    },
+    {
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/agents/smart_tool_selector.py",
+      "line": 123,
+      "title": "Explicit limit 0 now selects zero tools",
+      "problem": "The change keeps an explicit 0. select_tools computes search_limit = limit * 2 = 0 (line 123), and LangGraphAgent keeps 0 (langgraph_agent.py:221-224) where the earlier limit-or-default coercion, as reported in the diff, treated it as omitted. The lookup with top_k=0 fails and the broad except returns []; _fallback_count(0) returns 0, so get_default_tools(count=0) yields nothing. Reachability: only when a caller or config value resolves to 0; config validation was not checked. Sources: blind, edge-case.",
+      "impact": "Any path that resolves the limit to 0 silently gives the agent zero selected tools, a regression from the previous default of 3 tools.",
+      "recommendation": "Decide and state what 0 means. Either treat non-positive limits as the default, or reject them at config and constructor level. Add a test for limit=0 in both smart modes. The spec does not define 0, so the chosen behaviour must be written down."
+    },
+    {
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/assistant_service.py",
+      "line": 492,
+      "title": "Configure-helper default caps smart ON at config limit",
+      "problem": "_configure_langgraph_agent (assistant_service.py:492) and configure_agent_kwargs (assistant_engine_builder.py:292) default tool_selection_limit to config.TOOL_SELECTION_LIMIT (3), evaluated at import time, and do not derive the default from smart_tool_selection_enabled. build_agent passes the value explicitly, but any caller that omits the argument while smart is on silently gets 3. Callers were not enumerated, so reachability is unconfirmed. Sources: blind, edge-case, verification-gap.",
+      "impact": "Smart ON would be silently bounded to three tools with no error. The import-time default also ignores runtime config changes.",
+      "recommendation": "Make tool_selection_limit required, or derive the default from smart_tool_selection_enabled (None when on, config when off) so the default cannot contradict the flag. Enumerate callers and add a test that omitting the argument with smart on yields None."
+    },
+    {
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 526,
+      "title": "Smart ON lookup results skip feature-flag gating",
+      "problem": "Under smart ON the toolkits returned by the uncapped lookup go straight into get_core_tools (toolkit_service.py:646-673) with no feature-flag or permission filter. Feature checks exist only for additions in _augment_toolkits_with_feature_flags. A toolkit whose feature is disabled for the customer, for example the Research toolkit behind webSearch, would be instantiated if the index returns it. _initialize_toolkit_tools was not read, so a downstream gate is unconfirmed. Sources: verification-gap.",
+      "impact": "Potential entitlement bypass: tools for disabled features could become callable by the model under smart ON. Reachability is unconfirmed, so severity is held at major.",
+      "recommendation": "Apply the feature-flag and entitlement check to lookup results before get_core_tools, or confirm an existing gate in _initialize_toolkit_tools. Add a smart-ON test where the lookup returns a feature-gated toolkit with the flag off, asserting it is excluded."
+    },
+    {
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 1259,
+      "title": "Git tools stay manually gated while code tools are not",
+      "problem": "Under smart ON, _add_code_tools ignores assistant.toolkits (toolkit_service.py:1577-1580), but _add_git_related_tools is called without the smart flag (1259-1267) and adds git tools only when assistant.toolkits contains GIT (1654-1671). The spec's ON section covers code tools but does not name git tools, so intent is ambiguous and no decision was recorded. No smart-ON test covers the git path. Sources: verification-gap.",
+      "impact": "Under ON with an empty manual list, a CODE context gets code search and read tools but no git tools unless assistant.toolkits names GIT. The ON behaviour is inconsistent and unpinned by tests.",
+      "recommendation": "Decide whether git tools follow the ON rule. If yes, thread smart_tool_selection_enabled into _add_git_related_tools and gate on the lookup result. If no, state that in the spec. Either way add a smart-ON test for a CODE context with empty assistant.toolkits. Intent is ambiguous with no spec or story to settle it, so the finding stays blocking as patch."
+    }
+  ]
+}

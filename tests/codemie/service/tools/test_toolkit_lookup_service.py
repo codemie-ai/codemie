@@ -534,3 +534,131 @@ class TestTheToolCatalogIndexesUnderTheDatasourceIndexingOrigin:
 
         assert seen == [TrafficOrigin.DATASOURCE_INDEXING]
         assert current_origin() is None
+
+
+class TestToolkitLookupLimit:
+    """get_tools_by_query limit semantics: omitted keeps the default of 5; None is uncapped (no caller cap)."""
+
+    @pytest.fixture
+    def es_hits_response(self):
+        return {
+            "hits": {
+                "hits": [
+                    {
+                        "_source": {
+                            "text": "test tool content",
+                            "metadata": {"name": "test_tool", "toolkit": "test_toolkit", "description": "Test tool"},
+                        },
+                        "_score": 0.95,
+                        "_id": "1",
+                    },
+                    {
+                        "_source": {
+                            "text": "another tool content",
+                            "metadata": {
+                                "name": "another_tool",
+                                "toolkit": "another_toolkit",
+                                "description": "Another test tool",
+                            },
+                        },
+                        "_score": 0.85,
+                        "_id": "2",
+                    },
+                ]
+            }
+        }
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
+    def test_get_tools_by_query_default_limit_still_five(self, mock_search_and_rerank_class, mock_config):
+        mock_config.TOOL_SELECTION_ENABLED = True
+        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
+        mock_search_and_rerank_class.return_value.execute.return_value = []
+
+        ToolkitLookupService.get_tools_by_query("test query")
+
+        assert mock_search_and_rerank_class.call_args.kwargs["top_k"] == 5
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
+    @patch("codemie.service.search_and_rerank.tool.llm_service")
+    def test_get_tools_by_query_accepts_none_limit(
+        self, mock_llm_service, mock_embeddings, mock_config, mocker, es_hits_response
+    ):
+        mock_config.TOOL_SELECTION_ENABLED = True
+        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
+        mock_llm_service.default_embedding_model = "test-embedding-model"
+        mock_llm_service.get_embedding_deployment_name.return_value = "test-embedding-deployment"
+        mock_embeddings.return_value = Mock(embed_query=Mock(return_value=[0.1, 0.2]))
+        es_mock = mocker.patch(
+            "codemie.service.search_and_rerank.SearchAndRerankBase.es", new_callable=mocker.PropertyMock
+        )
+        es_mock.return_value.search.return_value = es_hits_response
+
+        # Only the ES client and embeddings are mocked; the real SearchAndRerankTool runs. A TypeError
+        # inside it would be swallowed by the lookup's broad except and surface as [].
+        result = ToolkitLookupService.get_tools_by_query("test query", limit=None)
+
+        assert {tk.toolkit for tk in result} == {"test_toolkit", "another_toolkit"}
+        assert sum(len(tk.tools) for tk in result) == 2
+
+
+class TestToolkitLookupRankedCap:
+    """get_tools_by_query max_tools caps over the flat reranked tool order, before grouping by toolkit."""
+
+    @staticmethod
+    def _ranked_docs(pairs):
+        return [
+            Document(page_content=name, metadata={"name": name, "toolkit": toolkit, "description": name})
+            for toolkit, name in pairs
+        ]
+
+    def _query(self, mock_search_and_rerank_class, mock_config, pairs, **kwargs):
+        mock_config.TOOL_SELECTION_ENABLED = True
+        mock_config.TOOLS_INDEX_NAME = "codemie_tools"
+        mock_search_and_rerank_class.return_value.execute.return_value = self._ranked_docs(pairs)
+        return ToolkitLookupService.get_tools_by_query("query", limit=None, **kwargs)
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
+    def test_cap_keeps_top_ranked_tools_across_toolkits(self, mock_search_and_rerank_class, mock_config):
+        # Rank order interleaves toolkits: a1 (best), b1, a2, b2, a3 (worst).
+        pairs = [("tk_a", "a1"), ("tk_b", "b1"), ("tk_a", "a2"), ("tk_b", "b2"), ("tk_a", "a3")]
+
+        with patch("codemie.service.tools.toolkit_lookup_service.logger") as mock_logger:
+            result = self._query(mock_search_and_rerank_class, mock_config, pairs, max_tools=3)
+
+        assert [(tk.toolkit, [t.name for t in tk.tools]) for tk in result] == [("tk_a", ["a1", "a2"]), ("tk_b", ["b1"])]
+        warnings = [call.args[0] for call in mock_logger.warning.call_args_list]
+        assert any("Ceiling=3" in message and "Dropped=2" in message for message in warnings)
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
+    def test_cap_at_exact_count_does_not_truncate_or_warn(self, mock_search_and_rerank_class, mock_config):
+        pairs = [("tk_a", "a1"), ("tk_b", "b1")]
+
+        with patch("codemie.service.tools.toolkit_lookup_service.logger") as mock_logger:
+            result = self._query(mock_search_and_rerank_class, mock_config, pairs, max_tools=2)
+
+        assert sum(len(tk.tools) for tk in result) == 2
+        mock_logger.warning.assert_not_called()
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
+    def test_excluded_tools_do_not_take_cap_slots(self, mock_search_and_rerank_class, mock_config):
+        pairs = [("research", "web_scrapper"), ("tk_a", "a1"), ("tk_b", "b1"), ("tk_a", "a2")]
+
+        result = self._query(
+            mock_search_and_rerank_class, mock_config, pairs, max_tools=2, exclude_tool_names={"web_scrapper"}
+        )
+
+        assert [(tk.toolkit, [t.name for t in tk.tools]) for tk in result] == [("tk_a", ["a1"]), ("tk_b", ["b1"])]
+
+    @patch("codemie.service.tools.toolkit_lookup_service.config")
+    @patch("codemie.service.tools.toolkit_lookup_service.SearchAndRerankTool")
+    def test_no_cap_by_default(self, mock_search_and_rerank_class, mock_config):
+        pairs = [("tk_a", f"a{i}") for i in range(10)]
+
+        result = self._query(mock_search_and_rerank_class, mock_config, pairs)
+
+        assert sum(len(tk.tools) for tk in result) == 10

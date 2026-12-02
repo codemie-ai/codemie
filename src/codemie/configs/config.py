@@ -1023,6 +1023,13 @@ class Config(BaseSettings):
     TOOL_SELECTION_THRESHOLD: int = 3
     # Maximum number of tools to select per query
     TOOL_SELECTION_LIMIT: int = 3
+    # Minimum KNN similarity for the uncapped (Smart ON) tool lookup, so it returns relevant tools rather than the
+    # whole index. Raw cosine (the tools index uses the ElasticsearchStore default metric); calibrate per
+    # deployment. None disables the cutoff; any other value must be a cosine similarity in [-1, 1].
+    TOOL_SELECTION_MIN_SIMILARITY: float | None = Field(default=0.3, ge=-1.0, le=1.0)
+    # Provider-safety ceiling on tools bound in Smart ON (uncapped) mode: OpenAI and Azure reject more than 128.
+    # At least 1: a zero or negative ceiling would empty or mis-slice the Smart ON universe.
+    TOOL_SELECTION_MAX_BOUND_TOOLS: int = Field(default=128, ge=1)
     # Tool search configuration for semantic tool indexing and selection
     TOOLS_INDEX_NAME: str = "codemie_tools"
 

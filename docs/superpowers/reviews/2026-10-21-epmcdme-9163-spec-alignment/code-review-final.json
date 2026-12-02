@@ -1,0 +1,167 @@
+{
+  "decision": "approve",
+  "rationale": "MANUAL OVERRIDE by the user on 2026-10-21 (original verdict: request-changes, kept in code-review-final.original.json). CR-001: the spec (docs/superpowers/specs/smart-tools-runtime-behavior.md) was amended to require a hard cap instead of None; the Jira ticket is outdated. CR-002: commit-subject format accepted as is. Confidence stays low: blind and edge-case lenses were truncated and the ticket itself was not readable.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Smart ON: tool_selection_limit=None; no stage truncates to a fixed count",
+      "status": "partial",
+      "notes": "None forwarded, but selector, lookup and supervisor cap at TOOL_SELECTION_MAX_BOUND_TOOLS=128"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Smart ON many relevant tools: all ranked relevant tools eligible",
+      "status": "partial",
+      "notes": "KNN similarity cutoff 0.3 and 128 ceiling drop ranked tools"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Smart ON with manual toolkits: universe not restricted to manual set",
+      "status": "pass",
+      "notes": "Lookup runs regardless of manual toolkits"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Smart ON: web search and code interpreter take part in selection",
+      "status": "pass",
+      "notes": "Flag tools added under Smart ON"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Smart ON: empty query or lookup failure falls back deterministically",
+      "status": "pass",
+      "notes": "Falls back to _merge_skill_toolkits"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Smart OFF: limit == config.TOOL_SELECTION_LIMIT; behaves as before",
+      "status": "pass",
+      "notes": "Legacy path preserved"
+    },
+    {
+      "kind": "story-ac",
+      "item": "smart_tool_selection_enabled stays boolean; docs describe semantics",
+      "status": "pass",
+      "notes": "No schema change; docs added"
+    },
+    {
+      "kind": "spec",
+      "item": "Derivation global && assistant unchanged; ON uncapped; OFF unchanged",
+      "status": "partial",
+      "notes": "ON is capped at 128 and relevance-cut at 0.3"
+    },
+    {
+      "kind": "spec",
+      "item": "Backend documentation and acceptance tests required",
+      "status": "pass",
+      "notes": "Doc and TestSmartModeAcceptance present"
+    },
+    {
+      "kind": "spec",
+      "item": "Negative: no fixed numeric substitute for None",
+      "status": "fail",
+      "notes": "128 cap applied on None path in selector, lookup and supervisor"
+    },
+    {
+      "kind": "spec",
+      "item": "Negative: manual toolkits must not gate lookup or code tools when ON",
+      "status": "pass",
+      "notes": "Git tools manual-gated by documented owner decision"
+    },
+    {
+      "kind": "spec",
+      "item": "Negative: OFF unchanged (merge, lookup default 5, limit)",
+      "status": "pass",
+      "notes": "Unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Negative: five tasks only; no API schema change",
+      "status": "partial",
+      "notes": "No schema change; extra work beyond five tasks (universe module, supervisor cap, config)"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 1: sentinel so explicit None survives",
+      "status": "pass",
+      "notes": "NOT_GIVEN/resolve_tool_selection_limit"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 2: SmartToolSelector uncapped with None",
+      "status": "pass",
+      "notes": "Bounded fallback default"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 3: lookup and SearchAndRerank accept top_k None",
+      "status": "pass",
+      "notes": "Implemented with MAX_KNN_CANDIDATES"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 4: Smart ON ignores manual scoping",
+      "status": "pass",
+      "notes": "limit=None; code tools ungated"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 5: docs and acceptance tests",
+      "status": "pass",
+      "notes": "Doc and both named tests present"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "3 subjects use lowercase branch-style prefix 'epmcdme-9163-...: add planning artifacts' instead of 'EPMCDME-####: Description'."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "License headers present; concern extracted into smart_toolkit_universe.py; typing conventions followed."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential logging or unsafe input handling; gating consistent with security-patterns.md."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/agents/smart_tool_selector.py",
+      "title": "Smart ON caps at 128 and 0.3 similarity, contradicting spec",
+      "problem": "The plan requires no fixed numeric substitute for None and that all ranked relevant tools be eligible. The code applies TOOL_SELECTION_MAX_BOUND_TOOLS=128 in SmartToolSelector._apply_provider_ceiling, get_tools_by_query(max_tools=) and _cap_supervisor_tools, plus a 0.3 KNN similarity cutoff in SearchAndRerankTool (top_k=None). Text search still adds up to 100 unfiltered hits, so the relevance bound is not uniform. The plan's Status cites review-fix-plan-2026-10-20.md but its criteria were not amended.",
+      "impact": "Smart ON is not uncapped as specified; ranked tools beyond 128 or below 0.3 similarity are never eligible. Either the spec is out of date or the implementation deviates.",
+      "recommendation": "Decide: amend the plan and story criteria to record the provider-safety ceiling and similarity bound (and calibrate 0.3), or remove or raise the caps. Then update the plan, docs and tests to match.",
+      "resolution": "spec amended; hard cap is intended"
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Three commit subjects violate EPMCDME-#### format",
+      "problem": "Commits 'epmcdme-9163-smart-tool-upgrade-backend: add planning artifacts' (two) and 'epmcdme-9163-smart-tools-review-fixes: add planning artifacts' use a lowercase branch-style prefix. git-workflow.md requires 'EPMCDME-####: Description'.",
+      "impact": "Commit-format is a documented blocking standard; history breaks the ticket-prefixed convention.",
+      "recommendation": "Reword the three subjects to 'EPMCDME-9163: Add planning artifacts', or squash on merge with a conforming subject.",
+      "resolution": "accepted as-is by user"
+    }
+  ],
+  "manual_override": {
+    "by": "user",
+    "date": "2026-10-21",
+    "accepted": [
+      "CR-001",
+      "CR-002"
+    ]
+  }
+}

@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any, List, Optional, Type
 
 from codemie_tools.base.file_object import FileObject
@@ -84,6 +86,7 @@ from codemie.service.provider import ProviderToolkitsFactory
 from codemie.service.script_tool_calls.binding import bind_script_registries
 from codemie.service.tools.plugin_tools_delegate import PluginToolsDelegate
 from codemie.service.tools.plugin_utils import cleanup_plugin_tool_name
+from codemie.service.tools import smart_toolkit_universe
 from codemie.service.tools.toolkit_lookup_service import ToolkitLookupService
 
 # NOTE: Kept as a module attribute for backward compatibility with unit tests
@@ -233,7 +236,7 @@ class ToolkitService:
         }
 
     @classmethod
-    def _augment_toolkits_with_feature_flags(
+    def _augment_toolkits_with_feature_flags(  # noqa: PLR0913 - explicit tool assembly context
         cls,
         selected_toolkits: list[ToolKit],
         request: AssistantChatRequest,
@@ -241,12 +244,14 @@ class ToolkitService:
         user: User,
         llm_model: str,
         request_uuid: str,
+        smart_tool_selection_enabled: bool = False,
     ) -> list[ToolKit]:
         """
         Augment toolkits based on feature flags in request.
 
         Dynamically adds Research or FileSystem toolkits if requested via flags
-        and not already present.
+        and not already present. Under Smart ON only the flag tools themselves decide: each missing flag
+        tool is added, into the same-name plain lookup toolkit when there is one.
 
         Args:
             selected_toolkits: Current list of toolkits
@@ -255,6 +260,7 @@ class ToolkitService:
             user: The user making the request
             llm_model: The LLM model being used
             request_uuid: Unique request identifier
+            smart_tool_selection_enabled: Whether the toolkits come from the Smart ON lookup
 
         Returns:
             Updated list of toolkits with dynamically added ones
@@ -282,21 +288,22 @@ class ToolkitService:
         # Only add if explicitly requested in the API request AND customer config allows it
         enable_web_search = request.enable_web_search is True and customer_config.is_feature_enabled("webSearch")
 
-        if (
-            enable_web_search
-            and not has_toolkit(ToolSet.RESEARCH)
-            and not has_any_tool(config.DYNAMIC_WEB_SEARCH_TOOLS)
+        # Smart ON adds each missing flag tool (_add_flag_tools skips present ones): one lookup web tool must not
+        # block the others. Smart OFF keeps the old rule, where a same-name toolkit or any flag tool blocks.
+        if enable_web_search and (
+            smart_tool_selection_enabled
+            or (not has_toolkit(ToolSet.RESEARCH) and not has_any_tool(config.DYNAMIC_WEB_SEARCH_TOOLS))
         ):
             logger.debug(f"Dynamically adding Research toolkit for assistant '{assistant.name}' based on feature flag")
-            research_toolkit = ToolKit(
-                toolkit=ToolSet.RESEARCH,
-                tools=[
+            cls._add_flag_tools(
+                toolkits,
+                ToolSet.RESEARCH,
+                [
                     Tool.from_metadata(t)
                     for t in (GOOGLE_SEARCH_RESULTS_TOOL, TAVILY_SEARCH_TOOL, WEB_SCRAPPER_TOOL)
                     if research_tool_available(t.name, config, enable_web_search)
                 ],
             )
-            toolkits.append(research_toolkit)
 
         # Code Interpreter feature flag
         # Only add if explicitly requested in the API request AND customer config allows it
@@ -304,28 +311,41 @@ class ToolkitService:
         enable_code_interpreter = (
             request.enable_code_interpreter is True
             and code_executor_available(config)
-            and FileSystemToolkit._is_code_executor_enabled()
+            and FileSystemToolkit.is_code_executor_enabled()
         )
 
-        if (
-            enable_code_interpreter
-            and not has_toolkit(ToolSet.FILE_SYSTEM)
-            and not has_any_tool(config.DYNAMIC_CODE_INTERPRETER_TOOLS)
+        if enable_code_interpreter and (
+            smart_tool_selection_enabled
+            or (not has_toolkit(ToolSet.FILE_SYSTEM) and not has_any_tool(config.DYNAMIC_CODE_INTERPRETER_TOOLS))
         ):
             logger.debug(
                 f"Dynamically adding FileSystem toolkit (code interpreter) for assistant "
                 f"'{assistant.name}' based on feature flag"
             )
             # Add FileSystem toolkit with code interpreter tools
-            file_system_toolkit = ToolKit(
-                toolkit=ToolSet.FILE_SYSTEM,
-                tools=[
-                    Tool.from_metadata(CODE_EXECUTOR_TOOL),
-                ],
-            )
-            toolkits.append(file_system_toolkit)
+            cls._add_flag_tools(toolkits, ToolSet.FILE_SYSTEM, [Tool.from_metadata(CODE_EXECUTOR_TOOL)])
 
         return toolkits
+
+    @staticmethod
+    def _add_flag_tools(toolkits: list[ToolKit], toolset: str, flag_tools: list[Tool]) -> None:
+        """Add the flag tools missing from every toolkit, in place.
+
+        They go into a copy of the first same-name plain `ToolKit`, else into a new entry. Entries that carry
+        integration settings (`ToolKitDetails`: author or skill toolkits) are never extended, so flag tools do
+        not inherit an integration chosen for other tools.
+        """
+        same_name = [i for i, tk in enumerate(toolkits) if tk.toolkit == toolset or str(tk.toolkit) == toolset]
+        present = {tool.name for tk in toolkits for tool in tk.tools}
+        missing = [tool for tool in flag_tools if tool.name not in present]
+        if not missing:
+            return
+        index = next((i for i in same_name if type(toolkits[i]) is ToolKit), None)
+        if index is None:
+            toolkits.append(ToolKit(toolkit=toolset, tools=missing))
+            return
+        existing = toolkits[index]
+        toolkits[index] = existing.model_copy(update={"tools": [*existing.tools, *missing]})
 
     @classmethod
     def _append_workspace_image_tool_if_enabled(
@@ -433,13 +453,18 @@ class ToolkitService:
         Returns:
             Merged list of ToolKitDetails with unique toolkit entries
         """
+        return cls._add_skill_toolkits(list(assistant.toolkits or []), assistant)
+
+    @classmethod
+    def _add_skill_toolkits(cls, toolkits: list[ToolKit], assistant: Assistant) -> list[ToolKit]:
+        """Append the toolkits contributed by the assistant's skills whose name is not already in `toolkits`."""
         if not assistant.skill_ids:
-            return list(assistant.toolkits or [])
+            return list(toolkits)
 
         skills = SkillContributionsResolver.resolve_skills_for_assistant(assistant)
 
-        existing_toolkit_names = {tk.toolkit for tk in (assistant.toolkits or [])}
-        merged = list(assistant.toolkits or [])
+        existing_toolkit_names = {tk.toolkit for tk in toolkits}
+        merged = list(toolkits)
 
         for skill in skills:
             for toolkit in skill.toolkits or []:
@@ -451,6 +476,51 @@ class ToolkitService:
                     )
 
         return merged
+
+    @classmethod
+    def _smart_toolkit_universe(
+        cls,
+        assistant: Assistant,
+        request: AssistantChatRequest,
+        on_lookup_truncated: Callable[[], None] | None = None,
+    ) -> list[ToolKit]:
+        """Smart ON toolkit universe: the relevance-bounded lookup plus skill toolkits, with author settings.
+
+        `on_lookup_truncated` is called when the lookup ceiling cut ranked tools off.
+
+        Manual tool picks are ignored. An empty query, or a lookup that fails or returns nothing usable,
+        falls back to the assistant's own toolkits merged with its skill toolkits.
+        """
+        query = ToolkitLookupService.build_search_query_with_history(request)
+        lookup: list[ToolKit] = []
+        if query:
+            blocked = smart_toolkit_universe.gated_tool_names(request, assistant)
+            # The ceiling is applied over the ranked tool order inside the lookup, with gated tools excluded
+            # first so they take no slot. The result is filtered again so the gate holds whatever is returned.
+            lookup = ToolkitLookupService.get_tools_by_query(
+                query=query,
+                limit=None,
+                max_tools=config.TOOL_SELECTION_MAX_BOUND_TOOLS,
+                exclude_tool_names=blocked,
+                on_truncated=on_lookup_truncated,
+            )
+            lookup = smart_toolkit_universe.remove_gated_tools(lookup, blocked)
+
+        if not lookup:
+            fallback = cls._merge_skill_toolkits(assistant)
+            if not fallback:
+                logger.warning(
+                    f"SmartToolLookup: Lookup and fallback are both empty, no core toolkits. "
+                    f"AssistantId={assistant.id}, HasQuery={bool(query)}"
+                )
+            return fallback
+
+        logger.info(
+            f"SmartToolLookup: Semantic search selected {len(lookup)} toolkits "
+            f"with {sum(len(tk.tools) for tk in lookup)} total tools"
+        )
+        with_settings = smart_toolkit_universe.apply_author_integration_settings(lookup, assistant.toolkits or [])
+        return smart_toolkit_universe.add_skill_toolkits(with_settings, assistant)
 
     @classmethod
     def _merge_skill_mcp_servers(cls, assistant: Assistant) -> list:
@@ -543,8 +613,11 @@ class ToolkitService:
         status, and the caller (build_agent / build_agent_for_workflow) applies one aggregate connect
         gate after assembly via oauth_connect_gate, so all unconnected providers are prompted together.
 
-        When smart_tool_selection_enabled=True (or TOOL_SELECTION_ENABLED=True):
-        Uses semantic search with request.text to find relevant tools when no toolkits configured
+        When smart_tool_selection_enabled=True, manual tool picks are ignored. The toolkit universe is the
+        relevance-bounded semantic lookup (request text plus history) plus the assistant's skill toolkits.
+        Lookup toolkits and tools whose names match the assistant's own carry the author's integration
+        settings. An empty query, or a lookup that fails or returns nothing, falls back to
+        `_merge_skill_toolkits(assistant)`.
 
         Args:
             assistant: The assistant to collect tools for
@@ -568,26 +641,36 @@ class ToolkitService:
         tools = []
         # Don't pass optional `skill_contributions` positionally so unit tests that assert
         # `_merge_skill_toolkits(assistant)` (without the second arg) keep working.
-        selected_toolkits = cls._merge_skill_toolkits(assistant)
+        lookup_truncated = False
+
+        def mark_lookup_truncated() -> None:
+            nonlocal lookup_truncated
+            lookup_truncated = True
+
+        if smart_tool_selection_enabled:
+            selected_toolkits = cls._smart_toolkit_universe(
+                assistant, request, on_lookup_truncated=mark_lookup_truncated
+            )
+        else:
+            selected_toolkits = cls._merge_skill_toolkits(assistant)
 
         logger.debug(f"Initializing toolkits for assistant `{assistant.name}. Selected toolkits: {selected_toolkits}")
-        # Try to lookup tools for user request if assistant doesn't have configured tools
-        if not selected_toolkits and smart_tool_selection_enabled:
-            # Smart tool lookup flow: use semantic search to find relevant tools when no toolkits configured
-            # Build context-aware query from current request and recent chat history
-            query = ToolkitLookupService.build_search_query_with_history(request)
-            if query:
-                selected_toolkits = ToolkitLookupService.get_tools_by_query(query=query)
-                logger.info(
-                    f"SmartToolLookup: Semantic search selected {len(selected_toolkits)} toolkits "
-                    f"with {sum(len(tk.tools) for tk in selected_toolkits)} total tools"
-                )
 
         # Dynamically add toolkits based on feature flags in request
         selected_toolkits = cls._augment_toolkits_with_feature_flags(
-            selected_toolkits, request, assistant, user, llm_model, request_uuid
+            selected_toolkits,
+            request,
+            assistant,
+            user,
+            llm_model,
+            request_uuid,
+            smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
         )
 
+        # Smart ON: only the author's own picks may resolve credentials through the assistant.
+        author_tool_keys = (
+            smart_toolkit_universe.author_selected_tool_keys(assistant) if smart_tool_selection_enabled else None
+        )
         tools.extend(
             cls.get_core_tools(
                 assistant_toolkits=selected_toolkits,
@@ -600,6 +683,7 @@ class ToolkitService:
                 llm_model=llm_model,
                 request_uuid=request_uuid,
                 conversation_id=request.conversation_id if request else None,
+                author_tool_keys=author_tool_keys,
             )
         )
         cls._bind_sharepoint_file_operations(
@@ -618,6 +702,7 @@ class ToolkitService:
                 is_react,
                 exclude_extra_context_tools,
                 request_headers=request_headers,
+                smart_tool_selection_enabled=smart_tool_selection_enabled,
             )
         )
         logger.debug(f"Initialized context tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
@@ -667,6 +752,7 @@ class ToolkitService:
         return AgentToolsResult(
             tools=tools,
             mcp_instructions=instructions_for_tools(mcp_instructions, tools),
+            tools_truncated=lookup_truncated,
         )
 
     @classmethod
@@ -699,7 +785,7 @@ class ToolkitService:
         return tools
 
     @classmethod
-    def get_core_tools(
+    def get_core_tools(  # noqa: PLR0913 - assembly parameters threaded through the toolkit build chain
         cls,
         assistant_toolkits: List[ToolKit],
         user_id: str,
@@ -711,6 +797,7 @@ class ToolkitService:
         llm_model: Optional[str] = None,
         request_uuid: Optional[str] = None,
         conversation_id: str | None = None,
+        author_tool_keys: set[tuple[str, str]] | None = None,
     ) -> list[BaseTool]:
         tools = []
         for assistant_toolkit in assistant_toolkits:
@@ -728,6 +815,7 @@ class ToolkitService:
                 request_uuid=request_uuid,
                 toolkit_details=assistant_toolkit,
                 conversation_id=conversation_id,
+                author_tool_keys=author_tool_keys,
             )
             tools.extend(toolkit_tools)
         return tools
@@ -747,6 +835,7 @@ class ToolkitService:
         request_uuid: Optional[str] = None,
         toolkit_details=None,
         conversation_id: str | None = None,
+        author_tool_keys: set[tuple[str, str]] | None = None,
     ) -> list[BaseTool]:
         """Process tools from a single toolkit and initialize them.
 
@@ -758,12 +847,21 @@ class ToolkitService:
             tools_config: Optional list of tool configurations from request
             toolkit_details: The assistant's toolkit entry, carrying the decisions the author made
                 for the whole toolkit (a pinned integration, automatic lookup on or off)
+            author_tool_keys: (toolkit, tool) pairs the author selected. When given, any other tool is
+                initialized without the assistant, so its credentials come only from the invoking user's
+                and project settings and never from the author's pinned integration or user mapping.
+                None keeps the assistant for every tool (manual selection).
 
         Returns:
             List of initialized tool instances from this toolkit
         """
         toolkit_tools = []
         for assistant_tool in assistant_tools:
+            # Smart ON: a tool the author did not select is never resolved through the assistant. Same flag
+            # EPMCDME-10972 sets for skill-contributed tools, so both paths share one mechanism.
+            is_skill_contributed = (
+                author_tool_keys is not None and (assistant_toolkit, assistant_tool.name) not in author_tool_keys
+            )
             tool = cls._initialize_tool(
                 assistant_toolkit,
                 assistant_tool,
@@ -777,6 +875,7 @@ class ToolkitService:
                 request_uuid=request_uuid,
                 toolkit_details=toolkit_details,
                 conversation_id=conversation_id,
+                is_skill_contributed=is_skill_contributed,
             )
             if tool:
                 toolkit_tools.append(tool)
@@ -797,6 +896,7 @@ class ToolkitService:
         request_uuid: Optional[str] = None,
         toolkit_details=None,
         conversation_id: str | None = None,
+        is_skill_contributed: bool = False,
     ) -> Optional[BaseTool]:
         """Initialize a single tool if its configuration is available.
 
@@ -816,6 +916,9 @@ class ToolkitService:
             request_uuid: Optional request UUID for LLM tracking
             toolkit_details: The assistant's toolkit entry; toolkits that carry one integration for
                 all their tools hold the author's decisions there rather than on the tool
+            is_skill_contributed: Whether the author did not choose this tool: it came from a skill, or from the
+                Smart ON universe without being one of the author's picks. Its credential lookup must never
+                resolve to the assistant author's pinned integration, only to the consuming user's own settings.
 
         Returns:
             Initialized tool instance or None if initialization failed
@@ -861,14 +964,19 @@ class ToolkitService:
         # Per-user OAuth connect gating is not done here: tools assemble regardless of connection
         # status, and the caller applies one aggregate connect gate after assembly (oauth_connect_gate)
         # so all unconnected providers are surfaced together before streaming starts.
-        stored_config = SettingsService.get_config(
-            user_id=user_id,
-            project_name=project_name,
-            assistant_id=assistant_id,
-            tool_config=tool_config,
-            config_class=tool_definition.config_class,
-            is_admin=is_admin,
-        )
+        with SettingsService.require_invoking_user_access() if is_skill_contributed else nullcontext():
+            stored_config = SettingsService.get_config(
+                user_id=user_id,
+                project_name=project_name,
+                # A tool the author did not choose must never resolve to the assistant author's pinned
+                # integration (EPMCDME-9163, EPMCDME-10972) -- assistant_id=None makes every assistant-scoped
+                # settings_handler short-circuit, falling through to the consuming user's own settings,
+                # same as an unpinned slot. See _initialize_toolkit_tools.
+                assistant_id=None if is_skill_contributed else assistant_id,
+                tool_config=tool_config,
+                config_class=tool_definition.config_class,
+                is_admin=is_admin,
+            )
 
         if not stored_config:
             logger.info(f"Skipping tool: '{assistant_tool.name}'. No config found in database.")
@@ -876,6 +984,30 @@ class ToolkitService:
 
         cls._inject_runtime_dependencies(stored_config, file_objects)
 
+        return cls._instantiate_tool(
+            tool_definition,
+            assistant_tool,
+            stored_config,
+            project_name,
+            llm_model,
+            request_uuid,
+            user_id,
+            conversation_id,
+        )
+
+    @classmethod
+    def _instantiate_tool(  # noqa: PLR0913 - dependencies passed explicitly by callers
+        cls,
+        tool_definition: Any,
+        assistant_tool: Tool,
+        stored_config: Any,
+        project_name: str,
+        llm_model: str | None,
+        request_uuid: str | None,
+        user_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> BaseTool:
+        """Build the tool instance from its resolved config, injecting the model dependencies it declares."""
         tool_fields = getattr(tool_definition.tool_class, 'model_fields', None)
         if not isinstance(tool_fields, dict):
             tool_fields = {}
@@ -1295,10 +1427,15 @@ class ToolkitService:
             request_headers=request_headers,
             conversation_id=request.conversation_id if request else None,
         )
+        # Smart ON can hold two entries with one toolkit name (author-selected and other lookup tools).
+        # filter_tools already unions the tools of every same-name entry, so each toolkit is built once.
+        built_toolkits: set[str] = set()
         for toolkit in toolkits_to_process:
-            toolkit_method = toolkit_methods.get(
-                toolkit.toolkit if isinstance(toolkit.toolkit, ToolSet) else str(toolkit.toolkit)
-            )
+            toolkit_name = toolkit.toolkit if isinstance(toolkit.toolkit, ToolSet) else str(toolkit.toolkit)
+            if toolkit_name in built_toolkits:
+                continue
+            built_toolkits.add(toolkit_name)
+            toolkit_method = toolkit_methods.get(toolkit_name)
             if toolkit_method:
                 all_toolkit_tools = toolkit_method(assistant, user, llm_model, request_uuid, request)
                 if skip_filtering:
@@ -1341,7 +1478,7 @@ class ToolkitService:
         return [(context, None) for context in assistant.context]
 
     @classmethod
-    def add_context_tools(
+    def add_context_tools(  # noqa: PLR0913 - explicit request and datasource context
         cls,
         assistant: Assistant,
         request: AssistantChatRequest,
@@ -1351,6 +1488,7 @@ class ToolkitService:
         is_react: bool = True,
         exclude_extra_context_tools: bool = False,
         request_headers: dict[str, str] | None = None,
+        smart_tool_selection_enabled: bool = False,
     ):
         """Adds tools based on the context of the assistant.
 
@@ -1397,7 +1535,14 @@ class ToolkitService:
             elif context.context_type == ContextType.CODE:
                 has_code_context = True
                 cls._add_code_tools(
-                    tools, context, assistant, request, is_react, exclude_extra_context_tools, index=index
+                    tools,
+                    context,
+                    assistant,
+                    request,
+                    is_react,
+                    exclude_extra_context_tools,
+                    index=index,
+                    smart_tool_selection_enabled=smart_tool_selection_enabled,
                 )
 
                 cls._add_git_related_tools(
@@ -1409,6 +1554,7 @@ class ToolkitService:
                     is_react=is_react,
                     request_uuid=request_uuid,
                     index=index,
+                    smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
                 )
 
         if not has_code_context and any(tk.toolkit == ToolSet.GIT and tk.tools for tk in assistant.toolkits):
@@ -1724,6 +1870,7 @@ class ToolkitService:
         is_react: bool = True,
         exclude_extra_context_tools: bool = False,
         index: IndexInfo | None = None,
+        smart_tool_selection_enabled: bool = False,
     ):
         """Adds Code tools to the list of tools.
 
@@ -1738,6 +1885,9 @@ class ToolkitService:
         """
 
         def tool_exists(tool_name: str) -> bool:
+            # Smart ON: manual toolkit configuration does not gate code tools.
+            if smart_tool_selection_enabled:
+                return True
             return any(tool_name == tool.name for toolkit in assistant.toolkits for tool in toolkit.tools)
 
         code_fields = cls._get_code_fields(assistant, context, index=index)
@@ -1812,8 +1962,16 @@ class ToolkitService:
         llm_model: str,
         is_react: bool = True,
         index: IndexInfo | None = None,
+        smart_tool_selection_enabled: bool = False,
     ):
         """Adds Git tools to the list of tools using repo context.
+
+        Manual selection: Git tools are added when the assistant has the GIT toolkit, filtered to its picks.
+
+        Smart ON: manual picks no longer gate Git tools, so every Git tool is added for a code context. Credentials
+        follow the author's picks, as for every other Smart ON tool: the tools the author selected resolve through
+        the assistant (its pinned integration), all other Git tools resolve from the invoking user's and project
+        settings only, so a shared assistant never lends its author's Git credentials to a tool they did not pick.
 
         Args:
             tools: List to append Git tools to
@@ -1824,29 +1982,62 @@ class ToolkitService:
             llm_model: The LLM model being used
             is_react: Whether the agent uses ReAct pattern
             index: Resolved datasource row (context override); its project is used for credentials
+            smart_tool_selection_enabled: Whether manual toolkit selection is ignored
         """
         if context.context_type != ContextType.CODE:
             return
 
         code_fields = cls._get_code_fields(assistant, context, index=index)
-        assistant_toolkits = [toolkit.toolkit for toolkit in assistant.toolkits]
+        author_selected_git = ToolSet.GIT in [toolkit.toolkit for toolkit in assistant.toolkits]
 
-        if ToolSet.GIT in assistant_toolkits:
-            tools.extend(
-                cls.filter_tools(
-                    assistant.toolkits,
-                    ToolSet.GIT,
-                    ToolkitSettingService.get_git_tools_with_creds(
-                        code_fields=code_fields,
-                        project_name=index.project_name if index else assistant.project,
-                        user_id=user_id,
-                        llm_model=llm_model,
-                        assistant_id=assistant.id,
-                        request_uuid=request_uuid,
-                        is_react=is_react,
-                    ),
-                )
+        def build_git_tools(assistant_id: str | None) -> list[BaseTool]:
+            return ToolkitSettingService.get_git_tools_with_creds(
+                code_fields=code_fields,
+                project_name=index.project_name if index else assistant.project,
+                user_id=user_id,
+                llm_model=llm_model,
+                assistant_id=assistant_id,
+                request_uuid=request_uuid,
+                is_react=is_react,
             )
+
+        if not smart_tool_selection_enabled:
+            if author_selected_git:
+                tools.extend(cls.filter_tools(assistant.toolkits, ToolSet.GIT, build_git_tools(assistant.id)))
+            return
+
+        author_picks = (
+            cls.filter_tools(assistant.toolkits, ToolSet.GIT, build_git_tools(assistant.id))
+            if author_selected_git
+            else []
+        )
+        picked_names = {tool.name for tool in author_picks}
+        tools.extend(author_picks)
+        tools.extend(
+            tool for tool in cls._build_unpicked_git_tools(build_git_tools, assistant) if tool.name not in picked_names
+        )
+
+    @classmethod
+    def _build_unpicked_git_tools(
+        cls, build_git_tools: Callable[[str | None], list[BaseTool]], assistant: Assistant
+    ) -> list[BaseTool]:
+        """Build the Git tools the author did not pick, from the invoking user's and project settings only.
+
+        With no Git integration of their own the build fails (e.g. a GitLab token is required). That must not
+        block the request, nor drop the author's picks, so those tools are skipped, same as any other tool
+        without a resolvable config in `_initialize_tool`.
+        """
+        from codemie.service.settings.settings import SettingsService
+
+        try:
+            with SettingsService.require_invoking_user_access():
+                return build_git_tools(None)
+        except Exception as e:
+            logger.warning(
+                f"Skipping unselected Git tools for assistant '{assistant.name}': no usable Git credentials "
+                f"for the invoking user or project ({type(e).__name__})"
+            )
+            return []
 
     @classmethod
     def _find_code_index(cls, project_name: str, repo_name: str):
@@ -1870,7 +2061,7 @@ class ToolkitService:
     @classmethod
     def _get_code_fields(
         cls, assistant: Assistant, context: Context, index: IndexInfo | None = None
-    ) -> Optional[CodeFields]:
+    ) -> CodeFields | None:
         """Returns CodeFields object based on the assistant and context.
 
         Args:
