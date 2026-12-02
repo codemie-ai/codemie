@@ -27,13 +27,14 @@ from codemie.service.provider.provider_api_client import ProviderAPIClient
 class ProviderDatasourceAdapter:
     """Adapter for creating, updating, and deleting datasources using the provider's API"""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - constructor takes the full provider/toolkit/datasource context
         self,
         user: User,
         provider_config: ProviderBase,
         toolkit_config: ProviderToolkit,
         project_id: str,
         datasource: IndexInfo,
+        allow_scheduler_fallback: bool = False,
     ):
         self.user = user
         self.project_id = project_id
@@ -41,6 +42,9 @@ class ProviderDatasourceAdapter:
         self.toolkit_config = toolkit_config
         self.correlation_id = str(uuid4())
         self.datasource = datasource
+        # Forwarded to ProviderAPIClient: only the unattended scheduled/webhook-triggered
+        # reindex callers should opt in to the scheduler service-token fallback.
+        self.allow_scheduler_fallback = allow_scheduler_fallback
 
     NO_TOOL_FOUND_ERROR = "No tool found for action {action}"
 
@@ -76,7 +80,11 @@ class ProviderDatasourceAdapter:
         host = self.provider_config.service_location_url
 
         api_client: provider_client.ToolInvocationManagementApi = ProviderAPIClient(
-            user=self.user, url=host, provider_security_config=self.provider_config.configuration, log_prefix=log_prefix
+            user=self.user,
+            url=host,
+            provider_security_config=self.provider_config.configuration,
+            log_prefix=log_prefix,
+            allow_scheduler_fallback=self.allow_scheduler_fallback,
         ).build()
 
         tool = self._find_tool_for_action(action)

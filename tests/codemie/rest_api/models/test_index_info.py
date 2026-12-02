@@ -677,6 +677,55 @@ class TestStampReindexTriggeredAt:
         session.commit.assert_called_once()
 
 
+class TestTryClaimProviderReindex:
+    def test_try_claim_provider_reindex_succeeds_when_completed(self):
+        """Returns True when the row was in completed=True state and was claimed."""
+        with (
+            patch("codemie.rest_api.models.index.Session") as mock_session,
+            patch("codemie.rest_api.models.index.sa_update"),
+            patch.object(IndexInfo, "get_engine"),
+        ):
+            session = mock_session.return_value.__enter__.return_value
+            session.execute.return_value.rowcount = 1
+
+            result = IndexInfo.try_claim_provider_reindex("idx-1")
+
+        assert result is True
+        session.commit.assert_called_once()
+
+    def test_try_claim_provider_reindex_has_no_time_based_escape_hatch(self):
+        """Claim only matches completed/errored rows; elapsed time never reclaims an in-progress run."""
+        with (
+            patch("codemie.rest_api.models.index.Session") as mock_session,
+            patch.object(IndexInfo, "get_engine"),
+        ):
+            session = mock_session.return_value.__enter__.return_value
+            session.execute.return_value.rowcount = 0
+
+            IndexInfo.try_claim_provider_reindex("idx-1")
+
+        sql = str(session.execute.call_args[0][0].compile())
+        assert "completed" in sql and "error" in sql
+        assert "last_reindex_triggered_at" not in sql.split("WHERE", 1)[1]
+        assert "update_date" not in sql.split("WHERE", 1)[1]
+        assert not hasattr(IndexInfo, "PROVIDER_REINDEX_STUCK_HOURS")
+
+    def test_try_claim_provider_reindex_fails_when_in_progress(self):
+        """Returns False when the row was in-progress (completed=False, error=False) and was not claimed."""
+        with (
+            patch("codemie.rest_api.models.index.Session") as mock_session,
+            patch("codemie.rest_api.models.index.sa_update"),
+            patch.object(IndexInfo, "get_engine"),
+        ):
+            session = mock_session.return_value.__enter__.return_value
+            session.execute.return_value.rowcount = 0
+
+            result = IndexInfo.try_claim_provider_reindex("idx-1")
+
+        assert result is False
+        session.commit.assert_called_once()
+
+
 def _mock_session(mocker, rowcount=1, existing_row=None):
     """Patch codemie.rest_api.models.index.Session for every `with Session(...)` call site.
 

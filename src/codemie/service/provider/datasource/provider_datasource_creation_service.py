@@ -31,12 +31,23 @@ class ProviderDatasourceCreationService(ProviderDatasourceBaseService):
 
     STARTED_MESSAGE_TEMPLATE = "Indexing of {} has started in the background"
 
-    def __init__(self, provider: ProviderBase, toolkit_id: str, values: dict, user: User):
+    def __init__(  # noqa: PLR0913 - constructor takes the full creation context incl. optional cron settings
+        self,
+        provider: ProviderBase,
+        toolkit_id: str,
+        values: dict,
+        user: User,
+        cron_expression: str | None = None,
+        timezone: str | None = None,
+    ):
         self.provider = provider
         self.toolkit_id = toolkit_id
         self.schema = ProviderDatasourceSchemaService(provider, user).schema_for(toolkit_id, include_autofilled=True)
         self.values = values
         self.user = user
+        self._cron_expression = cron_expression
+        self._timezone = timezone
+        self._cron_provided = cron_expression is not None
 
     @pyroscope_profile(
         lambda self, *a, **kw: {
@@ -86,6 +97,19 @@ class ProviderDatasourceCreationService(ProviderDatasourceBaseService):
             # Complete progress if indexing started in sync mode
             if response.status == "Completed":
                 index_info.complete_progress()
+
+            # Register schedule only after adapter create() succeeds
+            if self._cron_provided:
+                from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+
+                SchedulerSettingsService.handle_schedule(
+                    user_id=self.user.id,
+                    project_name=index_info.project_name,
+                    resource_id=index_info.id,
+                    resource_name=index_info.repo_name,
+                    cron_expression=self._cron_expression,
+                    timezone=self._timezone,
+                )
         except Exception as e:
             self._handle_error(index_info, e)
 

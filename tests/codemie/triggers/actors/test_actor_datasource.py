@@ -1096,6 +1096,197 @@ class TestEarlyReturnsReportFailedOutcome:
         assert "SVN repository" in outcome["reason"]
 
 
+class TestReindexProvider:
+    """Tests for reindex_provider actor."""
+
+    def _make_provider_payload(self):
+        """Build a minimal provider reindex payload."""
+        mock_info = MagicMock(spec=IndexInfo)
+        mock_info.id = "provider-idx-1"
+        mock_info.index_type = "provider"
+        mock_info.repo_name = "test-provider"
+        mock_info.project_name = "test-project"
+        mock_info.setting_id = "setting-123"
+
+        payload = MagicMock()
+        payload.index_info = mock_info
+        payload.resource_id = "rid"
+        payload.project_name = "proj"
+        payload.resource_name = "provider-ds"
+        payload.user = MagicMock(id="user-1")
+        return payload
+
+    def test_reindex_provider_skips_when_claim_fails(self):
+        """Service is not called and outcome is skipped when try_claim_provider_reindex returns False."""
+        from codemie.triggers.actors.datasource import reindex_provider
+
+        payload = self._make_provider_payload()
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=payload.index_info),
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=False),
+            patch("codemie.triggers.actors.datasource.ProviderDatasourceReindexService") as mock_service_cls,
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        mock_service_cls.assert_not_called()
+        assert outcome["status"] == "skipped"
+
+    def test_reindex_provider_fails_without_touching_state_when_no_credential(self):
+        """No credential: the run is failed, and the datasource is neither claimed nor dispatched."""
+        from codemie.triggers.actors.datasource import reindex_provider
+
+        payload = self._make_provider_payload()
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=payload.index_info),
+            patch.object(IndexInfo, "try_claim_provider_reindex") as mock_claim,
+            patch("codemie.triggers.actors.datasource.ProviderAPIClient.can_authenticate", return_value=False),
+            patch("codemie.triggers.actors.datasource.ProviderDatasourceReindexService") as mock_service_cls,
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        mock_claim.assert_not_called()
+        mock_service_cls.assert_not_called()
+        assert outcome["status"] == "failed"
+
+    def test_reindex_provider_dispatches_when_claim_succeeds(self):
+        """Service.run() is called exactly once and outcome is completed when claim succeeds."""
+        from codemie.triggers.actors.datasource import reindex_provider
+        from codemie.service.provider.datasource.provider_datasource_reindex_service import ProviderReindexResult
+
+        payload = self._make_provider_payload()
+        mock_service_instance = MagicMock()
+        mock_service_instance.run.return_value = ProviderReindexResult(dispatched=True, status="Started")
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=payload.index_info),
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=True),
+            patch(
+                "codemie.triggers.actors.datasource.ProviderDatasourceReindexService",
+                return_value=mock_service_instance,
+            ),
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        mock_service_instance.run.assert_called_once()
+        assert outcome["status"] == "completed"
+
+    def test_reindex_provider_opts_into_scheduler_token_fallback(self):
+        """EPMCDME-13593 review finding: the cron-triggered actor has no live request, so it
+        must explicitly opt into the scheduler service-token fallback on the reindex service."""
+        from codemie.triggers.actors.datasource import reindex_provider
+        from codemie.service.provider.datasource.provider_datasource_reindex_service import ProviderReindexResult
+
+        payload = self._make_provider_payload()
+        mock_service_instance = MagicMock()
+        mock_service_instance.run.return_value = ProviderReindexResult(dispatched=True, status="Started")
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=payload.index_info),
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=True),
+            patch(
+                "codemie.triggers.actors.datasource.ProviderDatasourceReindexService",
+                return_value=mock_service_instance,
+            ) as mock_service_cls,
+        ):
+            reindex_provider.__wrapped__(payload)
+
+        _, kwargs = mock_service_cls.call_args
+        assert kwargs.get("allow_scheduler_fallback") is True
+
+    def test_reindex_provider_reloads_fresh_index_info(self):
+        """find_by_id is called with the index_info id from the payload."""
+        from codemie.triggers.actors.datasource import reindex_provider
+        from codemie.service.provider.datasource.provider_datasource_reindex_service import ProviderReindexResult
+
+        payload = self._make_provider_payload()
+        mock_service_instance = MagicMock()
+        mock_service_instance.run.return_value = ProviderReindexResult(dispatched=True, status="Started")
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=payload.index_info) as mock_find,
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=True),
+            patch(
+                "codemie.triggers.actors.datasource.ProviderDatasourceReindexService",
+                return_value=mock_service_instance,
+            ),
+        ):
+            reindex_provider.__wrapped__(payload)
+
+        mock_find.assert_any_call(payload.index_info.id)
+
+    def test_reindex_provider_handles_missing_index_info(self):
+        """Returns failed outcome without calling service when find_by_id returns None."""
+        from codemie.triggers.actors.datasource import reindex_provider
+
+        payload = self._make_provider_payload()
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=None),
+            patch("codemie.triggers.actors.datasource.ProviderDatasourceReindexService") as mock_service_cls,
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        mock_service_cls.assert_not_called()
+        assert outcome["status"] == "failed"
+
+    def test_reindex_provider_sets_error_flag_when_service_raises(self):
+        """When service raises after a successful claim, fresh_info.error is set to True and saved."""
+        from codemie.triggers.actors.datasource import reindex_provider
+
+        payload = self._make_provider_payload()
+        mock_fresh_info = MagicMock(spec=IndexInfo)
+        mock_fresh_info.id = payload.index_info.id
+        mock_fresh_info.index_type = "provider"
+        mock_fresh_info.error = False
+
+        with (
+            patch.object(IndexInfo, "find_by_id", return_value=mock_fresh_info),
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=True),
+            patch(
+                "codemie.triggers.actors.datasource.ProviderDatasourceReindexService",
+                side_effect=RuntimeError("provider deleted"),
+            ),
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        assert outcome["status"] == "failed"
+        assert mock_fresh_info.error is True
+        mock_fresh_info.save.assert_called()
+
+    def test_reindex_provider_rereads_index_info_after_claim(self):
+        """find_by_id is called a second time after the atomic claim to get fresh DB state."""
+        from codemie.triggers.actors.datasource import reindex_provider
+        from codemie.service.provider.datasource.provider_datasource_reindex_service import ProviderReindexResult
+
+        payload = self._make_provider_payload()
+        fresh_post_claim = MagicMock(spec=IndexInfo)
+        fresh_post_claim.id = payload.index_info.id
+        fresh_post_claim.index_type = "provider"
+        mock_service_instance = MagicMock()
+        mock_service_instance.run.return_value = ProviderReindexResult(dispatched=True, status="Started")
+
+        # Return initial info on first call, post-claim info on second call
+        find_returns = iter([payload.index_info, fresh_post_claim])
+
+        with (
+            patch.object(IndexInfo, "find_by_id", side_effect=find_returns),
+            patch.object(IndexInfo, "try_claim_provider_reindex", return_value=True),
+            patch(
+                "codemie.triggers.actors.datasource.ProviderDatasourceReindexService",
+                return_value=mock_service_instance,
+            ) as mock_svc_cls,
+        ):
+            outcome = reindex_provider.__wrapped__(payload)
+
+        assert outcome["status"] == "completed"
+        # Service must receive the post-claim fresh copy, not the stale pre-claim one
+        mock_svc_cls.assert_called_once_with(
+            datasource=fresh_post_claim, user=payload.user, allow_scheduler_fallback=True
+        )
+
+
 def _sharepoint_info(auth_type: str = "integration") -> MagicMock:
     return MagicMock(
         site_url="https://tenant.sharepoint.com/sites/test",

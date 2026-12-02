@@ -45,6 +45,11 @@ from codemie.rest_api.routers.utils import (
 from codemie.rest_api.routers.index._common import (
     INDEX_NOT_FOUND_MESSAGE,
     _index_unique_check,
+    _update_datasource_scheduler,
+)
+from codemie.service.settings.scheduler_settings_service import (
+    validate_cron_expression,
+    validate_timezone_string,
 )
 
 
@@ -71,11 +76,18 @@ def create_provider_datasource_index(
             "If you believe this is an error, contact support.",
         )
 
+    cron_expression = request.get("cron_expression")
+    if cron_expression is not None:
+        validate_cron_expression(cron_expression)
+    validate_timezone_string(request.get("timezone"))
+
     service = ProviderDatasourceCreationService(
         provider=provider,
         toolkit_id=toolkit_id,
         values=request,
         user=raw_request.state.user,
+        cron_expression=cron_expression,
+        timezone=request.get("timezone"),
     )
 
     background_tasks.add_task(service.run)
@@ -100,13 +112,29 @@ def reindex_provider_datasource_index(
             help="Please verify the index ID and ensure it exists. If you believe this is an error, contact support.",
         )
 
+    if not Ability(user).can(Action.WRITE, index_info):
+        raise_forbidden("reindex")
+
+    cron_expression = request.get("cron_expression")
+    cron_provided = "cron_expression" in request
+    if cron_provided:
+        validate_cron_expression(cron_expression)
+    validate_timezone_string(request.get("timezone"))
+
+    if cron_provided:
+        _update_datasource_scheduler(user.id, index_info, cron_expression, timezone=request.get("timezone"))
+
     service = ProviderDatasourceReindexService(
         datasource=index_info,
         values=request,
         user=user,
     )
     background_tasks.add_task(service.run)
-    return BaseResponse(message=service.started_message)
+
+    message = service.started_message
+    if cron_provided and cron_expression is None:
+        message = f"{message} Existing reindex schedule has been removed."
+    return BaseResponse(message=message)
 
 
 @router.put("/index/provider/{index_info_id}", status_code=status.HTTP_200_OK)
@@ -141,10 +169,22 @@ def update_provider_datasource_index(
             "If you believe this is an error, contact support.",
         ) from e
 
+    cron_expression = request.get("cron_expression")
+    cron_provided = "cron_expression" in request
+    if cron_provided:
+        validate_cron_expression(cron_expression)
+    validate_timezone_string(request.get("timezone"))
+
     service = ProviderDatasourceUpdateService(datasource=index_info, values=request, provider=provider, user=user)
     service.run()
 
-    return BaseResponse(message=service.updated_message)
+    if cron_provided:
+        _update_datasource_scheduler(user.id, index_info, cron_expression, timezone=request.get("timezone"))
+
+    message = service.updated_message
+    if cron_provided and cron_expression is None:
+        message = f"{message} Existing reindex schedule has been removed."
+    return BaseResponse(message=message)
 
 
 @router.get(

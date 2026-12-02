@@ -165,3 +165,55 @@ def test_run_adapter_exception_calls_handle_error(make_service, datasource, adap
     stamp.assert_called_once_with("ds-1")
     service._handle_error.assert_called_once_with(datasource, error)
     datasource.complete_progress.assert_not_called()
+
+
+# --- ProviderReindexResult return value tests ---
+
+
+def test_run_returns_started_result(make_service, adapter):
+    adapter.reindex.side_effect = None
+    adapter.reindex.return_value = MagicMock(status="Started", errors=None)
+    service, _ = make_service()
+
+    result = service.run()
+
+    assert result is not None
+    assert result.dispatched is True
+    assert result.status == "Started"
+
+
+def test_run_returns_completed_result(make_service):
+    # default adapter returns status="Completed", errors=None
+    service, _ = make_service()
+
+    result = service.run()
+
+    assert result is not None
+    assert result.dispatched is True
+    assert result.status == "Completed"
+
+
+def test_run_returns_error_result(make_service, adapter):
+    adapter.reindex.side_effect = None
+    adapter.reindex.return_value = MagicMock(status="Failed", errors="something went wrong")
+    service, _ = make_service()
+    service._handle_error = MagicMock()
+
+    result = service.run()
+
+    assert result is not None
+    assert result.dispatched is False
+    assert result.status == "Error"
+
+
+def test_run_returns_unexpected_status_as_error(make_service, adapter):
+    adapter.reindex.side_effect = None
+    adapter.reindex.return_value = MagicMock(status="Unknown", errors=None)
+    service, _ = make_service()
+    service._handle_error = MagicMock()
+
+    result = service.run()
+
+    assert result is not None
+    assert result.dispatched is False
+    assert result.status == "Unexpected"

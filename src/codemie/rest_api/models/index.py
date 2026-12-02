@@ -1276,6 +1276,37 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             return result.rowcount == 1
 
     @classmethod
+    def try_claim_provider_reindex(cls, index_id: str) -> bool:
+        """Atomically claim a completed or errored record for provider-scheduled reindex.
+
+        Uses a conditional UPDATE so only one caller wins when multiple pods attempt
+        to reindex simultaneously. Returns True if this caller successfully claimed
+        the record (rowcount == 1). Returns False if the record is in-progress
+        (completed=False, error=False) — the scheduled run should skip.
+
+        There is deliberately no elapsed-time escape hatch: the provider reports
+        Started/InProgress and the actor then releases its advisory lock, so elapsed
+        time alone cannot prove the external job stopped. Reclaiming on a timer would
+        let a long-running provider job overlap with a second dispatch. The record is
+        released only by the provider's completion/error callback; an orphaned record
+        (dropped callback) needs reconciliation with the provider or manual reset.
+        """
+        with Session(cls.get_engine()) as session:
+            result = session.execute(
+                sa_update(cls)
+                .where(cls.id == index_id)
+                .where(
+                    or_(
+                        cls.completed == True,  # noqa: E712
+                        cls.error == True,  # noqa: E712
+                    )
+                )
+                .values(completed=False, error=False)
+            )
+            session.commit()
+            return result.rowcount == 1
+
+    @classmethod
     def _sharepoint_fetch_expired_filters(cls, timeout_seconds: int) -> tuple[ColumnElement[bool], ...]:
         cutoff = datetime.now() - timedelta(seconds=timeout_seconds)
         return (

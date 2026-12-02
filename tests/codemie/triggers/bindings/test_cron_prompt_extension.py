@@ -306,3 +306,34 @@ class TestCronPromptExtension:
         # Test non-existing key
         result = cron_instance._Cron__get_cred_value(setting, "nonexistent")
         assert result is None
+
+    @patch("codemie.triggers.bindings.cron.ProviderReindexTask")
+    def test_schedule_knowledge_base_job_provider_type(self, mock_provider_task, cron_instance):
+        """Test that provider datasource type dispatches to reindex_provider actor."""
+        from codemie.service.constants import FullDatasourceTypes
+        from codemie.triggers.actors.datasource import reindex_provider
+
+        mock_job = MagicMock()
+        cron_instance.scheduler.add_job.return_value = mock_job
+
+        mock_trigger = MagicMock()
+        mock_index_info = MagicMock()
+        mock_payload = MagicMock()
+        mock_provider_task.return_value = mock_payload
+
+        result = cron_instance._Cron__schedule_knowledge_base_job(
+            index_type=FullDatasourceTypes.PROVIDER,
+            index_type_str=FullDatasourceTypes.PROVIDER.value,
+            cron_trigger=mock_trigger,
+            job_id="provider_job_1",
+            user="test_user",
+            index_info=mock_index_info,
+            project_name="test_project",
+            resource_name="test_provider",
+            jql=None,
+        )
+
+        cron_instance.scheduler.add_job.assert_called_once()
+        call_kwargs = cron_instance.scheduler.add_job.call_args[1]
+        assert call_kwargs["kwargs"]["actor_fn"] == reindex_provider
+        assert result == mock_job

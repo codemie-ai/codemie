@@ -51,6 +51,7 @@ from codemie.triggers.actors.datasource import (
     reindex_git_faq,
     reindex_google,
     reindex_jira,
+    reindex_provider,
     reindex_sharepoint,
     reindex_svn,
     reindex_xray,
@@ -76,6 +77,7 @@ from codemie.triggers.trigger_models import (
     GitFaqReindexTask,
     GoogleReindexTask,
     JiraReindexTask,
+    ProviderReindexTask,
     SharePointReindexTask,
     SVNReindexTask,
     XrayReindexTask,
@@ -945,7 +947,7 @@ class Cron:
             jql=jql,
         )
 
-    def __schedule_knowledge_base_job(
+    def __schedule_knowledge_base_job(  # noqa: PLR0911 - one early return per supported datasource type
         self, index_type, index_type_str, cron_trigger, job_id, user, index_info, project_name, resource_name, jql
     ):
         """Schedule the knowledge-base half of the datasource dispatch.
@@ -1109,6 +1111,26 @@ class Cron:
                 replace_existing=True,
                 kwargs={
                     "actor_fn": reindex_sharepoint,
+                    "scheduler_id": job_id,
+                    "resource_id": job_id,
+                    "payload": payload,
+                },
+            )
+        elif index_type_str == FullDatasourceTypes.PROVIDER.value:
+            payload = ProviderReindexTask(
+                project_name=project_name,
+                resource_id=job_id,
+                resource_name=resource_name,
+                user=user,
+                index_info=index_info,
+            )
+            return self.scheduler.add_job(
+                _tracked_run_sync,
+                trigger=cron_trigger,
+                id=job_id,
+                replace_existing=True,
+                kwargs={
+                    "actor_fn": reindex_provider,
                     "scheduler_id": job_id,
                     "resource_id": job_id,
                     "payload": payload,
