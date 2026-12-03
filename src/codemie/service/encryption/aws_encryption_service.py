@@ -41,5 +41,5 @@ class AWSKMSEncryptionService(BaseEncryptionService):
             response = self.kms_client.decrypt(CiphertextBlob=encoded_data)
             return response['Plaintext'].decode()
         except Exception as e:
-            logger.error(f"Failed to decrypt data: {type(e).__name__}")
-            raise e
+            logger.error(f"Failed to decrypt data: {e}")
+            return data

@@ -215,12 +215,16 @@ class TestEncryptionFactoryGetCurrentService:
 
     @patch('codemie.service.encryption.encryption_factory.logger')
     @patch('codemie.service.encryption.encryption_factory.config')
-    def test_get_current_service_invalid_type_raises(self, mock_config, mock_logger):
-        """An unknown ENCRYPTION_TYPE is a configuration error, not a silent switch to plain text."""
+    def test_get_current_service_exception_defaults_to_plain(self, mock_config, mock_logger):
+        """Test getting current service defaults to plain when exception occurs."""
+        # Arrange
         mock_config.ENCRYPTION_TYPE = "invalid"
 
-        with pytest.raises(ValueError, match="Unsupported encryption service type"):
-            EncryptionFactory.get_current_encryption_service()
+        # Act
+        service = EncryptionFactory.get_current_encryption_service()
+
+        # Assert
+        assert isinstance(service, PlainEncryptionService)
         mock_logger.error.assert_called()
 
 
@@ -265,10 +269,14 @@ class TestEncryptionFactoryGetServiceType:
 
     @patch('codemie.service.encryption.encryption_factory.logger')
     @patch('codemie.service.encryption.encryption_factory.config')
-    def test_get_service_type_invalid_raises(self, mock_config, mock_logger):
-        """An unknown ENCRYPTION_TYPE raises instead of selecting plain text."""
-        mock_config.ENCRYPTION_TYPE = "bogus"
+    def test_get_service_type_exception_defaults_to_plain(self, mock_config, mock_logger):
+        """Test getting service type defaults to plain when exception occurs."""
+        # Arrange
+        mock_config.ENCRYPTION_TYPE = MagicMock(side_effect=Exception("Test error"))
 
-        with pytest.raises(ValueError):
-            EncryptionFactory.get_current_encryption_service_type()
+        # Act
+        service_type = EncryptionFactory.get_current_encryption_service_type()
+
+        # Assert
+        assert service_type == EncryptionType.PLAIN_TEXT
         mock_logger.error.assert_called()

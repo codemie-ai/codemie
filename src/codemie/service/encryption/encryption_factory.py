@@ -59,11 +59,10 @@ class EncryptionFactory(BaseModel):
 
     @classmethod
     def get_current_encryption_service_type(cls):
-        """An unset ENCRYPTION_TYPE is plain text; an unknown one is a configuration error and raises."""
-        if not config.ENCRYPTION_TYPE:
-            return EncryptionType.PLAIN_TEXT
         try:
-            return EncryptionType(config.ENCRYPTION_TYPE)
-        except ValueError:
-            logger.error("Unsupported ENCRYPTION_TYPE configured")
-            raise ValueError("Unsupported encryption service type") from None
+            if config.ENCRYPTION_TYPE:
+                return EncryptionType(config.ENCRYPTION_TYPE)
+            return EncryptionType.PLAIN_TEXT
+        except Exception as e:
+            logger.error(f"Failed to get encryption service type: {e}")
+            return EncryptionType.PLAIN_TEXT

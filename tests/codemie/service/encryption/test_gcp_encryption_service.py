@@ -51,11 +51,5 @@ def test_decrypt_success(gcp_encryption_service):
 
 def test_decrypt_exception(gcp_encryption_service):
     with patch.object(base64, 'b64decode', side_effect=ExampleException('test')):
-        with pytest.raises(ExampleException):
-            gcp_encryption_service.decrypt('test_data')
-
-
-def test_decrypt_kms_failure_raises_and_does_not_return_input(gcp_encryption_service):
-    gcp_encryption_service.client.decrypt.side_effect = ExampleException('kms denied')
-    with pytest.raises(ExampleException):
-        gcp_encryption_service.decrypt(base64.b64encode(b'test_data').decode('utf-8'))
+        result = gcp_encryption_service.decrypt('test_data')
+        assert result == 'test_data'

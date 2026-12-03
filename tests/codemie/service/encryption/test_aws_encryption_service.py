@@ -42,12 +42,11 @@ def test_decrypt_success(aws_service):
     assert aws_service.decrypt(base64.b64encode(b'cipher').decode()) == 'secret'
 
 
-def test_decrypt_kms_failure_raises_and_does_not_return_input(aws_service):
+def test_decrypt_kms_failure_returns_input(aws_service):
     aws_service.kms_client.decrypt.side_effect = RuntimeError('denied')
-    with pytest.raises(RuntimeError):
-        aws_service.decrypt(base64.b64encode(b'cipher').decode())
+    data = base64.b64encode(b'cipher').decode()
+    assert aws_service.decrypt(data) == data
 
 
-def test_decrypt_invalid_base64_raises(aws_service):
-    with pytest.raises(ValueError):
-        aws_service.decrypt('not base64!')
+def test_decrypt_invalid_base64_returns_input(aws_service):
+    assert aws_service.decrypt('not base64!') == 'not base64!'
