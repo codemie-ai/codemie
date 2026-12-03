@@ -1,0 +1,132 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: 0 findings, full profile, 4/4 lenses"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: 0 findings, full profile, 4/4 lenses"
+    }
+  ],
+  "reviewed_head": "06ff11f1543aa5220cc7d1ad4f139e90f191bcb8",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; every acceptance criterion passed and nothing blocking survived triage. 7 candidates dismissed as noise or already handled (see code-review-dismissed.local.md); 0 deferred, 0 advisory.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: unreachable tool-node catalogue server with json gives 400 with a resource-validation issue",
+      "status": "pass",
+      "notes": "_probe_tool records UnavailableLink; router test covers it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: issue has state_id, config_line, path mcp_server.name, meta.mcp_name",
+      "status": "pass",
+      "notes": "unit test checks config_line key presence only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1a: every non-AUTH_REQUIRED load failure gives the same issue",
+      "status": "pass",
+      "notes": "parametrized test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2a: message says could not be reached, no advice to remove",
+      "status": "pass",
+      "notes": "UNREACHABLE_WORKFLOW_MCP_MESSAGE"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: create, update and validate with json return the same issue",
+      "status": "pass",
+      "notes": "router test parametrized"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: inactive catalogue entry unchanged",
+      "status": "pass",
+      "notes": "message pinned by test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: unreachable and other resource issues together",
+      "status": "pass",
+      "notes": "combines test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: reachable server with tool still passes",
+      "status": "pass",
+      "notes": "test present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: text format unchanged",
+      "status": "pass",
+      "notes": "None list re-raises"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: auth-required outcomes unchanged",
+      "status": "pass",
+      "notes": "AUTH_REQUIRED re-raised"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: assistant nodes unchanged",
+      "status": "pass",
+      "notes": "catch only in tool probe"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 subject in range matches the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changes are typed with modern unions, stay in the resource-validation module that owns the concern, and the new message constant sits with its sibling in access_control.py; no documented rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credentials logged, no auth changes, the unreachable message uses the cleaned server name and does not reveal catalogue existence; AUTH_REQUIRED errors are still re-raised"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran; every acceptance criterion passed and nothing blocking survived triage. 7 candidates dismissed as noise or already handled (see code-review-dismissed.local.md); 0 deferred, 0 advisory.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

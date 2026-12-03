@@ -1392,3 +1392,191 @@ def test_validate_raises_for_only_mcp_problems_with_source_yaml_lines(
     error = exc_info.value.to_dict()["errors"][0]
     assert error["config_line"] == 5
     assert error["state_id"] == "s2"
+
+
+# --- EPMCDME-18260: unreachable tool-node MCP server as a structured issue ---
+
+_PROBE = "codemie.service.mcp.toolkit_service.MCPToolkitService.get_mcp_server_tools"
+_CATALOG = "codemie.workflows.validation.resources.build_catalog_map"
+
+
+def _tool_node(tool_id="tool_a", name="srv-t", config_id="cfg-1"):
+    from codemie.rest_api.models.assistant import MCPServerDetails
+
+    return WorkflowTool(
+        id=tool_id, tool="search", mcp_server=MCPServerDetails(name=name, enabled=True, mcp_config_id=config_id)
+    )
+
+
+def _load_error(text="connection closed"):
+    from codemie.service.mcp.models import MCPToolLoadException
+
+    return MCPToolLoadException("srv-t", Exception(text))
+
+
+def _named(name):
+    m = MagicMock()
+    m.name = name
+    return m
+
+
+@pytest.mark.parametrize("text", ["connection closed", "timed out", "failed to start", "something odd"])
+def test_unreachable_tool_server_is_recorded_as_one_link(text, mock_workflow_config, mock_user):
+    mock_workflow_config.tools = [_tool_node()]
+    mock_workflow_config.states = [MagicMock(id="s4", tool_id="tool_a")]
+    unreachable: list = []
+    with patch(_PROBE, side_effect=_load_error(text)), patch(_CATALOG, return_value={}):
+        result = _validate_tools_avaiability(
+            mock_workflow_config, mock_user, unavailable_mcp=[], unreachable_mcp=unreachable
+        )
+    assert result == []
+    assert len(unreachable) == 1
+    assert unreachable[0].address.kind == "tool"
+    assert unreachable[0].address.index == 0
+    assert unreachable[0].address.node_id == "tool_a"
+
+
+def test_unreachable_tool_server_reraises_without_json_opt_in(mock_workflow_config, mock_user):
+    from codemie.service.mcp.models import MCPToolLoadException
+
+    mock_workflow_config.tools = [_tool_node()]
+    with patch(_PROBE, side_effect=_load_error()), pytest.raises(MCPToolLoadException):
+        _validate_tools_avaiability(mock_workflow_config, mock_user, unavailable_mcp=None, unreachable_mcp=[])
+
+
+def test_auth_required_load_error_still_propagates(mock_workflow_config, mock_user):
+    from codemie.service.mcp.models import MCPToolLoadException
+
+    from codemie.service.mcp.models import MCPBridgeError, MCPErrorCategory
+
+    mock_workflow_config.tools = [_tool_node()]
+    auth_error = MCPToolLoadException("srv-t", MCPBridgeError("unauthorized", 401))
+    assert auth_error.category == MCPErrorCategory.AUTH_REQUIRED
+    with patch(_PROBE, side_effect=auth_error), pytest.raises(MCPToolLoadException):
+        _validate_tools_avaiability(mock_workflow_config, mock_user, unavailable_mcp=[], unreachable_mcp=[])
+
+
+def test_mcp_authentication_required_propagates(mock_workflow_config, mock_user):
+    from codemie.core.exceptions import MCPAuthenticationRequiredException
+
+    mock_workflow_config.tools = [_tool_node()]
+    with (
+        patch(_PROBE, side_effect=MCPAuthenticationRequiredException({"error": "auth"})),
+        pytest.raises(MCPAuthenticationRequiredException),
+    ):
+        _validate_tools_avaiability(mock_workflow_config, mock_user, unavailable_mcp=[], unreachable_mcp=[])
+
+
+def test_reachable_tool_server_with_the_tool_passes(mock_workflow_config, mock_user):
+    mock_workflow_config.tools = [_tool_node()]
+    tool = MagicMock()
+    tool.name = "search"
+    unreachable: list = []
+    with patch(_PROBE, return_value=[tool]):
+        result = _validate_tools_avaiability(
+            mock_workflow_config, mock_user, unavailable_mcp=[], unreachable_mcp=unreachable
+        )
+    assert result == []
+    assert unreachable == []
+
+
+def test_assistant_node_load_failure_still_propagates(mock_workflow_config, mock_user):
+    from codemie.service.mcp.models import MCPToolLoadException
+
+    mock_workflow_config.assistants = [MagicMock(id="a", assistant_id=None, tools=[MagicMock(integration_alias=None)])]
+    with (
+        patch("codemie.workflows.validation.resources._is_tool_available", side_effect=_load_error()),
+        pytest.raises(MCPToolLoadException),
+    ):
+        _validate_tools_from_assistants_availability(mock_workflow_config, mock_user)
+
+
+def test_save_validation_gate_passes_none_for_text_and_list_for_json():
+    from codemie.service.workflow import save_validation
+    from codemie.core.workflow_models import WorkflowErrorFormat
+
+    candidate = MagicMock()
+    gate = save_validation.MCPAccessControlService
+    with patch.object(gate, "validate_and_strip_workflow_mcp_servers"):
+        assert save_validation._gate_mcp_servers(candidate, None, WorkflowErrorFormat.STRING) is None
+    with (
+        patch.object(gate, "validate_workflow_mcp"),
+        patch.object(gate, "strip_workflow_mcp_servers"),
+        patch.object(save_validation, "_find_unavailable_links", return_value=[]),
+    ):
+        assert save_validation._gate_mcp_servers(candidate, None, WorkflowErrorFormat.JSON) == []
+
+
+def _run_unreachable(tools, config, user, catalog):
+    config.assistants = []
+    config.tools = tools
+    config.states = [MagicMock(id=f"s_{t.id}", tool_id=t.id) for t in tools]
+    config.yaml_config = "normalized: true\n"
+    config._source_yaml_config = _MCP_YAML
+    with (
+        patch("codemie.workflows.validation.resources._is_assistant_available", return_value=True),
+        patch("codemie.workflows.validation.resources._is_datasource_available", return_value=True),
+        patch("codemie.workflows.validation.resources._validate_referenced_assistants_integrations", return_value=[]),
+        patch(_PROBE, side_effect=_load_error()),
+        patch(_CATALOG, **catalog),
+        pytest.raises(WorkflowConfigResourcesValidationError) as exc_info,
+    ):
+        validate_workflow_config_resources_availability(config, user, unavailable_mcp=[])
+    return exc_info.value
+
+
+def test_unreachable_issue_is_structured_with_catalogue_name(mock_workflow_config, mock_user):
+    err = _run_unreachable(
+        [_tool_node(name="")], mock_workflow_config, mock_user, {"return_value": {"cfg-1": _named("Catalogue Srv")}}
+    )
+    issue = err.to_dict()["errors"][0]
+    assert issue["state_id"] == "s4"
+    assert issue["path"] == "mcp_server.name"
+    assert "config_line" in issue
+    assert issue["meta"] == {"mcp_name": "Catalogue Srv"}
+    assert "could not be reached" in issue["message"]
+    assert "Remove" not in issue["message"]
+    assert "disabled" not in issue["message"]
+    assert "could not be reached" in str(err)
+
+
+def test_two_tool_nodes_on_one_dead_server_give_two_issues(mock_workflow_config, mock_user):
+    err = _run_unreachable(
+        [_tool_node("tool_a"), _tool_node("tool_unused")],
+        mock_workflow_config,
+        mock_user,
+        {"return_value": {"cfg-1": _named("Srv")}},
+    )
+    assert len(err.to_dict()["errors"]) == 2
+
+
+def test_catalogue_read_failure_falls_back_to_request_name(mock_workflow_config, mock_user):
+    err = _run_unreachable(
+        [_tool_node(name="req-name")], mock_workflow_config, mock_user, {"side_effect": RuntimeError("db down")}
+    )
+    assert err.to_dict()["errors"][0]["meta"] == {"mcp_name": "req-name"}
+
+
+def test_empty_names_fall_back_to_placeholder(mock_workflow_config, mock_user):
+    err = _run_unreachable([_tool_node(name="")], mock_workflow_config, mock_user, {"return_value": {}})
+    assert "'unnamed'" in err.to_dict()["errors"][0]["message"]
+
+
+def test_unreachable_combines_with_other_resource_issue():
+    exc = WorkflowConfigResourcesValidationError(
+        [("asst_ref_1", "asst_1", "state_1")],
+        [],
+        [],
+        [],
+        unreachable_mcp=[_link("tool", 0, None, "tool_a", "srv-t")],
+    )
+    assert len(exc.to_dict()["errors"]) == 2
+    assert "Assistants do not exist" in str(exc)
+
+
+def test_unreachable_default_is_empty_and_unavailable_message_unchanged():
+    from codemie.service.mcp.access_control import UNAVAILABLE_WORKFLOW_MCP_MESSAGE
+
+    assert WorkflowConfigResourcesValidationError([], [], [], []).unreachable_mcp == []
+    exc = _mcp_error([_link("tool", 0, None, "tool_a", "srv-t")])
+    assert exc.to_dict()["errors"][0]["message"] == UNAVAILABLE_WORKFLOW_MCP_MESSAGE.format(name="srv-t")

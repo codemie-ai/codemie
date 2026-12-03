@@ -4189,3 +4189,103 @@ async def test_validate_endpoint_json_reports_unavailable_link(request_header, w
     details = response.json()["error"]["details"]
     assert details["error_type"] == "resource_validation"
     assert [e["path"] for e in details["errors"] if e.get("path") == "name"] == ["name"]
+
+
+_YAML_WITH_TOOL_NODE_MCP = """
+tools:
+  - id: mcp_tool
+    tool: search
+    mcp_server:
+      name: ''
+      enabled: true
+      mcp_config_id: cfg-1
+states:
+  - id: call_tool
+    tool_id: mcp_tool
+    next:
+      state_id: end
+"""
+
+
+def _tool_node_request(request_cls):
+    return request_cls(
+        name="Unreachable Tool Node",
+        description="d",
+        project="demo",
+        icon_url="i",
+        yaml_config=_YAML_WITH_TOOL_NODE_MCP,
+        mode=WorkflowMode.SEQUENTIAL,
+    )
+
+
+def _unreachable_patches(stack):
+    from codemie.service.mcp.models import MCPToolLoadException
+
+    mode = MagicMock()
+    mode.is_component_enabled.return_value = False
+    entry = MagicMock(id="cfg-1", is_active=True, is_public=True)
+    entry.name = "Catalogue Search"
+    for target, kwargs in (
+        ("codemie.service.mcp.access_control.customer_config", {"new": mode}),
+        ("codemie.service.mcp.access_control.MCPConfig.get_by_ids", {"return_value": [entry]}),
+        (
+            "codemie.workflows.validation.resources.MCPToolkitService.get_mcp_server_tools",
+            {"side_effect": MCPToolLoadException("Catalogue Search", Exception("connection closed"))},
+        ),
+        # Patch through the class resources.py holds: another test module reloads toolkit_service,
+        # which leaves resources.py with an old class whose singleton is not initialised.
+        ("codemie.workflows.validation.resources.MCPToolkitService.get_instance", {}),
+        ("codemie.rest_api.routers.workflow.project_access_check", {}),
+        ("codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments", {}),
+        ("codemie.rest_api.routers.workflow.GuardrailService.sync_guardrail_assignments_for_entity", {}),
+        ("codemie.service.workflow_service.WorkflowService.get_workflow", {"return_value": workflow_config_data}),
+        ("codemie.service.workflow_service.WorkflowService.create_workflow", {"return_value": workflow_config_data}),
+        ("codemie.service.workflow_service.WorkflowService.update_workflow", {"return_value": workflow_config_data}),
+        ("codemie.workflows.workflow.WorkflowExecutor.create_executor", {}),
+        ("codemie.core.ability.Ability.can", {"return_value": True}),
+    ):
+        stack.enter_context(patch(target, **kwargs))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update", "validate"])
+async def test_json_reports_unreachable_tool_node_server_as_resource_validation(operation, request_header):
+    from contextlib import ExitStack
+
+    from codemie.core.workflow_models import UpdateWorkflowRequest
+
+    request_cls = CreateWorkflowRequest if operation == "create" else UpdateWorkflowRequest
+    body = _tool_node_request(request_cls).model_dump()
+    method, url = {
+        "create": ("POST", "/v1/workflows"),
+        "update": ("PUT", f"/v1/workflows/{workflow_config_data.id}"),
+        "validate": ("POST", f"/v1/workflows/{workflow_config_data.id}/validate"),
+    }[operation]
+
+    with ExitStack() as stack:
+        _unreachable_patches(stack)
+        response = await _send(method, url, body, request_header, error_format="json")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    details = response.json()["error"]["details"]
+    assert isinstance(details, dict)
+    assert details["error_type"] == "resource_validation"
+    issues = [e for e in details["errors"] if e.get("path") == "mcp_server.name"]
+    assert len(issues) == 1
+    assert issues[0]["state_id"] == "call_tool"
+    assert issues[0]["meta"] == {"mcp_name": "Catalogue Search"}
+    assert "could not be reached" in issues[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_string_format_keeps_plain_string_for_unreachable_tool_node_server(request_header):
+    from contextlib import ExitStack
+
+    body = _tool_node_request(CreateWorkflowRequest).model_dump()
+    with ExitStack() as stack:
+        _unreachable_patches(stack)
+        response = await _send("POST", "/v1/workflows", body, request_header, error_format="string")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert isinstance(response.json()["error"]["details"], str)
+    assert "resource_validation" not in response.text

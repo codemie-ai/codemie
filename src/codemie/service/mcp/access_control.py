@@ -100,6 +100,9 @@ UNAVAILABLE_WORKFLOW_MCP_MESSAGE = (
     "MCP server '{name}' is not available. Remove it, choose another server, or set `enabled: false`."
 )
 
+# A server the catalogue accepts but that did not answer the probe: transient, so it never advises removing it.
+UNREACHABLE_WORKFLOW_MCP_MESSAGE = "MCP server '{name}' could not be reached. Try again or check its address."
+
 
 class UnavailableLink(NamedTuple):
     """An enabled catalogue link whose entry cannot be used, with where it sits (None when unknown)."""

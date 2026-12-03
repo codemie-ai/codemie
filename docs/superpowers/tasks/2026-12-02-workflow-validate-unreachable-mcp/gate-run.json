@@ -1,0 +1,65 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-18260_workflow-validate",
+ "head": "3e941d6efd7161c568337de94a51f1ce8fbe6ba7",
+ "runner": "poetry",
+ "started_at": "2026-12-02T15:40:00Z",
+ "completed_at": "2026-12-02T17:10:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "PASS",
+   "command": "docker run gitleaks dir (make target fails under Git Bash: docker path; same command run with Windows path)",
+   "exit_code": 0,
+   "notes": "no leaks found"
+  },
+  {
+   "id": "unit-changed-files",
+   "source": "guide",
+   "status": "PASS",
+   "command": "pytest tests/codemie/rest_api/routers/test_workflow.py tests/codemie/workflows/test_config_resources_validation.py",
+   "exit_code": 0,
+   "notes": "278 passed, 3 skipped (WSL, branch worktree)"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "PASS",
+   "command": "pytest tests/codemie/workflows tests/codemie/service/mcp tests/codemie/rest_api/routers",
+   "exit_code": 0,
+   "notes": "HEAD 3e941d6efd: 8917 passed, 57 skipped, 4 xfailed; pairing test_toolkit_service_integration + test_workflow -n0: 178 passed, 3 skipped. Lint/build/license/gitleaks results are from earlier heads (test-only changes since)."
+  },
+  {
+   "id": "alembic-hook",
+   "source": "hook",
+   "status": "N/A",
+   "command": "pre-push: sonar-local",
+   "notes": "Sonar needs credentials/network; not run. CI is only pre-ci-guard templates."
+  }
+ ],
+ "failures": {}
+}
