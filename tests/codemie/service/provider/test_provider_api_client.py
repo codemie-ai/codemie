@@ -45,13 +45,12 @@ def non_local_env():
         yield mock_config
 
 
-def make_client(user: User, allow_scheduler_fallback: bool = False) -> ProviderAPIClient:
+def make_client(user: User) -> ProviderAPIClient:
     return ProviderAPIClient(
         user=user,
         url="https://provider.example.com/",
         provider_security_config=ProviderConfiguration(),
         log_prefix="[test]",
-        allow_scheduler_fallback=allow_scheduler_fallback,
     )
 
 
@@ -85,64 +84,6 @@ def test_client_token_from_context_when_user_has_none():
 
     assert credentials == {"access_token": "context-client-token"}
     assert principal_type is PrincipalType.CLIENT
-
-
-@pytest.fixture
-def scheduler_client():
-    with patch("codemie.service.provider.provider_api_client.SchedulerTokenProvider") as mock_provider:
-        mock_provider.is_configured.return_value = True
-        mock_provider.get_token.return_value = "svc-token-abc"
-        yield mock_provider
-
-
-def test_can_authenticate_false_without_any_credential(non_local_env):
-    assert ProviderAPIClient.can_authenticate(make_user()) is False
-
-
-def test_can_authenticate_true_with_scheduler_client(non_local_env, scheduler_client):
-    assert ProviderAPIClient.can_authenticate(make_user()) is True
-
-
-def test_can_authenticate_false_when_scheduler_token_request_fails(non_local_env, scheduler_client):
-    scheduler_client.get_token.side_effect = ValueError("Scheduler token request failed with HTTP 503")
-    assert ProviderAPIClient.can_authenticate(make_user()) is False
-
-
-def test_can_authenticate_true_with_user_token(non_local_env):
-    assert ProviderAPIClient.can_authenticate(make_user(auth_token="user-token")) is True
-
-
-def test_scheduler_client_token_used_when_no_request_context(non_local_env, scheduler_client):
-    """Only opted-in callers (allow_scheduler_fallback=True) get the scheduler token."""
-    client = make_client(make_user(), allow_scheduler_fallback=True)  # no auth_token; no request context
-
-    credentials, principal_type = client._get_auth_credentials()
-
-    assert credentials == {"access_token": "svc-token-abc"}
-    assert principal_type is PrincipalType.CLIENT
-
-
-def test_scheduler_client_token_not_used_when_user_token_present(non_local_env, scheduler_client):
-    client = make_client(make_user(auth_token="user-token"), allow_scheduler_fallback=True)
-
-    credentials, principal_type = client._get_auth_credentials()
-
-    assert credentials == {"access_token": "user-token"}
-    assert principal_type is PrincipalType.USER
-
-
-def test_scheduler_client_token_not_used_without_opt_in(non_local_env, scheduler_client):
-    """The scheduler credential must not silently authenticate unrelated provider operations
-    (create/update/delete, generic tool invocation, datasource import). Without
-    allow_scheduler_fallback=True, a missing token must still fail closed even when the
-    scheduler client is configured."""
-    client = make_client(make_user())  # allow_scheduler_fallback defaults to False
-
-    with pytest.raises(ValueError) as exc:
-        client._get_auth_credentials()
-
-    assert "svc-token-abc" not in str(exc.value)
-    scheduler_client.get_token.assert_not_called()
 
 
 def test_missing_token_raises_actionable_error():

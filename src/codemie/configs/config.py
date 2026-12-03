@@ -221,13 +221,6 @@ class Config(BaseSettings):
     USER_DATA_INDEX: str = "codemie_user_data"
     INDEX_STATUS_INDEX: str = "index_status"
     PROVIDERS_INDEX: str = "providers"
-    # OAuth2 client used by the cron scheduler when invoking provider datasource reindex.
-    # Scheduled runs have no HTTP request context and no user bearer token, so the token is
-    # requested from this client (client credentials grant). When unset, scheduled runs of
-    # provider datasources are recorded as failed and the datasource state is left untouched.
-    PROVIDER_SCHEDULER_TOKEN_URL: str = ""  # OAuth2 token endpoint URL, e.g. a Keycloak realm
-    PROVIDER_SCHEDULER_CLIENT_ID: str = ""
-    PROVIDER_SCHEDULER_CLIENT_SECRET: str = ""
     WORKFLOW_EXECUTION_INDEX: str = "workflows_execution_history"
     WORKFLOW_EXECUTION_STATE_INDEX: str = "workflows_execution_states"
     WORKFLOW_EXECUTION_STATE_THOUGHTS_INDEX: str = "workflows_execution_state_thoughts"

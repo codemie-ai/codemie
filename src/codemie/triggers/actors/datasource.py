@@ -45,7 +45,6 @@ from codemie.datasource.sharepoint.sharepoint_datasource_processor import (
 )
 from codemie.rest_api.models.settings import SharePointCredentials
 from codemie.datasource.xray.xray_datasource_processor import XrayDatasourceProcessor
-from codemie.service.provider.provider_api_client import ProviderAPIClient
 from codemie.service.settings.settings import SettingsService
 from codemie.triggers.bindings.utils import resolve_trigger_user
 from codemie.triggers.job_lock import reindex_outcome, with_datasource_job_lock
@@ -61,9 +60,7 @@ from codemie.triggers.trigger_models import (
     SVNReindexTask,
     XrayReindexTask,
     SharePointReindexTask,
-    ProviderReindexTask,
 )
-from codemie.service.provider.datasource.provider_datasource_reindex_service import ProviderDatasourceReindexService
 
 REINDEX_START_MSG = "Starting reindexing for %s datasource (Trigger Invoked, job_id: %s, project: %s, resource: %s)."
 REINDEX_FAILED_MSG = (
@@ -812,90 +809,6 @@ def reindex_xwiki(payload: XWikiReindexTask):
         payload.project_name,
         payload.resource_name,
     )
-
-
-def _claim_provider_datasource(payload: ProviderReindexTask) -> tuple[IndexInfo | None, dict | None]:
-    """Load, authenticate-check and atomically claim the provider datasource.
-
-    Returns (fresh_info, None) when the claim succeeded, or (None, outcome) with the
-    reindex outcome to return when the run must not proceed.
-    """
-    fresh_info = IndexInfo.find_by_id(payload.index_info.id)
-    if fresh_info is None:
-        logger.error("IndexInfo not found for provider reindex: %s", payload.index_info.id)
-        return None, reindex_outcome("failed", "IndexInfo not found")
-
-    # Checked before the claim so a run that cannot authenticate leaves the datasource untouched.
-    if not ProviderAPIClient.can_authenticate(payload.user):
-        logger.error("No credential for scheduled provider reindex of %s, skipping dispatch", fresh_info.id)
-        return None, reindex_outcome("failed", "No credential available for the scheduled provider call")
-
-    if not IndexInfo.try_claim_provider_reindex(fresh_info.id):
-        # Distinguish between "still in-progress" and "deleted between find and claim"
-        if IndexInfo.find_by_id(fresh_info.id) is None:
-            logger.error("Provider datasource deleted before claim could succeed: %s", fresh_info.id)
-            return None, reindex_outcome("failed", "IndexInfo not found at claim time")
-        logger.info("Provider reindex already in progress for %s, skipping", fresh_info.id)
-        return None, reindex_outcome("skipped", "Reindex already in progress")
-
-    # Re-read from DB after atomic claim to obtain consistent completed/error state (CR-012)
-    fresh_info = IndexInfo.find_by_id(fresh_info.id)
-    if fresh_info is None:
-        logger.error("IndexInfo disappeared after claim: %s", payload.index_info.id)
-        return None, reindex_outcome("failed", "IndexInfo not found after claim")
-    return fresh_info, None
-
-
-@with_datasource_job_lock
-def reindex_provider(payload: ProviderReindexTask) -> dict:
-    """Initiates the reindexing process for a provider datasource.
-
-    Uses an atomic DB claim (try_claim_provider_reindex) to prevent duplicate
-    reindex dispatches when multiple scheduler nodes are running simultaneously.
-    The service layer handles stamping last_reindex_triggered_at internally.
-    """
-    logger.info(
-        REINDEX_START_MSG,
-        payload.index_info.index_type,
-        payload.resource_id,
-        payload.project_name,
-        payload.resource_name,
-    )
-
-    fresh_info, early_outcome = _claim_provider_datasource(payload)
-    if early_outcome is not None:
-        return early_outcome
-
-    try:
-        # allow_scheduler_fallback=True: this runs on a cron trigger with no live request,
-        # so the shared provider API client may need the scheduler token to
-        # authenticate (see ProviderAPIClient). Interactive provider calls keep this off.
-        result = ProviderDatasourceReindexService(
-            datasource=fresh_info, user=payload.user, allow_scheduler_fallback=True
-        ).run()
-        logger.info("Provider reindex dispatched for %s, status: %s", fresh_info.id, result.status)
-
-        if result.dispatched:
-            return reindex_outcome("completed", None)
-        logger.error(
-            REINDEX_FAILED_MSG,
-            fresh_info.index_type,
-            payload.resource_id,
-            payload.project_name,
-            payload.resource_name,
-            result.error,
-        )
-        return reindex_outcome("failed", result.error)
-    except Exception as e:
-        logger.error(
-            "Provider reindex failed after claim for %s: %s",
-            fresh_info.id,
-            e,
-            exc_info=True,
-        )
-        fresh_info.error = True
-        fresh_info.save()
-        return reindex_outcome("failed", str(e))
 
 
 UNSUPPORTED_RESUME_TYPES = {

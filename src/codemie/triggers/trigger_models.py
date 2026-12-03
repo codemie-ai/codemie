@@ -88,7 +88,3 @@ class XrayReindexTask(ReindexTaskPayload):
 
 class SharePointReindexTask(ReindexTaskPayload):
     pass
-
-
-class ProviderReindexTask(ReindexTaskPayload):
-    pass

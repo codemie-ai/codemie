@@ -15,7 +15,6 @@
 from codemie.clients.provider import client as provider_client
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.provider import ProviderConfiguration
-from codemie.service.provider.scheduler_token_provider import SchedulerTokenProvider
 from codemie.service.security.principal_token_resolver import (
     PrincipalType,
     resolve_current_bearer_token,
@@ -44,18 +43,11 @@ class ProviderAPIClient:
         url: str,
         provider_security_config: ProviderConfiguration,
         log_prefix: str = "",
-        allow_scheduler_fallback: bool = False,
     ):
         self.user = user
         self.url = url
         self.provider_security_config = provider_security_config  # Fixed variable name to match usage in methods
         self.log_prefix = log_prefix
-        # Scopes the scheduler client-token fallback (below) to callers that explicitly
-        # opt in, e.g. the unattended scheduled/webhook-triggered provider reindex paths
-        # which have no live request to carry a user or client token.
-        # Everything else (interactive create/update/delete, generic tool invocation,
-        # datasource import) must keep failing closed on a missing credential.
-        self.allow_scheduler_fallback = allow_scheduler_fallback
 
     def build(self) -> provider_client.ToolInvocationManagementApi:
         """Build a provider client for tool invocation management."""
@@ -68,20 +60,6 @@ class ProviderAPIClient:
             if principal_type is not None:
                 api_client.set_default_header(PRINCIPAL_TYPE_HEADER, principal_type.value)
             return provider_client.ToolInvocationManagementApi(api_client)
-
-    @staticmethod
-    def can_authenticate(user: User | None = None) -> bool:
-        """Tell whether a call could carry a credential, without changing any state."""
-        if config.is_local or resolve_current_bearer_token(user)[0]:
-            return True
-        if not SchedulerTokenProvider.is_configured():
-            return False
-        try:
-            SchedulerTokenProvider.get_token()
-            return True
-        except ValueError as e:
-            logger.error(f"Scheduler credential is not available: {e}")
-            return False
 
     def _get_auth_credentials(self) -> tuple[dict, PrincipalType | None]:
         """Retrieve authentication credentials and the principal type they represent.
@@ -98,14 +76,6 @@ class ProviderAPIClient:
             token, principal_type = resolve_current_bearer_token(self.user)
 
             if not token:
-                # Cron/webhook-triggered runs have no request context; fall back to the
-                # scheduler's own client so a scheduled provider reindex can authenticate.
-                # Gated by allow_scheduler_fallback so this credential cannot silently
-                # authenticate unrelated provider operations (create/update/delete, generic
-                # tool invocation, datasource import) that should fail closed instead.
-                if self.allow_scheduler_fallback and SchedulerTokenProvider.is_configured():
-                    logger.info(f"{self.log_prefix} Using scheduler client token (no request context)")
-                    return {"access_token": SchedulerTokenProvider.get_token()}, PrincipalType.CLIENT
                 logger.error(f"{self.log_prefix} No bearer credential available (neither user nor client principal)")
                 raise ValueError(self.NO_AUTH_TOKEN_MSG)
 

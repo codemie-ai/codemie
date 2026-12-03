@@ -92,7 +92,7 @@ def datasource_job_lock(datasource_id: str):
         yield lock.acquired
 
 
-def reindex_outcome(status: str, reason: str | None) -> dict:
+def reindex_outcome(status: str, reason: str) -> dict:
     """Outcome an actor returns when it did not reindex; ``_tracked_run_sync`` records it."""
     return {"status": status, "reason": reason}
 

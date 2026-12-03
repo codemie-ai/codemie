@@ -19,7 +19,6 @@ from fastapi import BackgroundTasks, HTTPException, Request, status
 from codemie.configs import logger
 from codemie.core.constants import CodeIndexType
 from codemie.core.models import BaseResponse, GitRepo
-from codemie.rest_api.models.index import IndexInfo
 from codemie.rest_api.models.settings import Settings
 from codemie.rest_api.security.user import User
 from codemie.service.constants import FullDatasourceTypes
@@ -627,11 +626,6 @@ class WebhookService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
     @classmethod
-    def _claim_provider_reindex_or_raise(cls, datasource_id: str) -> None:
-        if not IndexInfo.try_claim_provider_reindex(datasource_id):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Reindex already in progress")
-
-    @classmethod
     def handle_datasource(cls, resource_id, background_tasks: BackgroundTasks, setting: Settings):
         datasource = validate_datasource(resource_id)
         if not datasource:
@@ -662,11 +656,7 @@ class WebhookService:
         index_type = datasource.index_type
 
         if index_type == FullDatasourceTypes.PROVIDER:
-            cls._claim_provider_reindex_or_raise(datasource.id)
-            # allow_scheduler_fallback=True: webhook-triggered runs have no live user
-            # request either, so they may need the scheduler token (see
-            # ProviderAPIClient.allow_scheduler_fallback).
-            service = ProviderDatasourceReindexService(datasource=datasource, user=user, allow_scheduler_fallback=True)
+            service = ProviderDatasourceReindexService(datasource=datasource, user=user)
             background_tasks.add_task(service.run)
         elif datasource.is_code_index():
             repo_id = GitRepo.identifier_from_fields(

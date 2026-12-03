@@ -12,9 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass
-from typing import Dict
-
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.provider import Provider
 from codemie.rest_api.models.index import IndexInfo
@@ -28,25 +25,12 @@ from .provider_datasource_update_service import ProviderDatasourceUpdateService
 from codemie.configs.pyroscope_config import pyroscope_profile
 
 
-@dataclass
-class ProviderReindexResult:
-    dispatched: bool
-    status: str
-    error: str | None = None
-
-
 class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
     """Handles updating and reindexing of provider datasource record"""
 
     STARTED_MESSAGE_TEMPLATE = "Reindexing of {} has started in the background"
 
-    def __init__(
-        self,
-        datasource: IndexInfo,
-        user: User,
-        values: Dict | None = None,
-        allow_scheduler_fallback: bool = False,
-    ):
+    def __init__(self, datasource: IndexInfo, user: User, values: dict | None = None):
         self.datasource = datasource
         self.values = values
         self.provider = Provider.get_by_id(datasource.provider_fields.provider_id)
@@ -55,10 +39,6 @@ class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
             self.toolkit_id, include_autofilled=True
         )
         self.user = user
-        # Only the unattended scheduled/webhook-triggered callers (no live request to carry
-        # a user/client token) should pass True here — see ProviderAPIClient for why this
-        # must stay opt-in rather than a blanket fallback.
-        self.allow_scheduler_fallback = allow_scheduler_fallback
 
     @pyroscope_profile(
         lambda self, *a, **kw: {
@@ -68,7 +48,7 @@ class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
             "project": self.datasource.project_name,
         }
     )
-    def run(self) -> ProviderReindexResult:
+    def run(self):
         self._clear_error(self.datasource)
 
         if self.values:
@@ -77,7 +57,7 @@ class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
             ).run()
 
             if not update_result:
-                return ProviderReindexResult(dispatched=False, status="Error", error="Update failed")
+                return
 
         # Stamp after the saves above (they bump update_date); keep it in memory so a
         # later full update() on this IndexInfo does not overwrite it.
@@ -90,7 +70,6 @@ class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
                 provider_config=self.provider,
                 toolkit_config=self._find_toolkit(self.toolkit_id),
                 datasource=self.datasource,
-                allow_scheduler_fallback=self.allow_scheduler_fallback,
             ).reindex(
                 base_params=decrypt_datasource_provider_fields(
                     params=self.datasource.provider_fields.base_params, schema=self.schema.base_schema
@@ -100,27 +79,19 @@ class ProviderDatasourceReindexService(ProviderDatasourceBaseService):
                 ),
             )
 
-            if response.errors:
-                self._handle_error(self.datasource, response.errors)
-                return ProviderReindexResult(dispatched=False, status="Error", error=str(response.errors))
-
             # Start progress if the provider runs the reindex asynchronously (Started/InProgress)
             if response.status in ("Started", "InProgress"):
                 self.datasource.start_progress(self.datasource.complete_state)
-                return ProviderReindexResult(dispatched=True, status=response.status)
+
+            if response.errors:
+                self._handle_error(self.datasource, response.errors)
+                return
 
             # Synchronous reindex finished: mark complete so the new stamp reads OK, not STALE.
             if response.status == "Completed":
                 self.datasource.complete_progress()
-                return ProviderReindexResult(dispatched=True, status="Completed")
-
-            # Unexpected status
-            self._handle_error(self.datasource, f"Unexpected reindex status: {response.status}")
-            return ProviderReindexResult(dispatched=False, status="Unexpected", error=str(response.status))
-
         except Exception as e:
             self._handle_error(self.datasource, e)
-            return ProviderReindexResult(dispatched=False, status="Error", error=str(e))
 
     @property
     def started_message(self) -> str:
