@@ -81,7 +81,7 @@ one of them from the `Host` header before any management middleware runs:
 
 ```mermaid
 flowchart TB
-    Router["routers/hosted_applications.py<br/>REST endpoints"] --> Identity["security/hosted_applications.py<br/>hosted_actor (platform user + recorded identity) + CSRF guard"]
+    Router["routers/hosted_applications.py<br/>REST endpoints"] --> Identity["security/hosted_applications.py<br/>hosted_actor (platform user + recorded identity) + mutation guard (browser, Bearer, CodeMie Code SSO)"]
     Router --> Catalog["service/.../catalog.py<br/>apps, lists, versions (mixins)"]
     Catalog --> Publication["publication.py<br/>select, activate, marketplace"]
     Catalog --> Access["core/.../access.py<br/>predicates + readable / manageable SQL"]
@@ -111,7 +111,7 @@ flowchart TB
 | Package | Responsibility |
 |---|---|
 | `core/hosted_applications` | Pure logic shared with the validator: settings and origin policy, archive validation, manifest format, binary image checks, policy registry, path decoding, identity context, and the access module (`access.py`: the access predicates and the SQL `readable` / `manageable` conditions; it never imports the model). |
-| `rest_api/routers/hosted_applications.py` | HTTP surface. Every route depends on `hosted_actor` (the platform `authenticate` dependency, a verified token context and a refusal of external users; it yields a `HostedActor` with the platform user and the recorded hosted identity) and, for mutations, on the CSRF and content-type guard. Sign-out revocation uses `hosted_identity` alone. |
+| `rest_api/routers/hosted_applications.py` | HTTP surface. Every route depends on `hosted_actor` (the platform `authenticate` dependency, a verified token context and a refusal of external users; it yields a `HostedActor` with the platform user and the recorded hosted identity) and, for mutations, on the mutation guard (`guard_mutation`: duplicate headers, exact content type, and one of three request shapes; see *Mutation guard and the CodeMie Code write path* under *Security boundaries*). Sign-out revocation uses `hosted_identity` alone. |
 | `service/hosted_applications` | Catalog and lists, publication and activation, uploads, versions, launch and authorization, admin suspend and reinstate, directory adapters, background workers and the `HostedApplicationsRuntime` that the FastAPI lifespan starts and stops. |
 | `repository/hosted_applications` | Management transaction (keyed by the platform user; quota-holder row lock, `managed_app` lookup, idempotency, policy share lock) and the private file storage. |
 | `hosted_apps_gateway` | Host dispatcher, the closed content application and the management body-size boundary. |
@@ -740,12 +740,13 @@ flowchart LR
         App["Uploaded HTML/JS"]
     end
     subgraph Server["Server side"]
-        API["Management API<br/>CodeMie session + CSRF guard"]
+        API["Management API<br/>CodeMie session + mutation guard"]
         GW["Content gateway<br/>view-session cookie only"]
         Val["Validator sandbox<br/>no credentials"]
     end
     UIApp --> Scaffold --> App
     UIApp --> API
+    Client["CodeMie Code and SDK clients<br/>Bearer, or cookie + marker without Origin"] --> API
     App --> GW
     API --> Val
 ```
@@ -756,12 +757,72 @@ flowchart LR
 | One origin per version; host-only `__Host-` cookies; the session is bound to the version host | `content.py`, `launch.py` |
 | CSP on every content response: `default-src 'none'`, `script-src 'self' 'unsafe-inline'` (no `unsafe-eval`), `connect-src 'self'`, `frame-ancestors` = CodeMie origins, `worker-src 'none'`, `form-action 'none'`, `sandbox allow-scripts allow-same-origin allow-popups`; plus `nosniff`, `no-referrer`, COOP/CORP same-origin, `X-DNS-Prefetch-Control: off`, and a `Permissions-Policy` requesting denial of camera, microphone, geolocation, payment and USB and allowing fullscreen for the content's own origin only (`fullscreen=(self)`); enforcement depends on browser support. See *Presentation controls* below | `content.py` |
 | Iframe sandbox without top navigation or forms; pop-ups allowed but kept inside the sandbox (no `allow-popups-to-escape-sandbox`); explicit iframe permission denials for camera, microphone, geolocation, payment and USB, with fullscreen delegated to the content origin only; postMessage source and origin checks | `utils/hostedApplicationFrame.ts`, `HostedStaticCover.tsx`, `HostedApplicationViewer.tsx` |
-| CSRF guard on every mutation (exact Origin, Sec-Fetch headers, exact content type: JSON, or the raw artifact or cover image type) and `If-Match` + `Idempotency-Key` on writes | `rest_api/security/hosted_applications.py`, routers |
+| Mutation guard on every mutation: no duplicated critical header, an exact content type (JSON, or the raw artifact or cover image type), and one of three request shapes: a browser request with the exact UI `Origin` and Sec-Fetch headers, a Bearer token without a cookie, or CodeMie Code's SSO shape (see below). `If-Match` + `Idempotency-Key` on writes | `rest_api/security/hosted_applications.py`, routers |
 | Every query filtered by the access module's `readable` / `manageable` conditions; an unreadable application is `404`; external users are refused at the `hosted_actor` dependency | `access.py`, `catalog.py`, `repository.py` |
 | Upload limits enforced on decompressed bytes: 20 MiB HTML, 100 MiB ZIP, 500 MiB expanded, 50 MiB per file, 5000 files, ratio 100; no symlinks, devices, absolute or backslash paths, encrypted entries, nested archives or case collisions | `core/hosted_applications/validation.py` |
 | Malware and secret scanning are mandatory and fail closed when the scanner is unhealthy or its signatures are older than 48 hours | `hosted_apps_validator/scanner.py` |
 | Per-process content capacity: 64 requests in flight, at most 16 of them for one viewer, a 5-second queue and a 120-second request limit. No per-request counters in Redis or the database: floods from outside are the edge's job, as for every CodeMie route | `admission.py`, `content.py` |
 | Per-person limits that bound stored rows and validator work: 500 applications per creator, two validations at a time, plus the storage quota of the creator | `catalog.py`, `uploads.py` |
+
+**Mutation guard and the CodeMie Code write path (EPMCDME-17230):** `guard_mutation` first refuses a
+duplicated critical header (`Origin`, `Content-Type`, `Authorization`, `Cookie`, `Sec-Fetch-Site`,
+`Sec-Fetch-Mode`, `X-CodeMie-Client`) and an inexact content type, then judges the request by its shape:
+
+| Shape | Rule | Used by |
+|---|---|---|
+| No cookie, and no `Origin` or an empty one | `Authorization: Bearer` is required | CodeMie Code after a token login; SDK token clients such as the Python SDK's hosted-apps service (`codemie-sdk/sdk/codemie-python/src/codemie_sdk/services/hosted_application.py`) |
+| A non-empty cookie and no `Origin` header | No `Sec-Fetch-Site` header, and exactly one `X-CodeMie-Client: codemie-cli` (`CODEMIE_CLI_CLIENT_VALUE`, `core/constants.py`) | CodeMie Code after an SSO login, with any cookie name (`codemie_access_token` locally, `_oauth2_proxy*` behind oauth2-proxy) |
+| Anything else | `Origin` is exactly a UI origin (`FRONTEND_URL`), `Sec-Fetch-Site` is `same-origin`, `same-site` or `cross-site`, and `Sec-Fetch-Mode` is `cors` or `same-origin` | The CodeMie UI |
+
+Neither non-browser shape is "the" CLI path: CodeMie Code takes the Bearer shape after a token login
+and the SSO shape after an SSO login. On the SSO shape, `Origin` and `Sec-Fetch-Site` count when the
+header is present, even when it is empty or `null`. The marker must match exactly, case included:
+`codemie_cli`, `Codemie-CLI` and an empty value are refused. An `Authorization` header that an ingress
+adds next to the cookie does not change the outcome; the identity layer resolves it. A request that
+carries `Origin` gets the browser rule whether or not it carries the marker.
+
+No browser can send the SSO shape:
+
+- Browsers attach `Origin` to every request whose method is not GET or HEAD: same-origin and
+  cross-origin requests and form posts, with `null` from sandboxed and opaque contexts. `Origin` is a
+  forbidden header, so page script can neither set nor remove it, and every browser write reaches the
+  browser rule.
+- `Sec-Fetch-Site` is a forbidden header too, set on every request to HTTPS or localhost. It is the
+  second signal, not the first: over plain HTTP, browsers send no Sec-Fetch-* headers.
+- Neither the marker nor the exact content types are CORS-safelisted. A cross-origin request that
+  carries them needs a preflight, which only `WEBAPP_CORS` origins pass (`rest_api/main.py`), and HTML
+  forms and no-cors fetches cannot send them. The origins CORS does allow still send `Origin`.
+- Hosted-app pages run on their own `v-` origin on the content domain, which is not a UI origin.
+
+Clients send the marker only on `/v1/hosted-applications` management writes, never as a default
+header on every request, so the analytics labels of other requests do not change. The value
+`codemie-cli` is frozen: if CodeMie Code's client label is renamed, this value stays, because
+changing it would refuse hosted writes from released clients.
+
+Refusals stay 403 `CSRF_REJECTED` ("The request could not be verified") and 415
+`UNSUPPORTED_MEDIA_TYPE`. Each one logs a single info line, `Hosted mutation refused: rule=<bearer|cli|browser>
+reason=<reason>`, with a fixed reason and never a header value. A request that carries the marker
+with an `Origin` outside the UI origins logs `rule=cli reason=origin_present`.
+
+Deployment preconditions:
+
+- Every hop between a browser and the API forwards `Origin` and `Sec-Fetch-Site` unchanged, for every
+  origin, and lets CORS preflights reach the API.
+- `Origin`, not SameSite, refuses hosted-app pages and other sites. The `_oauth2_proxy*` cookies use
+  oauth2-proxy's own SameSite setting, not CodeMie's.
+- Sign-out on Keycloak, OIDC or Entra ID without JWKS (D2): the login handoff copies the browser's
+  `_oauth2_proxy*` cookies to CodeMie Code (`rest_api/routers/auth.py`). Their `platform_jwt` identity
+  has no `sid` and takes `issued_at` from each accepted request, so the per-principal cutoff that a
+  sign-out sets (now + 5 s, `service/hosted_applications/launch.py`) refuses CodeMie Code's writes for
+  those five seconds only. A UI sign-out ends them only when oauth2-proxy ends the session on the server,
+  through a server-side session store or a refresh that fails after the IdP's end-session. Otherwise
+  the copied cookie keeps working, as it already does for every other CodeMie API call. `jwks` tokens
+  without a `sid` behave the same once the ingress refreshes them; tokens with a `sid` stay refused.
+  Whether each supported oauth2-proxy setup ends the session is unverified: sign out in the UI, wait
+  10 s, then run one CodeMie Code hosted write.
+- In local mode, the login handoff gives CodeMie Code the browser's own token. A UI sign-out tombstones
+  that token's `sid` binding (`service/hosted_applications/launch.py`), so CodeMie Code's next hosted
+  write gets 401 `AUTHENTICATION_REQUIRED` until it signs in again.
 
 **Presentation controls (EPMCDME-17157):** hosted decks need their own "full screen" button
 (`document.documentElement.requestFullscreen()`) and a presenter pop-up (`window.open`). Content
@@ -896,7 +957,7 @@ constant in the code (the runbook lists the constants):
 |---|---|---|
 | Switch | Customer config `features:hostedApplications` (`FEATURE_HOSTED_APPLICATIONS` overrides it) | Off by default, for the UI and the API together. When on, startup checks everything below; a configuration that cannot run safely keeps the feature off and logs which check failed. |
 | Content origin and routing | `HOSTED_APPS_CONTENT_DOMAIN` | The separate content domain (D3). |
-| UI origin | `FRONTEND_URL` (platform) | The only origin allowed to frame content and send mutations, the same origin the API trusts for CORS. |
+| UI origin | `FRONTEND_URL` (platform) | The only origin allowed to frame content and the only browser origin that may send mutations, the same origin the API trusts for CORS. Clients that send no `Origin` (a Bearer token, or CodeMie Code's SSO shape) take the non-browser rules; see *Mutation guard and the CodeMie Code write path* under *Security boundaries*. |
 | Identity | `IDP_PROVIDER`, optional `JWKS_*` (platform) | Every `IDP_PROVIDER` works, with JWKS validation on or off. `JWT_ISSUER` is not read by hosted code. The `users` and `user_projects` tables serve the access rule and publisher names. Service accounts can launch applications they can read. The hosted identity comes from the token the platform accepted: the validated local JWT (`local`), `x-auth-request-access-token` (`keycloak`), `Authorization: Bearer` (`oidc`, `entraid-oidc`), or the token `JwksValidatingIdp` verified (any provider with JWKS on). Hosted applications check the token's `exp` only when the platform does (local JWT, JWKS); for a token the platform accepts without checking `exp`, the sign-in follows the platform session instead, renewed for 24 hours by each accepted request. Without a `sid` in a checked token, a viewing session lasts one token lifetime. Without JWKS validation, the API must be reachable only through the ingress. The content domain must not share a registrable domain with the identity provider. |
 | Secrets | `HOSTED_APPS_CREDENTIAL_SECRET`, `HOSTED_APPS_VALIDATOR_KEY` | HMAC key for sessions, tickets and idempotency, and the key shared with the validator. Both come from the secret manager. |
 | Storage and quota | `FILES_STORAGE_TYPE`, `HOSTED_APPS_STORAGE_BUCKET`, `HOSTED_APPS_QUOTA_BYTES` | The backend, the dedicated bucket for version files, and the per-creator quota (2 GiB by default) that version files and card covers share. |

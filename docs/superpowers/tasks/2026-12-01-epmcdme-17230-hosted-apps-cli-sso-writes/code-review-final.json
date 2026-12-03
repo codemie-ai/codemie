@@ -1,0 +1,338 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "targeted verifier: CR-001 fixed (annotations on seven test helpers); no new findings; confidence high. Minor CR-002..005 left as fix-later advisories."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "full roster ran; 1 blocking (CR-001 major: new test helpers lack type annotations) + 4 minor (CR-002..005); confidence high"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "targeted verifier: CR-001 fixed (annotations on seven test helpers); no new findings; confidence high. Minor CR-002..005 left as fix-later advisories."
+    }
+  ],
+  "reviewed_head": "dc090eaef8107a421743824f7f85d3fd30cf9d54",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Check round approves: CR-001, the only fix-set id, is resolved; all seven named test helpers (shaped, cli, outcome, duplicated in test_csrf.py; identity, sign_in, create_app in test_hosted_applications_router.py) now annotate every parameter and return, and the new HostedActor and AppCreate imports resolve. business_review and standards_review are carried forward from the final verdict unchanged (the code-quality partial row's gap was CR-001); advisory CR-002 to CR-005 were outside the fix set and not re-checked, and this targeted round raises no new findings.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/core/hosted_applications/test_csrf.py",
+      "line": 46,
+      "title": "New test helpers lack type annotations",
+      "problem": "code-quality.md:18 ('Untyped public functions in new code' -> explicit parameter and return types, no tests exemption) is broken by the new helpers shaped(headers, changes), cli(**changes), outcome(req, **options) and duplicated(req) at test_csrf.py:46,66,72,183, and by sign_in(recorded=..., user_type=...), create_app(actor, body, key) and the reworked identity(principal=...) at tests/codemie/rest_api/routers/test_hosted_applications_router.py:49,168,225.",
+      "impact": "The change does not meet a documented code-quality standard, and no automated gate catches it: Ruff selects no ANN rules (pyproject.toml:242) and no mypy is configured, so only review closes the gap. The standards code-quality row is partial.",
+      "recommendation": "Annotate the new helpers, e.g. shaped(headers: dict[str, str], changes: dict[str, str | None]) -> Request, cli(**changes: str | None) -> Request, outcome(req: Request, **options: object) -> tuple[str, int] | None, duplicated(req: Request) -> Request; give sign_in, create_app and identity explicit parameter and return types.",
+      "status": "resolved",
+      "check_notes": "Both test files are in changed_files; at HEAD shaped, cli, outcome, duplicated (test_csrf.py:46,66,72,183) and identity, sign_in, create_app (router test :50,169,226) annotate all params and returns; HostedActor/AppCreate imports exist",
+      "fix": {
+        "change": "Annotated every parameter and return of the new test helpers: shaped, cli, outcome, duplicated in test_csrf.py; identity, sign_in and the inner create_app (HostedActor, AppCreate) in test_hosted_applications_router.py",
+        "test": "AST check asserting the seven named helpers annotate all parameters and returns (RED before, GREEN after); focused pytest on both files and ruff format/check stay green"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/security/hosted_applications.py",
+      "line": 105,
+      "title": "_refused silently maps non-415 statuses to 403",
+      "problem": "_refused(rule, reason, *, status: int = 403) honours only HTTPStatus.UNSUPPORTED_MEDIA_TYPE; any other status a caller passes becomes 403 CSRF_REJECTED without warning.",
+      "impact": "No behavior consequence today: every caller (hosted_applications.py:168-186) passes the default or 415, and HTTPStatus is an IntEnum, so the 415 response is correct. A future caller passing another status would get a silent 403.",
+      "recommendation": "Replace the status parameter with an explicit choice (e.g. a media_type flag or two helpers), or raise on an unsupported status, so the signature cannot promise statuses it ignores.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/security/hosted_applications.py",
+      "line": 143,
+      "title": "Rule label differs for marker plus foreign Origin",
+      "problem": "_browser_refusal relabels a request carrying the marker and an Origin outside ui_origins as rule=cli reason=origin_present (hosted_applications.py:142-143), but the duplicate and content-type refusals log the rule from _shape (:166-175), which is browser once Origin is present. The same request logs rule=cli or rule=browser depending on which check refuses it, while architecture.md:803-804 says it logs rule=cli.",
+      "impact": "Log-only inconsistency on a narrow trigger: marker plus a foreign Origin plus a duplicated critical header or an inexact content type. An operator filtering refusals by rule=cli misses those lines; no request outcome changes.",
+      "recommendation": "Decide the logged rule once (e.g. treat marker plus a present Origin as cli for logging before the duplicate and content-type checks), or scope the architecture.md sentence to the Origin refusal.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/security/hosted_applications.py",
+      "line": 178,
+      "title": "Bearer refusal logged as origin_mismatch",
+      "problem": "With no cookie and no (or an empty) Origin, a request whose Authorization lacks the 'Bearer ' prefix is refused with rule=bearer reason=origin_mismatch (hosted_applications.py:176-178), though it sent no Origin to mismatch. GuardReason (:38-47) has no Bearer-specific reason, and test_refusal_logs_rule_and_reason (test_csrf.py:228) asserts this label.",
+      "impact": "Operators diagnosing a refused CodeMie Code token-login or Python SDK hosted write (missing token, lowercase 'bearer', an ingress stripping Authorization) are pointed at Origin config, and the comment at :107 calls this line the only trace of a refused write. Minor: log-only, and rule=bearer in the same line identifies the cause.",
+      "recommendation": "Add a Bearer-specific reason (e.g. bearer_missing) to GuardReason, use it at :178 and assert it in test_refusal_logs_rule_and_reason. spec.md:24 lists a closed reason set without one, so confirm the extension with the spec owner.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/core/hosted_applications/test_csrf.py",
+      "line": 153,
+      "title": "No test for empty Sec-Fetch-Site on CLI shape",
+      "problem": "spec.md:67 and the _cli_reason docstring say a present Sec-Fetch-Site counts even when empty; hosted_applications.py:129 implements this by presence, but test_csrf.py covers only Sec-Fetch-Site: none (:153) and cross-site (:217) on the CLI shape, not an empty value.",
+      "impact": "The code is correct today; the gap only lets a regression to value-based reading (an empty header treated as absent) pass the suite. Narrow trigger: browsers never send an empty Sec-Fetch-Site.",
+      "recommendation": "Add an empty-value case ({'Sec-Fetch-Site': ''}) to test_cli_shape_refused, asserting 403 CSRF_REJECTED with reason sec_fetch_site_present.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "CLI rule applies to all 24 routes behind the mutation dependency",
+      "status": "pass",
+      "notes": "rule lives in guard_mutation, the single gate the mutation dependency calls (routers/hosted_applications.py:84-92, unchanged)"
+    },
+    {
+      "kind": "spec",
+      "item": "New pass runs after the duplicate-header and content-type checks, before the browser rule",
+      "status": "pass",
+      "notes": "guard_mutation order: duplicate check, 415 check, then rule dispatch (bearer, cli, browser)"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI pass condition 1: non-empty Cookie with any cookie name; an empty Cookie counts as absent",
+      "status": "pass",
+      "notes": "_shape uses cookie truthiness; test_empty_cookie_with_marker_is_bearer_rule"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI pass condition 2: no Origin header, read by presence (empty or null counts as present)",
+      "status": "pass",
+      "notes": "_shape checks 'origin' against the scope header names"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI pass condition 3: no Sec-Fetch-Site header, read by presence",
+      "status": "pass",
+      "notes": "_cli_reason refuses a present sec-fetch-site; Sec-Fetch-Site: none case refused in tests"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI pass condition 4: exactly one X-CodeMie-Client equal to codemie-cli, held in a constant beside the header name",
+      "status": "pass",
+      "notes": "CODEMIE_CLI_CLIENT_VALUE in core/constants.py; exact compare in _cli_reason; duplicates refused"
+    },
+    {
+      "kind": "spec",
+      "item": "The Bearer rule keeps its own value-based reading of Cookie and Origin",
+      "status": "pass",
+      "notes": "_shape returns bearer on not cookie and not origin, as the removed code; test_empty_origin_bearer_path_unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "An Authorization header may accompany the cookie on the CLI path",
+      "status": "pass",
+      "notes": "_cli_reason ignores Authorization; covered in test_cli_sso_shape_passes"
+    },
+    {
+      "kind": "spec",
+      "item": "Every other request falls through to the existing rules unchanged",
+      "status": "pass",
+      "notes": "_browser_refusal keeps the same ui_origins and Sec-Fetch-Site/Mode value sets"
+    },
+    {
+      "kind": "spec",
+      "item": "x-codemie-client joins the duplicate-critical-header set",
+      "status": "pass",
+      "notes": "critical set includes it; test_duplicate_marker_refused covers cli, browser and bearer shapes"
+    },
+    {
+      "kind": "spec",
+      "item": "Refusals keep 403 CSRF_REJECTED; UNVERIFIED_REQUEST text becomes 'The request could not be verified'",
+      "status": "pass",
+      "notes": "constant changed; no remaining reference to the old text in backend or codemie-ui src"
+    },
+    {
+      "kind": "spec",
+      "item": "Each guard refusal logs one line with its rule and one fixed reason, never a header value",
+      "status": "pass",
+      "notes": "_refused logs Literal rule and reason values only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: cookie, no Origin, no Sec-Fetch-Site, one codemie-cli marker passes any mutation route under the recorded identity",
+      "status": "pass",
+      "notes": "cli branch; test_cli_sso_write_runs_under_recorded_identity on create and share"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: any Origin gets the current outcome with or without the marker, apart from the duplicated-marker 403",
+      "status": "pass",
+      "notes": "Origin present routes to the browser rule; test_marker_keeps_origin_outcomes over six origins"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: cookie without Origin gets 403 when the marker is missing, other or empty, or Sec-Fetch-Site is present",
+      "status": "pass",
+      "notes": "_cli_reason reasons; test_cli_shape_refused covers each variant"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: CLI-shaped request refused as today for external user, missing or other identity, x-bind-key or user-id",
+      "status": "pass",
+      "notes": "identity checks unchanged; test_cli_shape_keeps_identity_refusals via TestClient"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: duplicated critical header 403, inexact content type 415, Bearer rule unchanged apart from the duplicated marker",
+      "status": "pass",
+      "notes": "critical set and 415 path; Bearer prefix check kept"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: architecture.md and the design spec describe the CodeMie Code write path, shapes, preconditions, D2 and local-mode 401",
+      "status": "pass",
+      "notes": "all listed locations edited; new architecture.md section and design-spec paragraph"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: unit tests cover every AC with negatives, raw-Request and TestClient patterns, an unnamed route, empty Origin and Cookie",
+      "status": "pass",
+      "notes": "test_csrf.py raw-Request cases; router tests on share; empty Origin and empty Cookie tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: each refusal logs rule and reason with no header value; CSRF_REJECTED names no browser; unit-tested",
+      "status": "pass",
+      "notes": "test_refusal_logs_rule_and_reason and test_unverified_request_names_no_browser"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to CSRF protection or authentication outside hosted apps",
+      "status": "pass",
+      "notes": "diff touches only the hosted guard plus one constant"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to CodeMie Code token (JWT) login; Bearer rule untouched apart from the duplicated-marker 403",
+      "status": "pass",
+      "notes": "bearer branch identical to the removed code"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no cryptographic client attestation and no secret held by the CLI",
+      "status": "pass",
+      "notes": "marker is a fixed public value"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to identity recording, user providers, CORS, cookie settings or the CLI login handoff",
+      "status": "pass",
+      "notes": "none of those files is in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no client change in this task",
+      "status": "pass",
+      "notes": "changed files are backend source, tests and docs only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new error code and no separate on/off setting",
+      "status": "pass",
+      "notes": "reuses CSRF_REJECTED and UNSUPPORTED_MEDIA_TYPE; no config flag"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no refusal of CLI writes from sign-ins without a verified sid; D2 documented instead",
+      "status": "pass",
+      "notes": "no sid check in the guard; D2 documented in both docs"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: only Sec-Fetch-Site must be absent, not every Sec-Fetch-* header",
+      "status": "pass",
+      "notes": "_cli_reason checks sec-fetch-site only; Sec-Fetch-Mode: cors case passes"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the value codemie-cli is frozen rather than following client label renames",
+      "status": "pass",
+      "notes": "comment on the constant and both docs state it"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 commit; subject 'EPMCDME-17230: Accept CodeMie Code SSO writes to hosted apps' matches git-workflow.md; branch name follows the ticket-first rule"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "production code conforms; unmet code-quality.md 'Untyped public functions in new code': new helpers in test_csrf.py:46,66,72,183 and router test :49,168,225 lack types"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security-practices.md absent and no security ref passed, so no standard to adjudicate; concrete review of the new cli rule found no defect"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Request changes on one major blocking finding: new test helpers in test_csrf.py and test_hosted_applications_router.py lack the type annotations code-quality.md:18 requires, and no Ruff ANN or mypy gate enforces them (standards code-quality partial). All four lenses and the standards audit ran, all 29 spec criteria pass, and 2.3 verified every candidate. 5 findings (1 blocking, 4 advisory: Bearer refusal logged as origin_mismatch, inconsistent rule label for marker plus foreign Origin, _refused status mapping, no empty Sec-Fetch-Site test), 0 deferred, 10 dismissed (8 intended-per-spec or pre-existing, 2 already-handled) listed in code-review-dismissed.local.md.",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

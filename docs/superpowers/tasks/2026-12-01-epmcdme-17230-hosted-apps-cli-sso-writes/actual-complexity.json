@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 6,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The diff changes the hosted-apps mutation guard (guard_mutation in rest_api/security/hosted_applications.py), the CSRF boundary for every cookie-authenticated hosted write. The new CodeMie Code SSO shape (cookie, no Origin, no Sec-Fetch-Site, exactly one X-CodeMie-Client: codemie-cli) admits cookie writes without Origin. That is safe only because browsers cannot forge those headers, and the docs list deployment preconditions (proxies forward Origin and Sec-Fetch-Site unchanged, and oauth2-proxy session-end behaviour). The base score is M because the existing browser/Bearer rule split was extended rather than replaced. Security and auth red flags raise it to XL." },
+    { "dimension": "file_change_estimate", "reason": "6 files in one repo (diffstat 6 files, +425/-41): 2 source files (constants, security guard), 2 test files with large parameterized refusal and logging tables, and 2 docs (architecture.md, hosted-apps design spec). About 4-6 files maps to M." },
+    { "dimension": "component_scope", "reason": "One component changed: the mutation guard was split into _shape/_cli_reason/_browser_refusal/_refused helpers, and one frozen constant was added to core/constants.py. Identity resolution (hosted_actor, verified_context) was left as is and is only exercised by router tests." },
+    { "dimension": "calibration", "reason": "The total matches the bundled M example epmcdme-10203 (total 15), but the profile is reversed: that example is broad (3 layers) and low-risk, while this change is narrow (one security component) and high-risk. The S example epmcdme-10102 (total 11) is additive validation with no security sensitivity, so it scores below this change. The 14/15 borderline leans higher because technical_risk is XL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (CSRF guard must not be weakened for browsers)",
+    "Technical Risk bumped from L to XL: affects authentication/authorization (cookie-authenticated write admission and verified identity recording)"
+  ],
+  "split_recommendation": null
+}

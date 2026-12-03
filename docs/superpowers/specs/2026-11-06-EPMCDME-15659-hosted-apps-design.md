@@ -481,8 +481,8 @@ The creator's own eligibility is not a term: a deactivated creator does not hide
 - A revoked link stays as a tombstone, so its token is never live again; the next "Copy share link" creates a new
   id and token (SL-3).
 - Open: `POST /v1/hosted-applications/share-links/open`, body `{"token"}` (1 to 512 characters, extra fields
-  forbidden), guarded by `mutation` (CSRF origin and content-type checks), `hosted_actor` and `user_management`;
-  returns `{"app_id"}`, never the token. In one hosted write transaction (`share_link_service.aopen`):
+  forbidden), guarded by `mutation` (`guard_mutation`: content type and request shape, section 9), `hosted_actor` and
+  `user_management`; returns `{"app_id"}`, never the token. In one hosted write transaction (`share_link_service.aopen`):
   1. `SET LOCAL lock_timeout = '400ms'` (`SHARE_LINK_OPEN_LOCK_TIMEOUT_MS`), the first statement of the
      transaction, through `repository.transaction(..., lock_timeout_ms=...)`.
   2. The opener must meet the type's recipient rule (hosted: an eligible internal user), else 403 (S-30);
@@ -618,8 +618,13 @@ Full design in `docs/hosted-applications/architecture.md`; operations in `hosted
   (CL-6). `bind_identity` binds the claims of a verified token (the local JWT, the JWKS wrapper). For `platform_jwt`
   (`keycloak`, `oidc`, `entraid-oidc` without JWKS, whose forwarded token the API decodes without verifying it),
   `bind_forwarded_identity` takes no claim: no `sid` (so no SID-based revocation), `issued_at` is the time the platform
-  accepted the request, and the sign-in lasts at most 24 hours after the last accepted request. Sign-out ends those
-  sessions through the per-principal cutoff (section 5.7), which needs no `sid`.
+  accepted the request, and the sign-in lasts at most 24 hours after the last accepted request. A sign-out sets the
+  per-principal cutoff (section 5.7), which needs no `sid`, but the cutoff refuses such a token for five seconds only:
+  each later request is accepted again with a new `issued_at`. The session therefore ends only when oauth2-proxy stops
+  forwarding the token, through a server-side session store or a refresh that fails after the IdP's end-session. This
+  is a deployment precondition (D2, EPMCDME-17230). It also bounds CodeMie Code's hosted writes, which carry the
+  browser's `_oauth2_proxy*` cookies copied at the login handoff; otherwise the copied cookie keeps working, as it does
+  for every other CodeMie API call. `jwks` tokens without a `sid` behave the same once the ingress refreshes them.
 - **Startup**: the runtime starts in the API lifespan and never blocks platform startup: a failure is logged and
   leaves the feature closed. With `HOSTED_APPS_CONTENT_DOMAIN` set, host dispatch sends the content namespace only to
   the closed content tree and every other host to the management application.
@@ -631,12 +636,37 @@ Full design in `docs/hosted-applications/architecture.md`; operations in `hosted
 All routes are under `/v1`. Management routes authenticate the platform user (`hosted_actor`: platform `User` plus
 the recorded hosted sign-in; 403 `ACCOUNT_NOT_SUPPORTED` for accounts that cannot use the feature). Every route except
 `/capabilities` needs the feature on (403 `FEATURE_DISABLED` otherwise). Mutations pass `mutation` (`guard_mutation`: duplicate critical
-headers, exact content type, origin; 403 `CSRF_REJECTED`, 415 `UNSUPPORTED_MEDIA_TYPE`), take an
+headers, `X-CodeMie-Client` included, exact content type, request shape; 403 `CSRF_REJECTED`, 415 `UNSUPPORTED_MEDIA_TYPE`), take an
 `Idempotency-Key` (16 to 128 characters of `[A-Za-z0-9._:-]`, 422 `INVALID_IDEMPOTENCY_KEY`) where a replay matters,
 and accept `If-Match` (etag). Share and link routes also require user management (`user_management`). An app the
 caller cannot read answers 404. Responses are `JSONResponse` with `Cache-Control: no-store` and an `ETag` header when
 the body carries one; CORS exposes `ETag` and `Retry-After`. JSON mutation bodies are bounded by
 `HostedManagementBodyBoundary` (408, 413).
+
+**Request shapes and the CodeMie Code write path (EPMCDME-17230).** `guard_mutation` admits a browser request and two
+non-browser shapes, and neither non-browser shape is "the" CLI path:
+
+- A Bearer token without a cookie (and no `Origin`, or an empty one): CodeMie Code after a token login, and SDK token
+  clients such as the Python SDK's hosted-apps service.
+- A non-empty cookie, exactly one `X-CodeMie-Client: codemie-cli` (the frozen `CODEMIE_CLI_CLIENT_VALUE`), and no
+  `Origin` or `Sec-Fetch-Site` header, a present header counting even when empty: CodeMie Code after an SSO login.
+- Any request that carries `Origin` is a browser request, marker or not: its `Origin` must be a UI origin and its
+  Sec-Fetch-Site and Sec-Fetch-Mode headers valid.
+
+No browser can send the second shape. Browsers attach `Origin` to every request that is not GET or HEAD and
+`Sec-Fetch-Site` to every request to HTTPS or localhost, and page script can set neither. Neither the marker nor the
+exact content types are CORS-safelisted, so a cross-origin page needs a preflight that only `WEBAPP_CORS` origins pass,
+and those origins still send `Origin`. Hosted-app pages send their `v-` origin, which is refused. Clients send the
+marker only on `/v1/hosted-applications` management writes, not as a default header. Each refusal logs one line with
+its rule (`bearer`, `cli`, `browser`) and a fixed reason, never a header value.
+
+Deployment preconditions: every hop between a browser and the API forwards `Origin` and `Sec-Fetch-Site` unchanged for
+every origin and lets CORS preflights reach the API. `Origin`, not SameSite, refuses hosted-app pages and other sites,
+because the `_oauth2_proxy*` cookies use oauth2-proxy's own SameSite setting. On Keycloak, OIDC or Entra ID without
+JWKS, a UI sign-out ends CodeMie Code's hosted writes only when oauth2-proxy ends the session on the server (D2;
+section 8, Identity). In local mode a UI sign-out tombstones the `sid` binding of the token CodeMie Code holds, so its
+next hosted write gets 401 `AUTHENTICATION_REQUIRED` until it signs in again. The full rules are in
+`docs/hosted-applications/architecture.md`, *Security boundaries*.
 
 ### 9.1 Catalog and app
 
@@ -898,10 +928,10 @@ rejects; unknown values are ignored. The UI always sorts by `updated_desc` and s
 | Audit | Grant and link changes are strict activity events in the same transaction; nothing is recorded with `ACTIVITY_EVENTS_ENABLED` off (the default) |
 | Independent review | Reinstate refused to the app's creator |
 | Sign-out cutoff | Applies to management writes as well as viewing sessions; a management write with no recorded hosted identity is refused |
-| Unverified forwarded token | A `platform_jwt` token (decoded without signature verification) feeds no hosted identity claim: no `sid`, `iat` or `auth_time`, so a caller who controls the header cannot choose its session id or escape revocation; it binds by its digest and is revoked through the per-principal cutoff (CR-004) |
+| Unverified forwarded token | A `platform_jwt` token (decoded without signature verification) feeds no hosted identity claim: no `sid`, `iat` or `auth_time`, so a caller who controls the header cannot choose its session id; it binds by its digest (CR-004). A sign-out's per-principal cutoff refuses it for five seconds only, so the session ends when oauth2-proxy stops forwarding the token, a deployment precondition (D2, section 8 Identity) |
 | Personal data after purge | A purged row keeps only the creator id; username and display name are cleared (CHECK constraint) |
 | Tenancy | The access rule is no tenant boundary beyond the project: the Marketplace means every eligible internal user of the deployment |
-| CSRF | `share-links/open` and every hosted mutation pass `guard_mutation` (duplicate critical headers, exact content type, origin) |
+| CSRF | `share-links/open` and every hosted mutation pass `guard_mutation` (duplicate critical headers, exact content type, request shape: the exact UI origin with Sec-Fetch headers for a browser; a Bearer token without a cookie, or a cookie with `X-CodeMie-Client: codemie-cli` and no `Origin` or `Sec-Fetch-Site`, for CodeMie Code; section 9) |
 | API client headers | The UI `api` client refuses caller-set `authorization`, `cookie`, `host` and `user-id` headers |
 
 ---

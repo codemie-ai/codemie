@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "task": "Let the CodeMie backend accept hosted-application writes from CodeMie Code SSO-cookie requests through a provable client marker, without weakening guard_mutation for the UI or hosted-app pages, keeping verified identity recording, and updating the architecture doc and design spec.",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The change loosens the backend's only CSRF guard (guard_mutation), which protects all 24 hosted write routes, 15 of them not named by the ticket. Nothing in the code proves a request comes from CodeMie Code: X-CodeMie-Client is an unverified analytics label and the HMAC bind key never leaves the server. The proof must hold against browsers and hosted-app pages (AC2/AC3), and depends on browser header behaviour, credentialed CORS from localhost:3000, and per-deployment oauth2-proxy header injection, none of it verified here. The base score is M because the code follows the existing Depends/guard pattern with a parametrized fail-closed test matrix. It goes up one step for the Security red flag and one more because the closest pattern (the Bearer-only rule and the X-CodeMie-Client label) does not prove who the client is. It stays below XXL because rollback is a plain code revert, there is no compliance or irreversible data impact, and identity recording and the repository write check are unchanged." },
+    { "dimension": "requirements_clarity", "reason": "AC1-AC5 are listed, but the core mechanism (how the backend tells CodeMie Code from a browser) is left as a design decision for the spec. It is also open whether the relaxation covers only the 9 routes the ticket names or all 24 routes that use mutation. Several assumptions are unverified (Node/axios sends no Origin or Sec-Fetch-*; the ingress injects headers for non-local IDPs), and the sibling codemie-sdk/CodeMie Code sub-task must send whatever marker is chosen, so the work could need redoing." },
+    { "dimension": "component_scope", "reason": "Contained to the hosted security dependency (guard_mutation, possibly verified_context) and the router's mutation dependency, plus a constant or setting for the marker. Identity recording, PersistentUserProvider and HostedRepository.transaction are context that is read, not changed. The client-side marker work belongs to the sibling sub-task in other repositories." },
+    { "dimension": "file_change_estimate", "reason": "About 1-2 backend source files, the hosted-apps architecture doc, the design spec, test_csrf.py and the hosted router tests: about 6 files modified and 0-1 new, spread over src, docs and tests." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security requirement (changes the browser CSRF guard that protects hosted-app management writes)",
+    "Technical Risk bumped from L to XL: closest existing pattern (Bearer-only rule / unverified X-CodeMie-Client label) does not cover the security-sensitive aspect, a client proof that browsers and hosted-app pages cannot forge",
+    "Not applied separately: 'Affects authentication or authorization' — authentication (identity recording, user providers, the repository write check) is unchanged; the request-provenance change is the same signal already counted under the Security flag",
+    "Not applied: AC edge-case auto-bump — the AC refusal cases (hosted-app page, unproven marker, external users) are covered by the existing parametrized fail-closed matrix in test_csrf.py",
+    "Calibration: nearest bundled M example (epmcdme-10203, total 15) agrees with the M band; this task has fewer layers than that example but higher risk and more open design decisions"
+  ],
+  "split_recommendation": null
+}

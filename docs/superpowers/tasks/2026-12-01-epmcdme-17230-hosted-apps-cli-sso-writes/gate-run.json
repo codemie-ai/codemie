@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17230_hosted-apps-cli-sso-writes",
+  "head": "dc090eaef8107a421743824f7f85d3fd30cf9d54",
+  "runner": "custom",
+  "started_at": "2026-12-01T22:46:56Z",
+  "completed_at": "2026-12-01T22:55:33Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1979,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "'4123 files left unchanged'; ruff check --fix and final ruff check: 'All checks passed!'; working tree not modified. Also covers the codemie-pre-commit hook chain (pre_commit.sh): its staged ruff-format check (_ruff_staged.sh, nothing staged) and its `poetry run ruff check` step. The Makefile also has ruff-changed and check-deps targets; the guide defines no gate for them and no hook or CI wires them, so they were not run."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7176,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Built codemie-0.8.0.tar.gz and codemie-0.8.0-py3-none-any.whl into dist/."
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1363,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "'Checked 3782 files, 0 missing license headers'. Same command as step 2.b of the codemie-pre-commit hook chain."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 81332,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Ran outside the sandbox to reach Docker: the in-sandbox attempt exited 2 ('dial unix /Users/Vadym_Vlasenko/.colima/default/docker.sock: connect: operation not permitted'). Result: 'scanned ~260655600 bytes (260.66 MB) in 1m21s', 'no leaks found'."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 475,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip (exit 0, did no work): '0 commits scanned.' / 'scanned ~0 bytes (0) in 114ms'. Nothing is staged because the branch is already committed. Ran outside the sandbox: the in-sandbox attempt exited 1 ('codemie-gitleaks: Docker daemon is not running') because the socket was denied, while Colima was running. The staged scan never ran on the branch commits because local hooks are not installed (enable with `make install-hooks`). The full-tree `make gitleaks` scan above covers the committed files."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 297237,
+      "command": "make test",
+      "exit_code": 0,
+      "notes": "'41998 passed, 1136 skipped, 6 xfailed, 752 warnings in 293.28s'. Ran outside the sandbox with HTTP(S)_PROXY, http(s)_proxy, ALL_PROXY and NO_PROXY unset and the poetry cache venv first on PATH, per the dispatch. An in-sandbox probe in this session failed test_validator_server.py::test_tls_probe_verifies_the_loopback_listener_against_the_certificate_name (3 params) with 'PermissionError: [Errno 1] Operation not permitted' at socketserver bind. Skip-if not met: the caller asked for tests."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip-if met: coverage was not requested. Enable with `make coverage`."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 86,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip (exit 0, did no work): '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' To enable, set SONAR_TOKEN, install the SonarScanner CLI (sonar-scanner is not on PATH) or set SONAR_SCANNER_PATH, and allow network access to the SonarQube host. Still owed: no local gate ran Sonar, because the pre-push Sonar step is opt-in (CODEMIE_PREPUSH_ENABLED)."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Skip-if met: the task scope does not call for full verification (the dispatch asks for the gate run, not `make verify`). make verify = ruff license gitleaks test. In this run lint, gitleaks and test ran as separate gates, and so did license-check; `make license` differs from license-check only by running --fix first. Caller may rule whether the composite run is owed."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Skip-if met: this run opens no MR (MR creation is a separate handoff). Owed before the MR: it needs the local stack (docker compose up -d, superadmin fixtures, ~/.codemie/test-harness.json, ENV=local Bearer-hijack patch). The auto_epm-cdme_vcs bot fails checks 3.1/3.2 unless the MR description has a '## Test harness' section with this command's terminal summary."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 230,
+      "command": "rc=0; for c in $(git rev-list b27bf5ece8acb55591900395d5820cfeb2e719e3..HEAD); do git log -1 --format=%B \"$c\" > \"$TMPDIR/commit-msg-$c.txt\"; echo \"== $c\"; bash scripts/git-hooks/commit_msg.sh \"$TMPDIR/commit-msg-$c.txt\"; r=$?; echo \"exit=$r\"; [ $r -ne 0 ] && rc=1; done; exit $rc",
+      "exit_code": 0,
+      "notes": "Ran the codemie-commit-msg hook (.pre-commit-config.yaml) on both branch commits (dc090eaef8, 818e8c214b); each exited 0 (EPMCDME-<n>: subject prefix)."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 2037,
+      "command": "PATH=$HOME/Library/Caches/pypoetry/virtualenvs/codemie-MwrrFDvB-py3.12/bin:$PATH bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Ran the codemie-pre-push hook script in a non-login shell per the dispatch (venv python3 3.12.9 first on PATH, proxy vars unset), inside the sandbox. 'src/external/alembic/versions: 232 version file(s), OK', 'src/external/alembic_cli_analytics/versions: 15 version file(s), OK', merged with origin/main (= merge_base b27bf5ece8). It also scanned the git-ignored output/playwright/.../snapshot copies: OK. The opt-in pytest and Sonar steps skipped themselves ('[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.'); the test and sonar-local gates cover them. Mismatch: the committed hook entry is `bash -lc 'bash scripts/git-hooks/pre_push.sh ...'`. On this machine the login shell resets PATH so `python3` is /usr/bin/python3 3.9.6 (rechecked this run), and check_alembic_heads.py needs >= 3.10. Attempts 1-2 recorded that the verbatim entry fails with a TypeError. A push with installed hooks hits that until the login PATH has python3 >= 3.10. That is environmental; neither script is in this diff."
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "external commit-status context 'ci-pipeline' awaited by wait-ci-init (.gitlab-ci.yml)",
+      "exit_code": null,
+      "notes": "External infrastructure, cannot run locally. .gitlab-ci.yml runs only on merge_request_event. For MRs to main, wait-ci-init (remote template epm-cdme/codemie-gitlab-templates@0.1.2) blocks on this context, which is produced outside this repo. pre_push.sh says that pipeline repeats the Alembic heads check against a fresh main. Guide mismatch: quality-gates.md 'After merge' says no pipeline runs these gates, but .gitlab-ci.yml gates MRs to main on this context. Only CI can settle it."
+    },
+    {
+      "id": "compliance-report",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "external commit-status context 'compliance-report' awaited by wait-ci-init (.gitlab-ci.yml)",
+      "exit_code": null,
+      "notes": "External infrastructure, cannot run locally. wait-ci-init waits for this context. quality-gates.md ties it to the auto_epm-cdme_vcs bot, which checks the MR description text, including the '## Test harness' section. Settled only at MR time."
+    }
+  ],
+  "failures": {}
+}

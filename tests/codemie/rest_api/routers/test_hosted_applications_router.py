@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
@@ -35,9 +35,11 @@ from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.hosted_apps_gateway import management as hosted_management
 from codemie.hosted_apps_gateway.management import HostedManagementBodyBoundary
+from codemie.repository.hosted_applications.repository import HostedApplicationRepository
 from codemie.rest_api import main
+from codemie.rest_api.models.hosted_application_requests import AppCreate
 from codemie.rest_api.security.authentication import authenticate
-from codemie.rest_api.security.hosted_applications import hosted_identity
+from codemie.rest_api.security.hosted_applications import HostedActor, hosted_identity
 from codemie.rest_api.security.user import User
 from codemie.service.hosted_applications.grant_descriptor import MANAGERS_ONLY
 
@@ -45,10 +47,10 @@ UI = "https://codemie.example.com"
 APP = getattr(main.app, "management", main.app)  # the FastAPI application behind optional host dispatch
 
 
-def identity():
+def identity(principal: str = "user-1") -> VerifiedIdentityContext:
     now = datetime.now(timezone.utc)
     return VerifiedIdentityContext(
-        "user-1", "local_jwt", now - timedelta(seconds=5), now + timedelta(hours=1), b"a" * 32
+        principal, "local_jwt", now - timedelta(seconds=5), now + timedelta(hours=1), b"a" * 32
     )
 
 
@@ -159,6 +161,86 @@ def test_mutations_require_json_and_browser_provenance(client, signed_in, header
     assert response.status_code == status
     assert hosted(response)["code"] == code
     create_app.assert_not_awaited()
+
+
+CLI_SSO = {"Cookie": "codemie_access_token=t", "X-CodeMie-Client": "codemie-cli", "Content-Type": "application/json"}
+
+
+def sign_in(recorded: str | None = "user-1", user_type: str = "regular") -> VerifiedIdentityContext | None:
+    """Authenticate as user-1 and record a hosted sign-in of ``recorded`` (None records none); returns it."""
+    context = identity(recorded) if recorded else None
+
+    def user(request: Request) -> User:
+        if context is not None:
+            request.state.hosted_identity = context
+        return User(id="user-1", username="user-1", name="User", user_type=user_type)
+
+    APP.dependency_overrides[authenticate] = user
+    return context
+
+
+APP_BODY = {"name": "App", "description": "Text", "project": "team-a"}
+CLI_WRITES = {
+    "create": ("create_app", "/v1/hosted-applications", APP_BODY, 201),
+    # A route the ticket does not name.
+    "share": ("share", f"/v1/hosted-applications/{uuid4()}/share", {"user_ids": ["user-2"]}, 200),
+}
+
+
+@pytest.mark.parametrize("route", list(CLI_WRITES))
+def test_cli_sso_write_runs_under_recorded_identity(client, route):
+    name, path, body, status = CLI_WRITES[route]
+    service = AsyncMock(return_value={"id": "app-1"})
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(**{name: service}))
+    recorded = sign_in()
+    response = client.post(path, json=body, headers={**CLI_SSO, "Idempotency-Key": str(uuid4())})
+    assert response.status_code == status, response.text
+    assert service.await_args.args[0].identity is recorded
+
+
+@pytest.mark.parametrize("origin", ["https://attacker.example", "https://v-" + "a" * 32 + ".content.net"])
+def test_browser_shaped_writes_refused_on_share(client, origin):
+    share = AsyncMock(return_value={"shared_with": []})
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(share=share))
+    sign_in()
+    headers = {**CLI_SSO, "Origin": origin, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+    response = client.post(f"/v1/hosted-applications/{uuid4()}/share", json={"user_ids": ["user-2"]}, headers=headers)
+    assert response.status_code == 403 and hosted(response)["code"] == "CSRF_REJECTED"
+    share.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("recorded", "user_type", "extra", "status", "code"),
+    [
+        ("user-1", "external", {}, 403, "ACCOUNT_NOT_SUPPORTED"),
+        (None, "regular", {}, 401, "AUTHENTICATION_REQUIRED"),
+        ("user-2", "regular", {}, 401, "AUTHENTICATION_REQUIRED"),
+        ("user-1", "regular", {"x-bind-key": "k"}, 401, "AUTHENTICATION_REQUIRED"),
+        ("user-1", "regular", {"user-id": "user-1"}, 401, "AUTHENTICATION_REQUIRED"),
+    ],
+    ids=["external", "no-identity", "other-identity", "bind-key", "user-id"],
+)
+def test_cli_shape_keeps_identity_refusals(client, recorded, user_type, extra, status, code):
+    entered = []
+
+    async def create_app(actor: HostedActor, body: AppCreate, key: str) -> dict[str, str]:
+        repository = HostedApplicationRepository(None, secret=b"s" * 48, quota_bytes=1)
+        async with repository.transaction(actor.user, actor.identity, write=True):
+            entered.append(actor)
+        return {"id": "never"}
+
+    service = AsyncMock(side_effect=create_app)
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(create_app=service))
+    sign_in(recorded, user_type)
+    response = client.post(
+        "/v1/hosted-applications",
+        json=APP_BODY,
+        headers={**CLI_SSO, **extra, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == status and hosted(response)["code"] == code
+    assert entered == []
+    if code == "ACCOUNT_NOT_SUPPORTED":
+        service.assert_not_awaited()
 
 
 def test_usage_reports_the_quota_row_read_quota_returns(client, signed_in):
