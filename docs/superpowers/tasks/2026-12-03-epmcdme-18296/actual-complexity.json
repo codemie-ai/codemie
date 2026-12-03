@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 11,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Change sits in the save-time contract simulator's iteration-head handling: a transform head is now evaluated against the point without the iteration-item unknown marker, while fan-out still carries the item context. The semantics are subtle (ERROR vs UNVERIFIED outcome across iteration branches) with no security or performance surface; mitigated by new pinning tests in the existing simulate test module." },
+    { "dimension": "component_scope", "reason": "One component (workflow contracts simulator) — a localized branch in simulate.py plus a doc/constant clarification in simulate_model.py; no layer boundary crossed." },
+    { "dimension": "file_change_estimate", "reason": "3 files changed (2 source, 1 test), 75 insertions / 6 deletions, all in the workflows contracts area and its test directory. Closest calibration example s/epmcdme-10102 (3 files, total 11) agrees." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

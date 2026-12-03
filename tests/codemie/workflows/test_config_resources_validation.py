@@ -1396,7 +1396,7 @@ def test_validate_raises_for_only_mcp_problems_with_source_yaml_lines(
 
 # --- EPMCDME-18260: unreachable tool-node MCP server as a structured issue ---
 
-_PROBE = "codemie.service.mcp.toolkit_service.MCPToolkitService.get_mcp_server_tools"
+_PROBE = "codemie.workflows.validation.resources.MCPToolkitService.get_mcp_server_tools"
 _CATALOG = "codemie.workflows.validation.resources.build_catalog_map"
 
 

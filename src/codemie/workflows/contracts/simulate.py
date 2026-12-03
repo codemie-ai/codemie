@@ -42,7 +42,7 @@ import dataclasses
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from codemie.workflows.contracts.abstract_context import (
     INITIAL_INPUT_SOURCE,
@@ -163,6 +163,14 @@ class _Facts:
     capped: bool = False
 
 
+def _with_iteration_item(point: Point) -> Point:
+    """AC-9: the runtime writes the iteration item into the store on the head (base_node.py:752-756), so the transition
+    and every later node see it."""
+    if not point.first_in_iteration:
+        return point
+    return cast(Point, dataclasses.replace(point, context=mark_item_unknown(point.context)))
+
+
 class _Simulation:
     """One pass. Never shared between calls: every piece of state here belongs to a single `simulate_workflow`."""
 
@@ -271,20 +279,26 @@ class _Simulation:
             facts = self._state_facts(node)
             if facts.capped:
                 break
+            item_point = _with_iteration_item(point)
             if emit:
-                self.depths[node] = point.iteration_depth
-                self.records.emit_convergence(node, point.notes)
-                self._evaluate_state(node, point, facts, cycle)
-            result = self._transition(node, point, facts, emit=emit)
+                self._emit_state(node, point, item_point, facts, cycle)
+            result = self._transition(node, item_point, facts, emit=emit)
             if not emit:
                 collect_cycle_effect(collected, result.context, members)
                 if not facts.effect.known_source and facts.effect.writes_context:
                     unknown.append(node)
-            self._fan_out(node, point, result, facts, members, local, emit=emit)
+            self._fan_out(node, item_point, result, facts, members, local, emit=emit)
             if self.cap_reached:
                 break
         collected.unknown_sources = tuple(unknown)
         return collected
+
+    def _emit_state(self, node: str, point: Point, item_point: Point, facts: _Facts, cycle: CycleEffect | None) -> None:
+        self.depths[node] = point.iteration_depth
+        self.records.emit_convergence(node, point.notes)
+        # AC-9: a transform head never reads the iteration item (transform_node.py:207-209).
+        evaluated = point if facts.effect.kind is NodeKind.TRANSFORM else item_point
+        self._evaluate_state(node, evaluated, facts, cycle)
 
     def _fan_out(  # noqa: PLR0913 - keyword-only builder/internal helper; a parameter object would add indirection without clarity
         self,
@@ -311,7 +325,7 @@ class _Simulation:
     ) -> Arrival:
         appends = bool(getattr(getattr(self.graph.nodes[node], "next", None), "append_to_context", False))
         if edge.kind is EdgeKind.ITERATION:
-            branch = mark_item_unknown(result.iteration_context or result.context)
+            branch = result.iteration_context or result.context
             tag = (*point.tag, (EdgeKind.ITERATION.value, node, edge.target))
             return Arrival(node, tag, branch, appends, frozenset(), first_in_iteration=True)
         if edge.kind is EdgeKind.PARALLEL:

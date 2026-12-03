@@ -41,7 +41,8 @@ TOOL_ARGS_PATH = "tool_args"
 # Path of a producer-side contract-form finding.
 OUTPUT_SCHEMA_PATH = "output_schema"
 # Source name of the iteration item: its keys cannot be known at save time (AC-9), so it is an unknown source for the
-# first node of a branch and, through `unknown_contribution`, for the rest of that branch.
+# first node of a branch (except a transform, which never reads it) and, through `unknown_contribution`, for the rest
+# of that branch.
 ITERATION_ITEM_SOURCE = "iteration_item"
 
 REASON_OK = "ok"

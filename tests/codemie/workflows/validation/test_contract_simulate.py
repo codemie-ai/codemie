@@ -852,6 +852,64 @@ def test_ac9_requirement_on_an_item_field_is_unverified_on_the_first_node():
     assert ITERATION_ITEM_SOURCE in finding.record.provenance.sources_checked
 
 
+DOC_EXTRACT_CONFIG = {"mappings": [{"output_field": "out", "type": "extract", "source_path": "doc"}]}
+
+
+@pytest.mark.parametrize("unknown_initial_input", [True, False])
+def test_ac9_transform_first_node_absent_field_is_an_error(unknown_initial_input):
+    first = WorkflowState(
+        id="branch",
+        custom_node_id="transform-1",
+        input_schema=_schema({"missing_field": "string"}),
+        next={"state_id": "after"},
+    )
+
+    result = simulate_workflow(
+        _filtered_field_states(first),
+        custom_nodes=[_transform(DOC_EXTRACT_CONFIG)],
+        unknown_initial_input=unknown_initial_input,
+    )
+
+    finding = _findings(result, "branch", "input_schema.missing_field")[0]
+    assert (finding.record.outcome, finding.reason) == (Outcome.ERROR, REASON_NOT_GUARANTEED)
+    assert ITERATION_ITEM_SOURCE not in finding.record.provenance.sources_checked
+
+
+def test_ac9_node_after_a_transform_head_still_sees_the_item():
+    states = _filtered_field_states(
+        WorkflowState(id="branch", custom_node_id="transform-1", next={"state_id": "second"})
+    )
+    states[-1] = _needs("second", {"title": "string"}, {"state_id": "after"})
+    states.append(_state("after"))
+
+    result = simulate_workflow(states, custom_nodes=[_transform(DOC_EXTRACT_CONFIG)])
+
+    finding = _findings(result, "second", "input_schema.title")[0]
+    assert (finding.record.outcome, finding.reason) == (Outcome.UNVERIFIED, REASON_UNKNOWN_SOURCE_ON_PATH)
+    assert ITERATION_ITEM_SOURCE in finding.record.provenance.sources_checked
+
+
+def test_ac9_nested_transform_head_absent_field_stays_unverified():
+    states = _iteration_states()
+    states[2] = _state(
+        "branch",
+        {"state_id": "inner", "iter_key": "rows", "include_in_iterator_context": ["none"]},
+        output_schema=_schema({"rows": "array"}),
+    )
+    states.append(
+        WorkflowState(
+            id="inner",
+            custom_node_id="transform-1",
+            input_schema=_schema({"missing_field": "string"}),
+            next={"state_id": "after"},
+        )
+    )
+
+    result = simulate_workflow(states, custom_nodes=[_transform(DOC_EXTRACT_CONFIG)])
+
+    assert _findings(result, "inner", "input_schema.missing_field")[0].record.outcome is Outcome.UNVERIFIED
+
+
 def test_ac9_nested_iteration_sees_the_parent_context_unfiltered():
     states = _iteration_states()
     states[2] = _state(
@@ -1101,8 +1159,10 @@ def test_ac9_transform_inside_an_iteration_branch_reads_the_filtered_context():
 
     result = simulate_workflow(states, custom_nodes=[_transform(config)])
 
+    # EPMCDME-18296: a transform head never reads the iteration item, so a field nobody produces is an ERROR.
     finding = _findings(result, "branch", "config.mappings[0].source_path")[0]
-    assert (finding.record.outcome, finding.reason) == (Outcome.UNVERIFIED, REASON_UNKNOWN_SOURCE_ON_PATH)
+    assert (finding.record.outcome, finding.reason) == (Outcome.ERROR, REASON_NOT_GUARANTEED)
+    assert ITERATION_ITEM_SOURCE not in finding.record.provenance.sources_checked
 
 
 # --- AC-10: output spread -----------------------------------------------------------------------

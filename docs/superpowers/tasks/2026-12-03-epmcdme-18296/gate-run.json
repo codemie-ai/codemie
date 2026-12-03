@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18296",
+  "head": "6c997820fc6bcdccaec47d5b1323310437c59729",
+  "runner": "custom",
+  "started_at": "2026-12-03T07:44:52Z",
+  "completed_at": "2026-12-03T07:50:57Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1130,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "also covers pre-commit hook steps (ruff staged + ruff check)"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5295,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1091,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "also covers pre-commit hook license step"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 20406,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "14 leaks, all in gitignored local artifacts of other task dirs (docs/superpowers/tasks/2026-11-09-epmcdme-1650{3,4}-fix-cx/*.local.*); none in this branch's diff"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1145,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "nothing staged: 'scanned ~0 bytes (0)'; runs for real on next commit with staged changes"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 272904,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "9 failed, 43049 passed; all failures in tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py and test_live_foreground_agent_attribution.py (outside diff); pre-push hook runs same suite with --ignore=tests/enterprise/"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 82,
+      "command": "make sonar-local",
+      "exit_code": 2,
+      "notes": "'sonar-scanner was not found. Install the official SonarScanner CLI or set SONAR_SCANNER_PATH.' (prerequisite failure per guide Fail criteria); also the pre-push hook step"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skip if: scope does not call for full verification; its components ruff/license/gitleaks/test were run individually"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 90,
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg> (each commit d4b35fb856..HEAD)",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 2673,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "pre-push hook step 0; not documented in guide"
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml wait-ci-init (remote template)",
+      "notes": "waits on remote contexts ci-pipeline/compliance-report; only GitLab can settle it"
+    }
+  ],
+  "failures": {
+    "gitleaks": "Secret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.530639\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.log\nLine:        646\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.log:generic-api-key:646\n\nFinding:     E           KeyError: '\u001b[1;3;mREDACTED\u001b[0m'\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.708966\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.log\nLine:        1555\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.log:generic-api-key:1555\n\nFinding:     ...\"><failure message=\"KeyError: '\u001b[1;3;mREDACTED\u001b[0m'\">@pytest.mark.async...\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.530639\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml\nLine:        101\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml:generic-api-key:101\n\nFinding:     E           KeyError: '\u001b[1;3;mREDACTED\u001b[0m'\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.530639\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml\nLine:        128\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml:generic-api-key:128\n\nFinding:     ...\"><failure message=\"KeyError: '\u001b[1;3;mREDACTED\u001b[0m'\">@pytest.mark.async...\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.708966\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml\nLine:        788\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml:generic-api-key:788\n\nFinding:     E           KeyError: '\u001b[1;3;mREDACTED\u001b[0m'\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.708966\nFile:        /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml\nLine:        826\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-09-epmcdme-16504-fix-cx/qa-final-broad.local.xml:generic-api-key:826\n\n\u001b[90m7:45AM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mscanned ~114957405 bytes (114.96 MB) in 20.1s\u001b[0m\n\u001b[90m7:45AM\u001b[0m \u001b[33mWRN\u001b[0m \u001b[1mleaks found: 14\u001b[0m\nmake: *** [gitleaks] Error 1",
+    "test": "    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::TestScheduleCredentialValidation::test_validate_schedule_credential_no_schedule\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/tests/codemie/rest_api/routers/test_settings_cron_validation.py:135: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::TestScheduleCredentialValidation::test_validate_schedule_credential_non_string_value\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/tests/codemie/rest_api/routers/test_settings_cron_validation.py:147: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py: 10 warnings\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/tests/codemie/rest_api/routers/test_settings_cron_validation.py:242: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[UTC+2]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[Bad/Zone]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[not_a_timezone]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[]\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/src/codemie/rest_api/models/index.py:136: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_timezone_string(self.timezone)\n\ntests/codemie/rest_api/routers/test_settings_transfer.py::test_transfer_both_flags_false_returns_422\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/src/codemie/rest_api/routers/settings.py:154: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    return SettingsTransferService.transfer(\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:333: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:726: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /Users/Oleksandr_Cherevach/work/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:427: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\n= 9 failed, 43049 passed, 1059 skipped, 6 xfailed, 758 warnings in 269.36s (0:04:29) =\nmake: *** [test] Error 1",
+    "sonar-local": "[sonar-local] Using SonarQube project \"codemie\" from .sonarlint/connectedMode.json.\n[sonar-local] Running analysis for branch \"EPMCDME-18296\".\n[sonar-local] Skipping test run (SONAR_SKIP_TESTS is set). Using existing coverage.xml.\n[sonar-local] sonar-scanner was not found. Install the official SonarScanner CLI or set SONAR_SCANNER_PATH.\nmake: *** [sonar-local] Error 1"
+  }
+}
