@@ -1,0 +1,75 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: 0 blocking findings, 1 deferred pre-existing issue (broad except in credential_validator.py:192, out of scope)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: 0 blocking findings, 1 deferred pre-existing issue (broad except in credential_validator.py:192, out of scope)."
+    }
+  ],
+  "reviewed_head": "14e3be310f0b940c0930b06dfa622bfedfde043b",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "No spec/story was available (acceptance lens had nothing to run against), so confidence is capped at low. The one-line widening of the Git credential check (token OR private_key+app_id) matches the task exactly and the sole edge-case finding is correctly scoped. That finding — the broad except-Exception block defaulting to is_valid=True on a Credentials ValidationError — is real but pre-exists this change (unchanged since the initial commit; this diff only touched line 173) and is deferred rather than blocking. Zero findings dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/assistant/credential_validator.py",
+      "line": 192,
+      "title": "Broad except swallows credential validation errors",
+      "problem": "The except Exception block at lines 192-195 catches any error raised while resolving Git credentials, including a Pydantic ValidationError from Credentials' cross-field validator when stored auth_type mismatches app_id/private_key/token, and defaults to is_valid=True.",
+      "preexisting": "This try/except block pre-dates EPMCDME-16952, which only widened the is_valid expression on line 173; task scope was limited to that check and its tests."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Compact profile omits standards review; no guide dispatched this round."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Compact profile omits standards review; no guide dispatched this round."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Compact profile omits standards review; no guide dispatched this round."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "No spec/story was available (acceptance lens had nothing to run against), so confidence is capped at low. The one-line widening of the Git credential check (token OR private_key+app_id) matches the task exactly and the sole edge-case finding is correctly scoped. That finding — the broad except-Exception block defaulting to is_valid=True on a Credentials ValidationError — is real but pre-exists this change (unchanged since the initial commit; this diff only touched line 173) and is deferred rather than blocking. Zero findings dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

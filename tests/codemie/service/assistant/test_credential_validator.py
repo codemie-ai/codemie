@@ -157,18 +157,22 @@ def test_validate_tool_credentials_no_config_class(mock_metadata_service, mock_u
 
 
 @pytest.mark.parametrize(
-    "toolkit,creds_exist,creds_complete,expected_valid",
+    "toolkit,creds_exist,token,private_key,app_id,expected_valid",
     [
         # Git toolkit
-        (ToolSet.GIT, True, True, True),
-        (ToolSet.GIT, True, False, False),  # Missing token
-        (ToolSet.GIT, False, False, False),
+        (ToolSet.GIT, True, "test-token", None, None, True),
+        (ToolSet.GIT, True, None, "test-private-key", 12345, True),
+        (ToolSet.GIT, True, None, "test-private-key", None, False),
+        (ToolSet.GIT, True, None, None, None, False),
+        (ToolSet.GIT, False, None, None, None, False),
         # Plugin toolkit
-        (ToolSet.PLUGIN, True, True, True),
-        (ToolSet.PLUGIN, False, False, False),
+        (ToolSet.PLUGIN, True, None, None, None, True),
+        (ToolSet.PLUGIN, False, None, None, None, False),
     ],
     ids=[
         "git_with_valid_credentials",
+        "git_with_github_app_credentials",
+        "git_with_partial_github_app_credentials",
         "git_with_incomplete_credentials",
         "git_without_credentials",
         "plugin_with_valid_credentials",
@@ -183,7 +187,9 @@ def test_internal_toolkit_validation(
     mock_user,
     toolkit,
     creds_exist,
-    creds_complete,
+    token,
+    private_key,
+    app_id,
     expected_valid,
 ):
     """Test validation for internal toolkits (Git, Plugin)."""
@@ -194,7 +200,9 @@ def test_internal_toolkit_validation(
         if creds_exist:
             mock_creds = Mock()
             mock_creds.url = "https://github.com/test/repo"
-            mock_creds.token = "test-token" if creds_complete else None
+            mock_creds.token = token
+            mock_creds.private_key = private_key
+            mock_creds.app_id = app_id
             mock_settings_service.get_git_creds.return_value = mock_creds
         else:
             mock_settings_service.get_git_creds.return_value = None

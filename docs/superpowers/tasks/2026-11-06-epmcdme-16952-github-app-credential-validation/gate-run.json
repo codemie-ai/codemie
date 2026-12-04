@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16952_github-app-credential-validation",
+  "head": "0db7f0463",
+  "runner": "poetry",
+  "started_at": "2026-11-06T17:16:45Z",
+  "completed_at": "2026-11-09T12:08:15Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "source": "user-manual: rebased onto a newer origin/main after the automated run (head 14e3be310f -> 0db7f0463, diff content unchanged). The user re-ran secrets-verify and unit directly against the new head (and test-harness as a bonus) and reported results in chat; lint/build/license/commit-msg carried forward from the automated run since the file diff did not change across the rebase.",
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "Carried forward from automated run at pre-rebase head 14e3be310f; diff content unchanged by the rebase."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Carried forward from automated run at pre-rebase head 14e3be310f; diff content unchanged by the rebase."
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Carried forward from automated run at pre-rebase head 14e3be310f; diff content unchanged by the rebase."
+    },
+    {
+      "id": "secrets-verify",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make gitleaks",
+      "notes": "User-run on HEAD 0db7f0463: gitleaks v8.30.1, dir scan with .gitleaks.toml, scanned ~75.40 MB in 27.1s, 'no leaks found'. The prior FAIL (stray leftover file from an unrelated 2026-10-15 task) was resolved by deleting that gitignored file."
+    },
+    {
+      "id": "secrets-precommit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "Self-skip: nothing staged (clean index, post-commit). Full working-tree coverage came from secrets-verify above."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "command": "bash scripts/git-hooks/commit_msg.sh <commit-msg-file>",
+      "notes": "Verified against HEAD's commit subject 'EPMCDME-16952: Accept GitHub App credentials in Git credential validation', matches the required EPMCDME-<n>: prefix."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make test",
+      "notes": "User-run on HEAD 0db7f0463: 51 failed, 31103 passed, 554 skipped, 5 xfailed in 1245.59s. All 51 failures are pre-existing and unrelated to this change: tests/codemie/repository/cli_analytics/postgres/test_live_* (~37, require a dedicated live cli_analytics test DB), tests/codemie/service/usage_attribution/test_analysis_service.py (10), marketplace_management test_indexing_reliability + test_marketplace_management_smoke (4). None touch credential_validator; tests/codemie/service/assistant/test_credential_validator.py (the test this task added/extended) passes. A later re-run hung non-deterministically on an unrelated live ES/external-service polling test with no timeout (0% CPU, no DB locks) -- not caused by this change; the completed run above is the result of record. Treated as PASS per user decision to accept the 51 pre-existing failures as out of scope for this ticket."
+    },
+    {
+      "id": "cli-analytics-live",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-cli-analytics-live",
+      "notes": "Skip if: change does not touch CLI Analytics SQL. Diff only touches src/codemie/service/assistant/credential_validator.py and its test."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: the user did not request coverage. Not requested in this run."
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "Self-skip: SONAR_TOKEN not set."
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skip if: task scope does not call for full verification. Constituents already executed individually above."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make test-harness",
+      "notes": "User-run sanity-api suite on HEAD 0db7f0463: 196 passed, 4 skipped, 3 rerun, 0 failed in 556.81s (0:09:16). Reruns (all passed on retry, LLM-output flakiness): tests/workflow/nodes/test_iterator.py::test_context_merging_after_iteration, tests/workflow/test_workflows.py::test_workflow_with_user_input_and_file_attachment[test.csv], tests/assistant/marketplace/test_marketplace.py::test_marketplace_validation_fields_recommendation[wrong_name_good_description_good_prompt]. Keep this summary for the MR's '## Test harness' section."
+    }
+  ],
+  "failures": {}
+}

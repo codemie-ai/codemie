@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-11-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 8,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Change extends the existing is_valid boolean check in CredentialValidator._check_internal_toolkit_credentials with an additional OR branch for GitHub App credentials (private_key + app_id); same shape as the existing token check, but it sits in the Git credential/auth validation path, so it is bumped one notch over a pure copy-adapt change." },
+    { "dimension": "file_change_estimate", "reason": "2 files changed per diffstat (credential_validator.py modified, its test file modified with new parametrized cases) — no new files, fully localized to one module and its test." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from XS to S: change affects Git credential/authentication validation logic (red flag: affects authentication or authorization)."
+  ],
+  "split_recommendation": null
+}

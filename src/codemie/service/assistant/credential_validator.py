@@ -171,7 +171,7 @@ class CredentialValidator:
                     tool_config=tool_config,
                     assistant_id=assistant_id,
                 )
-                is_valid = bool(creds and creds.url and creds.token)
+                is_valid = bool(creds and creds.url and (creds.token or (creds.private_key and creds.app_id)))
                 logger.debug(f"Git credentials validation result: is_valid={is_valid}, assistant_id={assistant_id}")
                 return ValidationResult(is_valid=is_valid, credential_type="Git")
 
