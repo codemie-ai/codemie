@@ -35,6 +35,9 @@ import pytest
 import json
 from unittest.mock import Mock, patch, MagicMock
 from pydantic import BaseModel
+from typing import Optional
+
+from codemie_tools.base.codemie_tool import CodeMieTool
 
 from codemie.workflows.nodes.tool_node import ToolNode
 from codemie.workflows.constants import (
@@ -45,6 +48,28 @@ from codemie.workflows.constants import (
 )
 from codemie.core.workflow_models import WorkflowNextState, WorkflowState, WorkflowConfig, WorkflowTool
 from codemie.rest_api.models.assistant import MCPServerDetails
+from codemie.service.mcp.client import MCPConnectClient
+from codemie.service.mcp.models import MCPServerConfig, MCPToolContentItem, MCPToolInvocationResponse
+from codemie.service.mcp.toolkit import MCPTool
+
+
+class _NoArgs(BaseModel):
+    pass
+
+
+class _RealStepTool(CodeMieTool):
+    """A real CodeMieTool, so the real apply_tokens_limit runs."""
+
+    name: str = "test_tool"
+    description: str = "real tool for tool node tests"
+    args_schema: type[BaseModel] = _NoArgs
+    output: str = ""
+
+    def execute(self, *args, **kwargs):
+        return self.output
+
+
+LONG_TEXT = "alpha beta gamma delta " * 9000
 
 
 @pytest.fixture
@@ -976,16 +1001,18 @@ def test_tc_tnc_013_mcp_tool_node_enforces_tokens_size_limit(
 
     mock_tool_config.mcp_server = mcp_server
 
-    large_output = "x" * 10000
-    truncated_output = "Tool output is truncated. Ratio limit/used_tokens: 0.5. Tool output: " + "x" * 100
+    class _McpArgs(BaseModel):
+        arg1: Optional[str] = None
 
-    mock_mcp_tool = Mock()
-    mock_mcp_tool.name = "test_tool"
-    mock_mcp_tool.args_schema = {"properties": {"arg1": {"type": "string"}}}
-    mock_mcp_tool.execute = Mock(return_value=large_output)
-    mock_mcp_tool.apply_tokens_limit = Mock(return_value=truncated_output)
-
-    mock_mcp_toolkit_service.get_mcp_server_tools = Mock(return_value=[mock_mcp_tool])
+    mcp_tool = MCPTool(
+        name="test_tool",
+        description="real MCP tool",
+        mcp_client=MagicMock(spec=MCPConnectClient),
+        mcp_server_config=MCPServerConfig(command="npx", args=[]),
+        args_schema=_McpArgs,
+    )
+    response = MCPToolInvocationResponse(content=[MCPToolContentItem(type="text", text=LONG_TEXT)])
+    mock_mcp_toolkit_service.get_mcp_server_tools = Mock(return_value=[mcp_tool])
 
     state_schema = {
         CONTEXT_STORE_VARIABLE: {},
@@ -1011,12 +1038,12 @@ def test_tc_tnc_013_mcp_tool_node_enforces_tokens_size_limit(
     )
 
     # Act
-    result = node._execute_mcp_tool(state_schema)
+    with patch.object(MCPTool, "execute", return_value=response):
+        result = node._execute_mcp_tool(state_schema)
 
-    # Assert — apply_tokens_limit was called with the raw execute() result
-    mock_mcp_tool.apply_tokens_limit.assert_called_once_with(large_output)
-    # Assert — truncated output is what the caller receives
-    assert result == truncated_output
+    # Assert — the default MCP limit applies through the real MCPTool
+    assert result.startswith("Tool output is truncated.")
+    assert len(result) < len(LONG_TEXT)
 
 
 @patch("codemie.workflows.nodes.tool_node.VirtualAssistantService")
@@ -1044,12 +1071,9 @@ def test_tc_tnc_014_regular_tool_node_no_limit_when_not_configured(
     mock_assistant.id = "assistant_temp_123"
     mock_virtual_assistant_service.create_from_tool_config = Mock(return_value=mock_assistant)
 
-    large_output = "y" * 10000
+    large_output = LONG_TEXT
 
-    mock_tool = Mock()
-    mock_tool.args_schema = {}
-    mock_tool.execute = Mock(return_value=large_output)
-    mock_tool.apply_tokens_limit = Mock()
+    mock_tool = _RealStepTool(output=large_output)
     mock_tools_service.find_tool_from_config = Mock(return_value=mock_tool)
     mock_toolkit_service.get_toolkit_methods = Mock(return_value=[])
 
@@ -1079,9 +1103,7 @@ def test_tc_tnc_014_regular_tool_node_no_limit_when_not_configured(
         # Act
         result = node._execute_regular_tool(state_schema)
 
-    # Assert — apply_tokens_limit must NOT be called when tokens_size_limit is None
-    mock_tool.apply_tokens_limit.assert_not_called()
-    # Assert — raw output is returned unmodified
+    # Assert — raw output is returned byte-identical when no step limit is set
     assert result == large_output
 
 
@@ -1107,19 +1129,13 @@ def test_tc_tnc_015_regular_tool_node_applies_limit_when_configured(
     returned to the caller.
     """
     # Arrange
-    mock_tool_config.tokens_size_limit = 5000
+    mock_tool_config.tokens_size_limit = 5
 
     mock_assistant = Mock()
     mock_assistant.id = "assistant_temp_123"
     mock_virtual_assistant_service.create_from_tool_config = Mock(return_value=mock_assistant)
 
-    large_output = "z" * 10000
-    truncated_output = "Tool output is truncated. Ratio limit/used_tokens: 0.5. Tool output: " + "z" * 100
-
-    mock_tool = Mock()
-    mock_tool.args_schema = {}
-    mock_tool.execute = Mock(return_value=large_output)
-    mock_tool.apply_tokens_limit = Mock(return_value=truncated_output)
+    mock_tool = _RealStepTool(output=LONG_TEXT)
     mock_tools_service.find_tool_from_config = Mock(return_value=mock_tool)
     mock_toolkit_service.get_toolkit_methods = Mock(return_value=[])
 
@@ -1149,12 +1165,72 @@ def test_tc_tnc_015_regular_tool_node_applies_limit_when_configured(
         # Act
         result = node._execute_regular_tool(state_schema)
 
-    # Assert — tool.tokens_size_limit was overridden with the configured value
-    assert mock_tool.tokens_size_limit == 5000
-    # Assert — apply_tokens_limit was called with the raw execute() result
-    mock_tool.apply_tokens_limit.assert_called_once_with(large_output)
-    # Assert — truncated output is returned
-    assert result == truncated_output
+    # Assert — the step limit was applied and the notice names its source
+    assert mock_tool.tokens_size_limit == 5
+    assert result.startswith("Tool output is truncated.")
+    assert "5 tokens" in result
+    assert "workflow tool step tokens_size_limit" in result
+    assert "INCOMPLETE" in result
+
+
+@patch("codemie.workflows.nodes.tool_node.MCPToolkitService")
+@patch("codemie.workflows.nodes.tool_node.config")
+def test_mcp_step_limit_overrides_the_mcp_default(
+    mock_config,
+    mock_mcp_toolkit_service,
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_user,
+    mock_workflow_config,
+    mock_tool_config,
+):
+    """An MCP step with its own tokens_size_limit truncates at that limit and records its source."""
+    mock_config.MCP_CONNECT_ENABLED = True
+    mcp_server = Mock(spec=MCPServerDetails)
+    mcp_server.name = "test_mcp"
+    mcp_server.enabled = True
+    mcp_server.config = Mock()
+    mcp_server.config.single_usage = False
+    mock_tool_config.mcp_server = mcp_server
+    mock_tool_config.tokens_size_limit = 5
+
+    class _McpArgs(BaseModel):
+        arg1: Optional[str] = None
+
+    mcp_tool = MCPTool(
+        name="test_tool",
+        description="real MCP tool",
+        mcp_client=MagicMock(spec=MCPConnectClient),
+        mcp_server_config=MCPServerConfig(command="npx", args=[]),
+        args_schema=_McpArgs,
+    )
+    response = MCPToolInvocationResponse(content=[MCPToolContentItem(type="text", text=LONG_TEXT)])
+    mock_mcp_toolkit_service.get_mcp_server_tools = Mock(return_value=[mcp_tool])
+
+    node = ToolNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=WorkflowState(
+            id="tool_node",
+            task="Execute MCP tool",
+            next=WorkflowNextState(state_id="next"),
+            tool_id="tool_1",
+            tool_args={"arg1": "test"},
+        ),
+        workflow_config=mock_workflow_config,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+
+    with patch.object(MCPTool, "execute", return_value=response):
+        result = node._execute_mcp_tool({CONTEXT_STORE_VARIABLE: {}, MESSAGES_VARIABLE: []})
+
+    assert mcp_tool.tokens_size_limit == 5
+    assert mcp_tool.tokens_size_limit_source == "workflow tool step tokens_size_limit"
+    assert result.startswith("Tool output is truncated.")
+    assert "limit/used_tokens" in result
 
 
 def test_tc_tnc_013_input_key_resolves_args_from_sub_namespace(

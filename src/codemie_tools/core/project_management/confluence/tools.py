@@ -21,7 +21,7 @@ from atlassian import Confluence
 from markdownify import markdownify
 from pydantic import BaseModel, Field
 
-from codemie_tools.base.codemie_tool import CodeMieTool
+from codemie_tools.base.codemie_tool import DEFAULT_LIMIT_SOURCE, CodeMieTool
 from codemie_tools.base.file_tool_mixin import FileToolMixin
 from codemie_tools.base.generated_files import AttachmentCandidate, GeneratedFileSource, match_attachment
 from codemie_tools.base.http_result import HttpResult
@@ -87,6 +87,10 @@ class ConfluenceInput(BaseModel):
     )
 
 
+# Output cap of a page read while no tool output limit is configured (other calls keep the shared default).
+PAGE_READ_TOKENS_LIMIT = 20000
+
+
 class GenericConfluenceTool(CodeMieTool, FileToolMixin):
     script_callable = True
     config: ConfluenceConfig
@@ -145,28 +149,9 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
         is_markdown: bool = False,
         *args,
     ):
-        return self._perform(method, relative_url, params, is_markdown, narrow_output_limit=True)
+        return self._perform(method, relative_url, params, is_markdown)
 
-    def _execute_for_script(
-        self,
-        method: str,
-        relative_url: str,
-        params: Optional[str] = "",
-        is_markdown: bool = False,
-        *args,
-    ):
-        """Script path: the same request, but it never changes the tool's state (calls may run at the same time)."""
-        return self._perform(method, relative_url, params, is_markdown, narrow_output_limit=False)
-
-    def _perform(
-        self,
-        method: str,
-        relative_url: str,
-        params: Optional[str],
-        is_markdown: bool,
-        *,
-        narrow_output_limit: bool,
-    ):
+    def _perform(self, method: str, relative_url: str, params: Optional[str], is_markdown: bool):
         confluence = self._create_client()
 
         if self._is_attachment_operation(method, relative_url):
@@ -175,7 +160,7 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
         payload_params = parse_payload_params(params)
         if method == "GET":
             response = confluence.request(method=method, path=relative_url, params=payload_params, advanced_mode=True)
-            response_text = self.process_search_response(relative_url, response, narrow_output_limit)
+            response_text = self.process_search_response(relative_url, response)
         else:
             if relative_url.startswith(self.page_action_prefix) and is_markdown:
                 payload_params = prepare_page_payload(payload_params)
@@ -190,11 +175,22 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
         logger.debug(str(http_result))
         return http_result
 
-    def process_search_response(self, relative_url: str, response, narrow_output_limit: bool = True) -> str:
+    def _limit_output_content(self, output: Any) -> Any:
+        """A page read is cut at ``PAGE_READ_TOKENS_LIMIT`` while no limit is configured; any other call keeps the
+        shared default, and a configured limit applies to every call. The tool's own limit is never changed."""
+        if self.tokens_size_limit_source == DEFAULT_LIMIT_SOURCE and self._is_page_read(output):
+            return self._truncate_to_limit(output, min(self.tokens_size_limit, PAGE_READ_TOKENS_LIMIT))
+        return super()._limit_output_content(output)
+
+    def _is_page_read(self, output: Any) -> bool:
+        return (
+            isinstance(output, HttpResult)
+            and output.method == "GET"
+            and bool(re.match(self.page_search_pattern, output.url))
+        )
+
+    def process_search_response(self, relative_url: str, response) -> str:
         if re.match(self.page_search_pattern, relative_url):
-            if narrow_output_limit:
-                # Model path only: a page read is cut at a smaller output limit than the default.
-                self.tokens_size_limit = 20000
             body = markdownify(response.text, heading_style="ATX")
             return body
         return response.text

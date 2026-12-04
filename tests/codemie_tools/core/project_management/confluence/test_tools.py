@@ -16,7 +16,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from codemie.configs import config
 from codemie_tools.core.project_management.confluence.tools import GenericConfluenceTool, CONFLUENCE_TEST_URL
+
+WORKFLOW_SOURCE = "workflow limit_tool_output_tokens"
 
 
 class TestGenericConfluenceTool:
@@ -123,6 +126,8 @@ class TestGenericConfluenceTool:
         mock_response.text = "<h1>Test Page</h1><p>This is a test page</p>"
 
         tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
 
         # Execute
         result = tool.process_search_response("/rest/api/content/12345", mock_response)
@@ -130,7 +135,7 @@ class TestGenericConfluenceTool:
         # Assert
         assert "# Test Page" in result
         assert "This is a test page" in result
-        assert tool.tokens_size_limit == 20000
+        assert tool.tokens_size_limit == 100000
 
     @patch('codemie_tools.core.project_management.confluence.tools.Confluence')
     @patch('codemie_tools.core.project_management.confluence.tools.validate_creds')
@@ -218,3 +223,176 @@ class TestGenericConfluenceTool:
         # Execute and Assert
         with pytest.raises(AssertionError, match="Access denied"):
             tool._healthcheck()
+
+
+def _page_response(approx_tokens: int) -> MagicMock:
+    response = MagicMock()
+    response.status_code = 200
+    response.reason = "OK"
+    response.text = "<h1>Big Page</h1><p>" + "alpha beta gamma delta " * (approx_tokens // 4) + "</p>"
+    return response
+
+
+def _search_response(approx_tokens: int) -> MagicMock:
+    response = MagicMock()
+    response.status_code = 200
+    response.reason = "OK"
+    response.text = '{"results": [' + '{"title": "alpha beta gamma delta"},' * (approx_tokens // 8) + "{}]}"
+    return response
+
+
+@pytest.fixture
+def confluence_client():
+    with (
+        patch('codemie_tools.core.project_management.confluence.tools.Confluence') as confluence_class,
+        patch('codemie_tools.core.project_management.confluence.tools.validate_creds'),
+    ):
+        yield confluence_class.return_value
+
+
+class TestConfluenceOutputLimit:
+    PAGE_URL = "/rest/api/content/12345"
+    SEARCH_URL = "/rest/api/content/search"
+
+    def test_default_limit_is_the_shared_tool_default(self, confluence_config):
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        assert tool.tokens_size_limit == config.TOOL_TOKENS_SIZE_LIMIT
+        assert tool.tokens_size_limit_source == "tool default"
+
+    def test_unconfigured_non_page_output_keeps_the_shared_default(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _search_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        result = tool._run(method="GET", relative_url=self.SEARCH_URL, params="{}")
+
+        assert "Tool output is truncated." not in result
+        assert "INCOMPLETE" not in result
+
+    def test_unconfigured_non_page_output_truncates_at_the_shared_default(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _search_response(config.TOOL_TOKENS_SIZE_LIMIT + 5000)
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        result = tool._run(method="GET", relative_url=self.SEARCH_URL, params="{}")
+
+        assert f"limit of {config.TOOL_TOKENS_SIZE_LIMIT} tokens" in result
+
+    def test_unconfigured_page_read_does_not_cap_later_non_page_reads(self, confluence_client, confluence_config):
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        confluence_client.request.return_value = _page_response(25000)
+        tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+        confluence_client.request.return_value = _search_response(25000)
+        result = tool._run(method="GET", relative_url=self.SEARCH_URL, params="{}")
+
+        assert tool.tokens_size_limit == config.TOOL_TOKENS_SIZE_LIMIT
+        assert "Tool output is truncated." not in result
+
+    def test_configured_limit_below_page_cap_applies_to_page_read(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _page_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 5000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+
+        result = tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert "limit of 5000 tokens" in result
+        assert WORKFLOW_SOURCE in result
+
+    def test_configured_limit_equal_to_shared_default_is_not_capped_for_page_read(
+        self, confluence_client, confluence_config
+    ):
+        confluence_client.request.return_value = _page_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = config.TOOL_TOKENS_SIZE_LIMIT
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+
+        result = tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert "Tool output is truncated." not in result
+
+    def test_configured_limit_applies_to_non_page_output(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _search_response(8000)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 3000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+
+        result = tool._run(method="GET", relative_url=self.SEARCH_URL, params="{}")
+
+        assert "limit of 3000 tokens" in result
+
+    def test_configured_limit_survives_page_get(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _page_response(1000)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+
+        tool.execute(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert tool.tokens_size_limit == 100000
+
+    def test_page_larger_than_default_is_returned_in_full_under_configured_limit(
+        self, confluence_client, confluence_config
+    ):
+        confluence_client.request.return_value = _page_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+        assert tool.calculate_tokens_count(markdownify_text(confluence_client.request.return_value.text)) > 20000
+
+        result = tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert "truncated" not in result
+        assert "INCOMPLETE" not in result
+
+    def test_unconfigured_limit_still_truncates_large_page_at_20000(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _page_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        result = tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert "Tool output is truncated." in result
+        assert "20000 tokens" in result
+        assert "tool default" in result
+
+    def test_page_get_then_non_page_get_leaves_limit_unchanged(self, confluence_client, confluence_config):
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 70000
+        non_page = MagicMock(status_code=200, reason="OK", text='{"results": []}')
+
+        confluence_client.request.return_value = _page_response(1000)
+        tool.execute(method="GET", relative_url=self.PAGE_URL, params="{}")
+        confluence_client.request.return_value = non_page
+        tool.execute(method="GET", relative_url="/rest/api/search", params="{}")
+
+        assert tool.tokens_size_limit == 70000
+
+    @pytest.mark.parametrize("approx_tokens", [21000, 30000, 45000])
+    def test_several_large_pages_are_returned_in_full_under_100000_limit(
+        self, confluence_client, confluence_config, approx_tokens
+    ):
+        confluence_client.request.return_value = _page_response(approx_tokens)
+        tool = GenericConfluenceTool(config=confluence_config)
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = WORKFLOW_SOURCE
+
+        result = tool._run(method="GET", relative_url=self.PAGE_URL, params="{}")
+
+        assert "Tool output is truncated." not in result
+        assert result.count("alpha beta gamma delta") >= (approx_tokens // 4) - 1
+
+    def test_script_path_returns_raw_output(self, confluence_client, confluence_config):
+        confluence_client.request.return_value = _page_response(25000)
+        tool = GenericConfluenceTool(config=confluence_config)
+
+        result = tool.run_for_script({"method": "GET", "relative_url": self.PAGE_URL, "params": "{}"})
+
+        assert "Tool output is truncated." not in str(result)
+        assert "alpha beta gamma delta" in str(result)
+        assert tool.tokens_size_limit == config.TOOL_TOKENS_SIZE_LIMIT
+
+
+def markdownify_text(html: str) -> str:
+    from markdownify import markdownify
+
+    return markdownify(html, heading_style="ATX")

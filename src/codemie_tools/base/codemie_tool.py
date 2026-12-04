@@ -80,10 +80,31 @@ def _to_script_value(output: object) -> JsonValue:
     return str(output)
 
 
+DEFAULT_LIMIT_SOURCE = "tool default"
+ASSISTANT_LIMIT_SOURCE = "assistant tools_tokens_size_limit"
+
+
+def apply_assistant_tokens_limit(tool: object, limit: int | None) -> None:
+    """Apply an assistant-level tool output limit, unless a workflow limit was already propagated to the tool.
+
+    The assistant limit overrides per-tool defaults (incl. per-MCP-server) when set; a limit whose source starts with
+    ``workflow`` (workflow ``limit_tool_output_tokens`` or a tool step ``tokens_size_limit``) always wins.
+    """
+    if not limit or not hasattr(tool, 'tokens_size_limit'):
+        return
+    if str(getattr(tool, 'tokens_size_limit_source', '')).startswith('workflow'):
+        return
+    tool.tokens_size_limit = limit
+    if hasattr(tool, 'tokens_size_limit_source'):
+        tool.tokens_size_limit_source = ASSISTANT_LIMIT_SOURCE
+
+
 class CodeMieTool(BaseTool):
     base_name: Optional[str] = None
     handle_tool_error: bool = True
     tokens_size_limit: int = config.TOOL_TOKENS_SIZE_LIMIT
+    # Names the setting that produced ``tokens_size_limit``; shown in the truncation notice.
+    tokens_size_limit_source: str = DEFAULT_LIMIT_SOURCE
     throw_truncated_error: bool = False
     truncate_message: str = "Tool output is truncated."
     base_llm_model_name: str = "gpt-4.1-mini"
@@ -295,6 +316,11 @@ class CodeMieTool(BaseTool):
         Raises:
             TruncatedOutputError: If the output exceeds the token size limit and throwing errors is enabled.
         """
+        return self._truncate_to_limit(output, self.tokens_size_limit)
+
+    def _truncate_to_limit(self, output: Any, limit: int) -> Any:
+        """Truncate ``output`` to ``limit`` tokens. The tool's own ``tokens_size_limit`` is never changed, so a
+        tool that needs a different limit for one call passes it here."""
         encoding = get_encoding(self.base_llm_model_name)
 
         tokens = encoding.encode(str(output))
@@ -302,18 +328,20 @@ class CodeMieTool(BaseTool):
 
         logger.info(f"{self.name}: Tokens size of potential response: {token_count}")
 
-        if token_count <= self.tokens_size_limit:
+        if token_count <= limit:
             return output, token_count
 
         # Output exceeds token limit: calculate truncation details
-        truncate_ratio = self.tokens_size_limit / token_count
-        truncated_data = encoding.decode(tokens[: self.tokens_size_limit])
+        truncate_ratio = limit / token_count
+        truncated_data = encoding.decode(tokens[:limit])
         truncated_output = (
             f"{self.truncate_message} Ratio limit/used_tokens: {truncate_ratio}. Tool output: {truncated_data}"
+            f"{self._truncation_trailer(limit)}"
         )
         error_message = (
             f"{self.name} output is too long: {token_count} tokens. "
-            f"Ratio limit/used_tokens: {truncate_ratio} for output tokens {self.tokens_size_limit}"
+            f"Ratio limit/used_tokens: {truncate_ratio} for output tokens {limit} "
+            f"(limit source: {self.tokens_size_limit_source})"
         )
 
         logger.error(error_message)
@@ -322,6 +350,23 @@ class CodeMieTool(BaseTool):
             raise TruncatedOutputError(truncated_output)
 
         return truncated_output, token_count
+
+    def _truncation_trailer(self, limit: int) -> str:
+        """Notice appended to truncated output: the limit, where it comes from and that the output is incomplete."""
+        if self.tokens_size_limit_source == DEFAULT_LIMIT_SOURCE:
+            remedy = "Raising tools_tokens_size_limit or limit_tool_output_tokens lifts the limit."
+        else:
+            remedy = f"Raising {self.tokens_size_limit_source} lifts the limit."
+        return (
+            f"\n\n[Output INCOMPLETE: truncated to the limit of {limit} tokens "
+            f"(limit source: {self.tokens_size_limit_source}). Do not use this output to rewrite or write back "
+            f"a whole page or document. {remedy}]"
+        )
+
+    def apply_tokens_limit(self, output: Any) -> Any:
+        """Return ``output`` limited to ``tokens_size_limit`` (the token count is dropped)."""
+        limited, _ = self._limit_output_content(output)
+        return limited
 
     def _post_process_output_content(self, mcp_tool_output: Any, *args, **kwargs) -> Any:
         """Convert tool output to a string suitable for LLM consumption.

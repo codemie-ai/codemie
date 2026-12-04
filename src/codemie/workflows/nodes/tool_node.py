@@ -17,6 +17,7 @@ import json
 from typing import Type, Any
 from functools import cached_property
 
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
 
 from codemie.core.utils import build_unique_file_objects_list
@@ -166,6 +167,7 @@ class ToolNode(BaseNode[AgentMessages]):
             # Enforce MCP token limit before content extraction so MCPTool._limit_output_content
             # can handle MCPToolInvocationResponse objects directly
             if hasattr(tool, "apply_tokens_limit"):
+                self._apply_step_tokens_limit(tool)
                 tool_result = tool.apply_tokens_limit(tool_result)
             return (
                 "\n".join(str(item) for item in tool_result.content)
@@ -254,11 +256,19 @@ class ToolNode(BaseNode[AgentMessages]):
             result = self._execute_tool_with_args(tool, state_schema)
             # Apply output token limit only when explicitly configured for this tool node
             if self._tool_config.tokens_size_limit is not None and hasattr(tool, "apply_tokens_limit"):
-                tool.tokens_size_limit = self._tool_config.tokens_size_limit
+                self._apply_step_tokens_limit(tool)
                 result = tool.apply_tokens_limit(result)
             return result
         finally:
             VirtualAssistantService.delete(assistant.id)
+
+    def _apply_step_tokens_limit(self, tool: BaseTool) -> None:
+        """Give the tool the step's own output limit, when the step sets one, and record where it came from."""
+        if self._tool_config.tokens_size_limit is None:
+            return
+        tool.tokens_size_limit = self._tool_config.tokens_size_limit
+        if hasattr(tool, "tokens_size_limit_source"):
+            tool.tokens_size_limit_source = "workflow tool step tokens_size_limit"
 
     def _assign_user_input(self, tool, state_schema: type[StateSchemaType]) -> None:
         """Give the tool the run's user input. The value is never logged or put in an error message."""

@@ -806,10 +806,18 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         return '\n---\n'.join(filter(lambda part: part, [request.prompt_header, prompt, request.prompt_footer])).strip()
 
     @classmethod
-    def propagate_token_limit(cls, assistant: AssistantBase, tools: list[BaseTool], token_limit: int):
+    def propagate_token_limit(
+        cls,
+        assistant: AssistantBase,
+        tools: list[BaseTool],
+        token_limit: int,
+        source: str = "tool default",
+    ):
         for tool in tools:
             if hasattr(tool, 'tokens_size_limit'):
                 tool.tokens_size_limit = token_limit
+                if hasattr(tool, 'tokens_size_limit_source'):
+                    tool.tokens_size_limit_source = source
                 logger.debug(
                     f"Setting tokens limit for tool. "
                     f"Assistant={assistant.name}. "
@@ -1061,7 +1069,12 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
 
         # Apply tool output token limits if specified
         if workflow_assistant.limit_tool_output_tokens:
-            cls.propagate_token_limit(assistant, tools, workflow_assistant.limit_tool_output_tokens)
+            cls.propagate_token_limit(
+                assistant,
+                tools,
+                workflow_assistant.limit_tool_output_tokens,
+                source="workflow limit_tool_output_tokens",
+            )
 
         # Prepare system prompt with output schema
         system_prompt, output_schema = cls._prepare_workflow_system_prompt(

@@ -35,7 +35,7 @@ assistants:
 - **system_prompt**: Custom instructions and context
 - **tools**: List of tools the assistant can use
 - **datasource_ids**: Data sources for knowledge base integration
-- **limit_tool_output_tokens**: Maximum tokens from tool outputs (default: 10000)
+- **limit_tool_output_tokens**: Maximum tokens from tool outputs (default: 10000). Overrides each tool's own default limit (see "Tool output limits" below)
 - **exclude_extra_context_tools**: Disable automatic context tools
 - **mcp_servers**: List of MCP server configurations (see Section 3.6)
 
@@ -298,6 +298,20 @@ tools:
 - **trace**: Enable detailed logging
 - **resolve_dynamic_values_in_response**: Process template variables in tool output
 - **mcp_server**: MCP server configuration for MCP tools (see Section 3.6)
+- **tokens_size_limit**: Maximum tokens of this tool step's output (optional). When set, it applies to this step only and takes precedence over every other limit. When not set, a regular tool step's output is returned untouched, and an MCP tool step falls back to the MCP default (30000)
+
+#### Tool output limits:
+
+A tool output that exceeds its limit is truncated. The limit that applies is, in order of precedence (settings 2 and 3 apply in different places: 2 for assistants running inside a workflow, 3 for assistants used in chat):
+
+1. **Tool step `tokens_size_limit`** (workflow tool states only), source label `workflow tool step tokens_size_limit`
+2. **Workflow assistant `limit_tool_output_tokens`** (default 10000), source label `workflow limit_tool_output_tokens`
+3. **Assistant `tools_tokens_size_limit`** (assistants used in chat), source label `assistant tools_tokens_size_limit`
+4. **The tool's own default**, source label `tool default`. For example, a Confluence page read uses 20000 (other Confluence calls use the shared 30000). MCP tools have their own default of 30000 and do not use this label
+
+A setting from 1-3 replaces the tool's default, so raising it also lifts the Confluence 20000 cap.
+
+A truncated output starts with `Tool output is truncated. Ratio limit/used_tokens: <ratio>. Tool output: ...` and ends with a notice that names the limit in tokens and the setting it came from (the source label), states that the output is INCOMPLETE and must not be used to rewrite or write back a whole page or document, and names the setting to raise. For the `tool default` label the notice names `tools_tokens_size_limit` and `limit_tool_output_tokens`. MCP tool output is truncated without this notice: it carries no limit, source label or INCOMPLETE warning. See [Troubleshooting](11_troubleshooting.md).
 
 #### Advanced Tools Examples:
 

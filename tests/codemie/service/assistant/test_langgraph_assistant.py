@@ -131,6 +131,73 @@ class TestLangGraphAgent:
 
         assert tool.tokens_size_limit == 10
 
+    def test_configure_tools_labels_the_assistant_limit_source(self, mock_user, mock_request):
+        from codemie_tools.base.codemie_tool import CodeMieTool
+
+        class _Tool(CodeMieTool):
+            name: str = "limit_tool"
+            description: str = "tool"
+
+            def execute(self, *args, **kwargs):
+                return "ok"
+
+        tool = _Tool()
+        assistant = MagicMock()
+        assistant.id = "assistant-1"
+        assistant.project = "test"
+        assistant.tools_tokens_size_limit = 10
+
+        agent = self._build_agent_with(mock_user, mock_request, tool, assistant)
+        agent._configure_tools()
+
+        assert tool.tokens_size_limit == 10
+        assert tool.tokens_size_limit_source == "assistant tools_tokens_size_limit"
+
+    def test_configure_tools_keeps_workflow_limit_over_assistant_limit(self, mock_user, mock_request):
+        from codemie_tools.base.codemie_tool import CodeMieTool
+
+        class _Tool(CodeMieTool):
+            name: str = "limit_tool"
+            description: str = "tool"
+
+            def execute(self, *args, **kwargs):
+                return "ok"
+
+        tool = _Tool()
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = "workflow limit_tool_output_tokens"
+        assistant = MagicMock()
+        assistant.id = "assistant-1"
+        assistant.project = "test"
+        assistant.tools_tokens_size_limit = 10
+
+        agent = self._build_agent_with(mock_user, mock_request, tool, assistant)
+        agent._configure_tools()
+
+        assert tool.tokens_size_limit == 100000
+        assert tool.tokens_size_limit_source == "workflow limit_tool_output_tokens"
+
+    def test_configure_tools_leaves_source_as_tool_default_without_assistant_limit(self, mock_user, mock_request):
+        from codemie_tools.base.codemie_tool import CodeMieTool
+
+        class _Tool(CodeMieTool):
+            name: str = "limit_tool"
+            description: str = "tool"
+
+            def execute(self, *args, **kwargs):
+                return "ok"
+
+        tool = _Tool()
+        assistant = MagicMock()
+        assistant.id = "assistant-1"
+        assistant.project = "test"
+        assistant.tools_tokens_size_limit = None
+
+        agent = self._build_agent_with(mock_user, mock_request, tool, assistant)
+        agent._configure_tools()
+
+        assert tool.tokens_size_limit_source == "tool default"
+
     def test_configure_tools_stamps_the_trusted_ids_over_request_metadata(self, mock_user):
         """A request cannot supply the assistant id or the workflow id of a run: the workflow executor binds the latter."""
         from codemie.core.models import AssistantChatRequest

@@ -13,12 +13,13 @@
 # limitations under the License.
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain_core.tools.base import ToolException
 
-from codemie_tools.base.codemie_tool import CodeMieTool
+from codemie_tools.base.codemie_tool import ASSISTANT_LIMIT_SOURCE, CodeMieTool, apply_assistant_tokens_limit
 from codemie_tools.base.errors import TruncatedOutputError
 
 EXECUTION_RESULT = "Execution Result"
@@ -90,7 +91,7 @@ def test_run_truncates_output_to_token_limit(mock_tool):
         result = mock_tool._run()
 
     assert "Tool output is truncated." in result
-    truncated_data = result.split("Tool output: ", 1)[1]
+    truncated_data = result.split("Tool output: ", 1)[1].split("\n\n[Output INCOMPLETE", 1)[0]
     # the surfaced tool data is cut down to the configured limit
     assert len(encoding.encode(truncated_data)) <= 10
     assert len(truncated_data) < len(large_output)
@@ -230,6 +231,136 @@ def test_truncated_output_error_raised(mock_encoding, mock_tool):
     # Check the error message
     assert "Tool output is truncated." in str(exc_info.value)
     assert "Ratio limit/used_tokens: 0.666" in str(exc_info.value)
+
+
+class TestTruncationNotice:
+    """The truncation text names the limit, its source and warns the output is incomplete."""
+
+    @pytest.fixture
+    def tool(self):
+        tool = MockCodeMieTool()
+        tool.tokens_size_limit = 5
+        tool.throw_truncated_error = False
+        return tool
+
+    def test_default_source_is_tool_default(self, tool):
+        assert tool.tokens_size_limit_source == "tool default"
+
+    def test_truncated_output_names_limit_source_and_incomplete(self, tool):
+        tool.tokens_size_limit_source = "workflow limit_tool_output_tokens"
+
+        result, _ = tool._limit_output_content("word " * 500)
+
+        assert result.startswith("Tool output is truncated. Ratio limit/used_tokens: ")
+        assert "Tool output: " in result
+        assert "5 tokens" in result
+        assert "workflow limit_tool_output_tokens" in result
+        assert "INCOMPLETE" in result
+        assert "write back" in result
+
+    def test_truncated_error_carries_same_text(self, tool):
+        tool.throw_truncated_error = True
+        tool.tokens_size_limit_source = "assistant tools_tokens_size_limit"
+
+        with pytest.raises(TruncatedOutputError) as exc_info:
+            tool._limit_output_content("word " * 500)
+
+        assert "assistant tools_tokens_size_limit" in str(exc_info.value)
+        assert "INCOMPLETE" in str(exc_info.value)
+        assert "Ratio limit/used_tokens:" in str(exc_info.value)
+
+    def test_tool_default_source_names_the_settings_to_raise(self, tool):
+        result, _ = tool._limit_output_content("word " * 500)
+
+        assert "tools_tokens_size_limit" in result
+        assert "limit_tool_output_tokens" in result
+        assert "Raising tool default" not in result
+
+    def test_configured_source_is_named_as_the_setting_to_raise(self, tool):
+        tool.tokens_size_limit_source = "workflow limit_tool_output_tokens"
+
+        result, _ = tool._limit_output_content("word " * 500)
+
+        assert "Raising workflow limit_tool_output_tokens lifts the limit." in result
+
+    def test_log_line_names_source(self, tool):
+        tool.tokens_size_limit_source = "tool default"
+        with patch("codemie_tools.base.codemie_tool.logger") as mock_logger:
+            tool._limit_output_content("word " * 500)
+
+        assert "tool default" in mock_logger.error.call_args[0][0]
+
+    def test_apply_tokens_limit_truncates_over_limit_output(self, tool):
+        result = tool.apply_tokens_limit("word " * 500)
+
+        assert isinstance(result, str)
+        assert result.startswith("Tool output is truncated.")
+        assert "INCOMPLETE" in result
+
+    def test_apply_tokens_limit_passes_through_under_limit_output(self, tool):
+        tool.tokens_size_limit = 1000
+
+        assert tool.apply_tokens_limit("short output") == "short output"
+
+
+class TestApplyAssistantTokensLimit:
+    """An assistant-level limit overrides tool defaults but never a limit propagated by the workflow."""
+
+    @pytest.fixture
+    def tool(self):
+        return MockCodeMieTool()
+
+    def test_sets_limit_and_source_on_tool_default(self, tool):
+        apply_assistant_tokens_limit(tool, 3000)
+
+        assert tool.tokens_size_limit == 3000
+        assert tool.tokens_size_limit_source == ASSISTANT_LIMIT_SOURCE == "assistant tools_tokens_size_limit"
+
+    @pytest.mark.parametrize(
+        "workflow_source",
+        ["workflow limit_tool_output_tokens", "workflow tool step tokens_size_limit"],
+    )
+    def test_keeps_a_workflow_limit(self, tool, workflow_source):
+        tool.tokens_size_limit = 100000
+        tool.tokens_size_limit_source = workflow_source
+
+        apply_assistant_tokens_limit(tool, 3000)
+
+        assert tool.tokens_size_limit == 100000
+        assert tool.tokens_size_limit_source == workflow_source
+
+    @pytest.mark.parametrize("limit", [None, 0])
+    def test_unset_limit_changes_nothing(self, tool, limit):
+        original_limit = tool.tokens_size_limit
+
+        apply_assistant_tokens_limit(tool, limit)
+
+        assert tool.tokens_size_limit == original_limit
+        assert tool.tokens_size_limit_source == "tool default"
+
+    def test_tool_without_a_limit_attribute_is_left_alone(self):
+        plain_tool = SimpleNamespace(name="plain")
+
+        apply_assistant_tokens_limit(plain_tool, 3000)
+
+        assert not hasattr(plain_tool, "tokens_size_limit")
+        assert not hasattr(plain_tool, "tokens_size_limit_source")
+
+    def test_tool_with_a_limit_but_no_source_field_gets_only_the_limit(self):
+        legacy_tool = SimpleNamespace(tokens_size_limit=30000)
+
+        apply_assistant_tokens_limit(legacy_tool, 3000)
+
+        assert legacy_tool.tokens_size_limit == 3000
+        assert not hasattr(legacy_tool, "tokens_size_limit_source")
+
+    def test_a_later_assistant_limit_replaces_an_earlier_one(self, tool):
+        apply_assistant_tokens_limit(tool, 3000)
+
+        apply_assistant_tokens_limit(tool, 8000)
+
+        assert tool.tokens_size_limit == 8000
+        assert tool.tokens_size_limit_source == ASSISTANT_LIMIT_SOURCE
 
 
 class TestPostProcessOutputContent:

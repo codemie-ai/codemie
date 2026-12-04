@@ -238,7 +238,7 @@ class TestToolsAreSafeForParallelScriptCalls:
         assert len(created) == 1
         assert len(clients) == 2 and clients[0] is clients[1]
 
-    def test_the_confluence_script_path_never_changes_the_tool_state(
+    def test_neither_confluence_path_changes_the_tool_state(
         self,
     ) -> None:
         config = ConfluenceConfig(url="https://confluence.example.com", token="abc", username="u", cloud=False)
@@ -255,7 +255,7 @@ class TestToolsAreSafeForParallelScriptCalls:
                 after_model = tool.tokens_size_limit
 
         assert after_script == before, "a script call must not write to the shared tool instance"
-        assert after_model == 20000, "the model path keeps its smaller output limit for a page read"
+        assert after_model == before, "a page read must not write to the shared tool instance either"
 
 
 # ---------------------------------------------------------------------------

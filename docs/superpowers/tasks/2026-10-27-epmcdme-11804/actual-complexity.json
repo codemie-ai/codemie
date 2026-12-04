@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-10-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Six source components touched across agents, service, workflow node and tools: shared CodeMieTool base (truncation notice, tokens_size_limit_source field, apply_tokens_limit), Confluence tools, ToolNode step-limit application, AssistantAgent, LangGraphAgent and AssistantService limit propagation." },
+    { "dimension": "file_change_estimate", "reason": "14 files changed (6 source, 6 test, 2 docs), 624 insertions / 73 deletions, no new files; diffstat count of 11-15 maps to XL, though over half the volume is tests and docs." }
+  ],
+  "red_flags_applied": [
+    "Touches core shared utilities (CodeMieTool base class), already reflected in Component Scope at XL"
+  ],
+  "split_recommendation": null
+}

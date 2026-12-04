@@ -69,6 +69,7 @@ from codemie.core.empty_answer import (
 from codemie.core.error_constants import ErrorCode
 from codemie.core.errors import AgentErrorDetails, ErrorCategory, ErrorDetailLevel, ErrorResponse
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
+from codemie_tools.base.codemie_tool import apply_assistant_tokens_limit
 from codemie_tools.base.file_object import FileObject
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
@@ -1725,9 +1726,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             if hasattr(tool, 'throw_truncated_error'):
                 tool.throw_truncated_error = self.throw_truncated_error
 
-            # Assistant-level tool output token limit overrides per-tool defaults (incl. per-MCP-server) when set
-            if self.assistant and self.assistant.tools_tokens_size_limit and hasattr(tool, 'tokens_size_limit'):
-                tool.tokens_size_limit = self.assistant.tools_tokens_size_limit
+            apply_assistant_tokens_limit(tool, self.assistant.tools_tokens_size_limit if self.assistant else None)
 
             tool.handle_tool_error = self.handle_tool_error
 

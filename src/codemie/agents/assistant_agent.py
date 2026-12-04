@@ -88,6 +88,7 @@ from codemie.core.exceptions import MCPAuthenticationRequiredException
 from codemie.core.models import ChatMessage, AssistantChatRequest
 from codemie.core.thread import HedgingCancellationReason, ThreadedGenerator
 from codemie.core.utils import extract_text_from_llm_output, calculate_tokens
+from codemie_tools.base.codemie_tool import apply_assistant_tokens_limit
 from codemie_tools.base.file_object import FileObject
 from codemie.agents.aws_bedrock.agentcore_executor import AgentCoreExecutor
 from codemie.agents.aws_bedrock.bedrock_agent_executor import BedrockAgentExecutor
@@ -428,9 +429,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
             if hasattr(tool, 'throw_truncated_error'):
                 tool.throw_truncated_error = self.throw_truncated_error
 
-            # Assistant-level tool output token limit overrides per-tool defaults (incl. per-MCP-server) when set
-            if self.assistant and self.assistant.tools_tokens_size_limit and hasattr(tool, 'tokens_size_limit'):
-                tool.tokens_size_limit = self.assistant.tools_tokens_size_limit
+            apply_assistant_tokens_limit(tool, self.assistant.tools_tokens_size_limit if self.assistant else None)
 
             tool.handle_tool_error = self.handle_tool_error
 
