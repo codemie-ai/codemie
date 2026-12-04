@@ -29,7 +29,7 @@ import logging
 import uuid
 from collections import Counter
 from datetime import datetime
-from typing import Annotated, Any, Callable, Coroutine
+from typing import Annotated, Any, Callable, Coroutine, Literal
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -1909,6 +1909,8 @@ class EntityReviewDetail(BaseModel):
     usage_tier: str | None = None
     polish_check_results: list[PolishCheckResult] | None = None
     similarity_failed: bool = False
+    similarity_verdict: Literal["passed", "warning", "failed"] = "passed"
+    similarity_match_flagged: bool = False
 
 
 class EntityPromptResponse(BaseModel):
@@ -2019,19 +2021,29 @@ def _review_similarity(aid: str) -> dict[str, Any] | None:
         return None
 
 
-def _similarity_failed(similar: dict[str, Any] | None, verdict_kind: str | None) -> bool:
-    """Whether the Similarity check of the review detail fails.
+def _similarity_verdict(similar: dict[str, Any] | None) -> Literal["passed", "warning", "failed"]:
+    """Verdict of the Similarity check of the review detail, from score and thresholds only.
 
-    Only a structural match at or above the critical threshold can fail it. A vector (ES) match has no
-    severity and never does, and neither does a match that was itself flagged for cleanup while this
-    entity was not: the weaker side of the pair is the one that goes.
+    `failed` at or above the critical threshold, `warning` at or above the optional one, else `passed`.
+    No match, or a deleted match, is `passed`. Structural and vector (ES) matches are treated alike, and
+    whether the matched entity is itself flagged never changes the verdict.
     """
-    if not similar or similar.get("b_name") is None or similar.get("reason") == "es_knn":
+    if not similar or similar.get("b_name") is None:
+        return "passed"
+    cfg = get_marketplace_management_config("assistants").similarity
+    score = float(similar["combined"])
+    if score >= cfg.critical_threshold:
+        return "failed"
+    if score >= cfg.optional_threshold:
+        return "warning"
+    return "passed"
+
+
+def _similarity_match_flagged(similar: dict[str, Any] | None) -> bool:
+    """Whether the matched (non-deleted) entity is itself flagged for cleanup. Informational only."""
+    if not similar or similar.get("b_name") is None:
         return False
-    if float(similar["combined"]) < get_marketplace_management_config("assistants").similarity.critical_threshold:
-        return False
-    matched_flagged = similar.get("b_verdict_kind") == "CANDIDATE_FOR_CLEANUP"
-    return not (matched_flagged and verdict_kind != "CANDIDATE_FOR_CLEANUP")
+    return similar.get("b_verdict_kind") == "CANDIDATE_FOR_CLEANUP"
 
 
 def _review_verdict(assistant_id: str) -> dict[str, Any]:
@@ -2228,6 +2240,7 @@ def _get_assistant_detail(aid: str) -> EntityReviewDetail:
     polish_checks = _review_polish_checks(aid)
     created_by = getattr(assistant, "created_by", None)
     override = _review_override(assistant)
+    similarity_verdict = _similarity_verdict(similar)
 
     return EntityReviewDetail(
         id=assistant.id,
@@ -2276,5 +2289,7 @@ def _get_assistant_detail(aid: str) -> EntityReviewDetail:
         bucket_reason=verdict.get("bucket_reason"),
         usage_tier=verdict.get("usage_tier"),
         polish_check_results=polish_checks,
-        similarity_failed=_similarity_failed(similar, verdict.get("verdict_kind")),
+        similarity_verdict=similarity_verdict,
+        similarity_failed=(similarity_verdict == "failed"),
+        similarity_match_flagged=_similarity_match_flagged(similar),
     )

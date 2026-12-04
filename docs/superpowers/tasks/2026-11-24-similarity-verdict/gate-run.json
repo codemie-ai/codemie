@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17169_similarity-verdict",
+  "head": "4cb3aebabcf87418f3d251113ceea233950acf99",
+  "runner": "poetry",
+  "started_at": "2026-11-24T18:00:00Z",
+  "completed_at": "2026-11-24T18:08:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5000,
+      "command": "poetry run ruff format; poetry run ruff check --fix; poetry run ruff check",
+      "exit_code": 0,
+      "notes": "make not installed on Windows; ran the Makefile ruff recipe commands directly. No files modified."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 15000,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "make not installed; ran the build recipe directly."
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5000,
+      "command": "poetry run python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "make not installed; ran recipe directly. 3679 files checked."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 71000,
+      "command": "docker run ... gitleaks:v8.30.1 dir ... /workspace",
+      "exit_code": 0,
+      "notes": "no leaks found; ran recipe directly with Windows path mapping."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test",
+      "notes": "Full tests/ suite not run: make absent, Windows lacks fcntl, main deps partial (pyroscope-io fails to build). Only the changed test file ran (see unit-changed); CI-equivalent full suite is still owed (run /sanity or Linux)."
+    },
+    {
+      "id": "unit-changed",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 90000,
+      "command": "poetry run pytest tests/codemie/rest_api/routers/test_marketplace_management_router.py -n0 -q (fcntl stubbed via sitecustomize)",
+      "exit_code": 0,
+      "notes": "67 passed. Environment-adapted: fcntl stub, -n0."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "226 + 15 version files, single head OK"
+    }
+  ],
+  "failures": {}
+}

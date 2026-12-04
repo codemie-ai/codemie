@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 10,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Change confined to the marketplace_management router (API layer) plus its router test file; no new abstractions." },
+    { "dimension": "file_change_estimate", "reason": "2 files changed (1 source, 1 test), 110 insertions and 12 deletions, single directory tree." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

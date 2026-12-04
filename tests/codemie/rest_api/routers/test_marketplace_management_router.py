@@ -1324,6 +1324,89 @@ class TestReviewPolishChecks:
 
 
 # ---------------------------------------------------------------------------
+# Similarity verdict: derived only from score and configured thresholds
+# ---------------------------------------------------------------------------
+
+
+def _sim_cfg(critical: float = 0.70, optional: float = 0.55) -> MagicMock:
+    cfg = MagicMock()
+    cfg.similarity.critical_threshold = critical
+    cfg.similarity.optional_threshold = optional
+    return cfg
+
+
+def _pair(combined, reason="structural", b_name="Other", b_verdict_kind=None) -> dict:
+    return {
+        "a_id": "a",
+        "b_id": "b",
+        "b_name": b_name,
+        "combined": combined,
+        "reason": reason,
+        "b_verdict_kind": b_verdict_kind,
+    }
+
+
+class TestSimilarityVerdict:
+    """_similarity_verdict / _similarity_match_flagged use score and thresholds only."""
+
+    @pytest.mark.parametrize("reason", ["structural", "es_knn"])
+    @pytest.mark.parametrize(
+        "combined, expected",
+        [(0.54, "passed"), (0.55, "warning"), (0.69, "warning"), (0.70, "failed"), (0.86, "failed")],
+    )
+    def test_boundaries(self, reason, combined, expected):
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()):
+            assert mm._similarity_verdict(_pair(combined, reason=reason)) == expected
+
+    def test_no_match_is_passed(self):
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()):
+            assert mm._similarity_verdict(None) == "passed"
+            assert mm._similarity_verdict(_pair(0.95, b_name=None)) == "passed"
+        assert mm._similarity_match_flagged(None) is False
+        assert mm._similarity_match_flagged(_pair(0.95, b_name=None, b_verdict_kind="CANDIDATE_FOR_CLEANUP")) is False
+
+    def test_es_knn_matched_flagged_regression(self):
+        similar = _pair(0.86, reason="es_knn", b_verdict_kind="CANDIDATE_FOR_CLEANUP")
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()):
+            assert mm._similarity_verdict(similar) == "failed"
+        assert mm._similarity_match_flagged(similar) is True
+
+    def test_custom_thresholds_are_honored(self):
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg(0.90, 0.80)):
+            assert mm._similarity_verdict(_pair(0.86)) == "warning"
+
+    @pytest.mark.parametrize("combined", ["0.86", 1])
+    def test_combined_string_or_int(self, combined):
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()):
+            assert mm._similarity_verdict(_pair(combined)) == "failed"
+
+    def test_flagged_partner_does_not_change_verdict(self):
+        similar = _pair(0.60, b_verdict_kind="CANDIDATE_FOR_CLEANUP")
+        with patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()):
+            assert mm._similarity_verdict(similar) == "warning"
+        assert mm._similarity_match_flagged(similar) is True
+
+    def test_review_detail_populates_fields(self):
+        from types import SimpleNamespace
+
+        assistant = SimpleNamespace(id="a", name="A", description="d", created_by=None, system_prompt="p")
+        similar = _pair(0.86, reason="es_knn", b_verdict_kind="CANDIDATE_FOR_CLEANUP")
+        with (
+            patch(f"{_MOD}._load_assistant_or_404", return_value=assistant),
+            patch(f"{_MOD}._review_gate_findings", return_value=[]),
+            patch(f"{_MOD}._review_similarity", return_value=similar),
+            patch(f"{_MOD}._review_verdict", return_value={"verdict_kind": "CANDIDATE_FOR_CLEANUP"}),
+            patch(f"{_MOD}._review_polish_checks", return_value=None),
+            patch(f"{_MOD}._review_override", return_value={}),
+            patch(f"{_MOD}.get_marketplace_management_config", return_value=_sim_cfg()),
+        ):
+            detail = mm._get_assistant_detail("a")
+        assert detail.similarity_verdict == "failed"
+        assert detail.similarity_failed is True
+        assert detail.similarity_match_flagged is True
+
+
+# ---------------------------------------------------------------------------
 # 11. expected_version: the decision is pinned to the version the reviewer saw
 # ---------------------------------------------------------------------------
 
