@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 8 files (7-10 maps to L): 1 new module (annotations.py), models.py, batch_job_runner.py, 2 test files, 2 deployment docs/values files and the Code Executor README. Most of the volume is tests and docs; the production code diff is small (about 3 source files)." },
+    { "dimension": "component_scope", "reason": "Three components across config and Kubernetes-manifest layers: CodeExecutorConfig (new pod_annotations field and validator), new annotations.py validation helper, and the batch_job_runner Job pod template. The existing tolerations field provides a clear pattern, so this stays at M." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

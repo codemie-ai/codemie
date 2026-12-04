@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Add an operator-configurable map of string annotations applied to the pod template of Kubernetes Jobs created by Code Executor in sandbox-jobs mode, with validation, tests and deployment docs.",
+  "generated": "2026-11-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Closest pattern is CODE_EXECUTOR_TOLERATIONS (CodeExecutorConfig field + before-validator + from_env + omit-when-empty manifest idiom), so the shape is established. It is a divergence on input validation: the tolerations validator checks only container type, not contents, and there is no dict[str,str] config field precedent. Annotation key/value syntax rules must be defined for operator-supplied input, and the AC enumerates invalid cases (the existing TestTolerationsValidator error-path tests are a usable template). Technical Risk was bumped from S to M for this. The branch is also 879 commits behind origin/main and lacks BatchJobRunner, so a rebase is a prerequisite but not an added risk score." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from S to M: closest pattern (tolerations validator) does not cover content validation of operator-supplied annotation keys/values (input-validation gap)."
+  ],
+  "split_recommendation": null
+}

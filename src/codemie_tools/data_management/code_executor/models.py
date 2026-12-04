@@ -29,6 +29,7 @@ from pydantic import Field, field_validator
 
 from codemie.configs.logger import logger
 from codemie_tools.base.models import CodeMieToolConfig
+from codemie_tools.data_management.code_executor.annotations import parse_json_or_native, validate_annotation_key
 
 
 class ExecutionMode(str, Enum):
@@ -73,6 +74,13 @@ class CodeExecutorConfig(CodeMieToolConfig):
         "(e.g. a dedicated node pool). Accepts a list of toleration dicts "
         "({key, operator, value, effect}) or an equivalent JSON string. "
         "Leave unset to omit tolerations from the Job manifest.",
+    )
+
+    pod_annotations: dict[str, str] | None = Field(
+        default=None,
+        description="Kubernetes annotations applied to the executor Job pod template (sandbox-jobs mode only). "
+        "Accepts a dict of string keys and string values or an equivalent JSON string. "
+        "Leave unset to omit annotations from the Job manifest.",
     )
 
     docker_image: str = Field(
@@ -304,6 +312,20 @@ class CodeExecutorConfig(CodeMieToolConfig):
             return None
         return v
 
+    @field_validator("pod_annotations", mode="before")
+    @classmethod
+    def validate_pod_annotations(cls, v) -> dict[str, str] | None:
+        v = parse_json_or_native(v, "pod_annotations")
+        if v is None:
+            return None
+        if not isinstance(v, dict):
+            raise ValueError(f"Invalid pod_annotations type: {type(v)}. Must be a JSON object of string values")
+        for key, value in v.items():
+            validate_annotation_key(key)
+            if not isinstance(value, str):
+                raise ValueError(f"Invalid pod_annotations value for key {key!r}: must be a string, got {type(value)}")
+        return v
+
     @field_validator("security_threshold", mode="before")
     @classmethod
     def validate_security_threshold(cls, v) -> Optional[SecurityIssueSeverity]:
@@ -351,6 +373,8 @@ class CodeExecutorConfig(CodeMieToolConfig):
             CODE_EXECUTOR_RUNTIME_CLASS_NAME: Kubernetes runtimeClassName (default: gvisor)
             CODE_EXECUTOR_TOLERATIONS: Kubernetes tolerations for executor pods, as a JSON list of
                 toleration dicts (optional, default: none)
+            CODE_EXECUTOR_POD_ANNOTATIONS: Kubernetes annotations for executor Job pods, as a JSON object
+                of string keys and values (optional, default: none, sandbox-jobs mode only)
             CODE_EXECUTOR_DOCKER_IMAGE: Docker image
             CODE_EXECUTOR_EXECUTION_TIMEOUT: Execution timeout in seconds
             CODE_EXECUTOR_SESSION_TIMEOUT: Session timeout in seconds
@@ -390,6 +414,7 @@ class CodeExecutorConfig(CodeMieToolConfig):
             namespace=os.getenv("CODE_EXECUTOR_NAMESPACE", "codemie-code-executor"),
             runtime_class_name=os.getenv("CODE_EXECUTOR_RUNTIME_CLASS_NAME", "gvisor"),
             tolerations=os.getenv("CODE_EXECUTOR_TOLERATIONS", ""),
+            pod_annotations=os.getenv("CODE_EXECUTOR_POD_ANNOTATIONS", ""),
             docker_image=os.getenv("CODE_EXECUTOR_DOCKER_IMAGE", "codemie/codemie-code-executor:2.58.0"),
             execution_timeout=float(os.getenv("CODE_EXECUTOR_EXECUTION_TIMEOUT", "30.0")),
             session_timeout=float(os.getenv("CODE_EXECUTOR_SESSION_TIMEOUT", "300.0")),

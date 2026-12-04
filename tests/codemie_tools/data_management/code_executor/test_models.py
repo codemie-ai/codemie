@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 from llm_sandbox.security import SecurityIssueSeverity
+from pydantic import ValidationError
 
 from codemie_tools.data_management.code_executor.models import (
     CodeExecutorConfig,
@@ -577,6 +578,130 @@ class TestTolerationsValidator(unittest.TestCase):
         with patch.dict(os.environ, {"CODE_EXECUTOR_TOLERATIONS": ""}, clear=False):
             config = CodeExecutorConfig.from_env()
         assert config.tolerations is None
+
+
+class TestPodAnnotationsValidator(unittest.TestCase):
+    """Test suite for pod_annotations field validator."""
+
+    DD = {"admission.datadoghq.com/python-lib.version": "v4.15.2"}
+    INVALID_TYPE = "Invalid pod_annotations type"
+    INVALID_KEY = "Invalid pod_annotations key"
+
+    def test_default_is_none(self):
+        assert CodeExecutorConfig().pod_annotations is None
+
+    def test_empty_inputs_normalised_to_none(self):
+        for empty in (None, "", "  ", {}):
+            assert CodeExecutorConfig(pod_annotations=empty).pod_annotations is None
+
+    def test_dict_preserved(self):
+        assert CodeExecutorConfig(pod_annotations=self.DD).pod_annotations == self.DD
+
+    def test_json_string_parsed(self):
+        config = CodeExecutorConfig(pod_annotations='{"admission.datadoghq.com/python-lib.version": "v4.15.2"}')
+        assert config.pod_annotations == self.DD
+
+    def test_dotted_prefix_and_name_accepted(self):
+        annotations = {"a.b.io/c.d-e_f": "x"}
+        assert CodeExecutorConfig(pod_annotations=annotations).pod_annotations == annotations
+
+    def test_unprefixed_key_accepted(self):
+        assert CodeExecutorConfig(pod_annotations={"team": "x"}).pod_annotations == {"team": "x"}
+
+    def test_empty_string_value_kept(self):
+        assert CodeExecutorConfig(pod_annotations={"a.io/x": ""}).pod_annotations == {"a.io/x": ""}
+
+    def test_invalid_json_raises(self):
+        with pytest.raises(ValidationError, match="Invalid pod_annotations JSON"):
+            CodeExecutorConfig(pod_annotations="not-json")
+
+    def test_json_null_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations="null")
+
+    def test_json_list_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations='["a"]')
+
+    def test_json_number_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations="5")
+
+    def test_empty_list_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations=[])
+
+    def test_empty_json_list_string_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations="[]")
+
+    def test_empty_tuple_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations=())
+
+    def test_empty_set_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+            CodeExecutorConfig(pod_annotations=set())
+
+    def test_from_env_empty_json_list_raises(self):
+        with patch.dict(os.environ, {"CODE_EXECUTOR_POD_ANNOTATIONS": "[]"}, clear=False):
+            with pytest.raises(ValidationError, match=self.INVALID_TYPE):
+                CodeExecutorConfig.from_env()
+
+    def test_name_with_trailing_newline_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_KEY):
+            CodeExecutorConfig(pod_annotations={"a.io/name\n": "x"})
+
+    def test_prefix_with_trailing_newline_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_KEY):
+            CodeExecutorConfig(pod_annotations={"a.io\n/name": "x"})
+
+    def test_int_value_raises_naming_key(self):
+        with pytest.raises(ValidationError, match="a.io/n"):
+            CodeExecutorConfig(pod_annotations={"a.io/n": 5})
+
+    def test_bool_value_raises_naming_key(self):
+        with pytest.raises(ValidationError, match="a.io/b"):
+            CodeExecutorConfig(pod_annotations={"a.io/b": True})
+
+    def test_key_with_two_slashes_raises(self):
+        with pytest.raises(ValidationError, match="a/b/c"):
+            CodeExecutorConfig(pod_annotations={"a/b/c": "x"})
+
+    def test_overlong_name_raises(self):
+        key = "a.io/" + "n" * 64
+        with pytest.raises(ValidationError, match="n{64}"):
+            CodeExecutorConfig(pod_annotations={key: "x"})
+
+    def test_name_ending_with_dash_raises(self):
+        with pytest.raises(ValidationError, match="a.io/name-"):
+            CodeExecutorConfig(pod_annotations={"a.io/name-": "x"})
+
+    def test_overlong_prefix_raises(self):
+        key = "a" * 254 + "/name"
+        with pytest.raises(ValidationError, match=self.INVALID_KEY):
+            CodeExecutorConfig(pod_annotations={key: "x"})
+
+    def test_empty_key_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_KEY):
+            CodeExecutorConfig(pod_annotations={"": "x"})
+
+    def test_non_str_key_raises(self):
+        with pytest.raises(ValidationError, match=self.INVALID_KEY):
+            CodeExecutorConfig(pod_annotations={1: "x"})
+
+    def test_from_env_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            assert CodeExecutorConfig.from_env().pod_annotations is None
+
+    def test_from_env_json(self):
+        env = {"CODE_EXECUTOR_POD_ANNOTATIONS": '{"admission.datadoghq.com/python-lib.version": "v4.15.2"}'}
+        with patch.dict(os.environ, env, clear=False):
+            assert CodeExecutorConfig.from_env().pod_annotations == self.DD
+
+    def test_from_env_empty_string(self):
+        with patch.dict(os.environ, {"CODE_EXECUTOR_POD_ANNOTATIONS": ""}, clear=False):
+            assert CodeExecutorConfig.from_env().pod_annotations is None
 
 
 class TestSandboxMode(unittest.TestCase):

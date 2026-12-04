@@ -247,6 +247,22 @@ customEnv:
   # - name: CODE_EXECUTOR_TOLERATIONS
   #   value: '[{"key":"runtime","operator":"Equal","value":"kata-vm-isolation","effect":"NoSchedule"}]'
 
+  # Annotations for Code Executor sandbox Job pods (sandbox-jobs mode only; ignored in sandbox-shared).
+  # Applied verbatim to the Job pod template and acted on by cluster controllers, so only the Datadog
+  # library-version annotation is covered here. The injected init container and tracer start count
+  # against each run's pod-start budget; a library image unreachable from the executor namespace
+  # leaves the pod Pending for the whole ~90 s budget while holding a pool slot.
+  # Deployment prerequisite: the Datadog admission controller may also require an opt-in pod label such as
+  # `admission.datadoghq.com/enabled: "true"`, or `mutateUnlabelled` / namespace-wide injection configured
+  # on the cluster. This setting sets annotations only, never labels.
+  # Takes effect for Jobs created after the API pods restart. Independent from the top-level
+  # `podAnnotations` value below, which does not reach executor Job pods.
+  # The executed script itself does not get Datadog tracing even with the annotation set: the
+  # executor wrapper runs the script with a cleared environment and an explicit allow-list, so the
+  # init container's injected variables (PYTHONPATH/LD_PRELOAD, DD_*) never reach the user process.
+  # - name: CODE_EXECUTOR_POD_ANNOTATIONS
+  #   value: '{"admission.datadoghq.com/python-lib.version":"v4.15.2"}'
+
 features:
   tools:
     code_executor:
@@ -491,7 +507,7 @@ serviceAccount:
   # -- Toggle automatic mounting of the service account token.
   automountServiceAccountToken: true
 
-# -- Annotations to be added to AI/Run API pods
+# -- Annotations to be added to AI/Run API, ds-pool and proxy-pool pods. Does not reach Code Executor Job pods; see `CODE_EXECUTOR_POD_ANNOTATIONS`
 podAnnotations: {}
 
 # -- Labels to be added to AI/Run UI pods.

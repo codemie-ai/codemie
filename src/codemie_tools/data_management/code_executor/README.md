@@ -83,6 +83,7 @@ All configuration is managed through environment variables. The tool automatical
 | `CODE_EXECUTOR_MAX_POD_POOL_SIZE` | Maximum number of pods to create dynamically | `5` |
 | `CODE_EXECUTOR_POD_NAME_PREFIX` | Prefix for dynamically created pod names | `codemie-executor-` |
 | `CODE_EXECUTOR_SANDBOX_MODE` | Sandbox mode: `sandbox-shared` or `sandbox-jobs` | `sandbox-jobs` |
+| `CODE_EXECUTOR_POD_ANNOTATIONS` | JSON object of string keys and values added as annotations to the Job pod template; `sandbox-jobs` only (ignored in `sandbox-shared`). Applied verbatim and acted on by cluster controllers. For Datadog library injection (`admission.datadoghq.com/python-lib.version`) the admission controller may also need an opt-in pod label (`admission.datadoghq.com/enabled`) or `mutateUnlabelled` / namespace-wide injection; this setting sets annotations only. The injected init container counts against the pod-start budget, and an unreachable library image leaves the pod Pending for the whole ~90 s budget. Applies to Jobs created after restart. The executed script does not get Datadog tracing even with the annotation set: `_build_wrapper_command` starts the script with `env -i` and an explicit allow-list, so the init container's injected variables (`PYTHONPATH`/`LD_PRELOAD`, `DD_*`) never reach the user process | empty (none) |
 
 #### Working Directory
 

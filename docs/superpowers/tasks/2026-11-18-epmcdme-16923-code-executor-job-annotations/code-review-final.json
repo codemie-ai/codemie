@@ -1,0 +1,184 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved: CR-001, CR-002, CR-003 resolved, 0 new findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User requested the one fix-up round for CR-001 (module cohesion), CR-002 (empty list accepted as unset), CR-003 (trailing newline passes key regex)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved: CR-001, CR-002, CR-003 resolved, 0 new findings"
+    }
+  ],
+  "reviewed_head": "23ea51bd380f29a3ee206e6b13c1055bc3fbebf6",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All three prior blocking findings (CR-001 module extraction, CR-002 empty list/tuple/set now rejected, CR-003 fullmatch for key and prefix) are confirmed resolved in current source and covered by new tests. No new findings are discovered on this round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/models.py",
+      "line": 35,
+      "title": "Annotation validation belongs in its own module",
+      "problem": "code-quality.md Module Cohesion: a new concern (Kubernetes annotation key validation with its own constants _ANNOTATION_NAME_RE and _ANNOTATION_PREFIX_RE and the pure functions _parse_json_or_native and _validate_annotation_key, plus tests in test_models.py) was appended to models.py, which is about 485 lines, instead of a module of its own.",
+      "impact": "The guide lists appending a new concern with its own constants and pure functions to an existing module as an avoid pattern, and models.py is at the roughly 500-line threshold; this blocks the workflow as a standards violation.",
+      "recommendation": "Move the annotation regexes and the two helper functions into a new module beside models.py, for example code_executor/annotations.py, import them in models.py, and keep the field and validator wiring in CodeExecutorConfig.",
+      "status": "resolved",
+      "check_notes": "annotations.py now holds the regexes, parse_json_or_native and validate_annotation_key; models.py imports them (443 lines) and keeps only the validator wiring.",
+      "fix": {
+        "change": "Moved annotation regexes and parse/validate helpers from models.py into code_executor/annotations.py",
+        "test": "existing TestPodAnnotationsValidator (behaviour unchanged through CodeExecutorConfig)"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/models.py",
+      "line": 56,
+      "title": "Empty list accepted as unset instead of rejected",
+      "problem": "_parse_json_or_native returns None for any empty dict, list, tuple or set, so pod_annotations=[], the env value '[]', () or set() is silently accepted as unset. The spec says only {} becomes None and any non-object is rejected with 'Invalid pod_annotations type'. No test covers it.",
+      "impact": "AC5 and the validator rule are only partially met: a wrong-typed value in CODE_EXECUTOR_POD_ANNOTATIONS hides a misconfigured env var and no annotations are applied without any error. The path is live through from_env.",
+      "recommendation": "Collapse only an empty dict to None in _parse_json_or_native; let empty list, tuple and set reach validate_pod_annotations so they raise the type error. Add tests for [], '[]' and ().",
+      "status": "resolved",
+      "check_notes": "parse_json_or_native collapses only an empty dict to None; empty list/tuple/set reach the validator and raise the type error. Tests added for [], '[]', (), set() and from_env '[]'.",
+      "fix": {
+        "change": "parse_json_or_native now collapses only an empty dict to None; empty list, tuple and set raise the type error",
+        "test": "test_models.py::TestPodAnnotationsValidator::test_empty_list_raises, test_empty_json_list_string_raises, test_empty_tuple_raises, test_empty_set_raises, test_from_env_empty_json_list_raises"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/models.py",
+      "line": 66,
+      "title": "Trailing newline passes annotation key validation",
+      "problem": "_ANNOTATION_NAME_RE and _ANNOTATION_PREFIX_RE end in $ and are used with re.match, so a key or prefix ending in a newline (for example 'a.io/name\\n') is accepted by validation.",
+      "impact": "An invalid key passes startup validation and every Job create is then rejected by the Kubernetes API at runtime, defeating the clear-error requirement. The path is live via CODE_EXECUTOR_POD_ANNOTATIONS in from_env.",
+      "recommendation": "Use fullmatch (or \\Z) for both the prefix and name patterns and add a test with a key ending in a newline.",
+      "status": "resolved",
+      "check_notes": "Both patterns use fullmatch without ^/$ anchors, so trailing-newline name and prefix are rejected. Tests added for both.",
+      "fix": {
+        "change": "Annotation key regexes now use fullmatch without $ anchors, so a trailing newline is rejected",
+        "test": "test_models.py::TestPodAnnotationsValidator::test_name_with_trailing_newline_raises, test_prefix_with_trailing_newline_raises"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: CODE_EXECUTOR_POD_ANNOTATIONS accepts a JSON map of string keys and values; config accepts a dict",
+      "status": "pass",
+      "notes": "pod_annotations field, validator and from_env read; tests cover dict, JSON string and env."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: every Job from _build_manifest carries annotations in spec.template.metadata.annotations",
+      "status": "pass",
+      "notes": "batch_job_runner.py:297 adds them beside labels; test asserts template and no Job-level annotations."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Datadog annotation v4.15.2 settable via customEnv without code change",
+      "status": "pass",
+      "notes": "values.yaml customEnv example added; no template change."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: absent or empty setting leaves the manifest unchanged",
+      "status": "pass",
+      "notes": "Annotations spread in only when truthy; tests cover {} and absent."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: invalid input rejected with clear error; tests cover configured, absent and invalid values",
+      "status": "partial",
+      "notes": "Empty list/tuple/set normalised to None instead of rejected (models.py:56), untested; see CR-002."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: deployment guidance distinguishes Job pod annotations from Helm podAnnotations",
+      "status": "pass",
+      "notes": "values.yaml, deploy-templates README row and Code Executor README row updated."
+    },
+    {
+      "kind": "spec",
+      "item": "Validator rules: None, blank and {} become None; bad JSON message; non-object rejected",
+      "status": "partial",
+      "notes": "Empty non-dict containers become None rather than being rejected as non-objects; see CR-002."
+    },
+    {
+      "kind": "spec",
+      "item": "Key syntax: optional DNS prefix up to 253, name up to 63, alphanumeric ends",
+      "status": "pass",
+      "notes": "Implemented and tested, but trailing-newline keys slip through (CR-003)."
+    },
+    {
+      "kind": "spec",
+      "item": "Values must be strings; numbers and booleans rejected, not coerced",
+      "status": "pass",
+      "notes": "isinstance check naming the key; int and bool tests."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no sandbox-shared, Job-level annotation, new Helm value or size limit",
+      "status": "pass",
+      "notes": "Diff limited to pod template metadata, config, tests and docs."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 commit subjects in the review range match the documented EPMCDME-####: Description format in git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion: models.py grew from 418 to 485 lines and gained a new concern (annotation key validation, regex constants, pure helpers) in the existing module. No license, type-hint or import violations."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security guide exists in the repo and no ref was passed. Absent standard, not a gap. No concrete security issue seen: keys and values are validated, no credentials or queries involved."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case, acceptance and standards audits ran and every candidate was verified against source; AC5 is only partial because empty lists are silently treated as unset, a trailing-newline key slips past the regexes, and the validation code breaches the Module Cohesion standard. 0 deferred; 1 candidate dismissed (256 KiB total-size limit, an explicit spec non-goal).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

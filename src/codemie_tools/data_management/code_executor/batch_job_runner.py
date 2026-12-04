@@ -294,6 +294,7 @@ class BatchJobRunner:
                             "component": "code-executor",
                             "created-by-env": cfg.creator_env,
                         },
+                        **({"annotations": dict(cfg.pod_annotations)} if cfg.pod_annotations else {}),
                     },
                     "spec": {
                         "restartPolicy": "Never",

@@ -227,7 +227,7 @@ A Helm chart for AI/Run API
 | pdb.enabled | bool | `false` | Enable the PodDisruptionBudget for the codemie-api rollout/deployment |
 | pdb.maxUnavailable | string | `""` | Maximum number of pods that can be unavailable during a disruption. Mutually exclusive with minAvailable; set only one (leave empty to use minAvailable). |
 | pdb.minAvailable | int | `1` | Minimum number of pods that must remain available during a disruption. Mutually exclusive with maxUnavailable; set only one. |
-| podAnnotations | object | `{}` | Annotations to be added to AI/Run API pods |
+| podAnnotations | object | `{}` | Annotations to be added to AI/Run API, ds-pool and proxy-pool pods. Does not reach Code Executor Job pods; see `CODE_EXECUTOR_POD_ANNOTATIONS` |
 | podLabels | object | `{}` | Labels to be added to AI/Run UI pods. |
 | podSecurityContext | object | `{}` | Toggle and define pod-level security context |
 | priorityClassName | string | `""` | Priority class for the AI/Run API pods |
