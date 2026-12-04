@@ -33,6 +33,7 @@ from codemie.service.assistant import VirtualAssistantService
 from codemie.service.tools import ToolsService
 from codemie.service.tools import ToolkitService
 from codemie_tools.base.tool_registry import takes_tool_access
+from codemie.service.toolkit_governance_service import enforce_toolkit_policy_for_tools
 from codemie.workflows.utils import get_context_store_from_state_schema
 from codemie.workflows.utils.json_utils import UnwrappingJsonPointerEvaluator
 from codemie.service.mcp.toolkit_service import MCPToolkitService
@@ -195,6 +196,10 @@ class ToolNode(BaseNode[AgentMessages]):
             The temporary virtual assistant is automatically deleted after execution.
         """
         owner_user_id = self._owner_user_id
+
+        # Enforce policy before creating the temporary virtual assistant, so a rejected
+        # tool leaves no assistant record behind.
+        enforce_toolkit_policy_for_tools([self._tool_config.tool], self.user)
 
         assistant = VirtualAssistantService.create_from_tool_config(
             tool_config=self._tool_config,

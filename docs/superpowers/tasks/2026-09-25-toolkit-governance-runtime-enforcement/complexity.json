@@ -1,0 +1,13 @@
+{
+  "score": 23,
+  "breakdown": {
+    "component_scope": 6,
+    "requirements_clarity": 3,
+    "technical_risk": 6,
+    "file_change_estimate": 4,
+    "dependencies": 1,
+    "affected_layers": 3
+  },
+  "routing": "brainstorming",
+  "rationale": "Five structurally distinct call chains with no shared choke point: ToolkitService.get_tools/get_core_tools (chat, skill-contributed toolkits, ad-hoc toolkits, workflow-substep), tool_node.py's _execute_regular_tool (workflow tool-step), ToolExecutionService.invoke's two sub-paths (tool invocation API, one of which never resolves a toolkit today), and HedgingToolService (hedging, reads the raw built-in registry). Also requires a new filter-shaped function in the shared toolkit_governance_service.py, since both existing enforce_* functions raise-and-abort and cannot satisfy the chat-run 'approved tools still work' requirement.. Governs which tools a model can access at run time — an access-control/authorization-equivalent concern with no existing filter-shaped precedent (MCP's filter_for_runtime is the closest analog but was not read in this pass). Multiple open unknowns flagged by research: filter-vs-raise shape split across routes, no confirmed end-to-end channel for 'owner is told which tool/policy blocked it' in a streaming chat turn, no per-step failure-surfacing precedent in tool_node.py, and unconfirmed toolkit-identity alignment between get_hedgeable_toolkits() and the policy's approved_toolkits keys.. Touches toolkit_governance_service.py (new function), toolkit_service.py, tool_node.py, tool_execution_service.py, hedging_tool_service.py, plus dedicated cross-path tests mirroring test_toolkit_governance_enforcement_crosspath.py's ten-site structure across at least six existing test files (test_toolkit_service.py, test_tool_execution_service.py, test_tool.py, test_assistant.py, test_tool_node_context.py/test_find_tool_from_config_execution_id.py, test_hedging_tool_service.py) plus likely one new crosspath test module — spanning multiple directories under src/codemie/service, src/codemie/workflows, src/codemie/rest_api and tests/."
+}

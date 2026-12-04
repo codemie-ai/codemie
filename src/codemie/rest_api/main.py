@@ -111,6 +111,7 @@ from codemie.rest_api.routers import (
     ai_kata,
     user_kata_progress,
     dynamic_config,
+    toolkit_governance,
     export,
 )
 from codemie.rest_api.routers import sharepoint_oauth
@@ -1590,6 +1591,7 @@ app.include_router(analytics.router)
 app.include_router(cli_analytics.router)
 app.include_router(logs.router)
 app.include_router(mcp_config.router)
+app.include_router(toolkit_governance.router)
 app.include_router(mcp_managed.router)
 app.include_router(user_kata_progress.router)
 app.include_router(ai_kata.router)

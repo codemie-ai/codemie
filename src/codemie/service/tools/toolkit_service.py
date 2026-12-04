@@ -20,6 +20,7 @@ from codemie_tools.base.file_object import FileObject
 from codemie_tools.base.models import Tool, ToolKit, ToolSet
 from codemie_tools.file_analysis.email.tools import EmailAnalysisTool
 from codemie_tools.file_analysis.models import FileAnalysisConfig
+from codemie_tools.file_analysis.tool_vars import EMAIL_TOOL
 from codemie_tools.file_analysis.toolkit import FileAnalysisToolkit
 from codemie_tools.research.toolkit import ResearchConfig, ResearchToolkit
 from codemie_tools.vision.toolkit import VisionToolkit
@@ -35,8 +36,8 @@ from codemie.agents.tools.code.tools_vars import (
     REPO_TREE_TOOL,
     REPO_TREE_TOOL_V2,
 )
-from codemie.agents.tools.ide.ide_toolkit import IdeToolkit
 from codemie.agents.tools.kb.search_kb import SEARCH_KB_TOOL
+from codemie.agents.tools.ide.ide_toolkit import IdeToolkit
 from codemie.agents.tools.platform import PlatformToolkit
 from codemie_tools.research.tools_vars import (
     GOOGLE_SEARCH_RESULTS_TOOL,
@@ -88,6 +89,10 @@ from codemie.service.tools.plugin_tools_delegate import PluginToolsDelegate
 from codemie.service.tools.plugin_utils import cleanup_plugin_tool_name
 from codemie.service.tools import smart_toolkit_universe
 from codemie.service.tools.toolkit_lookup_service import ToolkitLookupService
+from codemie.service.toolkit_governance_warnings import (
+    get_toolkit_governance_warnings,
+    record_toolkit_governance_warning,
+)
 
 # NOTE: Kept as a module attribute for backward compatibility with unit tests
 # that patch `codemie.service.tools.toolkit_service.SkillRepository`.
@@ -106,6 +111,7 @@ from codemie_tools.data_management.workspace.tools_vars import (
 )
 
 MCP_AUTH_WARNINGS_METADATA_KEY = "mcp_auth_warnings"
+TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY = "toolkit_governance_warnings"
 
 
 class MissingIntegrationTool(BaseTool):
@@ -667,6 +673,13 @@ class ToolkitService:
             smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
         )
 
+        from codemie.service.toolkit_governance_service import filter_toolkits_by_policy
+
+        filtered = filter_toolkits_by_policy(selected_toolkits, user)
+        selected_toolkits = filtered.approved
+        for blocked_entry in filtered.blocked:
+            record_toolkit_governance_warning(blocked_entry)
+
         # Smart ON: only the author's own picks may resolve credentials through the assistant.
         author_tool_keys = (
             smart_toolkit_universe.author_selected_tool_keys(assistant) if smart_tool_selection_enabled else None
@@ -691,10 +704,14 @@ class ToolkitService:
         )
         logger.debug(f"Initialized core tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
 
-        # Context tools
+        # Context tools read assistant.toolkits directly (Git, code search), so hand them a
+        # non-persisted copy restricted to what policy approved.
+        context_assistant = assistant.model_copy(
+            update={"toolkits": cls._restrict_to_approved(assistant.toolkits, filtered.approved)}
+        )
         tools.extend(
             cls.add_context_tools(
-                assistant,
+                context_assistant,
                 request,
                 llm_model,
                 user,
@@ -728,7 +745,7 @@ class ToolkitService:
         # File tools
         file_analysis_configured = any(tk.toolkit == ToolSet.FILE_ANALYSIS for tk in selected_toolkits)
         if file_objects or file_analysis_configured:
-            tools.extend(cls.add_file_tools(assistant, file_objects, request_uuid, llm_model=llm_model))
+            tools.extend(cls.add_file_tools(assistant, file_objects, request_uuid, user=user, llm_model=llm_model))
             logger.debug(f"Initialized file tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
 
         loaded_tools, mcp_instructions = cls._get_tools(
@@ -745,6 +762,9 @@ class ToolkitService:
         )
         tools.extend(loaded_tools)
 
+        # Context, file and credential tools all record their own governance blocks; forward once they are built.
+        cls._forward_toolkit_governance_warnings_to_request(request)
+
         tools = cls._append_workspace_image_tool_if_enabled(tools, assistant, request, user)
         tools = cls._append_request_user_input_tool_if_enabled(tools, assistant, thread_generator, request, is_react)
         # Last step: the list is final, so a workspace script can call exactly these tools.
@@ -754,6 +774,31 @@ class ToolkitService:
             mcp_instructions=instructions_for_tools(mcp_instructions, tools),
             tools_truncated=lookup_truncated,
         )
+
+    @staticmethod
+    def _restrict_to_approved(stored: list[ToolKitDetails], approved: list[ToolKit]) -> list[ToolKitDetails]:
+        """Keep only the stored toolkits/tools that survived the policy filter.
+
+        Reuses the filter's output instead of re-running it: it rebuilds the toolkit catalog on
+        every call. Unlike `approved`, the result holds only the assistant's own selections
+        (no skill-merged or feature-flag toolkits), matching what context tools saw before.
+        """
+        approved_by_name = {item.toolkit: item for item in approved}
+        restricted = []
+        for item in stored:
+            approved_item = approved_by_name.get(item.toolkit)
+            if approved_item is None:
+                continue
+            restricted_item = item
+            if item.tools:
+                approved_tool_names = {tool.name for tool in approved_item.tools}
+                kept_tools = [tool for tool in item.tools if tool.name in approved_tool_names]
+                if not kept_tools:
+                    continue
+                if len(kept_tools) != len(item.tools):
+                    restricted_item = item.model_copy(update={"tools": kept_tools})
+            restricted.append(restricted_item)
+        return restricted
 
     @classmethod
     def _append_request_user_input_tool_if_enabled(
@@ -1339,6 +1384,16 @@ class ToolkitService:
         request.metadata = metadata
 
     @classmethod
+    def _forward_toolkit_governance_warnings_to_request(cls, request: AssistantChatRequest) -> None:
+        warnings = get_toolkit_governance_warnings(clear=True)
+        if not warnings:
+            return
+
+        metadata = dict(request.metadata or {})
+        metadata[TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY] = warnings
+        request.metadata = metadata
+
+    @classmethod
     def _process_final_tools_traditional(
         cls,
         tools: list[BaseTool],
@@ -1445,15 +1500,24 @@ class ToolkitService:
                     # Traditional flow: filter tools based on assistant configuration
                     # Don't include internal tools for Virtual assistants unless explicitly specified
                     include_internal = not isinstance(assistant, VirtualAssistant)
-                    tools.extend(
-                        cls.filter_tools(
-                            toolkits_to_process,
-                            toolkit.toolkit,
-                            all_toolkit_tools,
-                            include_internal,
-                        )
+                    selected_tools = cls.filter_tools(
+                        toolkits_to_process,
+                        toolkit.toolkit,
+                        all_toolkit_tools,
+                        include_internal,
                     )
+                    tools.extend(cls._drop_tools_blocked_by_policy(toolkit.toolkit, selected_tools, user))
         return tools
+
+    @staticmethod
+    def _drop_tools_blocked_by_policy(toolkit: str, tools: list[BaseTool], user: User | None) -> list[BaseTool]:
+        """Re-check tools `filter_tools` kept by name prefix, recording a warning for each one policy rejects."""
+        from codemie.service.toolkit_governance_service import filter_built_tools_by_policy
+
+        kept, blocked = filter_built_tools_by_policy(toolkit, tools, user)
+        for entry in blocked:
+            record_toolkit_governance_warning(entry)
+        return kept
 
     @staticmethod
     def _ensure_context_retrieval_available(context: Context) -> None:
@@ -1518,7 +1582,8 @@ class ToolkitService:
             cls._ensure_context_retrieval_available(context)
 
             if context.context_type == ContextType.KNOWLEDGE_BASE:
-                cls._add_kb_tools(tools, context, assistant, llm_model, index=index)
+                if cls._is_context_tool_allowed(ToolSet.CODEBASE_TOOLS, SEARCH_KB_TOOL.name, user):
+                    cls._add_kb_tools(tools, context, assistant, llm_model, index=index)
             elif context.context_type == ContextType.PROVIDER:
                 cls._add_provider_context_tools(
                     tools,
@@ -1541,6 +1606,7 @@ class ToolkitService:
                     request,
                     is_react,
                     exclude_extra_context_tools,
+                    user=user,
                     index=index,
                     smart_tool_selection_enabled=smart_tool_selection_enabled,
                 )
@@ -1555,17 +1621,23 @@ class ToolkitService:
                     request_uuid=request_uuid,
                     index=index,
                     smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
+                    user=user,
                 )
 
-        if not has_code_context and any(tk.toolkit == ToolSet.GIT and tk.tools for tk in assistant.toolkits):
+        if not has_code_context:
+            cls._warn_git_tools_without_datasource(assistant)
+
+        return tools
+
+    @staticmethod
+    def _warn_git_tools_without_datasource(assistant: Assistant) -> None:
+        if any(tk.toolkit == ToolSet.GIT and tk.tools for tk in assistant.toolkits):
             logger.warning(
                 f"Assistant '{assistant.name}' (id={assistant.id}) has Git tools enabled "
                 f"but no Git datasource (CODE context) attached. "
                 f"Git tools cannot function without a Git datasource — "
                 f"attach one in Context & Data Sources."
             )
-
-        return tools
 
     @classmethod
     def add_ide_tools(cls, request: IdeChatRequest, user: User):
@@ -1598,7 +1670,12 @@ class ToolkitService:
 
     @classmethod
     def add_file_tools(
-        cls, assistant: Assistant, file_objects: list[FileObject], request_uuid: str, llm_model: str | None = None
+        cls,
+        assistant: Assistant,
+        file_objects: list[FileObject],
+        request_uuid: str,
+        user: User | None = None,
+        llm_model: str | None = None,
     ):
         """Add file processing tools for images and documents.
 
@@ -1606,6 +1683,7 @@ class ToolkitService:
             assistant: The assistant configuration
             file_objects: List of file objects to process
             request_uuid: Unique request identifier
+            user: The requesting user, used to apply toolkit governance to the file-analysis tools
             llm_model: The model the agent runs on; defaults to the assistant's own model
 
         Returns:
@@ -1614,11 +1692,21 @@ class ToolkitService:
         logger.debug(f"Adding file tools for file_objects: {file_objects}")
         llm, multimodal_llm = cls._initialize_llm_for_files(assistant, request_uuid, llm_model=llm_model)
 
+        # Attachments build these tools regardless of the assistant's selected toolkits, so each
+        # one is checked here; a tool name is evaluated once so a block is reported once.
+        governance_decisions: dict[str, bool] = {}
+
+        def file_analysis_tool_allowed(tool_name: str) -> bool:
+            if tool_name not in governance_decisions:
+                governance_decisions[tool_name] = cls._is_context_tool_allowed(ToolSet.FILE_ANALYSIS, tool_name, user)
+            return governance_decisions[tool_name]
+
         # Separate files by type
         non_image_files = cls._get_non_image_files(file_objects)
         tools = []
 
-        # Process image files if needed
+        # Image (Vision) tools are not governed: the Vision toolkit is absent from the policy
+        # catalog, so an admin cannot approve it and checking it would block images unconditionally.
         if not multimodal_llm and llm:
             tools.extend(cls._process_image_files(file_objects, llm))
 
@@ -1629,17 +1717,18 @@ class ToolkitService:
             # On a cache hit this is cheap (one storage read); on a miss we pay the conversion
             # cost upfront so any subsequent tool call for the same file is instant.
             preconverted = cache_service.get_preconverted(non_image_files)
-            tools.extend(
-                FileAnalysisToolkit.get_toolkit(
-                    files=non_image_files,
-                    chat_model=llm,
-                    preconverted_content=preconverted,
-                ).get_tools()
-            )
+            file_analysis_tools = FileAnalysisToolkit.get_toolkit(
+                files=non_image_files,
+                chat_model=llm,
+                preconverted_content=preconverted,
+            ).get_tools()
+            tools.extend(tool for tool in file_analysis_tools if file_analysis_tool_allowed(getattr(tool, "name", "")))
 
         # EmailAnalysisTool is always included: handles uploaded .eml/.msg files
         # but also accepts `url` and `inline_content` without any uploaded file.
-        if not any(getattr(t, "name", "") == "email_analysis_tool" for t in tools):
+        if not any(getattr(t, "name", "") == EMAIL_TOOL.name for t in tools) and file_analysis_tool_allowed(
+            EMAIL_TOOL.name
+        ):
             tools.append(EmailAnalysisTool(config=FileAnalysisConfig(input_files=[], chat_model=llm)))
 
         return tools
@@ -1760,6 +1849,17 @@ class ToolkitService:
 
         return filtered_tools
 
+    @staticmethod
+    def _is_context_tool_allowed(toolkit: ToolSet, tool_name: str, user: User | None) -> bool:
+        """Apply toolkit governance to a tool built from a datasource context, recording a warning when blocked."""
+        from codemie.service.toolkit_governance_service import blocked_context_tool_entry
+
+        blocked = blocked_context_tool_entry(toolkit, tool_name, user)
+        if blocked is None:
+            return True
+        record_toolkit_governance_warning(blocked)
+        return False
+
     @classmethod
     def _add_kb_tools(
         cls,
@@ -1869,6 +1969,7 @@ class ToolkitService:
         request: AssistantChatRequest,
         is_react: bool = True,
         exclude_extra_context_tools: bool = False,
+        user: User | None = None,
         index: IndexInfo | None = None,
         smart_tool_selection_enabled: bool = False,
     ):
@@ -1881,13 +1982,14 @@ class ToolkitService:
             request: The assistant chat request
             is_react: Whether the agent uses ReAct pattern
             exclude_extra_context_tools: Whether to exclude extra context tools
+            user: The requesting user, used to apply toolkit governance to the fallback tools
             index: Resolved datasource row (context override)
         """
 
         def tool_exists(tool_name: str) -> bool:
-            # Smart ON: manual toolkit configuration does not gate code tools.
+            # Smart ON: manual toolkit configuration does not gate code tools, so policy is the only gate.
             if smart_tool_selection_enabled:
-                return True
+                return cls._is_context_tool_allowed(ToolSet.CODEBASE_TOOLS, tool_name, user)
             return any(tool_name == tool.name for toolkit in assistant.toolkits for tool in toolkit.tools)
 
         code_fields = cls._get_code_fields(assistant, context, index=index)
@@ -1920,11 +2022,17 @@ class ToolkitService:
 
         # The V2 ("with filtering") variant is independently selected via toolkits and must stay
         # unaffected by deselecting the standard tool name (AC9 / spec decision D1). Deselection
-        # only gates the standard (non-filtered) call.
+        # only gates the standard (non-filtered) call. The filtering variants come from the
+        # policy-restricted assistant.toolkits; only the standard fallback tools are built without
+        # a selection, so only those need their own governance check.
         def add_default_code_tool(build, tool_name: str, filtered_variant_selected: bool) -> None:
             if filtered_variant_selected:
                 tools.append(build(True))
-            elif not exclude_extra_context_tools and tool_name not in disabled_context_tools:
+            elif (
+                not exclude_extra_context_tools
+                and tool_name not in disabled_context_tools
+                and cls._is_context_tool_allowed(ToolSet.CODEBASE_TOOLS, tool_name, user)
+            ):
                 tools.append(build(False))
 
         add_default_code_tool(
@@ -1963,6 +2071,7 @@ class ToolkitService:
         is_react: bool = True,
         index: IndexInfo | None = None,
         smart_tool_selection_enabled: bool = False,
+        user: User | None = None,
     ):
         """Adds Git tools to the list of tools using repo context.
 
@@ -1983,6 +2092,7 @@ class ToolkitService:
             is_react: Whether the agent uses ReAct pattern
             index: Resolved datasource row (context override); its project is used for credentials
             smart_tool_selection_enabled: Whether manual toolkit selection is ignored
+            user: The requesting user, used to apply toolkit governance to the Git tools built without a selection
         """
         if context.context_type != ContextType.CODE:
             return
@@ -2013,9 +2123,10 @@ class ToolkitService:
         )
         picked_names = {tool.name for tool in author_picks}
         tools.extend(author_picks)
-        tools.extend(
+        unpicked = [
             tool for tool in cls._build_unpicked_git_tools(build_git_tools, assistant) if tool.name not in picked_names
-        )
+        ]
+        tools.extend(cls._drop_tools_blocked_by_policy(ToolSet.GIT, unpicked, user))
 
     @classmethod
     def _build_unpicked_git_tools(

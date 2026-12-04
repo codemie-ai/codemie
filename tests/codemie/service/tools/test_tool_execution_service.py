@@ -77,6 +77,19 @@ def test_invoke_with_system_integration():
     assert result == "result"
 
 
+@patch("codemie.service.tools.tool_execution_service.enforce_toolkit_policy_for_tools")
+def test_invoke_raises_when_tool_not_approved(mock_enforce):
+    from codemie.core.exceptions import ValidationException
+
+    mock_enforce.side_effect = ValidationException("not approved")
+    mock_request = Mock(spec=ToolInvokeRequest)
+    mock_request.tool_creds = {"api_key": "test-key"}
+    mock_user = Mock(spec=User)
+    with pytest.raises(ValidationException):
+        ToolExecutionService.invoke(mock_request, "git_clone", mock_user)
+    mock_enforce.assert_called_once_with(["git_clone"], mock_user)
+
+
 def test_map_params_to_method_signature():
     """Test mapping parameters to method signature."""
     # Method params

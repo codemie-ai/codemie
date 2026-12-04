@@ -1,0 +1,85 @@
+{
+  "decision": "request-changes",
+  "rationale": "A critical bug blocks the feature's core write path: _persist() never assigns a primary key id on the first insert into the NOT NULL id column, so the first-ever PUT is expected to fail with a NOT NULL violation instead of persisting the policy (CR-003, verified against models/base.py and the migration); every save_policy/router test mocks around the real insert path so this ships untested. Three further major gaps: no dedup check on repeated toolkit entries in a PUT body (CR-001), no uniqueness constraint or row lock on the single-row table risking duplicate rows and non-deterministic reads (CR-002), and audit-write failures are swallowed with no logging unlike the established customer_config_service pattern (CR-004). 4 findings dismissed as false positive/out-of-scope/cosmetic (stale unused-import claim, resolve_toolkit_policy() having no caller yet — explicitly out of scope this slice, a router doc/naming mismatch, and a tools=[] vs None reading the stored data actually preserves distinctly); 0 deferred; the standards audit passed all three rows with no coverage gap.",
+  "confidence": "high",
+  "risk_flags": ["breaking-change"],
+  "business_review": [
+    { "kind": "spec", "item": "toolkitGovernance declared as a SWITCH SettingDeclaration in customer_config_declarations.py", "status": "pass", "notes": "TOOLKIT_GOVERNANCE added to the DECLARATIONS tuple" },
+    { "kind": "spec", "item": "customer-config.yaml features:toolkitGovernance entry, enabled: false", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Off is the shipped default (is_feature_enabled returns False when unset)", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Dedicated toolkit_governance_policy table + Alembic migration", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Data shape ToolkitPolicyEntry/ToolkitGovernancePolicy matches spec", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Unset vs empty-list distinguishable via resolve_toolkit_policy()", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "resolve_toolkit_policy() checks flag first, zero table reads when off", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Flag on + no row -> resolve reports everything available (None)", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "PUT validates every toolkit/tool against the live toolkit_provider registry", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "PUT full-replacement write actually persists the single stored row", "status": "fail", "notes": "_persist() never assigns record.id on first insert; NOT NULL id column makes the commit fail (CR-003)" },
+    { "kind": "spec", "item": "On success records ActivityDomain.TOOLKIT_GOVERNANCE audit event", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "GET returns stored policy verbatim, not flag-gated", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Both PUT and GET gated by admin_access_only", "status": "pass", "notes": "" },
+    { "kind": "spec", "item": "Dedicated service module owns validation/persistence/audit", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Flag off -> governance not in effect, zero policy-store reads", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Flag declared in runtime-overridable registry -> takes effect without redeploy", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Flag on, no policy row -> every shipped toolkit/tool available as today", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Admin/maintainer sets approved list -> becomes effective policy without redeploy", "status": "fail", "notes": "Same _persist id bug as the spec row above (CR-003): the first-ever write is expected to fail, not become effective" },
+    { "kind": "story-ac", "item": "Approved toolkit narrowed to specific tools -> only those tools approved", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Same-named tool in two toolkits, approved in one -> not approved in the other", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Later-shipped toolkit absent from an existing approved list -> unavailable until approved", "status": "pass", "notes": "" },
+    { "kind": "story-ac", "item": "Non-admin/non-maintainer PUT -> refused (403), stored policy unchanged", "status": "pass", "notes": "" }
+  ],
+  "standards_review": [
+    { "kind": "commit-format", "status": "pass", "notes": "All 6 commit subjects in range follow the documented 'EPMCDME-15095: Description' format." },
+    { "kind": "code-quality", "status": "pass", "notes": "New source files carry the Apache 2.0 header, use 'from __future__ import annotations', and modern union/generic type hints. Generated migration is exempt per the guide's ignore rule." },
+    { "kind": "security", "status": "pass", "notes": "Router gates both PUT and GET with authenticate + admin_access_only. No credentials/secrets logged. PUT body validated via Pydantic and against the live toolkit registry before persistence." }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 74,
+      "title": "Duplicate toolkit entries not rejected",
+      "problem": "_validate() checks each ToolkitPolicyEntry.toolkit against the known-toolkit registry and each entry's tools against that toolkit's known tools, but never checks for a toolkit name repeated across policy.approved_toolkits, so a PUT body listing the same toolkit twice (e.g. with different tools lists) passes validation.",
+      "impact": "Ambiguous duplicate entries are persisted verbatim in the single stored row; nothing defines which entry a future enforcement reader (or the admin reading GET) should honor for that toolkit, undermining the 'one authoritative answer' the story promises.",
+      "recommendation": "In _validate(), reject the whole write with a 400 ExtendedHTTPException when policy.approved_toolkits contains a repeated toolkit name."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 94,
+      "title": "Concurrent writes can create duplicate policy rows",
+      "problem": "_persist() does a plain select-then-insert-or-update with no row lock (no SELECT ... FOR UPDATE), and the migration adds no unique/partial-unique constraint on the single-row table, unlike the unique-index pattern this repo already uses for other singleton tables (e.g. the ms_teams singleton migrations). _load_record() then selects with .first() and no ORDER BY.",
+      "impact": "Two concurrent PUTs arriving when no row exists yet can each insert a separate row; once duplicates exist, which row GET/resolve_toolkit_policy() returns is non-deterministic, breaking the single authoritative policy the story requires.",
+      "recommendation": "Add a unique/partial-unique index on toolkit_governance_policy (matching the ms_teams singleton migrations) and take a row lock (SELECT ... FOR UPDATE) or use an upsert in _persist()."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 96,
+      "title": "New policy row inserted without a primary key id",
+      "problem": "_persist()'s new-record branch constructs ToolkitGovernancePolicyRecord(approved_toolkits=[], updated_by=actor.id) and calls session.add(record); session.commit() directly, never assigning record.id. CommonBaseModel.id defaults to None (src/codemie/rest_api/models/base.py:38) and the migration declares id nullable=False with no server-side default; the framework's own BaseModelWithSQLSupport.save() helper explicitly does 'if not self.id: self.id = str(uuid4())' before insert for exactly this reason (base.py:500-502), and the repo's established pattern (e.g. dynamic_config_service.py:236) assigns id explicitly before session.add for a new row.",
+      "impact": "The very first PUT to /v1/toolkit-governance/policy — when no row exists yet — is expected to raise a NOT NULL constraint violation at commit and return a 500 instead of persisting the approved list, directly violating the story's core acceptance criterion that an admin's PUT becomes the effective policy without a redeploy. No existing test would catch this: every save_policy test patches _persist directly and the router's round-trip test patches save_policy entirely, so the real insert path never runs.",
+      "recommendation": "In _persist()'s new-record branch, assign record.id = str(uuid4()) (or call record.save()) before session.add(record); add a test that exercises the real _persist()/save_policy() path against a session-backed record with no prior row, asserting the commit succeeds."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 117,
+      "title": "Audit write failures are swallowed without logging",
+      "problem": "_audit() wraps its activity-log write in 'except Exception: pass' (# noqa: BLE001) with no logging call anywhere in the module, unlike the established best-effort audit pattern in customer_config_service._audit(), which logs logger.error(...) on the same kind of failure.",
+      "impact": "If the activity-log write starts failing (schema mismatch, DB outage, serialization error) the audit trail for this admin-only governance change silently and permanently stops recording with zero operator-visible signal.",
+      "recommendation": "In _audit()'s except block, log the failure (e.g. logger.error(f\"Failed to record toolkit governance audit event: {error}\")) matching customer_config_service._audit()'s pattern, instead of silently passing."
+    }
+  ]
+}

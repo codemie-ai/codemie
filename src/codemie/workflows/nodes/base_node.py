@@ -14,6 +14,7 @@
 
 import json
 import traceback
+import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Generic, TypeVar, Type, Any, Optional
@@ -22,6 +23,8 @@ from langgraph.types import Command
 
 from codemie.chains.base import (
     StreamedGenerationResult,
+    Thought,
+    ThoughtAuthorType,
     WorkflowStateEvent,
     WorkflowStateEventType,
 )
@@ -340,6 +343,52 @@ class BaseNode(ABC, Generic[StateSchemaType]):
             workflow_context=checked_state,
         )
 
+    def _send_toolkit_governance_warning_thoughts(self, execution_context: dict, execution_state_id: str) -> None:
+        """Surface blocked-tool governance warnings for a workflow-assistant-substep.
+
+        The owner is told which tool was blocked and why.
+        `ToolkitService._forward_toolkit_governance_warnings_to_request` collects the
+        warnings into the sub-assistant's `request.metadata` during tool resolution
+        (`AssistantService.build_agent_for_workflow`). A workflow execution's thoughts are
+        persisted only via `ThoughtConsumer` draining `thought_queue.send()` (unlike chat's
+        `ChatHistoryData.thoughts`, there is no separate history-only channel), so the
+        warnings go through the same queue the live stream uses, tagged with the current
+        `execution_state_id`: visible live and persisted for when the owner reopens the
+        execution.
+        """
+        assistant = execution_context.get("assistant")
+        request = getattr(assistant, "request", None)
+        if request is None or not self.thought_queue:
+            return
+
+        from codemie.service.tools.toolkit_service import TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY
+
+        metadata = getattr(request, "metadata", None)
+        if not isinstance(metadata, dict):
+            return
+        warnings = metadata.get(TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY)
+        if not isinstance(warnings, list) or not warnings:
+            return
+
+        for warning in warnings:
+            message = (
+                f"Tool '{warning['tool']}' in toolkit '{warning['toolkit']}' was not available: {warning['reason']}"
+                if warning.get("tool")
+                else f"Toolkit '{warning['toolkit']}' was not available: {warning['reason']}"
+            )
+            self.thought_queue.send(
+                StreamedGenerationResult(
+                    thought=Thought(
+                        id=str(uuid.uuid4()),
+                        in_progress=False,
+                        message=message,
+                        author_type=ThoughtAuthorType.System,
+                        author_name="Toolkit Governance",
+                    ),
+                    context={"execution_state_id": execution_state_id},
+                ).model_dump_json()
+            )
+
     def _run_success_path(
         self,
         state_schema: Type[StateSchemaType],
@@ -364,6 +413,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
             self._check_runtime_input(state_schema, execution_state_id)
 
         raw_output = self.execute(state_schema, execution_context)
+        self._send_toolkit_governance_warning_thoughts(execution_context, execution_state_id)
         processed_output = self.post_process_output(state_schema, task, raw_output)
 
         aborted = self._is_execution_aborted()

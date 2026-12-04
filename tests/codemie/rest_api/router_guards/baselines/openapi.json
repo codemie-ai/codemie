@@ -31575,6 +31575,49 @@
         "title": "ToolkitConfig",
         "type": "object"
       },
+      "ToolkitGovernancePolicy": {
+        "description": "The wire-level contract: the full approved-list policy.",
+        "properties": {
+          "approved_toolkits": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ToolkitPolicyEntry"
+            },
+            "title": "Approved Toolkits",
+            "type": "array"
+          }
+        },
+        "title": "ToolkitGovernancePolicy",
+        "type": "object"
+      },
+      "ToolkitPolicyEntry": {
+        "description": "One governed toolkit within the stored policy.",
+        "properties": {
+          "toolkit": {
+            "title": "Toolkit",
+            "type": "string"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools"
+          }
+        },
+        "required": [
+          "toolkit"
+        ],
+        "title": "ToolkitPolicyEntry",
+        "type": "object"
+      },
       "ToolkitRecommendation": {
         "description": "Recommendations scoped to a toolkit (a named collection of tools).",
         "properties": {
@@ -36290,6 +36333,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "toolkit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolkit"
           }
         },
         "required": [
@@ -39228,6 +39282,17 @@
             ],
             "title": "Tool Result Json Pointer"
           },
+          "toolkit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolkit"
+          },
           "trace": {
             "default": false,
             "title": "Trace",
@@ -39340,6 +39405,17 @@
               }
             ],
             "title": "Tool Result Json Pointer"
+          },
+          "toolkit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolkit"
           },
           "trace": {
             "default": false,
@@ -65021,8 +65097,22 @@
     },
     "/v1/assistants/tools": {
       "get": {
-        "description": "Returns all available tools",
+        "description": "Returns all available tools, filtered by toolkit governance policy unless include_unapproved=true.",
         "operationId": "get_tools_v1_assistants_tools_get",
+        "parameters": [
+          {
+            "description": "Admin/Maintainer only: skip governance filtering.",
+            "in": "query",
+            "name": "include_unapproved",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Admin/Maintainer only: skip governance filtering.",
+              "title": "Include Unapproved",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -65037,6 +65127,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -86197,6 +86297,83 @@
         "summary": "Get Task",
         "tags": [
           "BackgroundTasks"
+        ]
+      }
+    },
+    "/v1/toolkit-management/policy": {
+      "get": {
+        "operationId": "get_toolkit_governance_policy_v1_toolkit_management_policy_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolkitGovernancePolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get the current approved built-in toolkit/tool policy",
+        "tags": [
+          "Toolkit Management"
+        ]
+      },
+      "put": {
+        "description": "Full-replacement write of the approved list (Admin/Maintainer only).",
+        "operationId": "put_toolkit_governance_policy_v1_toolkit_management_policy_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolkitGovernancePolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolkitGovernancePolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Replace the approved built-in toolkit/tool policy",
+        "tags": [
+          "Toolkit Management"
         ]
       }
     },

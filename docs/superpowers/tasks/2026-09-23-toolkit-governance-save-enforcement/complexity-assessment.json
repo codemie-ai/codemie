@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Enforce the toolkit governance policy at every save path that persists a toolkit/tool selection, rejecting unapproved selections when the feature flag is on.",
+  "generated": "2026-09-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Seven-plus save call sites across four feature domains (assistant create/update/rollback, skill create/update/import/attach single+bulk, workflow create/update, marketplace sub-assistant publish), spanning assistant.py, assistant_version_service.py, skill_service.py, workflow_service.py and the workflow validation pipeline — 4+ components, multiple subsystems, matching XL." },
+    { "dimension": "requirements_clarity", "reason": "Core AC is explicit (given/when/then per path), but technical-analysis.md flags several open design decisions: exception type mismatch between ValidationException and ExtendedHTTPException precedents, import_skill() not currently parsing any toolkit/tool data despite the AC requiring it be checked, skill attach re-validating already-stored data rather than new input, and marketplace sub-assistant toolkit-mutation shape not fully confirmed — several gaps needing spec-stage resolution." },
+    { "dimension": "technical_risk", "reason": "Closest precedent is MCPAccessControlService.validate_on_save(), a comparable cross-cutting save-time check called independently at the same ~3 sites, and the governance read contract (resolve_toolkit_policy) is already built and tested — but the workflow path has no existing tool-to-toolkit-to-policy resolution, skill attach requires checking already-persisted data (a different shape than the other six paths), and this is a platform policy/compliance-style enforcement mechanism, which bumps risk from the baseline established-pattern score." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 7-9 source files need a new policy-check call (assistant.py, assistant_version_service.py, skill_service.py, workflow_service.py, workflow validation module, possibly a new shared helper), plus a comparable number of test files per the 'guard removed -> test fails' AC (one seam test per call site) — pushes into the 11-15 modified / 4-6 new range across multiple subsystems." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: toolkit governance enforcement is explicitly framed as a platform-policy/compliance requirement (AC: rejection message 'states that platform policy caused it'), and the workflow and skill-attach paths diverge from the closest precedent (MCPAccessControlService) in shape, not just in call count."
+  ],
+  "split_recommendation": null
+}

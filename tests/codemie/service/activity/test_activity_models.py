@@ -16,6 +16,7 @@ import pytest
 from pydantic import ValidationError
 from codemie.service.activity.activity_models import (
     ActivityDomain,
+    ActivityEntityType,
     ActivityEventCreate,
     ProjectManagementEvent,
 )
@@ -56,6 +57,11 @@ def test_entity_id_set_without_entity_type_raises():
             entity_type=None,
             entity_id="abc-123",
         )
+
+
+def test_toolkit_governance_activity_constants():
+    assert ActivityDomain.TOOLKIT_GOVERNANCE == "toolkit_governance"
+    assert ActivityEntityType.TOOLKIT_GOVERNANCE_POLICY == "toolkit_governance_policy"
 
 
 def test_activity_event_create_accepts_project_and_actor_snapshot_fields():

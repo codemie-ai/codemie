@@ -51,6 +51,7 @@ from codemie.service.assistant_service import AssistantService
 from codemie.service.monitoring.base_monitoring_service import emit_llm_token_metric
 from codemie.service.monitoring.metrics_constants import TOOLS_USAGE_TOKENS_METRIC, MetricsAttributes
 from codemie.service.request_summary_manager import request_summary_manager
+from codemie.service.toolkit_governance_service import enforce_toolkit_policy_for_tools
 from codemie.service.spend.origin_context import spend_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.service.tools.discovery import ToolDiscoveryService, ToolInfo
@@ -122,6 +123,8 @@ class ToolExecutionService:
 
     @classmethod
     def invoke(cls, request: ToolInvokeRequest, tool_name: str, user: User):
+        enforce_toolkit_policy_for_tools([tool_name], user)
+
         # Route file-dependent tools to a dedicated method
         if cls._is_file_dependent_tool(tool_name):
             return cls.invoke_file_analysis_tool(request, tool_name)

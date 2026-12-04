@@ -18,7 +18,7 @@ from fastapi import status
 
 from codemie.configs import logger
 from codemie.core.ability import Action
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.rest_api.models.assistant import Assistant, MCPServerDetails, SubAssistantPublishSettings
 from codemie.rest_api.routers.assistant._shared import (
     _track_assistant_management_metric,
@@ -26,9 +26,7 @@ from codemie.rest_api.routers.assistant._shared import (
 )
 from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
 from codemie.rest_api.security.user import User
-from codemie.service.assistant.category_service import category_service
 from codemie.service.assistant.mcp_secrets import restore_masked_secrets
-from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.rest_api.routers.assistant._publish_support import (
     _DEFAULT_ADMIN_SKIP_QUEUE_NOTICE,
     _SUBMITTABLE_STATUSES,
@@ -36,27 +34,52 @@ from codemie.rest_api.routers.assistant._publish_support import (
     _publish_gate_findings,
     _submit_for_review,
 )
+from codemie.service.assistant.category_service import category_service
+from codemie.service.mcp.access_control import MCPAccessControlService
+from codemie.service.toolkit_governance_service import enforce_toolkit_policy
 
 
-def _validate_sub_assistant(sub_id: str, assistant: Assistant, user: User) -> tuple[str, Assistant]:
+def _validate_sub_assistant(sub_id: str, assistant: Assistant, user: User, settings_map: dict) -> tuple[str, Assistant]:
     """
     Validate a single sub-assistant for publishing.
+
+    Also enforces the toolkit governance policy against this sub-assistant's effective
+    toolkit selection - the toolkits supplied in its settings, or its stored toolkits when
+    none are supplied, since publishing exposes them either way - here, in Phase 1, rather than in
+    Phase 2's per-item publish loop: _publish_sub_assistants documents that every
+    sub-assistant must be validated before any is published, and a governance rejection is
+    exactly the kind of validation failure that must not leave earlier sub-assistants in
+    the same batch already persisted (CR-002).
 
     Args:
         sub_id: ID of the sub-assistant to validate
         assistant: The parent assistant
         user: The user performing the operation
+        settings_map: Map of assistant IDs to their publish settings
 
     Returns:
         Tuple of (sub_id, sub_assistant)
 
     Raises:
-        ExtendedHTTPException: If validation fails
+        ValidationException: If a toolkit governance policy rejects the effective toolkits
+        ExtendedHTTPException: If validation fails for any other reason
     """
     try:
         sub_assistant = get_assistant_by_id_or_raise(sub_id)
         check_user_can_access_assistant(user, sub_assistant, "write", Action.WRITE)
+
+        settings = settings_map.get(sub_id)
+        supplied = settings.toolkits if settings is not None else None
+        enforce_toolkit_policy(supplied if supplied is not None else sub_assistant.toolkits or [], user)
+
         return (sub_id, sub_assistant)
+
+    except ValidationException:
+        # A toolkit governance rejection must reach the global ValidationException
+        # handler untouched, the same clean 400 every sibling save-time call site gets;
+        # wrapping it below would replace the message naming the tool/policy with a
+        # generic "Failed to validate" message.
+        raise
 
     except Exception as e:
         logger.error(
@@ -115,6 +138,10 @@ def _apply_sub_assistant_settings(sub_assistant: Assistant, settings: Optional[S
     """
     Apply settings to a sub-assistant.
 
+    Toolkit governance is enforced earlier, in Phase 1's _validate_sub_assistant, before any
+    sub-assistant in the batch is published (CR-002) - this function only applies settings
+    already known to satisfy policy.
+
     Args:
         sub_assistant: The sub-assistant to update
         settings: Settings to apply (can be None)
@@ -130,7 +157,9 @@ def _apply_sub_assistant_settings(sub_assistant: Assistant, settings: Optional[S
     # Override is_global if explicitly provided in settings
     is_global = settings.is_global
 
-    # Update toolkits if provided
+    # Update toolkits if provided. Governance is enforced earlier, in Phase 1's
+    # _validate_sub_assistant, so every sub-assistant in the batch is checked before any
+    # is published (CR-002); re-checking here would be redundant.
     if settings.toolkits is not None:
         sub_assistant.toolkits = settings.toolkits
 
@@ -144,6 +173,80 @@ def _apply_sub_assistant_settings(sub_assistant: Assistant, settings: Optional[S
         category_service.validate_category_ids(settings.categories, required=True)
         sub_assistant.categories = settings.categories
 
+    return is_global
+
+
+def _transition_submittable_sub_assistant(
+    sub_assistant: Assistant,
+    gate_armed: bool,
+    admin_skip_queue: bool,
+    user: User,
+    request_id: Optional[str],
+) -> bool:
+    """Move marketplace_status for a sub-assistant that is going global from a submittable status.
+
+    Mirrors the parent's own admin_skip_queue/gate_armed decision (assistant.py:1871-1910)
+    instead of writing only `is_global` (previously left marketplace_status at 'DRAFT':
+    public but unreviewed, and unreachable from the moderation queue since WITHDRAW never
+    accepts DRAFT). Refresh the marketplace columns first so the save below can't revert a
+    concurrent moderation decision made since `sub_assistant` was loaded -- and so nothing
+    set after the refresh is overwritten by it.
+
+    Returns the resulting is_global (downgraded to False when sent for review).
+    """
+    sub_assistant.refresh_marketplace_columns_from_db()
+    if not gate_armed:
+        # Gate disabled: there is no queue to skip, so this is not a
+        # force-publish decision -- mirror the parent's
+        # `_publish_with_gate_disabled` and approve directly with no
+        # MarketplaceReviewDecision row, instead of recording an
+        # admin force-publish (and a Verified badge) for an ordinary
+        # user's unreviewed publish. The status and visibility must be
+        # set BEFORE the save: nothing writes this row afterwards, so
+        # setting them after it left the sub-assistant private while
+        # the response said it was published.
+        sub_assistant.marketplace_status = "APPROVED"
+        sub_assistant.is_global = True
+        sub_assistant.update(refresh=True)
+        return True
+
+    # Persist settings first -- the CAS below writes marketplace
+    # columns directly, so a later `.update()` would clobber it
+    # with the stale in-memory value.
+    sub_assistant.update(refresh=True)
+    if not admin_skip_queue:
+        _submit_for_review(
+            sub_assistant, user, gate_findings=_publish_gate_findings(sub_assistant), request_id=request_id
+        )
+        sub_assistant.marketplace_status = "PENDING_REVIEW"
+        sub_assistant.is_global = False
+        return False
+
+    # Gate armed and the parent is an admin/maintainer skipping the
+    # queue -- this is a genuine force-publish decision, so record
+    # it the same way the parent's own admin_skip_queue path does.
+    _force_publish_assistant(sub_assistant, user, _DEFAULT_ADMIN_SKIP_QUEUE_NOTICE, request_id)
+    sub_assistant.marketplace_status = "APPROVED"
+    sub_assistant.is_global = True
+    return True
+
+
+def _transition_non_submittable_sub_assistant(sub_assistant: Assistant, is_global: bool) -> bool:
+    """Apply visibility for a sub-assistant kept private, or already mid-review/decided.
+
+    No marketplace-status transition is applicable here. A sub-assistant mid-review must
+    never go live directly: only the moderation decision (approve) may promote it, so
+    is_global is forced False here regardless of what was requested, even if the caller
+    asked for True. APPROVED can still flip the visibility flag directly since it was
+    already reviewed.
+
+    Returns the resulting is_global.
+    """
+    if sub_assistant.marketplace_status == "PENDING_REVIEW":
+        is_global = False
+    sub_assistant.refresh_marketplace_columns_from_db()
+    sub_assistant.is_global = is_global
+    sub_assistant.update(refresh=True)
     return is_global
 
 
@@ -174,67 +277,19 @@ def _publish_single_sub_assistant(
         True if published to marketplace (is_global=True), False otherwise
 
     Raises:
-        ExtendedHTTPException: If publishing fails
+        ValidationException: If a toolkit governance policy rejects the requested toolkits
+        ExtendedHTTPException: If publishing fails for any other reason
     """
     try:
         settings = settings_map.get(sub_id)
         is_global = _apply_sub_assistant_settings(sub_assistant, settings)
 
         if is_global and sub_assistant.marketplace_status in _SUBMITTABLE_STATUSES:
-            # Move marketplace_status with is_global, mirroring the parent's
-            # own admin_skip_queue/gate_armed decision (assistant.py:1871-1910)
-            # instead of writing only `is_global` (previously left
-            # marketplace_status at 'DRAFT': public but unreviewed, and
-            # unreachable from the moderation queue since WITHDRAW never
-            # accepts DRAFT). Refresh the marketplace columns first so the
-            # save below can't revert a concurrent moderation decision made
-            # since `sub_assistant` was loaded -- and so nothing set after the
-            # refresh is overwritten by it.
-            sub_assistant.refresh_marketplace_columns_from_db()
-            if not gate_armed:
-                # Gate disabled: there is no queue to skip, so this is not a
-                # force-publish decision -- mirror the parent's
-                # `_publish_with_gate_disabled` and approve directly with no
-                # MarketplaceReviewDecision row, instead of recording an
-                # admin force-publish (and a Verified badge) for an ordinary
-                # user's unreviewed publish. The status and visibility must be
-                # set BEFORE the save: nothing writes this row afterwards, so
-                # setting them after it left the sub-assistant private while
-                # the response said it was published.
-                sub_assistant.marketplace_status = "APPROVED"
-                sub_assistant.is_global = True
-                sub_assistant.update(refresh=True)
-            else:
-                # Persist settings first -- the CAS below writes marketplace
-                # columns directly, so a later `.update()` would clobber it
-                # with the stale in-memory value.
-                sub_assistant.update(refresh=True)
-                if not admin_skip_queue:
-                    _submit_for_review(
-                        sub_assistant, user, gate_findings=_publish_gate_findings(sub_assistant), request_id=request_id
-                    )
-                    sub_assistant.marketplace_status = "PENDING_REVIEW"
-                    is_global = False
-                else:
-                    # Gate armed and the parent is an admin/maintainer skipping the
-                    # queue -- this is a genuine force-publish decision, so record
-                    # it the same way the parent's own admin_skip_queue path does.
-                    _force_publish_assistant(sub_assistant, user, _DEFAULT_ADMIN_SKIP_QUEUE_NOTICE, request_id)
-                    sub_assistant.marketplace_status = "APPROVED"
-            sub_assistant.is_global = is_global
+            is_global = _transition_submittable_sub_assistant(
+                sub_assistant, gate_armed, admin_skip_queue, user, request_id
+            )
         else:
-            # Either kept private, or already mid-review/decided
-            # (PENDING_REVIEW/APPROVED) — no marketplace-status transition is
-            # applicable here. A sub-assistant mid-review must never go live
-            # directly: only the moderation decision (approve) may promote it,
-            # so force is_global False here regardless of what was requested,
-            # even if the caller asked for True. APPROVED can still flip the
-            # visibility flag directly since it was already reviewed.
-            if sub_assistant.marketplace_status == "PENDING_REVIEW":
-                is_global = False
-            sub_assistant.refresh_marketplace_columns_from_db()
-            sub_assistant.is_global = is_global
-            sub_assistant.update(refresh=True)
+            is_global = _transition_non_submittable_sub_assistant(sub_assistant, is_global)
 
         _track_assistant_management_metric(
             "publish_sub_assistant_to_marketplace",
@@ -252,6 +307,12 @@ def _publish_single_sub_assistant(
 
         return is_global
 
+    except ValidationException:
+        # A toolkit governance rejection must reach the global ValidationException
+        # handler untouched, the same clean 400 every sibling save-time call site gets;
+        # wrapping it below would replace the message naming the tool/policy with a
+        # generic "Failed to publish" message. See CR-001.
+        raise
     except ExtendedHTTPException:
         raise
     except Exception as e:
@@ -296,7 +357,7 @@ def _publish_sub_assistants(
     user: User,
     gate_armed: bool,
     admin_skip_queue: bool,
-    request_id: Optional[str],
+    request_id: str | None,
 ) -> int:
     """
     Publish all sub-assistants with their specific settings and marketplace visibility.
@@ -325,8 +386,11 @@ def _publish_sub_assistants(
     """
     settings_map = {s.assistant_id: s for s in sub_assistants_settings}
 
-    # Phase 1: Pre-validate all sub-assistants before publishing any
-    sub_assistants_to_publish = [_validate_sub_assistant(sub_id, assistant, user) for sub_id in assistant.assistant_ids]
+    # Phase 1: Pre-validate all sub-assistants before publishing any (including toolkit
+    # governance, so a policy rejection on any sub-assistant blocks the whole batch - CR-002)
+    sub_assistants_to_publish = [
+        _validate_sub_assistant(sub_id, assistant, user, settings_map) for sub_id in assistant.assistant_ids
+    ]
 
     # Reject an unavailable MCP link before any sub-assistant is saved
     for sub_id, sub_assistant in sub_assistants_to_publish:
@@ -360,7 +424,10 @@ def _validate_publish_marketplace(assistant, user, categories: list[str]):
     - User has write access to the assistant
     - Remote entities (e.g., Bedrock agents) exist if applicable
     - Categories are valid and exist in the database
+    - The assistant's own stored toolkits satisfy the toolkit governance policy, so a
+      selection that saving the assistant would reject cannot be published instead
     """
     check_user_can_access_assistant(user, assistant, "write", Action.WRITE)
     _validate_remote_entities_and_raise(assistant)
     category_service.validate_category_ids(categories, required=True)
+    enforce_toolkit_policy(assistant.toolkits or [], user)

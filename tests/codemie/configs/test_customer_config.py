@@ -1199,6 +1199,7 @@ PRE_EXISTING_SHIPPED_COMPONENT_IDS: tuple[str, ...] = (
     "features:katas",
     "features:routingAnalytics",
     "features:schedulersView",
+    "features:toolkitManagement",
     "features:webSearch",
     "features:dynamicCodeInterpreter",
     "features:generatedAssistantIcons",

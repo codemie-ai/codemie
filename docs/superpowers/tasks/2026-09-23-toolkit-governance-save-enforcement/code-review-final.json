@@ -1,0 +1,112 @@
+{
+  "decision": "request-changes",
+  "rationale": "All four lenses and the standards audit ran cleanly with no coverage gaps; triage kept 6 blocking findings (5 code, 1 standards commit-format violation) after verifying each against current source, deferred 3 pre-existing issues from the earlier toolkit-governance-policy story that this round's commits never touched (admin-scoped catalog validation in _validate, no IntegrityError handling in _persist, two stale module docstrings), and dismissed 6 candidates that matched documented spec/AC behavior (unresolved tool names in enforce_toolkit_policy_for_tools, sub-assistant publish only re-checking when toolkits are explicitly set) or fell explicitly out of scope (run-time re-validation of already-stored selections, policy-definition/empty-list semantics). Blocking findings: a masked ValidationException on marketplace publish, an unhandled parse error on malformed skill-import toolkits, a stale enforcement docstring and an unused/spec-mismatched user parameter in toolkit_governance_service.py, an order-dependent ambiguous tool-name resolution that can let a workflow's unapproved tool bypass governance when a same-named tool exists in another toolkit, and one commit missing the required ticket-id prefix.",
+  "confidence": "high",
+  "risk_flags": ["security"],
+  "business_review": [
+    { "kind": "spec", "item": "enforce_toolkit_policy returns immediately when resolve_toolkit_policy() is None or approved_toolkits is empty (flag off / no policy)", "status": "pass", "notes": "Guard clause confirmed in toolkit_governance_service.py." },
+    { "kind": "spec", "item": "Empty approved_toolkits on a non-None policy means allow-all, not deny-all", "status": "pass", "notes": "Same guard clause covers both None and empty-list cases." },
+    { "kind": "spec", "item": "enforce_toolkit_policy rejects unknown toolkits and tools outside an approved subset", "status": "pass", "notes": "_check_entry + enforce_toolkit_policy loop confirmed." },
+    { "kind": "spec", "item": "enforce_toolkit_policy_for_tools short-circuits on None/allow-all policy before any tool resolution", "status": "pass", "notes": "Policy check precedes ToolsService import/resolution loop." },
+    { "kind": "spec", "item": "enforce_toolkit_policy_for_tools resolves each tool name via ToolsService.find_toolkit_for_tool then reuses the shared approved-map check", "status": "pass", "notes": "Confirmed; see CR-005 for a resolution-ambiguity gap in the underlying resolver." },
+    { "kind": "spec", "item": "Both enforcement functions raise ValidationException with the exact documented wording naming the toolkit/tool and platform policy", "status": "pass", "notes": "Strings match in _check_entry." },
+    { "kind": "spec", "item": "resolve_toolkit_policy is called as resolve_toolkit_policy(user) per the shared enforcement contract", "status": "partial", "notes": "Implemented and called with zero args; functionally harmless (policy is global) but deviates from the documented signature. See CR-004." },
+    { "kind": "spec", "item": "assistant.py create_assistant() checks request.toolkits before persistence", "status": "pass", "notes": "Confirmed before Assistant(...) construction." },
+    { "kind": "spec", "item": "assistant.py update_assistant() checks the final resulting toolkits, not just the delta", "status": "pass", "notes": "Full-replace request body makes the checked toolkits the true final state." },
+    { "kind": "spec", "item": "assistant_version_service.py rollback_to_version() checks the target version's stored toolkits", "status": "pass", "notes": "Checked before new_config.save()." },
+    { "kind": "spec", "item": "skill_service.py create_skill()/import_skill() check request.toolkits", "status": "pass", "notes": "import_skill routes through create_skill's own check; see CR-002 for a frontmatter parse gap." },
+    { "kind": "spec", "item": "skill_service.py update_skill() checks resulting toolkits only when the update sets the field", "status": "pass", "notes": "Matches documented per-field update semantics." },
+    { "kind": "spec", "item": "skill_service.py attach_skill_to_assistant() re-validates the target skill's already-stored toolkits", "status": "pass", "notes": "Checked before assistant.skill_ids mutation." },
+    { "kind": "spec", "item": "skill_service.py bulk_attach_skill_to_assistants() re-validates stored toolkits once per batch", "status": "pass", "notes": "Checked once before the per-assistant loop." },
+    { "kind": "spec", "item": "workflow_service.py create_workflow() checks every top-level and per-assistant-step tool name", "status": "pass", "notes": "See CR-005 for an ambiguous-name resolution gap in the shared resolver." },
+    { "kind": "spec", "item": "workflow_service.py update_workflow() has the same tool-name coverage as create, over the fully merged final state", "status": "pass", "notes": "Recomputed from stored_config post-merge before persistence." },
+    { "kind": "spec", "item": "assistant.py _apply_sub_assistant_settings() checks settings.toolkits when provided, before mutating the sub-assistant", "status": "pass", "notes": "See CR-001 for exception-masking during marketplace publish." },
+    { "kind": "spec", "item": "Skill import frontmatter gains an optional toolkits field, defaulting to absent/None for files without it", "status": "pass", "notes": "See CR-002 for malformed-value handling gap." },
+    { "kind": "story-ac", "item": "Flag off: every save path behaves exactly as today, zero policy reads beyond the short-circuit", "status": "pass", "notes": "Confirmed by flag-off tests across all domains." },
+    { "kind": "story-ac", "item": "Unapproved toolkit/tool on assistant create/update is rejected, message names the tool and cites platform policy", "status": "pass", "notes": "Confirmed." },
+    { "kind": "story-ac", "item": "Same rejection behavior for skill create/update/import", "status": "pass", "notes": "Confirmed; see CR-002 for one malformed-input edge case." },
+    { "kind": "story-ac", "item": "Skill attach (single and bulk) of a skill with unapproved stored toolkits is rejected", "status": "pass", "notes": "Confirmed." },
+    { "kind": "story-ac", "item": "Workflow create/update with an unapproved tool anywhere in the step tree is rejected, message names the tool", "status": "pass", "notes": "Confirmed for unambiguous tool names; see CR-005 for the collision case." },
+    { "kind": "story-ac", "item": "The same unapproved selection is rejected consistently across all ten call sites, none accepts what another rejects", "status": "pass", "notes": "Crosspath test exercises all sites; see CR-001 for a message-format inconsistency at one of them." },
+    { "kind": "story-ac", "item": "Removing any one call site's guard fails at least one test", "status": "pass", "notes": "Each site has a dedicated + crosspath assert_called test." },
+    { "kind": "story-ac", "item": "No policy set: every save succeeds exactly as today", "status": "pass", "notes": "Covered by resolve_toolkit_policy None-return and proceed-when-allowed tests." }
+  ],
+  "standards_review": [
+    { "kind": "commit-format", "status": "partial", "notes": "17 of 18 commit subjects follow EPMCDME-####: Description; 'toolkit-governance-policy: add planning artifacts' uses a free-text prefix instead of the ticket id." },
+    { "kind": "code-quality", "status": "pass", "notes": "New modules carry the Apache header, use future-annotations and modern typing; enforcement call sites are consistent and placed before persistence." },
+    { "kind": "security", "status": "pass", "notes": "New policy routes gate on authenticate + admin_access_only; migration SQL has no interpolated identifiers; audit log never logs policy secrets; flag defaults disabled." }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/assistant.py",
+      "line": 1704,
+      "title": "Policy rejection masked on sub-assistant publish",
+      "problem": "_publish_single_sub_assistant wraps _apply_sub_assistant_settings in a blanket `except Exception as e`, so the ValidationException enforce_toolkit_policy raises for an unapproved toolkit is caught there instead of reaching the global ValidationException handler every sibling call site relies on.",
+      "impact": "The clean 400 response naming the tool and citing platform policy is replaced with a generic 'Failed to publish sub-assistant' message plus a misleading help text about write permissions; the real reason is buried inside `details`, breaking the message consistency the story establishes for every other save path.",
+      "recommendation": "Re-raise ValidationException (and ExtendedHTTPException) ahead of the generic `except Exception` in _publish_single_sub_assistant, e.g. `except ValidationException: raise`, matching how sibling call sites let it propagate to the global handler."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/skill_service.py",
+      "line": 735,
+      "title": "Unhandled parse error on skill import toolkits",
+      "problem": "_parse_frontmatter builds `toolkits = [ToolKitDetails(**entry) for entry in raw_toolkits]` with no type check or try/except; import_skill and create_skill call it directly.",
+      "impact": "An imported skill whose frontmatter 'toolkits' is not a list of well-formed toolkit dicts (a string, a mapping, entries missing 'toolkit') raises an unhandled pydantic ValidationError or TypeError, surfacing as a raw 500 instead of the clean 400 'Invalid skill format' response every other malformed-frontmatter case gets.",
+      "recommendation": "Validate raw_toolkits is a list before iterating, and wrap the ToolKitDetails construction in try/except (TypeError, pydantic.ValidationError) to raise the same ExtendedHTTPException(400, SkillErrors.INVALID_SKILL_FORMAT, ...) used for the other frontmatter failure modes."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 19,
+      "title": "Module docstring contradicts new enforcement",
+      "problem": "The module docstring still states 'This module does not enforce the policy anywhere itself,' but this same round added enforce_toolkit_policy / enforce_toolkit_policy_for_tools in this exact file, now wired into ten save-time call sites.",
+      "impact": "A maintainer or auditor reading this file's header, the natural entry point for this module's contract, is told enforcement doesn't exist here, risking duplicated enforcement work or dismissing a future save-time ValidationException as unrelated to this control.",
+      "recommendation": "Update the module docstring to state that enforce_toolkit_policy / enforce_toolkit_policy_for_tools are the save-time enforcement entry points."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/toolkit_governance_service.py",
+      "line": 83,
+      "title": "resolve_toolkit_policy ignores documented user arg",
+      "problem": "spec.md's shared enforcement contract documents enforce_toolkit_policy / enforce_toolkit_policy_for_tools calling resolve_toolkit_policy(user), but both call it with zero arguments, and enforce_toolkit_policy's own `user` parameter is never referenced in its body.",
+      "impact": "Currently harmless since the stored policy is platform-wide, not per-user, but every call site passes `user` under the assumption it participates in the check; the dead parameter and spec/implementation mismatch will mislead the next change that extends this toward per-user policy.",
+      "recommendation": "Either drop the unused user parameter from enforce_toolkit_policy's signature (and its call sites) or update spec.md's contract description to match the zero-argument resolve_toolkit_policy(), whichever reflects the intended design."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/tool_service.py",
+      "line": 172,
+      "title": "Ambiguous tool name resolves to last match silently",
+      "problem": "find_toolkit_for_tool loops every available toolkit and overwrites toolkit_found on each match without breaking or detecting a collision; enforce_toolkit_policy_for_tools (workflow_service.py create_workflow / _update_workflow_values) now relies on this to decide which toolkit's approval to check for a bare workflow tool name.",
+      "impact": "When the same tool name exists in two toolkits, one approved and one not, the governance check resolves to whichever toolkit happens to be last in available_toolkits' iteration order rather than the toolkit actually invoked at runtime, so an unapproved tool can pass save-time governance (or an approved one can be wrongly rejected) purely from registry ordering. This is exactly the resolution problem the story's Background calls out as the hard part of workflow enforcement.",
+      "recommendation": "Have find_toolkit_for_tool raise (or have enforce_toolkit_policy_for_tools detect and reject) when a tool name matches more than one available toolkit, instead of silently keeping the last match."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "commit: toolkit-governance-policy: add planning artifacts",
+      "title": "Commit subject missing ticket id",
+      "problem": "Commit 'toolkit-governance-policy: add planning artifacts' uses a free-text prefix instead of the repository's required `EPMCDME-####: Description` subject format.",
+      "impact": "Breaks the documented commit-format standard tied to squash-merge traceability back to the Jira ticket.",
+      "recommendation": "Reword the subject to `EPMCDME-15095: Add planning artifacts` (or squash it into an adjacent EPMCDME-15095 commit) before merge."
+    }
+  ]
+}

@@ -1569,3 +1569,69 @@ def test_tc_tnc_019_regular_tool_forwards_execution_id_to_find_tool_from_config(
     # Assert — execution_id forwarded as the workspace-sharing correlation id
     _, find_kwargs = mock_tools_service.find_tool_from_config.call_args
     assert find_kwargs["execution_id"] == "exec_123"
+
+
+@patch("codemie.workflows.nodes.tool_node.enforce_toolkit_policy_for_tools")
+@patch("codemie.workflows.nodes.tool_node.VirtualAssistantService")
+@patch("codemie.workflows.nodes.tool_node.ToolkitService")
+@patch("codemie.workflows.nodes.tool_node.ToolsService")
+def test_execute_regular_tool_raises_when_tool_not_approved(
+    mock_tools_service,
+    mock_toolkit_service,
+    mock_virtual_assistant_service,
+    mock_enforce,
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_user,
+    mock_workflow_config,
+):
+    """
+    TC_TNC_020: Regular Tool Node Raises ValidationException When Tool Not Approved
+
+    Verify that enforce_toolkit_policy_for_tools is called with the tool name
+    and user, and that ValidationException is raised before ToolsService.find_tool_from_config
+    is invoked, preventing execution of non-approved tools.
+
+    CR-007 regression: the check must also run before VirtualAssistantService
+    .create_from_tool_config, so a governance rejection never creates (and orphans) a
+    virtual assistant record for the step.
+    """
+    from codemie.core.exceptions import ValidationException
+
+    # Arrange
+    mock_enforce.side_effect = ValidationException(
+        "Tool 'test_tool' in toolkit 'Git' is not approved by platform policy."
+    )
+
+    workflow_state = WorkflowState(
+        id="tool_node",
+        task="Execute tool",
+        next=WorkflowNextState(state_id="next"),
+        tool_id="tool_1",
+    )
+
+    node = ToolNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=workflow_state,
+        workflow_config=mock_workflow_config,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+
+    state_schema = {
+        CONTEXT_STORE_VARIABLE: {},
+        MESSAGES_VARIABLE: [],
+    }
+
+    # Act & Assert — ValidationException raised, find_tool_from_config not called
+    with pytest.raises(ValidationException):
+        node._execute_regular_tool(state_schema)
+
+    mock_enforce.assert_called_once_with(["test_tool"], mock_user)
+    mock_tools_service.find_tool_from_config.assert_not_called()
+    # CR-007: no virtual assistant is created (and therefore orphaned) on rejection.
+    mock_virtual_assistant_service.create_from_tool_config.assert_not_called()
+    mock_virtual_assistant_service.delete.assert_not_called()

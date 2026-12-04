@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15095_toolkit-governance-policy",
+  "head": "0860e1c2d56ee0706788b513721a18ebcd3f48bd",
+  "runner": "poetry",
+  "started_at": "2026-09-21T16:24:38Z",
+  "completed_at": "2026-09-21T16:36:23Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3792,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9435,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2112,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 248,
+      "command": "make gitleaks",
+      "exit_code": 127,
+      "notes": "Docker unavailable ('docker: command not found'); guide's literal Skip-if condition for the CI/verify gitleaks gate. Podman is installed and its daemon is running, but the Makefile target hardcodes `docker run`, so it cannot substitute. The local pre-commit variant (scripts/git-hooks/validate_secrets.sh, engine-agnostic docker->podman->apple detection) was not separately exercised: it scans only the currently-staged git diff, and nothing from this branch's committed history is staged, so running it here would trivially no-op rather than provide real coverage. Only CI (which has Docker) or a local run with Docker installed settles this gate for real."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 608167,
+      "command": "make test",
+      "exit_code": 1,
+      "notes": "154 failed, 16727 passed, 189 skipped. None of the failures are in files touched by this branch's diff (toolkit_governance_policy / toolkit_governance / toolkit_governance_service / activity_models / customer_config_declarations sources and tests all pass). Failure clusters look pre-existing/environment: tests/enterprise/mcp_auth/* and tests/enterprise/switchyard/* fail because the codemie_enterprise package is not installed in this base venv (matches known project-test-setup gap); tests/scripts/test_commit_msg_hook.py, test_pre_commit_fast_hook.py, test_pre_push_hook.py, test_ruff_staged_hook.py fail exercising bash git-hook scripts in this shell; a handful of others (test_a2ui_catalog_and_adapter.py, test_git_loader.py MIME checks, etc.) look like platform/vendored-fixture drift unrelated to this change. Per the guide's Fail criteria ('environment prerequisite is missing' is explicitly listed as FAIL, not skip), this still records as a blocking FAIL rather than being waived."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 253,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: script printed \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" Set SONAR_TOKEN (and ensure .sonarlint/connectedMode.json / sonar-project.properties, both present, point at a reachable SonarQube server) to run this gate for real locally."
+    }
+  ],
+  "failures": {
+    "test": "FAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-token_refresh_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-reauth_required1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_persistence_error1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[None-missing_www_authenticate]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[Bearer error=\"invalid_request\"-unsupported_bearer_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_detects_configured_discovered_identity_conflict\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_non_oauth_config_without_oauth_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[bearer-Bearer fresh-access-None]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[Basic-None-refresh_result_invalid]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context0-missing_user_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context1-missing_auth_config_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_discovered_oauth2_identity_when_no_configured_id\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rejects_env_delivered_oauth2_refresh\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_omits_initiate_url_for_workflow_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_live_discovered_snapshot_for_reauth_initiate_url\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rebuilds_discovered_snapshot_from_exact_flow_config\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_discovered_snapshot_missing_without_exact_config_is_non_resumable\nFAILED tests/enterprise/mcp_auth/test_private_network_allowlist_bridge.py::test_private_network_allowlist_reader_output_passes_to_enterprise_as_discovery\nFAILED tests/enterprise/switchyard/test_engine.py::test_pick_model_invokes_stage_router_with_positional_llm_targets\nFAILED tests/enterprise/switchyard/test_engine_integration.py::test_pick_model_signal_mode_end_to_end_against_real_stage_router\nFAILED tests/enterprise/switchyard/test_engine_integration.py::test_pick_model_classifier_mode_end_to_end_against_real_stage_router\nFAILED tests/scripts/test_commit_msg_hook.py::test_valid_prefix_accepted - As...\nFAILED tests/scripts/test_commit_msg_hook.py::test_missing_prefix_rejected - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_prefix_without_colon_rejected\nFAILED tests/scripts/test_commit_msg_hook.py::test_merge_commit_message_bypassed\nFAILED tests/scripts/test_commit_msg_hook.py::test_fixup_message_bypassed - A...\nFAILED tests/scripts/test_commit_msg_hook.py::test_squash_message_bypassed - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_amend_message_bypassed - A...\nFAILED tests/scripts/test_commit_msg_hook.py::test_revert_message_bypassed - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_merge_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_rebase_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_cherry_pick_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_leading_comment_lines_ignored\nFAILED tests/scripts/test_pre_commit_fast_hook.py::test_fast_path_passes_without_heavy_steps\nFAILED tests/scripts/test_pre_commit_fast_hook.py::test_source_has_no_pytest_or_sonar_invocation\nFAILED tests/scripts/test_pre_push_hook.py::test_passes_when_pytest_and_sonar_pass\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_receives_enterprise_ignore\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_failure_blocks_and_skips_sonar\nFAILED tests/scripts/test_pre_push_hook.py::test_skipped_when_not_enabled - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_numeric_one_enabled_runs - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_on_enabled_runs - AssertionE...\nFAILED tests/scripts/test_pre_push_hook.py::test_legacy_precommit_enabled_runs_and_warns\nFAILED tests/scripts/test_ruff_staged_hook.py::test_no_staged_py_files_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_clean_staged_plus_unstaged_garbage_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_ruff_reformats_staged_file_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_missing_trailing_newline_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_syntax_error_in_staged_file_reports_clearly\nFAILED tests/scripts/test_ruff_staged_hook.py::test_partial_staging_clean_hunk_dirty_unstaged_exits_zero\n== 154 failed, 16727 passed, 189 skipped, 229 warnings in 604.84s (0:10:04) ===\nmake: *** [Makefile:31: test] Error 1\n"
+  }
+}

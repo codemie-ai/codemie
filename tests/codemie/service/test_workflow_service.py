@@ -30,6 +30,7 @@ from codemie.core.workflow_models import (
     CreateWorkflowRequest,
     UpdateWorkflowRequest,
     WorkflowAssistant,
+    WorkflowAssistantTool,
     WorkflowConfig,
     WorkflowConfigTemplate,
     WorkflowExecution,
@@ -38,6 +39,7 @@ from codemie.core.workflow_models import (
     WorkflowMode,
     WorkflowNextState,
     WorkflowState,
+    WorkflowTool,
     YamlConfigHistory,
 )
 
@@ -138,6 +140,12 @@ def _stub_update(workflow: WorkflowConfig) -> MagicMock:
     mock_update = MagicMock()
     object.__setattr__(workflow, "update", mock_update)
     return mock_update
+
+
+def _stub_save(workflow: WorkflowConfig) -> MagicMock:
+    mock_save = MagicMock()
+    object.__setattr__(workflow, "save", mock_save)
+    return mock_save
 
 
 @pytest.fixture
@@ -348,6 +356,329 @@ def test_update_workflow_skips_none_fields(
     assert workflow_config.icon_url == "http://example.com/icon.png"
     workflow_config.update.assert_called_once()
     assert _history_entry_arg(workflow_config.update) is None
+
+
+def test_create_workflow_rejects_unapproved_top_level_tool(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """create_workflow must reject before save() when a top-level WorkflowTool is unapproved."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        tools=[WorkflowTool(id="t1", tool="unapproved_tool")],
+    )
+    mock_save = _stub_save(new_workflow_config)
+
+    with patch(
+        "codemie.service.workflow_service.enforce_toolkit_policy_for_tools",
+        side_effect=ValidationException("Tool 'unapproved_tool' is not approved by platform policy."),
+    ) as mock_enforce:
+        with pytest.raises(ValidationException):
+            workflow_service.create_workflow(new_workflow_config, user)
+
+    mock_enforce.assert_called_once()
+    mock_save.assert_not_called()
+
+
+def test_create_workflow_rejects_unapproved_assistant_step_tool(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """create_workflow must reject before save() when a nested WorkflowAssistant.tools entry is unapproved."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        assistants=[WorkflowAssistant(id="a1", tools=[WorkflowAssistantTool(name="unapproved_tool")])],
+    )
+    mock_save = _stub_save(new_workflow_config)
+
+    with patch(
+        "codemie.service.workflow_service.enforce_toolkit_policy_for_tools",
+        side_effect=ValidationException("Tool 'unapproved_tool' is not approved by platform policy."),
+    ) as mock_enforce:
+        with pytest.raises(ValidationException):
+            workflow_service.create_workflow(new_workflow_config, user)
+
+    mock_enforce.assert_called_once()
+    mock_save.assert_not_called()
+
+
+def test_create_workflow_passes_combined_tool_names_to_enforcement(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """The collected tool_names list must include both top-level .tool names and nested assistant .name tools."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        tools=[WorkflowTool(id="t1", tool="top_level_tool")],
+        assistants=[
+            WorkflowAssistant(id="a1", tools=[WorkflowAssistantTool(name="assistant_tool_1")]),
+            WorkflowAssistant(id="a2", tools=[WorkflowAssistantTool(name="assistant_tool_2")]),
+        ],
+    )
+    _stub_save(new_workflow_config)
+
+    with patch("codemie.service.workflow_service.enforce_toolkit_policy_for_tools") as mock_enforce:
+        workflow_service.create_workflow(new_workflow_config, user)
+
+    mock_enforce.assert_called_once()
+    tool_names_arg = mock_enforce.call_args.args[0]
+    assert sorted(tool_names_arg) == sorted(["top_level_tool", "assistant_tool_1", "assistant_tool_2"])
+
+
+def test_create_workflow_rejects_unapproved_tool_access_tool(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """create_workflow must reject before save() when a WorkflowTool.tool_access entry is
+    unapproved - these are the tools an execute_workspace_script step's workspace script
+    may call (ToolsService.find_tool_with_access -> ToolkitService.get_tools), reachable
+    at run time exactly like an assistant step's tools."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        tools=[
+            WorkflowTool(
+                id="t1",
+                tool="execute_workspace_script",
+                tool_access=[WorkflowAssistantTool(name="unapproved_tool")],
+            )
+        ],
+    )
+    mock_save = _stub_save(new_workflow_config)
+
+    with patch(
+        "codemie.service.workflow_service.enforce_toolkit_policy_for_tools",
+        side_effect=ValidationException("Tool 'unapproved_tool' is not approved by platform policy."),
+    ) as mock_enforce:
+        with pytest.raises(ValidationException):
+            workflow_service.create_workflow(new_workflow_config, user)
+
+    mock_enforce.assert_called_once()
+    mock_save.assert_not_called()
+
+
+def test_create_workflow_tool_names_include_tool_access(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """The collected tool_names list must also include a step's tool_access tool names,
+    not just the step's own .tool and nested assistant .name tools."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        tools=[
+            WorkflowTool(
+                id="t1",
+                tool="execute_workspace_script",
+                tool_access=[WorkflowAssistantTool(name="script_tool_1"), WorkflowAssistantTool(name="script_tool_2")],
+            )
+        ],
+    )
+    _stub_save(new_workflow_config)
+
+    with patch("codemie.service.workflow_service.enforce_toolkit_policy_for_tools") as mock_enforce:
+        workflow_service.create_workflow(new_workflow_config, user)
+
+    mock_enforce.assert_called_once()
+    tool_names_arg = mock_enforce.call_args.args[0]
+    assert sorted(tool_names_arg) == sorted(["execute_workspace_script", "script_tool_1", "script_tool_2"])
+
+
+def test_create_workflow_allows_when_no_policy(
+    workflow_service: WorkflowService,
+    user: User,
+) -> None:
+    """When resolve_toolkit_policy returns None (flag off / no row), create_workflow proceeds normally."""
+    new_workflow_config = WorkflowConfig(
+        id="wf_new",
+        name="New Workflow",
+        description="d",
+        project="demo",
+        tools=[WorkflowTool(id="t1", tool="any_tool")],
+    )
+    mock_save = _stub_save(new_workflow_config)
+
+    with patch("codemie.service.toolkit_governance_service.resolve_toolkit_policy", return_value=None):
+        result = workflow_service.create_workflow(new_workflow_config, user)
+
+    assert result == new_workflow_config
+    mock_save.assert_called_once()
+
+
+def test_update_workflow_rejects_unapproved_tool_in_final_merged_state(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+) -> None:
+    """update_workflow must reject before persistence when the fully-merged final stored_config
+    state contains an unapproved tool. Tools/assistants on stored_config are only refreshed via
+    yaml_config parsing inside _update_workflow_values, so the violation is surfaced via yaml_config
+    here rather than a direct .tools/.assistants override on the incoming WorkflowConfig."""
+    import yaml as _yaml
+
+    mock_update = _stub_update(workflow_config)
+    new_yaml = _yaml.dump({"tools": [{"id": "t1", "tool": "unapproved_tool"}], "assistants": []})
+    updated = WorkflowConfig(
+        name=workflow_config.name,
+        description=workflow_config.description,
+        project="demo",
+        mode=WorkflowMode.SEQUENTIAL,
+        yaml_config=new_yaml,
+    )
+
+    with patch(
+        "codemie.service.workflow_service.enforce_toolkit_policy_for_tools",
+        side_effect=ValidationException("Tool 'unapproved_tool' is not approved by platform policy."),
+    ) as mock_enforce:
+        with pytest.raises(ValidationException):
+            workflow_service.update_workflow(workflow_config, updated, user)
+
+    mock_enforce.assert_called_once()
+    mock_update.assert_not_called()
+
+
+def test_update_workflow_passes_combined_tool_names_to_enforcement(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+) -> None:
+    """The final merged stored_config's tool_names (top-level .tool + nested assistant .name)
+    must be what gets passed to enforce_toolkit_policy_for_tools."""
+    import yaml as _yaml
+
+    _stub_update(workflow_config)
+    new_yaml = _yaml.dump(
+        {
+            "tools": [{"id": "t1", "tool": "top_level_tool"}],
+            "assistants": [{"id": "a1", "tools": [{"name": "assistant_tool_1"}]}],
+        }
+    )
+    updated = WorkflowConfig(
+        name=workflow_config.name,
+        description=workflow_config.description,
+        project="demo",
+        mode=WorkflowMode.SEQUENTIAL,
+        yaml_config=new_yaml,
+    )
+
+    with patch("codemie.service.workflow_service.enforce_toolkit_policy_for_tools") as mock_enforce:
+        workflow_service.update_workflow(workflow_config, updated, user)
+
+    mock_enforce.assert_called_once()
+    tool_names_arg = mock_enforce.call_args.args[0]
+    assert sorted(tool_names_arg) == sorted(["top_level_tool", "assistant_tool_1"])
+
+
+def test_update_workflow_rejects_unapproved_tool_access_tool(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+) -> None:
+    """update_workflow must reject before persistence when the fully-merged final stored_config
+    state contains an unapproved tool_access entry."""
+    import yaml as _yaml
+
+    mock_update = _stub_update(workflow_config)
+    new_yaml = _yaml.dump(
+        {
+            "tools": [
+                {
+                    "id": "t1",
+                    "tool": "execute_workspace_script",
+                    "tool_access": [{"name": "unapproved_tool"}],
+                }
+            ],
+            "assistants": [],
+        }
+    )
+    updated = WorkflowConfig(
+        name=workflow_config.name,
+        description=workflow_config.description,
+        project="demo",
+        mode=WorkflowMode.SEQUENTIAL,
+        yaml_config=new_yaml,
+    )
+
+    with patch(
+        "codemie.service.workflow_service.enforce_toolkit_policy_for_tools",
+        side_effect=ValidationException("Tool 'unapproved_tool' is not approved by platform policy."),
+    ) as mock_enforce:
+        with pytest.raises(ValidationException):
+            workflow_service.update_workflow(workflow_config, updated, user)
+
+    mock_enforce.assert_called_once()
+    mock_update.assert_not_called()
+
+
+def test_update_workflow_tool_names_include_tool_access(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+) -> None:
+    """The final merged stored_config's tool_names must also include tool_access tool names."""
+    import yaml as _yaml
+
+    _stub_update(workflow_config)
+    new_yaml = _yaml.dump(
+        {
+            "tools": [
+                {
+                    "id": "t1",
+                    "tool": "execute_workspace_script",
+                    "tool_access": [{"name": "script_tool_1"}],
+                }
+            ],
+            "assistants": [{"id": "a1", "tools": [{"name": "assistant_tool_1"}]}],
+        }
+    )
+    updated = WorkflowConfig(
+        name=workflow_config.name,
+        description=workflow_config.description,
+        project="demo",
+        mode=WorkflowMode.SEQUENTIAL,
+        yaml_config=new_yaml,
+    )
+
+    with patch("codemie.service.workflow_service.enforce_toolkit_policy_for_tools") as mock_enforce:
+        workflow_service.update_workflow(workflow_config, updated, user)
+
+    mock_enforce.assert_called_once()
+    tool_names_arg = mock_enforce.call_args.args[0]
+    assert sorted(tool_names_arg) == sorted(["execute_workspace_script", "script_tool_1", "assistant_tool_1"])
+
+
+def test_update_workflow_allows_when_no_policy(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+) -> None:
+    """When resolve_toolkit_policy returns None, update_workflow proceeds normally."""
+    mock_update = _stub_update(workflow_config)
+    updated = WorkflowConfig(
+        name="Updated Name",
+        description=workflow_config.description,
+        project="demo",
+        mode=WorkflowMode.SEQUENTIAL,
+    )
+
+    with patch("codemie.service.toolkit_governance_service.resolve_toolkit_policy", return_value=None):
+        workflow_service.update_workflow(workflow_config, updated, user)
+
+    assert workflow_config.name == "Updated Name"
+    mock_update.assert_called_once()
 
 
 @pytest.mark.parametrize(

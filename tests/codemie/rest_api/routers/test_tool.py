@@ -175,6 +175,26 @@ def test_invoke_tool_error(mock_auth_header, mock_authenticate):
         assert response_data["error"] == "Tool execution failed"
 
 
+def test_invoke_tool_unapproved_returns_governing_reason(mock_auth_header, mock_authenticate):
+    from codemie.core.exceptions import ValidationException
+
+    request_data = {
+        "tool_args": {"arg1": "value1"},
+        "tool_attributes": {},
+        "project": "test_project",
+        "llm_model": LLMService.BASE_NAME_GPT_41_MINI,
+    }
+    with patch("codemie.rest_api.routers.tool.ToolExecutionService") as mock_service:
+        mock_service.invoke.side_effect = ValidationException(
+            "Tool 'git_clone' in toolkit 'Git' is not approved by platform policy."
+        )
+        response = client.post("/v1/tools/git_clone/invoke", headers=mock_auth_header, json=request_data)
+    assert response.status_code == 200
+    response_data = response.json()
+    assert response_data["output"] is None
+    assert "not approved by platform policy" in response_data["error"]
+
+
 def test_invoke_tool_code_executor_blocked(mock_auth_header, mock_authenticate):
     """code_executor is blocked by default via config.HTTP_BLOCKED_TOOLS."""
     request_data = {

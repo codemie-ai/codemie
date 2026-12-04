@@ -164,6 +164,13 @@ def test_by_component_id_finds_schedulers():
     assert decl is SCHEDULERS
 
 
+def test_toolkit_governance_declared():
+    decl = by_component_id("features:toolkitManagement")
+    assert decl is not None
+    assert decl.field_names == {"enabled"}
+    assert decl.key == "CUSTOMER_CONFIG__FEATURES__TOOLKIT_MANAGEMENT"
+
+
 def test_mcp_custom_servers_disabled_declaration_registered():
     ids = [d.component_id for d in DECLARATIONS]
     assert "mcpCustomServersDisabled" in ids

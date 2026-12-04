@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Store an opt-in, admin/maintainer-writable approved-list policy for built-in toolkits and tools behind a new redeploy-free customer-config flag, without enforcing it anywhere yet.",
+  "generated": "2026-09-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches four components/layers — the customer-config declarations registry, a new admin/maintainer-gated write endpoint, a new service (validation + persistence + audit), and a likely dedicated policy-store table analogous to MCPConfig — directly mirroring the L-scored provider+CLI+registry+config calibration example (component_scope=4, total=22)." },
+    { "dimension": "technical_risk", "reason": "No exact precedent exists for a compound toolkit+tool identity capable of disambiguating same-named tools across two toolkits (toolkit_provider.get_tool() is name-only today), so the storage schema is new ground rather than a copy of an existing one; the RBAC-gated platform-wide write endpoint also trips the 'affects authentication or authorization' red flag, bumping this from L to XL." },
+    { "dimension": "file_change_estimate", "reason": "customer_config_declarations.py and customer-config.yaml are modified; a new service module, a new/extended router, and — per the strongest codebase precedent (MCPConfig) — a new SQLModel table plus its Alembic migration are new files, spanning 4+ directories (config, service, rest_api/routers, rest_api/models, alembic/versions) plus new tests. The 'requires data migration' red flag bumps this from L to XL." },
+    { "dimension": "affected_layers", "reason": "Configuration, API, Service and DB-Persistence layers are all touched — a new dedicated table for the policy store (the MCPConfig precedent) makes this a schema-addition case, matching the rubric's L band for 3-4 layers including persistence." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: new endpoint affects authentication/authorization (admin-or-maintainer-gated platform-wide policy write)",
+    "File Change Estimate bumped from L to XL: policy store requires a new dedicated table and its data migration, following the MCPConfig precedent"
+  ],
+  "split_recommendation": null
+}

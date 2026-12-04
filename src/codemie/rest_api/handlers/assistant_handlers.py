@@ -478,7 +478,9 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
                 tokens_usage=tokens_usage,
                 llm_runs=summary.llm_runs if summary else None,
                 assistant=self.assistant,
-                thoughts=self._filter_thoughts(data.thoughts),
+                thoughts=self._filter_thoughts(
+                    self._append_toolkit_governance_warning_thoughts(data.thoughts, data.request)
+                ),
                 status=data.status,
                 user_message_received_at=data.user_message_received_at,
                 a2ui_envelopes=data.a2ui_envelopes,
@@ -492,6 +494,40 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
         )
         if not data.in_progress:
             request_summary_manager.clear_summary(self.request_uuid)
+
+    @staticmethod
+    def _append_toolkit_governance_warning_thoughts(thoughts: List[dict], request: AssistantChatRequest) -> List[dict]:
+        """Surface blocked-tool governance warnings on the saved history record.
+
+        The owner is told which tool was blocked and why.
+        `ToolkitService._forward_toolkit_governance_warnings_to_request` collects the
+        warnings into `request.metadata` during tool resolution. They are appended here -
+        the single save path every route funnels through - so the owner sees them when
+        reopening the conversation, without touching the live stream.
+        """
+        from codemie.chains.base import ThoughtAuthorType
+        from codemie.service.tools.toolkit_service import TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY
+
+        warnings = (request.metadata or {}).get(TOOLKIT_GOVERNANCE_WARNINGS_METADATA_KEY)
+        if not warnings:
+            return thoughts
+
+        warning_thoughts = [
+            Thought(
+                id=str(uuid.uuid4()),
+                message=(
+                    f"Tool '{warning['tool']}' in toolkit '{warning['toolkit']}' was not available: "
+                    f"{warning['reason']}"
+                    if warning.get("tool")
+                    else f"Toolkit '{warning['toolkit']}' was not available: {warning['reason']}"
+                ),
+                author_type=ThoughtAuthorType.System,
+                author_name="Toolkit Governance",
+                in_progress=False,
+            ).model_dump()
+            for warning in warnings
+        ]
+        return [*thoughts, *warning_thoughts]
 
     @staticmethod
     def _build_routing(thought: dict) -> RoutingInfo | None:
@@ -1016,7 +1052,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
         self,
         generator_queue: ThreadedGenerator,
         last_response: StreamedGenerationResult,
-        a2ui_envelopes: List[dict],
+        a2ui_envelopes: list[dict],
     ) -> StreamedGenerationResult:
         response = last_response
         queue_poll_timeout = self._get_queue_poll_timeout_seconds()
@@ -1044,7 +1080,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
         request,
         execution_start,
         response: StreamedGenerationResult,
-        a2ui_envelopes: List[dict],
+        a2ui_envelopes: list[dict],
         user_message_received_at: datetime | None,
     ) -> None:
         logger.error(f"Error in background drainer for conversation_id={request.conversation_id}: {str(exc)}")

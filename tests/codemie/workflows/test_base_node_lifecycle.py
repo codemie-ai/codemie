@@ -2005,3 +2005,164 @@ class TestWorkflowTransitionOnNodeStart:
             to_state_id="state_123",
             workflow_context={"data": "auth context"},
         )
+
+
+class TestSendToolkitGovernanceWarningThoughts:
+    """Tests for BaseNode._send_toolkit_governance_warning_thoughts().
+
+    EPMCDME-15102 AC: "the owner is told which tool was blocked and which policy blocked
+    it." A workflow-assistant-substep's governance warnings were collected into the
+    sub-assistant's request.metadata but nothing read them. Unlike the chat path, a
+    workflow execution's thoughts are persisted only via ThoughtConsumer draining
+    thought_queue.send(), so this must go through that same queue.
+    """
+
+    @staticmethod
+    def _make_node(workflow_execution_service, thought_queue):
+        workflow_state = WorkflowState(
+            id="test_node",
+            task="Test",
+            assistant_id="assistant_1",
+            next=WorkflowNextState(state_id="next"),
+        )
+        return MockNode(
+            callbacks=[],
+            workflow_execution_service=workflow_execution_service,
+            thought_queue=thought_queue,
+            workflow_state=workflow_state,
+        )
+
+    def test_no_assistant_in_context_is_noop(self, mock_workflow_execution_service, mock_thought_queue):
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+
+        node._send_toolkit_governance_warning_thoughts({}, "state_123")
+
+        mock_thought_queue.send.assert_not_called()
+
+    def test_assistant_without_request_attribute_is_noop(self, mock_workflow_execution_service, mock_thought_queue):
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = object()  # no `.request` attribute at all
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_not_called()
+
+    def test_metadata_not_a_dict_is_noop(self, mock_workflow_execution_service, mock_thought_queue):
+        """Regression: an unconfigured Mock().request.metadata is truthy but not a dict -
+        must not blow up trying to call .get() / iterate it."""
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()  # assistant.request.metadata is an auto-created Mock, not a dict
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_not_called()
+
+    def test_no_governance_warnings_key_is_noop(self, mock_workflow_execution_service, mock_thought_queue):
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()
+        assistant.request.metadata = {}
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_not_called()
+
+    def test_empty_warnings_list_is_noop(self, mock_workflow_execution_service, mock_thought_queue):
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()
+        assistant.request.metadata = {"toolkit_governance_warnings": []}
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_not_called()
+
+    def test_tool_level_warning_sends_system_thought_tagged_with_execution_state(
+        self, mock_workflow_execution_service, mock_thought_queue
+    ):
+        import json
+
+        from codemie.chains.base import ThoughtAuthorType
+
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()
+        assistant.request.metadata = {
+            "toolkit_governance_warnings": [
+                {
+                    "toolkit": "Git",
+                    "tool": "git_clone",
+                    "reason": "Tool 'git_clone' in toolkit 'Git' is not approved by platform policy.",
+                }
+            ]
+        }
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_called_once()
+        payload = json.loads(mock_thought_queue.send.call_args[0][0])
+        assert payload["context"]["execution_state_id"] == "state_123"
+        thought = payload["thought"]
+        assert thought["author_type"] == ThoughtAuthorType.System.value
+        assert thought["author_name"] == "Toolkit Governance"
+        assert "git_clone" in thought["message"]
+        assert "Git" in thought["message"]
+        assert "not approved by platform policy" in thought["message"]
+
+    def test_toolkit_level_warning_sends_thought_without_tool_name(
+        self, mock_workflow_execution_service, mock_thought_queue
+    ):
+        import json
+
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()
+        assistant.request.metadata = {
+            "toolkit_governance_warnings": [
+                {"toolkit": "Jira", "tool": None, "reason": "Toolkit 'Jira' is not approved by platform policy."}
+            ]
+        }
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        mock_thought_queue.send.assert_called_once()
+        payload = json.loads(mock_thought_queue.send.call_args[0][0])
+        assert "Jira" in payload["thought"]["message"]
+
+    def test_multiple_warnings_send_one_thought_each(self, mock_workflow_execution_service, mock_thought_queue):
+        node = self._make_node(mock_workflow_execution_service, mock_thought_queue)
+        assistant = Mock()
+        assistant.request.metadata = {
+            "toolkit_governance_warnings": [
+                {"toolkit": "Git", "tool": "git_clone", "reason": "reason1"},
+                {"toolkit": "Jira", "tool": None, "reason": "reason2"},
+            ]
+        }
+
+        node._send_toolkit_governance_warning_thoughts({"assistant": assistant}, "state_123")
+
+        assert mock_thought_queue.send.call_count == 2
+
+    def test_full_node_lifecycle_sends_warning_thought(self, mock_workflow_execution_service, mock_thought_queue):
+        """Integration: a successful node run with a governance-blocked sub-assistant tool
+        emits the warning thought through the real __call__ lifecycle, not just the helper
+        in isolation."""
+        workflow_state = WorkflowState(
+            id="test_node",
+            task="Test",
+            assistant_id="assistant_1",
+            next=WorkflowNextState(state_id="next"),
+        )
+        assistant = Mock()
+        assistant.request.metadata = {
+            "toolkit_governance_warnings": [{"toolkit": "Git", "tool": "git_clone", "reason": "blocked"}]
+        }
+
+        node = MockNode(
+            callbacks=[],
+            workflow_execution_service=mock_workflow_execution_service,
+            thought_queue=mock_thought_queue,
+            workflow_state=workflow_state,
+            assistant=assistant,
+        )
+        node.mock_execute_result = {"result": "success"}
+
+        node({MESSAGES_VARIABLE: [], CONTEXT_STORE_VARIABLE: {}})
+
+        mock_thought_queue.send.assert_called_once()

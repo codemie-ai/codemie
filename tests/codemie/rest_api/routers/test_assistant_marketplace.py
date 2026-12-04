@@ -19,13 +19,25 @@ from fastapi import status
 from httpx import AsyncClient, ASGITransport
 
 from codemie.configs import config
+from codemie.core.exceptions import ValidationException
 from codemie.rest_api.main import app
-from codemie.rest_api.models.assistant import Assistant, QualityValidationResult
+from codemie.rest_api.models.assistant import (
+    Assistant,
+    QualityValidationResult,
+    SubAssistantPublishSettings,
+    ToolKitDetails,
+)
 from codemie.rest_api.models.assistant_generator import (
     FieldRecommendation,
     RecommendationAction,
     RecommendationSeverity,
     RefineGeneratorResponse,
+)
+from codemie.rest_api.routers.assistant._sub_assistants import (
+    _apply_sub_assistant_settings,
+    _publish_sub_assistants,
+    _validate_publish_marketplace,
+    _validate_sub_assistant,
 )
 from codemie.rest_api.security.user import User
 
@@ -863,6 +875,313 @@ async def test_update_marketplace_assistant_requires_categories():
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         result = response.json()
         assert "category" in str(result).lower() or "categories" in str(result).lower()
+
+
+class TestApplySubAssistantSettingsToolkitGovernance:
+    """Unit tests for _apply_sub_assistant_settings.
+
+    CR-002: toolkit governance is enforced earlier, in Phase 1's _validate_sub_assistant
+    (see TestValidateSubAssistantToolkitGovernance below), so this function no longer
+    enforces policy itself - it only applies settings already known to satisfy it."""
+
+    def _sub_assistant(self) -> Assistant:
+        return Assistant(
+            id="789",
+            name="Sub Assistant",
+            description="Sub Description",
+            system_prompt="Sub Prompt",
+            toolkits=[],
+            is_global=False,
+        )
+
+    def _toolkit(self, name: str = "git") -> ToolKitDetails:
+        return ToolKitDetails(toolkit=name, tools=[])
+
+    def test_settings_none_returns_default_global(self):
+        sub_assistant = self._sub_assistant()
+
+        with patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce:
+            result = _apply_sub_assistant_settings(sub_assistant, None)
+
+        mock_enforce.assert_not_called()
+        assert result is True
+
+    def test_toolkits_none_does_not_enforce_but_applies_other_settings(self):
+        sub_assistant = self._sub_assistant()
+        settings = SubAssistantPublishSettings(
+            assistant_id="789",
+            toolkits=None,
+            mcp_servers=[],
+            categories=[],
+        )
+
+        with patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce:
+            _apply_sub_assistant_settings(sub_assistant, settings)
+
+        mock_enforce.assert_not_called()
+        assert sub_assistant.mcp_servers == []
+
+    def test_toolkits_are_applied_without_enforcing_policy(self):
+        """CR-002 regression: this function must not re-run governance - Phase 1 already
+        did, and this call site used to be where tools=[] falsely blocked every named tool
+        (fixed separately in CR-003)."""
+        sub_assistant = self._sub_assistant()
+        toolkits = [self._toolkit("git")]
+        settings = SubAssistantPublishSettings(assistant_id="789", toolkits=toolkits)
+
+        with patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce:
+            result = _apply_sub_assistant_settings(sub_assistant, settings)
+
+        mock_enforce.assert_not_called()
+        assert sub_assistant.toolkits == toolkits
+        assert result is True
+
+
+class TestValidateSubAssistantToolkitGovernance:
+    """CR-002 regression: _publish_sub_assistants documents a two-phase
+    pre-validate-then-publish design so a rejected sub-assistant never leaves earlier
+    sub-assistants in the same batch already published. The toolkit-management check must
+    therefore run in Phase 1 (_validate_sub_assistant), not in Phase 2's per-item publish
+    loop."""
+
+    def _sub_assistant(self) -> Assistant:
+        return Assistant(
+            id="789",
+            name="Sub Assistant",
+            description="Sub Description",
+            system_prompt="Sub Prompt",
+            toolkits=[],
+            is_global=False,
+        )
+
+    def _toolkit(self, name: str = "unapproved") -> ToolKitDetails:
+        return ToolKitDetails(toolkit=name, tools=[])
+
+    def test_rejects_unapproved_toolkits_during_phase_1_validation(self, user):
+        sub_assistant = self._sub_assistant()
+        parent_assistant = MagicMock(id="456")
+        settings = SubAssistantPublishSettings(assistant_id="789", toolkits=[self._toolkit()])
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy",
+                side_effect=ValidationException("Toolkit 'unapproved' is not approved by platform policy."),
+            ) as mock_enforce,
+        ):
+            with pytest.raises(ValidationException):
+                _validate_sub_assistant("789", parent_assistant, user, {"789": settings})
+
+        mock_enforce.assert_called_once_with(settings.toolkits, user)
+
+    def test_settings_missing_for_sub_id_enforces_stored_toolkits(self, user):
+        sub_assistant = self._sub_assistant()
+        sub_assistant.toolkits = [self._toolkit("stored")]
+        parent_assistant = MagicMock(id="456")
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce,
+        ):
+            result = _validate_sub_assistant("789", parent_assistant, user, {})
+
+        mock_enforce.assert_called_once_with(sub_assistant.toolkits, user)
+        assert result == ("789", sub_assistant)
+
+    def test_toolkits_none_enforces_stored_toolkits(self, user):
+        sub_assistant = self._sub_assistant()
+        sub_assistant.toolkits = [self._toolkit("stored")]
+        parent_assistant = MagicMock(id="456")
+        settings = SubAssistantPublishSettings(assistant_id="789", toolkits=None)
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce,
+        ):
+            _validate_sub_assistant("789", parent_assistant, user, {"789": settings})
+
+        mock_enforce.assert_called_once_with(sub_assistant.toolkits, user)
+
+    def test_rejects_stored_unapproved_toolkits_when_none_supplied(self, user):
+        sub_assistant = self._sub_assistant()
+        sub_assistant.toolkits = [self._toolkit("unapproved")]
+        parent_assistant = MagicMock(id="456")
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy",
+                side_effect=ValidationException("Toolkit 'unapproved' is not approved by platform policy."),
+            ),
+        ):
+            with pytest.raises(ValidationException):
+                _validate_sub_assistant("789", parent_assistant, user, {})
+
+    def test_supplied_toolkits_take_precedence_over_stored(self, user):
+        sub_assistant = self._sub_assistant()
+        sub_assistant.toolkits = [self._toolkit("stored")]
+        parent_assistant = MagicMock(id="456")
+        settings = SubAssistantPublishSettings(assistant_id="789", toolkits=[self._toolkit("git")])
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce,
+        ):
+            _validate_sub_assistant("789", parent_assistant, user, {"789": settings})
+
+        mock_enforce.assert_called_once_with(settings.toolkits, user)
+
+    def test_approved_toolkits_pass_validation(self, user):
+        sub_assistant = self._sub_assistant()
+        parent_assistant = MagicMock(id="456")
+        settings = SubAssistantPublishSettings(assistant_id="789", toolkits=[self._toolkit("git")])
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                return_value=sub_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy") as mock_enforce,
+        ):
+            result = _validate_sub_assistant("789", parent_assistant, user, {"789": settings})
+
+        mock_enforce.assert_called_once_with(settings.toolkits, user)
+        assert result == ("789", sub_assistant)
+
+
+class TestValidatePublishMarketplaceToolkitGovernance:
+    """The assistant being published must satisfy toolkit governance on its own stored
+    toolkits, the same as saving it would - otherwise publish accepts a selection that
+    update rejects."""
+
+    _PATCH = "codemie.rest_api.routers.assistant._sub_assistants"
+
+    def _assistant(self, toolkits) -> Assistant:
+        return Assistant(
+            id="456",
+            name="Parent",
+            description="Parent Description",
+            system_prompt="Parent Prompt",
+            toolkits=toolkits,
+            is_global=False,
+        )
+
+    def test_rejects_stored_unapproved_toolkits(self, user):
+        assistant = self._assistant([ToolKitDetails(toolkit="unapproved", tools=[])])
+
+        with (
+            patch(f"{self._PATCH}.check_user_can_access_assistant"),
+            patch(f"{self._PATCH}._validate_remote_entities_and_raise"),
+            patch(f"{self._PATCH}.category_service"),
+            patch(
+                f"{self._PATCH}.enforce_toolkit_policy",
+                side_effect=ValidationException("Toolkit 'unapproved' is not approved by platform policy."),
+            ) as mock_enforce,
+        ):
+            with pytest.raises(ValidationException):
+                _validate_publish_marketplace(assistant, user, ["cat"])
+
+        mock_enforce.assert_called_once_with(assistant.toolkits, user)
+
+    def test_approved_toolkits_pass(self, user):
+        assistant = self._assistant([ToolKitDetails(toolkit="git", tools=[])])
+
+        with (
+            patch(f"{self._PATCH}.check_user_can_access_assistant"),
+            patch(f"{self._PATCH}._validate_remote_entities_and_raise"),
+            patch(f"{self._PATCH}.category_service"),
+            patch(f"{self._PATCH}.enforce_toolkit_policy") as mock_enforce,
+        ):
+            _validate_publish_marketplace(assistant, user, ["cat"])
+
+        mock_enforce.assert_called_once_with(assistant.toolkits, user)
+
+    def test_assistant_without_toolkits_is_checked_with_empty_list(self, user):
+        assistant = self._assistant([])
+
+        with (
+            patch(f"{self._PATCH}.check_user_can_access_assistant"),
+            patch(f"{self._PATCH}._validate_remote_entities_and_raise"),
+            patch(f"{self._PATCH}.category_service"),
+            patch(f"{self._PATCH}.enforce_toolkit_policy") as mock_enforce,
+        ):
+            _validate_publish_marketplace(assistant, user, ["cat"])
+
+        mock_enforce.assert_called_once_with([], user)
+
+
+class TestPublishSubAssistantsBatchGovernance:
+    """CR-002 regression: a policy rejection on any sub-assistant in the batch must block
+    publishing every sub-assistant in that batch, not just the rejected one - Phase 1
+    validates (and now governs) all sub-assistants before Phase 2 publishes any."""
+
+    def _sub_assistant(self, sub_id: str) -> MagicMock:
+        sub_assistant = MagicMock(spec=Assistant)
+        sub_assistant.id = sub_id
+        sub_assistant.name = f"Sub Assistant {sub_id}"
+        sub_assistant.toolkits = []
+        sub_assistant.is_global = False
+        return sub_assistant
+
+    def _toolkit(self, name: str) -> ToolKitDetails:
+        return ToolKitDetails(toolkit=name, tools=[])
+
+    def test_second_sub_assistant_rejection_blocks_first_from_publishing(self, user):
+        """The first sub-assistant's toolkits are approved; the second's are not. Neither
+        must be published: with the fix, Phase 1 rejects before Phase 2 starts, so the
+        approved first sub-assistant's .update() (its publish) is never called."""
+        first = self._sub_assistant("111")
+        second = self._sub_assistant("222")
+        parent_assistant = MagicMock(id="456", assistant_ids=["111", "222"])
+
+        settings_map = {
+            "111": SubAssistantPublishSettings(assistant_id="111", toolkits=[self._toolkit("git")]),
+            "222": SubAssistantPublishSettings(assistant_id="222", toolkits=[self._toolkit("unapproved")]),
+        }
+
+        def fake_get_assistant(sub_id):
+            return {"111": first, "222": second}[sub_id]
+
+        def fake_enforce(toolkits, _user):
+            if any(t.toolkit == "unapproved" for t in toolkits):
+                raise ValidationException("Toolkit 'unapproved' is not approved by platform policy.")
+
+        with (
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.get_assistant_by_id_or_raise",
+                side_effect=fake_get_assistant,
+            ),
+            patch("codemie.rest_api.routers.assistant._sub_assistants.check_user_can_access_assistant"),
+            patch(
+                "codemie.rest_api.routers.assistant._sub_assistants.enforce_toolkit_policy", side_effect=fake_enforce
+            ),
+        ):
+            with pytest.raises(ValidationException):
+                _publish_sub_assistants(parent_assistant, list(settings_map.values()), user, False, False, None)
+
+        first.update.assert_not_called()
+        second.update.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

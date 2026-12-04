@@ -56,6 +56,7 @@ from codemie.service.spend.hydration import hydrate_request_cost
 from codemie.service.spend.ledger import ComposedScope, DimensionScope, UserTerm
 from codemie.service.spend.rendering import RenderedSpend, render_composed_spend, render_spend, spend_fields
 from codemie.service.spend.spend_service import spend_service
+from codemie.service.toolkit_governance_service import enforce_toolkit_policy_for_tools
 from codemie.workflows.runtime_contracts import runtime_checks_enabled
 
 MAX_ITEMS_PER_PAGE = 10_000
@@ -215,6 +216,24 @@ class WorkflowService:
             logger.error(f"Failed to delete workflow: {e}")
             raise e
 
+    @staticmethod
+    def _collect_governed_tool_names(workflow_config: WorkflowConfig) -> list[str]:
+        """Tool names a save-time governance check must cover for this workflow.
+
+        A step's own tool (e.g. `execute_workspace_script`), the tools of its assistant
+        steps, and the tools an `execute_workspace_script` step's `tool_access` grants its
+        workspace script are all reachable at run time (`ToolsService.find_tool_with_access`
+        -> `ToolkitService.get_tools`, the same filter assistant/skill tools go through -
+        see `VirtualAssistantService.create_from_tool_config`'s identical reading of
+        `tool_access`), so all three must be checked at save time too, or one save path
+        accepts a selection another rejects.
+        """
+        return (
+            [t.tool for t in (workflow_config.tools or [])]
+            + [t.name for a in (workflow_config.assistants or []) for t in (a.tools or [])]
+            + [t.name for step in (workflow_config.tools or []) for t in (step.tool_access or [])]
+        )
+
     def create_workflow(self, workflow_config: WorkflowConfig, user: User):
         try:
             # Ensure Application exists for the project
@@ -222,6 +241,8 @@ class WorkflowService:
                 ensure_application_exists(workflow_config.project)
 
             workflow_config.created_by = user.as_user_model()
+            tool_names = self._collect_governed_tool_names(workflow_config)
+            enforce_toolkit_policy_for_tools(tool_names, user)
             workflow_config.save(refresh=True)
             WorkflowMonitoringService.send_create_workflow_metric(
                 workflow_id=workflow_config.id,
@@ -996,13 +1017,9 @@ class WorkflowService:
             mode=updated_workflow_config.mode,
         )
 
-    def _update_workflow_values(
-        self,
-        stored_config: WorkflowConfig,
-        updated_workflow_config: WorkflowConfig,
-        user: User,
+    def _apply_editable_non_boolean_fields(
+        self, stored_config: WorkflowConfig, updated_workflow_config: WorkflowConfig
     ) -> None:
-        old_yaml = stored_config.yaml_config
         yaml_config_updated = False
 
         for attr_name in self._editable_non_boolean_fields:
@@ -1014,6 +1031,16 @@ class WorkflowService:
 
         if yaml_config_updated:
             stored_config.parse_execution_config()
+
+    def _update_workflow_values(
+        self,
+        stored_config: WorkflowConfig,
+        updated_workflow_config: WorkflowConfig,
+        user: User,
+    ) -> None:
+        old_yaml = stored_config.yaml_config
+
+        self._apply_editable_non_boolean_fields(stored_config, updated_workflow_config)
 
         if stored_config.shared != updated_workflow_config.shared:
             stored_config.shared = updated_workflow_config.shared
@@ -1027,6 +1054,9 @@ class WorkflowService:
         yaml_changed = self._yaml_content_changed(old_yaml, stored_config.yaml_config)
         if not yaml_changed:
             stored_config.yaml_config = old_yaml
+
+        tool_names = self._collect_governed_tool_names(stored_config)
+        enforce_toolkit_policy_for_tools(tool_names, user)
 
         if yaml_changed:
             stored_config.update(

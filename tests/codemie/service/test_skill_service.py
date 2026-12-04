@@ -35,7 +35,7 @@ import pytest
 from fastapi import status
 
 from codemie.core.ability import Ability, Action
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.core.models import CreatedByUser
 from codemie.repository.skill_repository import SkillRepository, SkillListResult
 from codemie.rest_api.models.skill import (
@@ -509,6 +509,99 @@ Content"""
         assert result.description == "A test skill"
         assert result.content == "Content"
 
+    def test_parse_frontmatter_without_toolkits_returns_none(self):
+        # Arrange - no toolkits field in frontmatter
+        content = """---
+name: test-skill
+description: A test skill
+---
+
+Content"""
+
+        # Act
+        result = SkillService._parse_frontmatter(content)
+
+        # Assert - toolkits absent from frontmatter, unchanged from today's behavior
+        assert result.toolkits is None
+
+    def test_parse_frontmatter_with_toolkits_returns_parsed_list(self):
+        # Arrange - toolkits YAML block in frontmatter
+        content = """---
+name: test-skill
+description: A test skill
+toolkits:
+  - toolkit: git
+    label: Git
+    tools:
+      - name: git_tool
+---
+
+Content"""
+
+        # Act
+        result = SkillService._parse_frontmatter(content)
+
+        # Assert
+        from codemie.rest_api.models.assistant import ToolKitDetails
+
+        assert result.toolkits == [ToolKitDetails(toolkit="git", label="Git", tools=[{"name": "git_tool"}])]
+
+    def test_parse_frontmatter_toolkits_not_a_list_raises_clean_400(self):
+        """CR-002 regression: a malformed 'toolkits' value (a string, not a list of
+        toolkit mappings) must raise the same clean 400 'Invalid skill format' response
+        every other malformed-frontmatter case gets, not an unhandled 500."""
+        content = """---
+name: test-skill
+description: A test skill
+toolkits: not-a-list
+---
+
+Content"""
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            SkillService._parse_frontmatter(content)
+
+        assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
+        assert exc_info.value.message == SkillErrors.INVALID_SKILL_FORMAT
+
+    def test_parse_frontmatter_toolkits_entry_missing_required_field_raises_clean_400(self):
+        """A toolkits list entry missing the required 'toolkit' field must raise the same
+        clean 400, not an unhandled pydantic ValidationError."""
+        content = """---
+name: test-skill
+description: A test skill
+toolkits:
+  - label: Git
+    tools:
+      - name: git_tool
+---
+
+Content"""
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            SkillService._parse_frontmatter(content)
+
+        assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
+        assert exc_info.value.message == SkillErrors.INVALID_SKILL_FORMAT
+
+    def test_parse_frontmatter_toolkits_entry_not_a_mapping_raises_clean_400(self):
+        """A toolkits list entry that isn't a mapping at all (e.g. a bare string) must
+        raise the same clean 400, not an unhandled TypeError."""
+        content = """---
+name: test-skill
+description: A test skill
+toolkits:
+  - git
+---
+
+Content"""
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            SkillService._parse_frontmatter(content)
+
+        assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
+        assert exc_info.value.message == SkillErrors.INVALID_SKILL_FORMAT
+
 
 # =============================================================================
 # Create Skill Tests
@@ -696,6 +789,59 @@ class TestCreateSkill:
         mock_repository.create.assert_called_once()
         assert result is not None
 
+    def test_create_skill_rejects_when_toolkit_policy_violated(self, mock_repository, owner_user):
+        # Arrange
+        request = SkillCreateRequest(
+            name="new-skill",
+            description="New skill description",
+            content="New skill content " * 20,
+            project="project-a",
+            visibility=SkillVisibility.PRIVATE,
+            categories=[],
+        )
+        mock_repository.get_by_name_author_project.return_value = None
+
+        # Act & Assert
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.create_skill(request, owner_user)
+
+        mock_enforce.assert_called_once_with(request.toolkits or [], owner_user)
+        mock_repository.create.assert_not_called()
+
+    def test_create_skill_persists_unchanged_when_toolkit_policy_flag_off(
+        self, mock_repository, owner_user, sample_skill
+    ):
+        # Arrange
+        request = SkillCreateRequest(
+            name="new-skill",
+            description="New skill description",
+            content="New skill content " * 20,
+            project="project-a",
+            visibility=SkillVisibility.PRIVATE,
+            categories=[],
+        )
+        mock_repository.get_by_name_author_project.return_value = None
+        mock_repository.create.return_value = sample_skill
+
+        # Act - resolve_toolkit_policy returns None (flag off / no stored policy)
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                with patch(
+                    "codemie.service.toolkit_governance_service.resolve_toolkit_policy",
+                    return_value=None,
+                ):
+                    result = SkillService.create_skill(request, owner_user)
+
+        # Assert - behavior unchanged, skill created normally
+        mock_repository.create.assert_called_once()
+        assert result is not None
+
 
 # =============================================================================
 # Update Skill Tests
@@ -824,6 +970,71 @@ class TestUpdateSkill:
         assert update_call_args["name"] == "updated-name"
         assert update_call_args["description"] == "Updated description"
         assert update_call_args["visibility"] == SkillVisibility.PUBLIC
+
+    def test_update_skill_rejects_when_toolkits_set_and_policy_violated(
+        self, mock_repository, owner_user, sample_skill
+    ):
+        # Arrange - request sets toolkits, so "toolkits" lands in updates
+        from codemie.rest_api.models.assistant import ToolDetails, ToolKitDetails
+
+        request = SkillUpdateRequest(toolkits=[ToolKitDetails(toolkit="evil", tools=[ToolDetails(name="evil_tool")])])
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act & Assert
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.update_skill(sample_skill.id, request, owner_user)
+
+        mock_enforce.assert_called_once_with(request.toolkits, owner_user)
+        mock_repository.update.assert_not_called()
+
+    def test_update_skill_checks_stored_toolkits_when_toolkits_not_set(self, mock_repository, owner_user, sample_skill):
+        # Arrange - request does not set toolkits; the skill's stored toolkits are what it will still use
+        from codemie.rest_api.models.assistant import ToolDetails, ToolKitDetails
+
+        sample_skill.toolkits = [ToolKitDetails(toolkit="evil", tools=[ToolDetails(name="evil_tool")])]
+        request = SkillUpdateRequest(description="Updated description")
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act & Assert - content-only update of a skill that still uses a blocked tool is rejected
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.update_skill(sample_skill.id, request, owner_user)
+
+        mock_enforce.assert_called_once_with(sample_skill.toolkits, owner_user)
+        mock_repository.update.assert_not_called()
+
+    def test_update_skill_succeeds_with_no_toolkits_and_toolkits_not_set(
+        self, mock_repository, owner_user, sample_skill
+    ):
+        # Arrange - sample_skill has no stored toolkits, so there is nothing to violate
+        request = SkillUpdateRequest(description="Updated description")
+        mock_repository.get_by_id.return_value = sample_skill
+        mock_repository.update.return_value = sample_skill
+        mock_repository.count_assistants_using_skill.return_value = 0
+
+        # Act
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with patch.object(
+                    SkillRepository, "count_assistants_using_skill", mock_repository.count_assistants_using_skill
+                ):
+                    with patch("codemie.service.skill_service.enforce_toolkit_policy") as mock_enforce:
+                        SkillService.update_skill(sample_skill.id, request, owner_user)
+
+        # Assert
+        mock_enforce.assert_called_once_with([], owner_user)
+        mock_repository.update.assert_called_once()
 
     @staticmethod
     def _move_skill_to_project(mock_repository, sample_skill, user, target_project):
@@ -1167,6 +1378,36 @@ Short"""
 
         assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
         assert "too short" in exc_info.value.details.lower()
+
+    def test_import_skill_with_unapproved_toolkits_raises_via_create_skill(self, mock_repository, owner_user):
+        # Arrange - frontmatter carries a toolkits field; create_skill()'s own governance
+        # check (not a separate check in import_skill) must reject it.
+        markdown = """---
+name: imported-skill
+description: Imported skill description
+toolkits:
+  - toolkit: evil
+    tools:
+      - name: evil_tool
+---
+
+# Imported Skill
+This is the imported skill content with sufficient length to pass validation requirements."""
+        encoded = base64.b64encode(markdown.encode("utf-8")).decode("utf-8")
+        mock_repository.get_by_name_author_project.return_value = None
+
+        # Act & Assert
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.import_skill(encoded, "skill.md", "project-a", owner_user, SkillVisibility.PRIVATE)
+
+        mock_enforce.assert_called_once()
+        mock_repository.create.assert_not_called()
 
 
 # =============================================================================
@@ -1676,6 +1917,95 @@ class TestAssistantSkillOperations:
         # Assert - should not duplicate
         assert mock_assistant.skill_ids.count(sample_skill.id) == 1
         assert not mock_assistant._update_called
+
+    def test_attach_skill_blocked_by_toolkit_policy(self, mock_repository, owner_user, sample_skill):
+        # Arrange - skill's stored toolkits are no longer approved by current policy
+        mock_assistant = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act & Assert
+        with patch("codemie.rest_api.models.assistant.Assistant") as mock_assistant_class:
+            mock_assistant_class.find_by_id.return_value = mock_assistant
+            with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.attach_skill_to_assistant("asst-123", sample_skill.id, owner_user)
+
+        mock_enforce.assert_called_once_with(sample_skill.toolkits or [], owner_user)
+        assert sample_skill.id not in mock_assistant.skill_ids
+        assert not mock_assistant._update_called
+
+    def test_attach_skill_succeeds_with_no_toolkits(self, mock_repository, owner_user, sample_skill):
+        # Arrange - sample_skill has no toolkits, so real enforce_toolkit_policy has nothing to violate
+        mock_assistant = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act - enforce_toolkit_policy is NOT mocked; the real function runs
+        with patch("codemie.rest_api.models.assistant.Assistant") as mock_assistant_class:
+            mock_assistant_class.find_by_id.return_value = mock_assistant
+            with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+                SkillService.attach_skill_to_assistant("asst-123", sample_skill.id, owner_user)
+
+        # Assert - attach proceeds normally
+        assert sample_skill.id in mock_assistant.skill_ids
+        assert mock_assistant._update_called
+
+    def test_bulk_attach_skill_blocked_by_toolkit_policy(self, mock_repository, owner_user, sample_skill):
+        # Arrange - skill's stored toolkits are no longer approved by current policy
+        mock_assistant_a = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_assistant_b = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act & Assert
+        with patch("codemie.rest_api.models.assistant.Assistant") as mock_assistant_class:
+            mock_assistant_class.find_by_id.side_effect = [mock_assistant_a, mock_assistant_b]
+            with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+                with patch(
+                    "codemie.service.skill_service.enforce_toolkit_policy",
+                    side_effect=ValidationException("Toolkit 'evil' is not approved by platform policy."),
+                ) as mock_enforce:
+                    with pytest.raises(ValidationException):
+                        SkillService.bulk_attach_skill_to_assistants(sample_skill.id, ["asst-a", "asst-b"], owner_user)
+
+        # Checked once for the skill, not per target assistant
+        mock_enforce.assert_called_once_with(sample_skill.toolkits or [], owner_user)
+        mock_assistant_class.find_by_id.assert_not_called()
+        assert sample_skill.id not in mock_assistant_a.skill_ids
+        assert sample_skill.id not in mock_assistant_b.skill_ids
+        assert not mock_assistant_a._update_called
+        assert not mock_assistant_b._update_called
+
+    def test_bulk_attach_skill_succeeds_with_no_toolkits(self, mock_repository, owner_user, sample_skill):
+        # Arrange - sample_skill has no toolkits, so real enforce_toolkit_policy has nothing to violate
+        mock_assistant_a = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_assistant_b = create_assistant_mock(
+            created_by=CreatedByUser(id=owner_user.id, name=owner_user.name, username=owner_user.username), skill_ids=[]
+        )
+        mock_repository.get_by_id.return_value = sample_skill
+
+        # Act - enforce_toolkit_policy is NOT mocked; the real function runs
+        with patch("codemie.rest_api.models.assistant.Assistant") as mock_assistant_class:
+            mock_assistant_class.find_by_id.side_effect = [mock_assistant_a, mock_assistant_b]
+            with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+                result = SkillService.bulk_attach_skill_to_assistants(sample_skill.id, ["asst-a", "asst-b"], owner_user)
+
+        # Assert - both attaches proceed normally
+        assert result["success_count"] == 2
+        assert sample_skill.id in mock_assistant_a.skill_ids
+        assert sample_skill.id in mock_assistant_b.skill_ids
 
     def test_detach_skill_from_assistant_success(self, owner_user, sample_skill):
         # Arrange

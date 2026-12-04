@@ -614,6 +614,90 @@ class TestInitHasNoBillingUser:
         assert handler.user is user
 
 
+class TestAppendToolkitGovernanceWarningThoughts:
+    """Tests for StandardAssistantHandler._append_toolkit_governance_warning_thoughts().
+
+    EPMCDME-15102 AC: "the owner is told which tool was blocked and which policy blocked
+    it." These warnings were previously collected into request.metadata but never read by
+    anything - this appends them as System-authored thoughts onto the saved history record.
+    """
+
+    def test_no_metadata_returns_thoughts_unchanged(self):
+        request = AssistantChatRequest(text="Hello")
+        thoughts = [{"id": "t1", "message": "existing"}]
+
+        result = StandardAssistantHandler._append_toolkit_governance_warning_thoughts(thoughts, request)
+
+        assert result == thoughts
+
+    def test_empty_warnings_list_returns_thoughts_unchanged(self):
+        request = AssistantChatRequest(text="Hello", metadata={"toolkit_governance_warnings": []})
+        thoughts = [{"id": "t1", "message": "existing"}]
+
+        result = StandardAssistantHandler._append_toolkit_governance_warning_thoughts(thoughts, request)
+
+        assert result == thoughts
+
+    def test_tool_level_warning_appends_system_thought(self):
+        from codemie.chains.base import ThoughtAuthorType
+
+        request = AssistantChatRequest(
+            text="Hello",
+            metadata={
+                "toolkit_governance_warnings": [
+                    {
+                        "toolkit": "Git",
+                        "tool": "git_clone",
+                        "reason": "Tool 'git_clone' in toolkit 'Git' is not approved by platform policy.",
+                    }
+                ]
+            },
+        )
+        thoughts = [{"id": "t1", "message": "existing"}]
+
+        result = StandardAssistantHandler._append_toolkit_governance_warning_thoughts(thoughts, request)
+
+        assert result[0] == thoughts[0]
+        assert len(result) == 2
+        warning_thought = result[1]
+        assert warning_thought["author_type"] == ThoughtAuthorType.System
+        assert warning_thought["author_name"] == "Toolkit Governance"
+        assert "git_clone" in warning_thought["message"]
+        assert "Git" in warning_thought["message"]
+        assert "not approved by platform policy" in warning_thought["message"]
+
+    def test_toolkit_level_warning_appends_system_thought_without_tool_name(self):
+        request = AssistantChatRequest(
+            text="Hello",
+            metadata={
+                "toolkit_governance_warnings": [
+                    {"toolkit": "Jira", "tool": None, "reason": "Toolkit 'Jira' is not approved by platform policy."}
+                ]
+            },
+        )
+
+        result = StandardAssistantHandler._append_toolkit_governance_warning_thoughts([], request)
+
+        assert len(result) == 1
+        assert "Jira" in result[0]["message"]
+        assert "not approved by platform policy" in result[0]["message"]
+
+    def test_multiple_warnings_append_one_thought_each(self):
+        request = AssistantChatRequest(
+            text="Hello",
+            metadata={
+                "toolkit_governance_warnings": [
+                    {"toolkit": "Git", "tool": "git_clone", "reason": "reason1"},
+                    {"toolkit": "Jira", "tool": None, "reason": "reason2"},
+                ]
+            },
+        )
+
+        result = StandardAssistantHandler._append_toolkit_governance_warning_thoughts([], request)
+
+        assert len(result) == 2
+
+
 class TestSaveChatHistory:
     """Tests for save_chat_history guard logic"""
 
@@ -691,6 +775,32 @@ class TestSaveChatHistory:
             params = call.kwargs.get("params") or (call.args[0] if call.args else None)
             assert params is not None
             assert params.background_tasks is sentinel_background_tasks
+
+    def test_save_chat_history_persists_toolkit_governance_warning_thought(self, handler):
+        """EPMCDME-15102 AC: a blocked tool's warning must reach the saved history record."""
+        request = AssistantChatRequest(
+            text="Hello",
+            save_history=True,
+            metadata={
+                "toolkit_governance_warnings": [
+                    {"toolkit": "Git", "tool": "git_clone", "reason": "Tool 'git_clone' ... not approved ..."}
+                ]
+            },
+        )
+        data = ChatHistoryData(execution_start=time(), request=request, response="Response", thoughts=[])
+
+        with (
+            patch("codemie.service.llm_service.utils.set_llm_context"),
+            patch("codemie.rest_api.handlers.assistant_handlers.ConversationService") as mock_service,
+            patch("codemie.rest_api.handlers.assistant_handlers.request_summary_manager") as mock_manager,
+        ):
+            mock_manager.get_summary.return_value = Mock(tokens_usage=Mock())
+
+            handler.save_chat_history(data)
+
+            call = mock_service.upsert_chat_history.call_args
+            params = call.kwargs.get("params") or (call.args[0] if call.args else None)
+            assert any("git_clone" in (t.message or "") for t in params.thoughts)
 
     def test_save_chat_history_forwards_request_attributes(self, handler):
         request = AssistantChatRequest(text="Hello", attributes={"team": "core"})

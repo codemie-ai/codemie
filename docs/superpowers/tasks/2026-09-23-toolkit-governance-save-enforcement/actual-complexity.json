@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "generated": "2026-09-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 34,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "enforce_toolkit_policy / enforce_toolkit_policy_for_tools were wired into save paths across four independent service subsystems — assistant_version_service (rollback), skill_service (create/update/attach/bulk-attach — 4 call sites), tool_service (new strict find_toolkit_for_tool resolution mode plus a new AmbiguousToolNameError abstraction), and workflow_service (create/update) — plus the governance service itself and its router/migration. Base XL (4+ components, multiple subsystems, new abstractions); the 'affects multiple workflows or agents' red flag bumps it to XXL."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "This is a fail-closed, cross-cutting access-control mechanism (admin-only approved-list gating of toolkits/tools, ambiguous-tool-name resolution rejected rather than silently guessed, row-locked single-row policy write to avoid races). No exact prior precedent existed for propagating one enforcement contract into four independently-evolving save paths at once, so a future save path added without the enforcement call is a real regression risk. The 'affects authorization' red flag bumps an L base to XL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Diffstat reports 34 files changed (source+test), which maps to the 16+ XXL band directly."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Touches API (toolkit_governance router + assistant router), Service (5 service modules), DB-Persistence (new toolkit_governance_policy table + Alembic migration with a singleton unique index), and Infrastructure/config (customer-config.yaml feature flag, customer_config_declarations.py, main.py wiring). L base (3-4 layers including persistence) bumped to XL by the 'changes database schema significantly' red flag."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped L->XL->XXL: enforcement affects multiple workflows/agents (assistant, skill, workflow save paths all gained a new mandatory validation step)",
+    "Technical Risk bumped L->XL: toolkit governance enforcement is an authorization-adjacent access-control mechanism (admin-only approved-list gating, fail-closed on ambiguous tool resolution)",
+    "Affected Layers bumped L->XL: new DB table + migration (toolkit_governance_policy) touches persistence alongside API/Service/Infrastructure layers"
+  ],
+  "split_recommendation": null
+}

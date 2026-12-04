@@ -30,6 +30,7 @@ from codemie.rest_api.routers.utils import resolve_mcp_server_for_call
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.security.token_providers.base_provider import BrokerAuthRequiredException
+from codemie.service.toolkit_governance_service import filter_toolkits_by_policy
 from codemie.service.tools import ToolsInfoService
 from codemie.service.tools.plugin_tools_info_service import PluginToolsInfoService, PluginToolsInfoServiceError
 
@@ -44,18 +45,34 @@ class BuiltinSubagentListItem(BaseModel):
     display_name: str
 
 
+def _require_admin_for_unapproved(user: User, include_unapproved: bool) -> None:
+    if include_unapproved and not user.is_admin_or_maintainer:
+        raise ExtendedHTTPException(
+            code=status.HTTP_403_FORBIDDEN,
+            message="Access denied",
+            details="Admin or Maintainer role is required to view unapproved toolkits.",
+            help="Contact an administrator for elevated access.",
+        )
+
+
 @router.get(
     "/assistants/tools",
     status_code=status.HTTP_200_OK,
     response_model=list[ToolKit],
     response_model_by_alias=True,
 )
-def get_tools(request: Request, user: User = Depends(authenticate)):
-    """
-    Returns all available tools
-    """
+def get_tools(
+    request: Request,
+    user: User = Depends(authenticate),
+    include_unapproved: bool = Query(False, description="Admin/Maintainer only: skip governance filtering."),
+):
+    """Returns all available tools, filtered by toolkit governance policy unless include_unapproved=true."""
+    _require_admin_for_unapproved(user, include_unapproved)
     tools_info = ToolsInfoService.get_tools_info(show_for_ui=True, user=user, offered_only=True)
-    return tools_info
+    if include_unapproved:
+        return tools_info
+    catalog = [ToolKit.model_validate(item) for item in tools_info]
+    return filter_toolkits_by_policy(catalog, user).approved
 
 
 @router.get(
