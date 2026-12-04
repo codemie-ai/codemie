@@ -30,23 +30,45 @@ def build_guarded_python_script(
     workspace_root: str,
     max_threads: int = 64,
     max_open_files: int = 256,
+    extra_env: Mapping[str, str] | None = None,
 ) -> str:
+    """The guarded wrapper of customer code.
+
+    ``extra_env`` is set by the wrapper (never by customer code) for this run only and removed in a ``finally``.
+    With ``extra_env`` the wrapper also deletes its own script file first, so the values do not stay on disk.
+    """
     prelude = render_runtime_prelude(
         workspace_root,
         max_threads=max_threads,
         max_open_files=max_open_files,
     )
-    return "\n".join(
-        [
-            prelude,
-            "install_guard()",
+    lines = [prelude, "install_guard()"]
+    if extra_env:
+        lines = [
+            "import os as _codemie_self_os",
             "try:",
-            f"    exec(compile({customer_code!r}, '<customer_code>', 'exec'), {{'__name__': '__main__'}})",
-            "except FilesystemAccessDenied as exc:",
-            "    _emit_denial(exc)",
-            "    raise SystemExit(1)",
+            "    _codemie_self_os.remove(__file__)",
+            "except (OSError, NameError):",
+            "    pass",
+            *lines,
         ]
-    )
+        lines += ["import os as _codemie_os", f"_codemie_env = {dict(extra_env)!r}"]
+    lines.append("try:")
+    if extra_env:
+        lines.append("    _codemie_os.environ.update(_codemie_env)")
+    lines += [
+        f"    exec(compile({customer_code!r}, '<customer_code>', 'exec'), {{'__name__': '__main__'}})",
+        "except FilesystemAccessDenied as exc:",
+        "    _emit_denial(exc)",
+        "    raise SystemExit(1)",
+    ]
+    if extra_env:
+        lines += [
+            "finally:",
+            "    for _codemie_key in _codemie_env:",
+            "        _codemie_os.environ.pop(_codemie_key, None)",
+        ]
+    return "\n".join(lines)
 
 
 _RUNTIME_SDK_DIR = Path(__file__).parent / "runtime_sdk"

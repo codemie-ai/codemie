@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Let workflow code_executor tool states receive the user prompt as env var/argument in SHARED sandbox mode only, with sanitization of user-controlled input.",
+  "generated": "2026-11-19T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Closest pattern is runtime-field injection on the tool (tool.input_files in ToolNode), but it does not cover sanitization of untrusted prompt text (null bytes, UTF-8 surrogates, size bound) placed in sandbox env or script. No sanitizer exists, so this is a security divergence and a floor of L. The AC also lists edge cases with no existing parameterized-test template for them. CodeExecutorTool and sandbox_guard are shared with agents and workspace scripts. The prior attempt lives on a diverged remote branch."
+    },
+    { "dimension": "file_change_estimate", "reason": "About 9 files: tool_node.py, workflow.py, code_executor_tool.py, sandbox_guard.py, 3-4 test files, and guide/README docs. Roughly 300 lines per the prior attempt." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk floor of L: sanitization of user-controlled input with no reusable sanitizer for the env/script injection surface",
+    "Requirements Clarity kept at M: ticket uses removed tool name python_repl_code_interpreter and param python_script, and the argument-vs-env mechanism and Transform-node alternative are open"
+  ],
+  "split_recommendation": null
+}

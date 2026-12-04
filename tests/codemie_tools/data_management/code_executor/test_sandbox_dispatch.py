@@ -121,6 +121,23 @@ class TestExecuteSandboxJobsMode(unittest.TestCase):
         sb.assert_not_called()
         assert out == "hi"
 
+    def test_jobs_mode_delivers_user_input_only_in_the_uploaded_script(self):
+        sentinel = "SECRET-PROMPT-SENTINEL"
+        tool = _make_tool(SandboxMode.JOBS)
+        tool.user_input = sentinel
+        fake_result = MagicMock(stdout="", stderr="", exit_code=0, exported_files={})
+
+        with (
+            patch("codemie_tools.data_management.code_executor.batch_job_runner.BatchJobRunner") as runner_cls,
+            patch.object(tool, "_format_execution_result", return_value=""),
+        ):
+            runner_cls.return_value.run.return_value = fake_result
+            tool.execute("print(1)")
+
+        run = runner_cls.return_value.run
+        assert f"'USER_INPUT': '{sentinel}'" in run.call_args.args[0]
+        assert sentinel not in repr(runner_cls.call_args) + repr(run.call_args.kwargs)
+
     def test_jobs_mode_passes_input_file_bytes_to_runner(self):
         tool = _make_tool(SandboxMode.JOBS)
         fake_file = MagicMock(name="data.csv", owner="u", mime_type="text/csv")

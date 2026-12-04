@@ -122,6 +122,8 @@ class WorkflowTool(BaseModel):
     resolve_dynamic_values_in_response: bool = False
     input_key: str | None = None
     tokens_size_limit: int | None = None
+    # Hand the run's user input to the tool (code_executor exposes it as the USER_INPUT env var of that call).
+    pass_user_input: bool = False
     # Tools a workspace script of this step may call, chosen like the tools of a workflow assistant: an alias pins the
     # integration, no alias means the automatic lookup. Only for the execute_workspace_script tool.
     tool_access: list[WorkflowAssistantTool] | None = None

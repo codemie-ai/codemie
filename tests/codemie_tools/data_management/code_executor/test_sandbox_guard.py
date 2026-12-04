@@ -206,3 +206,72 @@ def test_format_execution_result_hides_denial_markers_from_stderr() -> None:
 
     assert "Filesystem access denied" in str(exc_info.value)
     assert DENIAL_MARKER not in str(exc_info.value)
+
+
+_LEGACY_TAIL = (
+    "install_guard()\n"
+    "try:\n"
+    "    exec(compile('print(1)', '<customer_code>', 'exec'), {'__name__': '__main__'})\n"
+    "except FilesystemAccessDenied as exc:\n"
+    "    _emit_denial(exc)\n"
+    "    raise SystemExit(1)"
+)
+
+
+def test_guarded_script_without_extra_env_is_unchanged() -> None:
+    script = build_guarded_python_script("print(1)", workspace_root="/home/codemie/u")
+
+    assert script.endswith(_LEGACY_TAIL)
+    assert script == build_guarded_python_script("print(1)", workspace_root="/home/codemie/u", extra_env=None)
+    assert script == build_guarded_python_script("print(1)", workspace_root="/home/codemie/u", extra_env={})
+    assert "_codemie_env" not in script
+
+
+def test_guarded_workspace_script_has_no_env_handling() -> None:
+    script = build_guarded_workspace_script("scripts/run_me.py", workspace_root="/home/codemie/u")
+
+    assert "_codemie_env" not in script
+
+
+def test_script_removes_itself_only_when_extra_env_is_given() -> None:
+    with_env = build_guarded_python_script("pass", workspace_root="/home/codemie/u", extra_env={"USER_INPUT": "v"})
+    without_env = build_guarded_python_script("pass", workspace_root="/home/codemie/u")
+
+    assert "_codemie_self_os.remove(__file__)" in with_env
+    assert "_codemie_self_os" not in without_env
+
+
+def test_script_file_is_removed_before_customer_code_runs(tmp_path: Path) -> None:
+    code = f"import os\nprint('EXISTS=' + str(os.path.exists({str(tmp_path / 'wrapped.py')!r})))"
+    path = tmp_path / "wrapped.py"
+    path.write_text(build_guarded_python_script(code, workspace_root=str(tmp_path), extra_env={"USER_INPUT": "v"}))
+    result = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert "EXISTS=False" in result.stdout
+    assert not path.exists()
+
+
+def _run(script: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+
+
+def test_extra_env_is_visible_to_customer_code_only_for_that_run(tmp_path: Path) -> None:
+    code = "import os\nprint('GOT=' + repr(os.environ.get('USER_INPUT')))"
+    flagged = _run(
+        build_guarded_python_script(code, workspace_root=str(tmp_path), extra_env={"USER_INPUT": "it's \"x\"\n"})
+    )
+    plain = _run(build_guarded_python_script(code, workspace_root=str(tmp_path)))
+
+    assert flagged.returncode == 0, flagged.stderr
+    assert "GOT='it\\'s \"x\"\\n'" in flagged.stdout
+    assert "GOT=None" in plain.stdout
+
+
+def test_extra_env_is_removed_after_customer_code(tmp_path: Path) -> None:
+    script = build_guarded_python_script("pass", workspace_root=str(tmp_path), extra_env={"USER_INPUT": "v"})
+    probe = script + "\nimport os\nprint('AFTER=' + repr(os.environ.get('USER_INPUT')))"
+    result = _run(probe)
+
+    assert result.returncode == 0, result.stderr
+    assert "AFTER=None" in result.stdout

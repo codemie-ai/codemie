@@ -93,6 +93,7 @@ def mock_tool_config():
     tool_config.input_key = None
     tool_config.tokens_size_limit = None
     tool_config.integration_alias = None
+    tool_config.pass_user_input = False
     return tool_config
 
 

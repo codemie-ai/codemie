@@ -38,6 +38,7 @@ from codemie_tools.data_management.code_executor.k8s_client_manager import clust
 from codemie_tools.data_management.code_executor.file_export_service import FileExportService
 from codemie_tools.data_management.code_executor.file_upload_service import FileUploadService
 from codemie_tools.data_management.code_executor.llm_sandbox import apply_llm_sandbox_patch
+from codemie_tools.data_management.code_executor.user_input_env import build_user_input_env
 from codemie_tools.data_management.code_executor.models import (
     CodeExecutorConfig,
     ExecutionMode,
@@ -224,6 +225,8 @@ class CodeExecutorTool(CodeMieTool):
     input_files: Optional[List[FileObject]] = Field(default=None, exclude=True)
     artifact_publisher: ArtifactPublisher | None = Field(default=None, exclude=True)
     publish_context: PublishContext | None = Field(default=None, exclude=True)
+    # Runtime-only: set by the workflow ToolNode (pass_user_input); never part of the agent-facing schema.
+    user_input: str | None = Field(default=None, exclude=True)
     security_policy: SecurityPolicy = None
     _custom_pod_manifest: Optional[dict] = None
 
@@ -495,6 +498,7 @@ class CodeExecutorTool(CodeMieTool):
             ToolException: If execution fails
         """
         self._ensure_executor_configured()
+        user_input_env = self._user_input_env()
         user_workdir = self._get_user_workdir()
         self._validate_export_paths(export_files, user_workdir)
         guarded_code = build_guarded_python_script(
@@ -502,6 +506,7 @@ class CodeExecutorTool(CodeMieTool):
             workspace_root=user_workdir,
             max_threads=self.config.max_threads,
             max_open_files=self.config.max_open_files,
+            extra_env=user_input_env,
         )
         logger.info(
             f"code_execution_started: user_id={self.user_id}, sandbox_mode={self.config.sandbox_mode.value}, "
@@ -628,6 +633,10 @@ class CodeExecutorTool(CodeMieTool):
                 result_text += ", ".join(exported_files)
 
             return result_text
+
+    def _user_input_env(self) -> dict[str, str] | None:
+        """The USER_INPUT env of this call, or None when the workflow state did not ask for it."""
+        return build_user_input_env(self.user_input)
 
     @staticmethod
     def _ensure_executor_configured() -> None:
@@ -784,6 +793,10 @@ class CodeExecutorTool(CodeMieTool):
                 if normalized == blocked or normalized.startswith(blocked + os.sep):
                     raise ToolException(f"Export path targets a restricted system directory: {path!r}")
 
+    # USER_INPUT delivery decision (EPMCDME-7804): llm_sandbox's session.run(code, libraries, timeout) takes no
+    # per-call env, so the value travels inside the guarded wrapper script (see build_guarded_python_script's
+    # extra_env), which sets it for this call's process and removes it afterwards. Pod-level env is never used.
+    # session.run() copies the wrapper to the pod and never deletes it, so the wrapper removes its own file first.
     def _execute_code_sandbox(self, session, code: str) -> Tuple[Any, float]:
         """
         Execute code in the sandbox with timeout protection and per-pod locking.

@@ -179,6 +179,52 @@ print('File created')
 result = tool.execute(code=code, export_files=["output.csv"])
 ```
 
+### Workflow step with the user input (`pass_user_input`)
+
+A workflow tool state can hand the run's user input to `code_executor` without an LLM call. The step reads it from
+the `USER_INPUT` environment variable of that call's script process; nothing else sees it.
+
+```yaml
+tools:
+  - id: classify
+    tool: code_executor
+    pass_user_input: true
+    tool_args:
+      code: |
+        import os
+        text = os.environ.get("USER_INPUT", "")
+        print("long" if len(text) > 200 else "short")
+
+states:
+  - id: classify
+    tool_id: classify
+    next:
+      condition:
+        expression: "output == 'long'"
+        then: summarize
+        otherwise: end
+  - id: summarize
+    assistant_id: summarizer   # an AI step; it receives the classify output from the workflow state
+    next:
+      state_id: end
+```
+
+Rules:
+
+- Read it with `os.environ.get("USER_INPUT")` or `os.getenv("USER_INPUT")`. `os.environ["USER_INPUT"]` is blocked by
+  the default security policy (`os\.environ\[`), which this feature does not relax.
+- Works in SHARED and JOBS sandbox modes. In JOBS mode the value travels inside the uploaded `script.py` (tar over exec stdin), never in the Job spec or command line.
+- At most 32768 UTF-8 bytes, checked after sanitizing. Null bytes and surrogate code points are removed; the value is
+  never truncated, an oversized value fails the step. The error names the limit and the size, never the value.
+- A missing input becomes an empty string. Without `pass_user_input: true`, `USER_INPUT` is not set.
+- `USER_INPUT` is the run's initial user input; after an interrupt/resume it is unchanged — read the resume reply from `context_store` or `messages` instead.
+- A tokenless step uses executor capacity like any code executor call (pool size `CODE_EXECUTOR_MAX_POD_POOL_SIZE`,
+  default 5). In SHARED mode it runs on a pooled pod under that pod's execution lock, and when the pool is at capacity
+  with no running pod it waits about 10 s (20 tries, 0.5 s apart). In JOBS mode it takes a Job slot, waits up to
+  `CODE_EXECUTOR_DEFAULT_TIMEOUT` (default 30 s) for one and fails with a capacity error otherwise, then runs in its own Job.
+- Reusable, deterministic logic is a tool state (as above); steps that need judgment are agent (AI) states. A
+  TransformNode stays the no-code way to pull fields out of JSON user input.
+
 ## Environment Setup Examples
 
 ### Local Development Against Sandbox Infrastructure

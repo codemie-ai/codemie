@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-7804_code-interpreter-prompt-arg",
+  "head": "4ac3c78507dfdda064cadedac2ebb431a5790f2a",
+  "runner": "poetry",
+  "started_at": "2026-11-19T00:00:00Z",
+  "completed_at": "2026-11-19T00:00:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5000,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3000,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 41000,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 317000,
+      "command": "make test (alt venv python -m pytest tests/ -n 4, ignoring test_a2a_router.py collection error)",
+      "exit_code": 1,
+      "notes": "120 failed, 202 errors, 32973 passed, 665 skipped. Environment: shared venv lacks module 'exchangelib'; failures/errors are ModuleNotFoundError-driven in unrelated router tests (a2a, marketplace_management etc). Run via alt venv python with PYTHONPATH=src, not poetry."
+    },
+    {
+      "id": "unit-changed-area",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 38000,
+      "command": "pytest tests/codemie/workflows tests/codemie_tools/data_management/code_executor",
+      "exit_code": 1,
+      "notes": "2014 passed, 29 skipped, 1 error: tests/codemie/workflows/test_tool_node_exchange_validation.py collection (exchangelib missing). All changed-file tests (test_tool_node_context, test_tool_node_user_input, code_executor tests) passed."
+    },
+    {
+      "id": "sonar",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "Pre-push hook runs it; needs Sonar credentials/network, not run locally."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Requires docker stack and fixtures; MR-only gate."
+    }
+  ],
+  "failures": {
+    "unit": "See notes: 120 failed/202 errors from missing exchangelib in venv; unrelated to changed files.",
+    "unit-changed-area": "collection error test_tool_node_exchange_validation.py: ModuleNotFoundError exchangelib"
+  }
+}

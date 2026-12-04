@@ -80,3 +80,44 @@ Create, update, new validation, saved validation, and version rollback return HT
 JSON contract rejections contain `details.errors`, `details.warnings`, and `details.coverage`. Legacy string rejections contain error lines, warning lines, and a coverage count summary. At most 100 contract warnings are returned; `warnings_truncated` appears only when warnings were omitted.
 
 Evidence: `src/codemie/rest_api/routers/workflow.py::_database_errors`, `src/codemie/workflows/validation/contract_issues.py::CONTRACT_WARNINGS_CAP`.
+
+## Tool State With The User Input
+
+A `code_executor` tool state sets `pass_user_input: true` to read the run's user input from the `USER_INPUT` env var
+of that call (`os.environ.get("USER_INPUT")`; `os.environ["USER_INPUT"]` is blocked by the security policy).
+32768-byte bound with no truncation, null bytes and surrogates removed, and the step uses an executor pool slot.
+`USER_INPUT` is the run's initial user input; after an interrupt/resume it is unchanged — read the resume reply from `context_store` or `messages` instead.
+
+```yaml
+tools:
+  - id: classify
+    tool: code_executor
+    pass_user_input: true          # tokenless step: no LLM call
+    tool_args:
+      code: |
+        import os
+        print("long" if len(os.environ.get("USER_INPUT", "")) > 200 else "short")
+
+states:
+  - id: classify
+    tool_id: classify
+    next:
+      condition:
+        expression: "output == 'long'"
+        then: summarize
+        otherwise: end
+  - id: summarize
+    assistant_id: summarizer       # AI step: receives the classify output from the workflow state
+    next:
+      state_id: end
+```
+
+Full sample and rules: `src/codemie_tools/data_management/code_executor/README.md`, section "Workflow step with the
+user input".
+
+| Avoid | Prefer |
+|---|---|
+| An LLM step only to forward the prompt to code | A tool state with `pass_user_input: true` |
+| Logging or echoing the user input in errors | Report the limit and size only |
+
+Evidence: `WorkflowTool.pass_user_input` in `src/codemie/core/workflow_models/workflow_models.py`, assigned in `ToolNode._assign_user_input`.

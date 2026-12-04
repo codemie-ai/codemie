@@ -1,0 +1,208 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved: CR-001/002/004 resolved, CR-003 waived"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001, CR-002 and user-added CR-004; CR-003 wont-fix (builder untouched by diff)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved: CR-001/002/004 resolved, CR-003 waived"
+    }
+  ],
+  "reviewed_head": "4ac3c78507dfdda064cadedac2ebb431a5790f2a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All three fix-set findings (CR-001, CR-002, CR-004) are resolved on current source and diff; CR-003 was waived by the user and is not graded. No new findings were discovered on this round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": ".ai-run/guides/workflows/langgraph-workflows.md",
+      "title": "Guide lacks tokenless/AI YAML samples",
+      "problem": "Spec AC8 requires sample YAML for tokenless and AI steps in both docs; langgraph-workflows.md only has a summary and a README pointer.",
+      "impact": "Required documentation criterion is partially met.",
+      "recommendation": "Add the tokenless and AI step YAML samples to langgraph-workflows.md.",
+      "status": "resolved",
+      "check_notes": "langgraph-workflows.md now has a tokenless code_executor sample (pass_user_input) and an AI-step sample.",
+      "fix": {
+        "change": "Added tokenless + AI step YAML sample to langgraph-workflows.md",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/nodes/tool_node.py",
+      "line": 246,
+      "title": "Virtual assistant leaked when pass_user_input fails",
+      "problem": "_assign_user_input runs before the try/finally that calls VirtualAssistantService.delete; a ValueError (tool lacks user_input) skips the delete. Confirmed by reading the source.",
+      "impact": "One virtual assistant leaks per failed step; the test does not catch it because it raises before the delete assertion.",
+      "recommendation": "Move the pass_user_input assignment inside the try block and assert delete in the test.",
+      "status": "resolved",
+      "check_notes": "tool_node.py:246-249 _assign_user_input now runs inside the try, so the finally delete always runs; test asserts delete in a finally.",
+      "fix": {
+        "change": "Moved pass_user_input assignment inside try so VirtualAssistantService.delete always runs",
+        "test": "tests/codemie/workflows/test_tool_node_user_input.py (delete asserted in finally)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_tools/data_management/code_executor/test_sandbox_guard.py",
+      "title": "Workspace guard byte-identical test missing",
+      "problem": "test_guarded_workspace_script_has_no_env_handling only checks _codemie_env is absent, not output equality with the prior form (spec AC7 partial).",
+      "impact": "Regression in the workspace builder output would go unnoticed.",
+      "recommendation": "Assert the workspace script is byte-identical to the previous output when no env is given.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "build_guarded_workspace_script is not touched by this diff, so a byte-identical test only re-tests unchanged code",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/sandbox_guard.py",
+      "title": "USER_INPUT persists on the shared pod in the uploaded script file",
+      "problem": "Added by the user at the code-review gate, verified against llm_sandbox/core/session_base.py:469-482: session.run() copies the guarded script to <workdir>/<uuid>.py inside the pod and never deletes it there; only the host temp file is unlinked (line 509). USER_INPUT is embedded in that script, so the prompt persists on the pod's disk. Violates spec AC9.",
+      "impact": "A user's prompt, which may hold personal data, stays readable on a shared pod after the call; a later call can read it.",
+      "recommendation": "When extra_env is set, the wrapper removes its own script file (__file__) as its first statement, before install_guard(), ignoring FileNotFoundError. Add one test that the generated script contains the self-removal only when extra_env is given. Update the delivery-decision comment in code_executor_tool.py to state this accurately.",
+      "status": "resolved",
+      "check_notes": "sandbox_guard.py: with extra_env the wrapper removes __file__ as its first statement, before install_guard, ignoring FileNotFoundError/NameError; tests cover presence only with extra_env and actual removal at run time; comment updated.",
+      "fix": {
+        "change": "Wrapper removes its own script file first when extra_env is set; comment updated",
+        "test": "test_script_removes_itself_only_when_extra_env_is_given, test_script_file_is_removed_before_customer_code_runs"
+      },
+      "disposition": {
+        "rationale": "Added by the user at the gate, verified against llm_sandbox session_base.py:469-482 (script copied to pod workdir, never deleted there); violates spec AC9",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: pass_user_input exposes USER_INPUT in SHARED mode",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: tokenless state, no LLM call",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: unflagged behavior identical",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: sanitization and 32 KB limit",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: JOBS mode fails clearly",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: agent schema unchanged",
+      "status": "pending-stage-7",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: tests cover all listed cases",
+      "status": "partial",
+      "notes": "Workspace builder test does not assert byte-identical output"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: docs with samples in both files",
+      "status": "partial",
+      "notes": "langgraph-workflows.md has no YAML sample, only a README pointer"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: value scoped to the call's process",
+      "status": "partial",
+      "notes": "Value is scoped to the process env, but the guarded script containing it persists on the pod disk (CR-004)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed src files checked against code-quality.md; new code is typed, sandbox_guard.py uses X | None and Mapping, additions to tool_node.py are within that module's core responsibility; no documented rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": ".ai-run/guides/security/security-practices.md is absent; development/security-patterns.md used as the security standard. No logging of user input, value is embedded via repr into the wrapper and removed in finally, JOBS mode rejected, size capped. NUL and lone-surrogate stripping in _user_input_env is not before a security decision, so not treated as a violation of the untrusted-input rule"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Three blocking findings (leak in tool_node, AC7 and AC8 partial). Only one candidate was reachability-verified within effort; 9 other blind candidates dismissed as unreachable or below the floor, so confidence is low. Deferred: 0.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

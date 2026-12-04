@@ -39166,6 +39166,11 @@
               }
             ]
           },
+          "pass_user_input": {
+            "default": false,
+            "title": "Pass User Input",
+            "type": "boolean"
+          },
           "resolve_dynamic_values_in_response": {
             "default": false,
             "title": "Resolve Dynamic Values In Response",
@@ -39273,6 +39278,11 @@
                 "type": "null"
               }
             ]
+          },
+          "pass_user_input": {
+            "default": false,
+            "title": "Pass User Input",
+            "type": "boolean"
           },
           "resolve_dynamic_values_in_response": {
             "default": false,

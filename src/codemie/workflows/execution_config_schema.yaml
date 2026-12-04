@@ -160,6 +160,7 @@ $defs:
       integration_alias: {type: string}
       trace: {type: boolean}
       input_key: {type: string}
+      pass_user_input: {type: boolean}
 
   CustomNode:
     type: object
