@@ -29,7 +29,14 @@ from codemie.rest_api.models.index import (
     IndexKnowledgeBaseRequest,
     IndexListItem,
     SharePointIndexInfo,
+    UpdateKnowledgeBaseAzureDevOpsWikiRequest,
+    UpdateKnowledgeBaseAzureDevOpsWorkItemRequest,
     UpdateKnowledgeBaseFileRequest,
+    UpdateKnowledgeBaseGitFaqRequest,
+    UpdateKnowledgeBaseGoogleRequest,
+    UpdateKnowledgeBaseJiraRequest,
+    UpdateKnowledgeBaseXWikiRequest,
+    UpdateKnowledgeBaseXrayRequest,
 )
 
 
@@ -282,6 +289,26 @@ class TestIndexKnowledgeBaseRequest:
             IndexKnowledgeBaseRequest(
                 name="test-kb", project_name="project1", description=invalid_description, project_space_visible=False
             )
+
+
+@pytest.mark.parametrize(
+    "request_cls, extra",
+    [
+        (UpdateKnowledgeBaseJiraRequest, {"jql": "project = X"}),
+        (UpdateKnowledgeBaseXrayRequest, {"jql": "project = X"}),
+        (UpdateKnowledgeBaseAzureDevOpsWikiRequest, {}),
+        (UpdateKnowledgeBaseAzureDevOpsWorkItemRequest, {}),
+        (UpdateKnowledgeBaseXWikiRequest, {}),
+        (UpdateKnowledgeBaseGitFaqRequest, {}),
+        (UpdateKnowledgeBaseGoogleRequest, {}),
+    ],
+)
+class TestUpdateKnowledgeBaseEmbeddingModelField:
+    def test_defaults_to_none(self, request_cls, extra):
+        assert request_cls(name="n", project_name="p", **extra).embedding_model is None
+
+    def test_accepts_value(self, request_cls, extra):
+        assert request_cls(name="n", project_name="p", embedding_model="m", **extra).embedding_model == "m"
 
 
 def _sharepoint_info() -> SharePointIndexInfo:

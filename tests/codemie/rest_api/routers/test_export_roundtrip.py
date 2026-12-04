@@ -59,6 +59,10 @@ from codemie.rest_api.routers import skill as skill_router
 from codemie.rest_api.security.authentication import admin_access_only, authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.iac_export.document import ExportDocument, to_canonical_bytes
+from tests.codemie.service.iac_export.exporters.datasource.not_exported import (
+    EMBEDDING_MODEL_NOT_EXPORTED,
+    EMBEDDING_MODEL_NOT_EXPORTED_TYPES,
+)
 
 TIMESTAMPS = {"date", "update_date", "updated_date", "created_date", "last_reindex_date", "updated_at"}
 MASK = "*" * 10  # SettingsService.MASKED_VALUE / provider datasource MASKED_VALUE: "keep the stored secret"
@@ -1056,7 +1060,7 @@ def _ds_jira() -> Any:
 def _ds_xray() -> Any:
     from codemie.rest_api.models.index import XrayIndexInfo
 
-    return _ds_index("knowledge_base_xray", xray=XrayIndexInfo(jql="project = X"))
+    return _ds_index("knowledge_base_xray", xray=XrayIndexInfo(jql="project = X"), embeddings_model="emb-1")
 
 
 def _ds_azure_wiki() -> Any:
@@ -1075,7 +1079,11 @@ def _ds_azure_work_item() -> Any:
 
 def _ds_git_faq() -> Any:
     return _ds_index(
-        "knowledge_base_git_faq", link="https://git.example.com/faq.git", branch="main", files_filter="*.md"
+        "knowledge_base_git_faq",
+        link="https://git.example.com/faq.git",
+        branch="main",
+        files_filter="*.md",
+        embeddings_model="emb-1",
     )
 
 
@@ -1166,9 +1174,12 @@ DS_KB_CASES: dict[str, tuple[Callable[[], Any], str, str, str]] = {
 # SharePoint token have no field in the envelope; project_space_visible is its `shared_with_project`.
 DS_NOT_EXPORTED = {"new_project_name", "guardrail_assignments", "access_token"}
 DS_RENAMES = {"project_space_visible": "shared_with_project"}
-# codemie-sdk-python and the codemie-cdk Confluence spec have no `embedding_model` yet, so the envelope schema rejects
-# it. Drop the entry once they carry it and the exporter exports the field (tracked in a follow-up ticket).
-DS_CONFLUENCE_NOT_EXPORTED = DS_NOT_EXPORTED | {"embedding_model"}
+
+
+def _ds_not_exported(datasource_type: str) -> set[str]:
+    return DS_NOT_EXPORTED | (
+        EMBEDDING_MODEL_NOT_EXPORTED if datasource_type in EMBEDDING_MODEL_NOT_EXPORTED_TYPES else set()
+    )
 
 
 class _Recorder:
@@ -1291,8 +1302,7 @@ def test_kb_datasource_spec_covers_every_update_field(case):
     index = factory()
     with _ds_persistence([index], _Recorder()):
         spec = _ds_export(index)
-    not_exported = DS_CONFLUENCE_NOT_EXPORTED if request_key == "confluence" else DS_NOT_EXPORTED
-    _assert_covers(spec, _ds_requests()[request_key], not_exported=not_exported, renames=DS_RENAMES)
+    _assert_covers(spec, _ds_requests()[request_key], not_exported=_ds_not_exported(case), renames=DS_RENAMES)
 
 
 def test_guard_datasource_round_trip_fails_when_a_field_is_omitted():
@@ -1313,7 +1323,7 @@ def test_guard_datasource_completeness_check_fails_when_a_field_is_omitted():
         _assert_covers(
             _without(spec, "cql"),
             _ds_requests()["confluence"],
-            not_exported=DS_CONFLUENCE_NOT_EXPORTED,
+            not_exported=_ds_not_exported("confluence"),
             renames=DS_RENAMES,
         )
 

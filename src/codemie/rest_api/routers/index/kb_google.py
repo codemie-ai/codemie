@@ -42,6 +42,7 @@ from codemie.rest_api.routers.index._common import (
     _update_datasource_scheduler,
     _index_unique_check,
     _kb_demo_user_check,
+    _require_full_reindex_for_embedding_model,
     _validate_project_change,
 )
 
@@ -190,6 +191,8 @@ def update_knowledge_base_google(
     # Check if project change is requested
     _validate_project_change(request.new_project_name, request.project_name, request.name, raw_request.state.user)
 
+    _require_full_reindex_for_embedding_model(request.name, request.embedding_model, kb_index[0], full_reindex)
+
     # Update the index - only update the fields that are provided
     update_params = {}
     if request.description is not None:
@@ -200,6 +203,8 @@ def update_knowledge_base_google(
         update_params["project_name"] = request.new_project_name
     if request.guardrail_assignments is not None:
         update_params["guardrail_assignments"] = request.guardrail_assignments
+    if request.embedding_model:
+        update_params["embeddings_model"] = request.embedding_model
 
     if update_params:
         kb_index[0].update_index(

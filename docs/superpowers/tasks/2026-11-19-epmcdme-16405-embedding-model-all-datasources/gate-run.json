@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16405",
+  "head": "885eb954c2e0e0fc32cc8e4ef6530c1cc3210ab9",
+  "runner": "custom",
+  "started_at": "2026-11-19T16:22:33Z",
+  "completed_at": "2026-11-19T16:33:04.355336Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 901,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8001,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 654,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 13007,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 269991,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "23 failures in test_customer_config, test_project_budget_router, hosted_applications/test_catalog, marketplace llm_assessment, spend/test_attribution, usage_attribution/test_analysis_service; none touch files in this diff; reproduce when re-run in isolation. Not compared against origin/main (comparison attempt inconclusive)."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 277970,
+      "command": "make sonar-local",
+      "exit_code": 2,
+      "notes": "Sonar token present; the target regenerates coverage via the full test suite (tests/enterprise not ignored) which failed (76 failed, 1 error), so the scan did not run. Failures are in modules unrelated to this diff."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1004,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "pre-push hook step (always on)"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "MR-only gate; needs docker compose stack, superadmin fixtures and ~/.codemie/test-harness.json. Still owed before MR."
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "(.gitlab-ci.yml pre-ci-guard)",
+      "exit_code": null,
+      "notes": "GitLab MR guard from external template waits for ci-pipeline/compliance-report contexts; not runnable locally. Guide says no pipeline runs these gates; /sanity on the MR is owed."
+    }
+  ],
+  "failures": {
+    "unit": "tests/codemie/service/provider/test_provider_service.py::test_create\ntests/codemie/service/provider/test_provider_service.py::test_create_allow_user_context_defaults_true\ntests/codemie/service/provider/test_provider_service.py::test_create_allow_user_context_explicit_true\n  /home/dmytromelnyk4/work/projects/codemie-dev/codemie/.venv/lib/python3.12/site-packages/pydantic/main.py:475: UserWarning: Pydantic serializer warnings:\n    PydanticSerializationUnexpectedValue(Expected `<class 'pydantic.networks.HttpUrl'>` but got `<class 'str'>` with value `'http://path1.com/'` - serialized value may not be as expected.)\n    return self.__pydantic_serializer__.to_python(\n\ntests/codemie/service/test_mcp_config_service_auth_crud.py::test_update_rejects_auth_config_id_change_when_credentials_exist\n  /home/dmytromelnyk4/work/projects/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:604: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    cls._apply_config_field_update(\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /home/dmytromelnyk4/work/projects/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:295: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /home/dmytromelnyk4/work/projects/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:673: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /home/dmytromelnyk4/work/projects/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:389: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/configs/test_customer_config.py::TestCustomerConfig::test_get_enabled_components\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_disabled_runtime_features_excluded_like_yaml\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_installed\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_not_installed\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_override_yaml\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_http_returns_results_and_budgets\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[zero-items]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[over-1000-items]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[negative-max]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[negative-soft]\nFAILED tests/codemie/service/marketplace_management/test_llm_assessment_service.py::test_model_options_respect_what_the_model_declares\nFAILED tests/codemie/service/spend/test_attribution.py::TestTheEnumsAndComposersHaveNotDrifted::test_the_mirrored_project_composer_matches_its_source\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_classification_overrides_reuse_the_cached_inputs\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_over_the_limit_the_last_good_analysis_answers_with_the_time_to_wait\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_last_good_is_kept_a_day_only_for_standard_periods_with_default_settings\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_failure_serves_the_last_good_analysis\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_refresh_drops_the_cache_at_most_once_a_minute\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_evidence_is_read_once_for_every_period_ending_at_the_same_time\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_evidence_is_reused_for_the_rest_of_the_hour\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_short_periods_reuse_only_the_evidence_of_their_quarter_hour\nFAILED tests/codemie/service/usage_attribution/test_analysis_service.py::TestService::test_cache_lifetimes\nFAILED tests/codemie/service/hosted_applications/test_catalog.py::test_a_lock_timeout_on_open_answers_a_retryable_busy\nFAILED tests/codemie/service/hosted_applications/test_catalog.py::test_other_database_errors_on_open_are_not_turned_into_busy\n= 23 failed, 35215 passed, 742 skipped, 5 xfailed, 609 warnings in 265.87s (0:04:25) =\nmake: *** [Makefile:31: test] Error 1",
+    "sonar": "FAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_enabled_cimd_route_sanitizes_invalid_configured_base_url_without_echoing_tainted_values\nFAILED tests/enterprise/mcp_auth/test_oauth2_callback_bridge.py::test_callback_entry_log_state_prefix_joins_to_initiate\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_initiate_route_recovery_attempt_three_returns_auth_required_envelope\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_oauth2_initiate_response_passes_canonical_resource_to_enterprise_builder\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_discovery_probe_bridge_does_not_await_async_db_engine_in_worker_loop\nFAILED tests/enterprise/mcp_auth/test_insufficient_scope_recovery_bridge.py::test_bridge_maps_real_assistant_recovery_payload_snapshot\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_uses_flow_store_and_tms[False-authentication_required]\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_uses_flow_store_and_tms[True-authenticated]\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_returns_config_error_snapshot\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_raise_client_error_logs_warning_with_sanitized_details_before_raising\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_oauth2_initiate_logs_info_with_state_prefix_and_authorize_fields\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_oauth2_initiate_info_log_never_contains_full_state\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_saml_initiate_logs_info_with_state_prefix_and_authorize_fields\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_saml_initiate_passes_mcp_config_id_as_required_param\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_initiate_survives_malformed_authorize_url\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_returns_retry_header_after_successful_force_refresh\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_retry_401_and_does_not_force_refresh_twice\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-token_not_found]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-reauth_required0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-tms_unavailable]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-tms_persistence_error0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-token_refresh_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-reauth_required1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_maps_force_refresh_failures[<lambda>-tms_persistence_error1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-token_not_found]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-reauth_required0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_unavailable]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_persistence_error0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-token_refresh_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-reauth_required1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_persistence_error1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[None-missing_www_authenticate]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[Bearer error=\"invalid_request\"-unsupported_bearer_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_detects_configured_discovered_identity_conflict\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_non_oauth_config_without_oauth_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[bearer-Bearer fresh-access-None]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[Basic-None-refresh_result_invalid]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context0-missing_user_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context1-missing_auth_config_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_discovered_oauth2_identity_when_no_configured_id\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rejects_env_delivered_oauth2_refresh\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_omits_initiate_url_for_workflow_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_live_discovered_snapshot_for_reauth_initiate_url\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rebuilds_discovered_snapshot_from_exact_flow_config\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_discovered_snapshot_missing_without_exact_config_is_non_resumable\nFAILED tests/enterprise/mcp_auth/test_private_network_allowlist_bridge.py::test_private_network_allowlist_reader_output_passes_to_enterprise_as_discovery\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\n= 76 failed, 36391 passed, 763 skipped, 5 xfailed, 610 warnings, 1 error in 274.18s (0:04:34) =\n[sonar-local] coverage generation exited with code 1\nmake: *** [Makefile:88: sonar-local] Error 1"
+  }
+}

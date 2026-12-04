@@ -37,7 +37,6 @@ from codemie.rest_api.models.index import (
 )
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
-from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.settings.settings import SettingsService
 
 from codemie.rest_api.routers.index._common import (
@@ -50,6 +49,7 @@ from codemie.rest_api.routers.index._common import (
     _index_unique_check,
     _kb_demo_user_check,
     _validate_project_change,
+    _require_full_reindex_for_embedding_model,
 )
 
 
@@ -196,28 +196,6 @@ def index_knowledge_base_xray(
     return BaseResponse(message=f"Indexing of datasource {request.name} has been started in the background")
 
 
-def _require_full_reindex_for_embedding_model(
-    request: UpdateKnowledgeBaseConfluenceRequest, kb_index: KnowledgeBaseIndexInfo, full_reindex: bool
-) -> None:
-    """Stored vectors come from the old model: a different model is applied only together with a full reindex,
-    otherwise KB search would embed queries with the new model against old-model vectors.
-    """
-    if not request.embedding_model or full_reindex:
-        return
-    # A datasource without a stored model was embedded with the default one.
-    if request.embedding_model == (kb_index.embeddings_model or llm_service.default_embedding_model):
-        return
-    raise ExtendedHTTPException(
-        code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        message="Changing the embedding model requires a full reindex",
-        details=(
-            f"The datasource '{request.name}' was indexed with a different embedding model. "
-            "Pass full_reindex=true to apply the new model."
-        ),
-        help="Re-send the request with full_reindex=true to change the embedding model.",
-    )
-
-
 @router.put("/index/knowledge_base/confluence", status_code=status.HTTP_200_OK)
 def update_knowledge_base_confluence(
     request: UpdateKnowledgeBaseConfluenceRequest,
@@ -246,7 +224,7 @@ def update_knowledge_base_confluence(
     if hasattr(request, 'new_project_name'):
         _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
-    _require_full_reindex_for_embedding_model(request, kb_index[0], full_reindex)
+    _require_full_reindex_for_embedding_model(request.name, request.embedding_model, kb_index[0], full_reindex)
 
     # Update the index
     if (
@@ -328,6 +306,11 @@ def update_knowledge_base_jira(
     # Check if project change is requested
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
+    # Incremental reindex keeps the old vectors, so only a full reindex that actually runs may change the model.
+    _require_full_reindex_for_embedding_model(
+        request.name, request.embedding_model, kb_index, full_reindex and not incremental_reindex
+    )
+
     jira_creds = SettingsService.get_jira_creds(
         user_id=user.id,
         project_name=request.project_name,
@@ -360,6 +343,7 @@ def update_knowledge_base_jira(
         setting_id=request.setting_id,
         project_name=request.new_project_name,
         guardrail_assignments=request.guardrail_assignments,
+        embeddings_model=request.embedding_model,
     )
 
     if not full_reindex and not incremental_reindex:
@@ -426,6 +410,11 @@ def update_knowledge_base_xray(
     # Check if project change is requested
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
+    # Incremental reindex keeps the old vectors, so only a full reindex that actually runs may change the model.
+    _require_full_reindex_for_embedding_model(
+        request.name, request.embedding_model, kb_index, full_reindex and not incremental_reindex
+    )
+
     # Update the index
     kb_index.update_index(
         user=user,
@@ -436,6 +425,7 @@ def update_knowledge_base_xray(
         setting_id=request.setting_id,
         project_name=request.new_project_name,
         guardrail_assignments=request.guardrail_assignments,
+        embeddings_model=request.embedding_model,
     )
 
     if not full_reindex and not incremental_reindex:

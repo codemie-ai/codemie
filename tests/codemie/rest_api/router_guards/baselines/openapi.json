@@ -32136,6 +32136,17 @@
             "title": "Description",
             "type": "string"
           },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
           "guardrail_assignments": {
             "anyOf": [
               {
@@ -32246,6 +32257,17 @@
             "maxLength": 500,
             "title": "Description",
             "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
           },
           "guardrail_assignments": {
             "anyOf": [
@@ -32485,6 +32507,17 @@
             ],
             "title": "Description"
           },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
           "files_filter": {
             "anyOf": [
               {
@@ -32607,6 +32640,17 @@
             ],
             "title": "Description"
           },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
           "guardrail_assignments": {
             "anyOf": [
               {
@@ -32704,6 +32748,17 @@
             "maxLength": 500,
             "title": "Description",
             "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
           },
           "guardrail_assignments": {
             "anyOf": [
@@ -33034,6 +33089,17 @@
             "title": "Description",
             "type": "string"
           },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
           "guardrail_assignments": {
             "anyOf": [
               {
@@ -33152,6 +33218,17 @@
             "maxLength": 500,
             "title": "Description",
             "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
           },
           "guardrail_assignments": {
             "anyOf": [

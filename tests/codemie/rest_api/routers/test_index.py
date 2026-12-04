@@ -1099,7 +1099,7 @@ def test_update_confluence_unchanged_embedding_model_without_full_reindex_is_acc
     assert response.status_code == 200
 
 
-@patch('codemie.rest_api.routers.index.kb_atlassian.llm_service')
+@patch('codemie.rest_api.routers.index._common.llm_service')
 @patch('codemie.rest_api.routers.index.kb_atlassian.KnowledgeBaseIndexInfo.filter_by_project_and_repo')
 def test_update_confluence_null_stored_model_is_compared_as_default(mock_filter, mock_llm_service, auth_headers):
     kb_index_mock = MagicMock()

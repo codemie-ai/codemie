@@ -84,19 +84,6 @@ class JiraDatasourceProcessor(BaseDatasourceProcessor):
     def _processing_batch_size(self) -> int:
         return JIRA_CONFIG.loader_batch_size
 
-    def _cleanup_data(self):
-        """Remove all data in the index. Used for full reindexing"""
-        try:
-            self.client.delete_by_query(
-                index=self._index_name,
-                body={"query": {"match_all": {}}},
-                wait_for_completion=True,
-                refresh=True,
-            )
-            logger.info(f"Successfully deleted index with data: {self._index_name}")
-        except Exception as e:
-            logger.error(f"Failed deleting index with data: {e}")
-
     def _cleanup_data_for_incremental_reindex(self, docs_to_be_indexed: list[Document]):
         """Remove data by doc Jira ticket number."""
         updated_keys = [doc.metadata["key"] for doc in docs_to_be_indexed]

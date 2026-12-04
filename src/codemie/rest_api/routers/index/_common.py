@@ -28,6 +28,7 @@ from codemie.rest_api.models.index import (
     KnowledgeBaseIndexInfo,
 )
 from codemie.rest_api.security.user import User
+from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.settings.settings import SettingsService
 
 
@@ -211,3 +212,25 @@ def _validate_project_change(new_project_name: str, current_project_name: str, r
             details=f"An index with the name '{repo_name}' already exists in the project '{new_project_name}'.",
             help=INDEX_EXISTS_HELP,
         )
+
+
+def _require_full_reindex_for_embedding_model(
+    name: str, embedding_model: str | None, kb_index: KnowledgeBaseIndexInfo, full_reindex: bool
+) -> None:
+    """Stored vectors come from the old model: a different model is applied only together with a full reindex,
+    otherwise KB search would embed queries with the new model against old-model vectors.
+    """
+    if not embedding_model or full_reindex:
+        return
+    # A datasource without a stored model was embedded with the default one.
+    if embedding_model == (kb_index.embeddings_model or llm_service.default_embedding_model):
+        return
+    raise ExtendedHTTPException(
+        code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        message="Changing the embedding model requires a full reindex",
+        details=(
+            f"The datasource '{name}' was indexed with a different embedding model. "
+            "Pass full_reindex=true to apply the new model."
+        ),
+        help="Re-send the request with full_reindex=true to change the embedding model.",
+    )

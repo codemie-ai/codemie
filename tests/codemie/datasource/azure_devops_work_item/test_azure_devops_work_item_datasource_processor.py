@@ -145,6 +145,16 @@ def test_processing_batch_size(azure_devops_work_item_processor_fixture):
     assert azure_devops_work_item_processor_fixture._processing_batch_size > 0
 
 
+def test_cleanup_data_deletes_index(azure_devops_work_item_processor_fixture):
+    processor = azure_devops_work_item_processor_fixture
+    processor.client = MagicMock()
+
+    processor._cleanup_data()
+
+    processor.client.indices.delete.assert_called_once_with(index=processor._index_name)
+    processor.client.delete_by_query.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # _get_splitter
 # ---------------------------------------------------------------------------

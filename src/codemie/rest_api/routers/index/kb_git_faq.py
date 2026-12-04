@@ -39,6 +39,7 @@ from codemie.rest_api.routers.index._common import (
     _update_datasource_scheduler,
     _index_unique_check,
     _kb_demo_user_check,
+    _require_full_reindex_for_embedding_model,
     _validate_git_credentials,
     _validate_project_change,
 )
@@ -133,6 +134,8 @@ def _git_faq_update_params(request) -> dict:
     if request.setting_id is not None:
         # An empty string means "integration cleared in the UI"; update_index clears it.
         params["setting_id"] = request.setting_id
+    if request.embedding_model:
+        params["embeddings_model"] = request.embedding_model
     return params
 
 
@@ -160,6 +163,8 @@ def update_knowledge_base_faq(
 
     # Check if project change is requested
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
+
+    _require_full_reindex_for_embedding_model(request.name, request.embedding_model, kb_index[0], full_reindex)
 
     provided_source_fields = [field for field in _GIT_FAQ_SOURCE_FIELDS if getattr(request, field) is not None]
     if request.new_project_name:

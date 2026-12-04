@@ -48,6 +48,7 @@ from codemie.service.iac_export.document import ExportError, to_canonical_bytes
 from codemie.service.iac_export.exporters.datasource import DATASOURCE_EXPORTERS, DatasourceDispatchExporter
 from codemie.service.iac_export.references import NameEntry, NameResolver
 from tests.codemie.service.iac_export.envelope.conformance import assert_conforms
+from tests.codemie.service.iac_export.exporters.datasource.not_exported import EMBEDDING_MODEL_NOT_EXPORTED
 
 BASE = "codemie.service.iac_export.exporters.datasource"
 SECRET_SETTING_ID = "setting-uuid-9"
@@ -162,7 +163,7 @@ def test_confluence_spec_covers_every_update_field():
     spec = _export(index)["spec"]
     # codemie-sdk-python and the codemie-cdk Confluence spec have no `embedding_model` yet (the envelope schema
     # rejects it); remove this exclusion once they carry it and the exporter exports the field.
-    _assert_covers(spec, UpdateKnowledgeBaseConfluenceRequest, not_exported={"embedding_model"})
+    _assert_covers(spec, UpdateKnowledgeBaseConfluenceRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert "embedding_model" not in spec
     assert spec["type"] == "knowledge_base_confluence"
     assert spec["cql"] == "space = X"
@@ -172,20 +173,20 @@ def test_confluence_spec_covers_every_update_field():
 def test_jira_spec_covers_every_update_field():
     index = _index("knowledge_base_jira", jira=JiraIndexInfo(jql="project = X", custom_fields=["cf_1"]))
     spec = _export(index)["spec"]
-    _assert_covers(spec, UpdateKnowledgeBaseJiraRequest)
+    _assert_covers(spec, UpdateKnowledgeBaseJiraRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert spec["jql"] == "project = X"
     assert spec["custom_fields"] == ["cf_1"]
 
 
 def test_google_spec_covers_every_update_field():
     spec = _export(_index("llm_routing_google", google_doc_link="https://docs.google.com/d/1"))["spec"]
-    _assert_covers(spec, UpdateKnowledgeBaseGoogleRequest)
+    _assert_covers(spec, UpdateKnowledgeBaseGoogleRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert spec["type"] == "llm_routing_google"
     assert spec["google_doc"] == "https://docs.google.com/d/1"
 
 
 def test_xray_spec_covers_every_update_field():
-    index = _index("knowledge_base_xray", xray=XrayIndexInfo(jql="project = X"))
+    index = _index("knowledge_base_xray", xray=XrayIndexInfo(jql="project = X"), embeddings_model="emb-1")
     spec = _export(index)["spec"]
     _assert_covers(spec, UpdateKnowledgeBaseXrayRequest)
     assert spec["jql"] == "project = X"
@@ -198,7 +199,7 @@ def test_azure_devops_wiki_spec_covers_every_update_field():
         azure_devops_wiki=AzureDevOpsWikiIndexInfo(wiki_query="/docs", wiki_name="main"),
     )
     spec = _export(index)["spec"]
-    _assert_covers(spec, UpdateKnowledgeBaseAzureDevOpsWikiRequest)
+    _assert_covers(spec, UpdateKnowledgeBaseAzureDevOpsWikiRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert spec["wiki_query"] == "/docs"
     assert spec["wiki_name"] == "main"
     assert spec["setting_id"] == "My Integration"
@@ -210,13 +211,19 @@ def test_azure_devops_work_item_spec_covers_every_update_field():
         azure_devops_work_item=AzureDevOpsWorkItemIndexInfo(wiql_query="SELECT 1"),
     )
     spec = _export(index)["spec"]
-    _assert_covers(spec, UpdateKnowledgeBaseAzureDevOpsWorkItemRequest)
+    _assert_covers(spec, UpdateKnowledgeBaseAzureDevOpsWorkItemRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert spec["wiql_query"] == "SELECT 1"
     assert spec["setting_id"] == "My Integration"
 
 
 def test_git_faq_spec_covers_every_update_field():
-    index = _index("knowledge_base_git_faq", link="https://git.example/faq.git", branch="main", files_filter="*.md")
+    index = _index(
+        "knowledge_base_git_faq",
+        link="https://git.example/faq.git",
+        branch="main",
+        files_filter="*.md",
+        embeddings_model="emb-1",
+    )
     spec = _export(index)["spec"]
     _assert_covers(spec, UpdateKnowledgeBaseGitFaqRequest)
     assert spec["type"] == "knowledge_base_git_faq"
@@ -227,7 +234,7 @@ def test_git_faq_spec_covers_every_update_field():
 def test_xwiki_spec_covers_every_update_field():
     index = _index("knowledge_base_xwiki", xwiki=XWikiIndexInfo(space="KB.Onboarding", wiki="main"))
     spec = _export(index)["spec"]
-    _assert_covers(spec, UpdateKnowledgeBaseXWikiRequest)
+    _assert_covers(spec, UpdateKnowledgeBaseXWikiRequest, not_exported=EMBEDDING_MODEL_NOT_EXPORTED)
     assert (spec["space"], spec["wiki"]) == ("KB.Onboarding", "main")
     assert spec["setting_id"] == "My Integration"
 

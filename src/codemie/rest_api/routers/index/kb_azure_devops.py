@@ -44,6 +44,7 @@ from codemie.rest_api.routers.index._common import (
     _update_datasource_scheduler,
     _index_unique_check,
     _kb_demo_user_check,
+    _require_full_reindex_for_embedding_model,
     _validate_project_change,
 )
 
@@ -112,6 +113,11 @@ def update_knowledge_base_azure_devops_wiki(
     # Check if project change is requested
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
+    # Incremental reindex keeps the old vectors, so only a full reindex that actually runs may change the model.
+    _require_full_reindex_for_embedding_model(
+        request.name, request.embedding_model, kb_index, full_reindex and not incremental_reindex
+    )
+
     # Update the index
     kb_index.update_index(
         user=user,
@@ -122,6 +128,7 @@ def update_knowledge_base_azure_devops_wiki(
         setting_id=request.setting_id,
         project_name=request.new_project_name,
         guardrail_assignments=request.guardrail_assignments,
+        embeddings_model=request.embedding_model,
     )
 
     if not full_reindex and not incremental_reindex:
@@ -223,6 +230,11 @@ def update_knowledge_base_azure_devops_work_item(
 
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
+    # Incremental reindex keeps the old vectors, so only a full reindex that actually runs may change the model.
+    _require_full_reindex_for_embedding_model(
+        request.name, request.embedding_model, kb_index, full_reindex and not incremental_reindex
+    )
+
     kb_index.update_index(
         user=user,
         description=request.description,
@@ -232,6 +244,7 @@ def update_knowledge_base_azure_devops_work_item(
         setting_id=request.setting_id,
         project_name=request.new_project_name,
         guardrail_assignments=request.guardrail_assignments,
+        embeddings_model=request.embedding_model,
     )
 
     if not full_reindex and not incremental_reindex:

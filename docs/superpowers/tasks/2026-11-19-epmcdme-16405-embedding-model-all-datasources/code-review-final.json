@@ -1,0 +1,190 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001 (Optional[str] -> str | None in _common.py)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001 resolved"
+    }
+  ],
+  "reviewed_head": "885eb954c2e0e0fc32cc8e4ef6530c1cc3210ab9",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The one prior blocking finding (CR-001, typing.Optional in the new helper) is resolved: _common.py:213 now annotates embedding_model as str | None and the Optional import is still used elsewhere. The 2 deferred items were not re-checked.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/index/_common.py",
+      "line": 213,
+      "title": "New helper uses typing.Optional instead of str | None",
+      "problem": "The new _require_full_reindex_for_embedding_model signature annotates embedding_model as Optional[str]. The project code-quality guide says to prefer X | None unions over typing.Optional[X] in new code.",
+      "impact": "Documented code-quality rule is not met by newly added code. The 7 new model fields in models/index.py also use Optional[str] but match the surrounding model style.",
+      "recommendation": "Annotate the new helper parameter as `str | None`. Keep the Optional import, which is still used at lines 64 and 74. The model fields may stay Optional[str] for consistency with the surrounding models.",
+      "status": "resolved",
+      "check_notes": "_common.py:213 now uses `str | None`; Optional import remains used at lines 64 and 74.",
+      "fix": {
+        "change": "Annotated embedding_model in _require_full_reindex_for_embedding_model as str | None instead of Optional[str]",
+        "test": "n/a"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/rest_api/models/index.py",
+      "title": "Embedding model name is not validated",
+      "problem": "Any string, including whitespace-only or an unknown model name, is persisted when full_reindex=true.",
+      "preexisting": "Merged Confluence PUT (EPMCDME-12558) stores any string the same way; the task asks to match it."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/rest_api/routers/index/kb_atlassian.py",
+      "line": 238,
+      "title": "New model persisted before reindex starts",
+      "problem": "update_index writes the model before credential lookup or validation, so a failure there leaves the new model over old vectors.",
+      "preexisting": "Confluence PUT uses the same update-then-credentials order; the task asks to match it."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: seven PUT requests accept embedding_model; changed value with full_reindex reaches update_index",
+      "status": "pass",
+      "notes": "Field on 7 request classes; forwarded in all handlers; parametrized persist test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: omitting the field leaves the stored model unchanged",
+      "status": "pass",
+      "notes": "Helper returns early on falsy model; update_index ignores falsy values."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: empty string never changes the stored model",
+      "status": "pass",
+      "notes": "Git FAQ/Google gate on truthy; others rely on update_index ignoring falsy."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: changed model without a running full reindex returns 422, update_index not called",
+      "status": "pass",
+      "notes": "Guard in all seven handlers before update_index; unchanged and legacy-null cases return 200."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Jira/Xray/ADO incremental_reindex flag combinations give 422",
+      "status": "pass",
+      "notes": "Four handlers pass full_reindex and not incremental_reindex."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: rejected Jira request has no credential/query side effects",
+      "status": "pass",
+      "notes": "Guard precedes get_jira_creds; test asserts no calls."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: router-level parametrized matrix plus separate Jira, Git FAQ and Google tests",
+      "status": "pass",
+      "notes": "test_index_embedding_model.py and test_index_git_faq.py cover the matrix."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: Confluence, File and SharePoint behavior unchanged",
+      "status": "pass",
+      "notes": "Confluence uses the moved helper with unchanged rules; File and SharePoint untouched."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: IaC round-trip and coverage guards and OpenAPI baseline pass",
+      "status": "pending-stage-7",
+      "notes": "Code and baseline in place; guard tests still to be run."
+    },
+    {
+      "kind": "spec",
+      "item": "Design: one shared helper in _common.py; Confluence-private copy removed",
+      "status": "pass",
+      "notes": "Helper at _common.py:212; llm_service import present there."
+    },
+    {
+      "kind": "spec",
+      "item": "Design: guard runs after 404 and project validation, before side effects",
+      "status": "pass",
+      "notes": "Verified placement in Confluence, Jira, Xray, ADO, XWiki, Git FAQ, Google."
+    },
+    {
+      "kind": "spec",
+      "item": "Design: Git FAQ source fields untouched; /reindex has no guard",
+      "status": "pass",
+      "notes": "_GIT_FAQ_SOURCE_FIELDS untouched."
+    },
+    {
+      "kind": "spec",
+      "item": "Design: IaC export unchanged; five types not-exported via shared set",
+      "status": "pass",
+      "notes": "Xray and Git FAQ keep exporting; no exporter change."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 9 subjects in bf8733e8a5..HEAD match the documented EPMCDME-####: Description format in git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md prefers X | None over typing.Optional[X] in new code; new helper in _common.py:213 and 7 new model fields use Optional[str]. Otherwise conforms."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Adjudicated against development/security-patterns.md; no auth bypass, secret logging or injection; error details echo only the caller-supplied datasource name."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; the only blocker is the code-quality standard partial (typing.Optional in the new helper, CR-001). 2 deferred (unvalidated model name; model persisted before reindex starts, both mirroring the merged Confluence behavior; see code-review-deferred.local.md) and 6 candidates dismissed (update_index ignores None/empty, SharePoint and IaC export are out of scope, and others).",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api",
+      "data-contract"
+    ]
+  }
+}

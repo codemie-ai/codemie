@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-19T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Shared 422 guard added to routers/index/_common.py and reused across five kb_* routers (atlassian, azure_devops, git_faq, google, xwiki), plus the shared request models in models/index.py; shared utility touched." },
+    { "dimension": "file_change_estimate", "reason": "15 files per diffstat (XL band by count), but 8 are tests/baseline/IaC test fixtures and the router edits repeat one pattern, so scope is wide rather than deep." }
+  ],
+  "red_flags_applied": ["Touches core shared utilities (_common.py guard) - reflected in Component Scope L"],
+  "split_recommendation": null
+}

@@ -12,12 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pytest
+import os
+import uuid
 from unittest.mock import MagicMock, patch
 from datetime import datetime
 from contextlib import suppress
 
+import pytest
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from requests.exceptions import HTTPError
 
@@ -85,6 +88,55 @@ def test_init(jira_processor_fixture):
     assert processor.credentials.token == "fake-token"
     assert processor.jql == "project = TEST"
     assert processor.index.repo_name == "test_repo"
+
+
+def test_cleanup_data_deletes_index(jira_processor_fixture):
+    processor = jira_processor_fixture
+    processor.client = MagicMock()
+
+    processor._cleanup_data()
+
+    processor.client.indices.delete.assert_called_once_with(index=processor._index_name)
+    processor.client.delete_by_query.assert_not_called()
+
+
+class _FixedDimensionEmbeddings(Embeddings):
+    def __init__(self, dimensions: int):
+        self.dimensions = dimensions
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [[float(i) for i in range(self.dimensions)] for _ in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [float(i) for i in range(self.dimensions)]
+
+
+@pytest.mark.skipif(os.getenv("RUN_LIVE_STACK_TESTS") != "1", reason="Requires the local Docker Compose stack")
+def test_reindex_recreates_index_for_changed_embedding_dimensions(jira_processor_fixture):
+    processor = jira_processor_fixture
+    processor.datasource_name = f"embedding-dimensions-{uuid.uuid4().hex}"
+    index_name = processor._index_name
+    processor.client.indices.delete(index=index_name, ignore=[400, 404])
+
+    try:
+        with patch(
+            "codemie.core.dependecies.get_embeddings_model",
+            side_effect=[_FixedDimensionEmbeddings(2), _FixedDimensionEmbeddings(3)],
+        ):
+            old_store = processor._get_store_by_index(index_name, "old-model")
+            old_store.add_documents([Document(page_content="old document")], ids=["old"])
+
+            processor._cleanup_data()
+
+            new_store = processor._get_store_by_index(index_name, "new-model")
+            new_store.add_documents([Document(page_content="new document")], ids=["new"])
+
+        assert not processor.client.exists(index=index_name, id="old")
+        assert processor.client.exists(index=index_name, id="new")
+        mapping = processor.client.indices.get_mapping(index=index_name)
+        assert mapping[index_name]["mappings"]["properties"]["vector"]["dims"] == 3
+    finally:
+        processor.client.indices.delete(index=index_name, ignore=[400, 404])
 
 
 @patch("codemie.datasource.base_datasource_processor.ensure_application_exists")

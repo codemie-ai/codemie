@@ -1835,6 +1835,7 @@ class UpdateKnowledgeBaseGitFaqRequest(CronExpressionValidatorMixin, BaseModel):
     branch: Optional[str] = None
     files_filter: Optional[str] = None
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
 
 
 class UpdateIndexRequest(CronExpressionValidatorMixin, BaseModel):
@@ -1869,6 +1870,7 @@ class UpdateKnowledgeBaseGoogleRequest(CronExpressionValidatorMixin, BaseModel):
     new_project_name: Optional[str] = None  # Field to support project change
     guardrail_assignments: Optional[List[GuardrailAssignmentItem]] = None
     cron_expression: Optional[str] = None
+    embedding_model: str | None = None
 
 
 class UpdateKnowledgeBaseFilesRequest(BaseModel):
@@ -1965,6 +1967,7 @@ class UpdateKnowledgeBaseJiraRequest(CronExpressionValidatorMixin, BaseModel):
     jql: str
     project_name: str
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
     new_project_name: Optional[str] = None  # Field to support project change
 
     description: str = Field(default="", max_length=500)
@@ -1979,6 +1982,7 @@ class UpdateKnowledgeBaseXrayRequest(CronExpressionValidatorMixin, BaseModel):
     jql: str
     project_name: str
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
     new_project_name: Optional[str] = None  # Field to support project change
 
     description: str = Field(default="", max_length=500)
@@ -1993,6 +1997,7 @@ class UpdateKnowledgeBaseAzureDevOpsWikiRequest(CronExpressionValidatorMixin, Ba
     wiki_name: Optional[str] = None
     project_name: str
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
     new_project_name: Optional[str] = None  # Field to support project change
 
     description: str = Field(default="", max_length=500)
@@ -2007,6 +2012,7 @@ class UpdateKnowledgeBaseXWikiRequest(CronExpressionValidatorMixin, BaseModel):
     wiki: Optional[Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]] = None
     project_name: str
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
     new_project_name: Optional[str] = None  # Field to support project change
 
     description: str = Field(default="", max_length=500)
@@ -2020,6 +2026,7 @@ class UpdateKnowledgeBaseAzureDevOpsWorkItemRequest(CronExpressionValidatorMixin
     wiql_query: str = ""
     project_name: str
     setting_id: Optional[str] = None
+    embedding_model: str | None = None
     new_project_name: Optional[str] = None  # Field to support project change
 
     description: str = Field(default="", max_length=500)

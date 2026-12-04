@@ -40,6 +40,7 @@ from codemie.rest_api.routers.index._common import (
     _update_datasource_scheduler,
     _index_unique_check,
     _kb_demo_user_check,
+    _require_full_reindex_for_embedding_model,
     _validate_project_change,
 )
 
@@ -130,6 +131,8 @@ def update_knowledge_base_xwiki(
 
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
 
+    _require_full_reindex_for_embedding_model(request.name, request.embedding_model, kb_index, full_reindex)
+
     kb_index.update_index(
         user=user,
         description=request.description,
@@ -140,6 +143,7 @@ def update_knowledge_base_xwiki(
         setting_id=request.setting_id,
         project_name=request.new_project_name,
         guardrail_assignments=request.guardrail_assignments,
+        embeddings_model=request.embedding_model,
     )
 
     if not full_reindex:

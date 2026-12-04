@@ -333,3 +333,66 @@ def test_build_git_faq_processor_from_index_passes_setting_id():
 
     assert processor.setting_id == "git-integration"
     assert processor.embedding_model == "ada"
+
+
+@patch("codemie.rest_api.routers.index.kb_git_faq.KnowledgeBaseIndexInfo.filter_by_project_and_repo")
+def test_git_faq_empty_embedding_model_only_makes_no_update_index_call(mock_filter, auth_headers):  # noqa: F811
+    index_mock = MagicMock()
+    mock_filter.return_value = [index_mock]
+
+    response = app_client.put(
+        "/v1/index/knowledge_base/git_faq",
+        json={"name": "test_faq_index", "project_name": "test_project", "embedding_model": ""},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    index_mock.update_index.assert_not_called()
+
+
+@patch("codemie.rest_api.routers.index.kb_git_faq.GitFaqDatasourceProcessor")
+@patch("codemie.rest_api.routers.index.kb_git_faq.KnowledgeBaseIndexInfo.filter_by_project_and_repo")
+def test_git_faq_reindex_route_ignores_embedding_model(mock_filter, mock_processor, auth_headers):  # noqa: F811
+    index_mock = _stored_index_mock()
+    mock_filter.return_value = [index_mock]
+
+    response = app_client.put(
+        "/v1/index/knowledge_base/git_faq/reindex",
+        json={"name": "test_faq_index", "project_name": "test_project", "embedding_model": "new-model"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    index_mock.update_index.assert_not_called()
+    assert mock_processor.call_args.kwargs["embedding_model"] == "stored-model"
+
+
+@patch("codemie.rest_api.routers.index.kb_git_faq.GitFaqDatasourceProcessor")
+@patch("codemie.rest_api.routers.index.kb_git_faq.KnowledgeBaseIndexInfo.filter_by_project_and_repo")
+def test_git_faq_processor_receives_model_stored_by_update_index(mock_filter, mock_processor, auth_headers):  # noqa: F811
+    index_mock = _stored_index_mock()
+    index_mock.update_index.side_effect = lambda **kwargs: setattr(
+        index_mock, "embeddings_model", kwargs["embeddings_model"]
+    )
+    mock_filter.return_value = [index_mock]
+
+    response = app_client.put(
+        "/v1/index/knowledge_base/git_faq?full_reindex=true",
+        json={"name": "test_faq_index", "project_name": "test_project", "embedding_model": "new-model"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert mock_processor.call_args.kwargs["embedding_model"] == "new-model"
+
+
+def _stored_index_mock():
+    index_mock = MagicMock()
+    index_mock.embeddings_model = "stored-model"
+    index_mock.setting_id = None
+    index_mock.link = "https://x.git"
+    index_mock.branch = "main"
+    index_mock.files_filter = ""
+    index_mock.repo_name = "test_faq_index"
+    index_mock.project_name = "test_project"
+    return index_mock
