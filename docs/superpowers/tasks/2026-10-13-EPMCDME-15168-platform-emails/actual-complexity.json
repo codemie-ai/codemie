@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 26,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New email_brand package (loader, models, renderer), refactored email_service, three budget services, main.py startup hook and config; new abstraction with 5 send paths." },
+    { "dimension": "technical_risk", "reason": "Strict brand loader reads external YAML and logo files (magic-byte and size validation), Jinja2 autoescape with StrictUndefined, CRLF stripping on headers, fail-fast startup. No exact precedent for the brand loader." },
+    { "dimension": "file_change_estimate", "reason": "26 files changed (17 source/templates, 9 tests), 1646 insertions; 16+ is XXL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at L: header injection and untrusted brand-file input handling (security-sensitive aspect)",
+    "Component Scope at XL: touches multiple workflows (five send paths, three budget services)"
+  ],
+  "split_recommendation": null
+}

@@ -12,7 +12,7 @@ authors = [
     "Sviatoslav Likhtarchyk <sviatoslav_likhtarchyk@epam.com>",
 ]
 readme = "README.md"
-include = ["llm-templates/**/*"]
+include = ["llm-templates/**/*", "src/codemie/templates/email/**/*"]
 packages = [{ include = "codemie", from = "src" }, { include = "codemie_tools", from = "src" }]
 
 [tool.poetry.dependencies]

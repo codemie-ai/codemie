@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 17,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two charts (oauth2-proxy KeycloakRealm template, keycloak-helm helpers plus child-theme ConfigMap and hooks into keycloakx extraVolumes strings), three per-cloud values files in each chart." },
+    { "dimension": "file_change_estimate", "reason": "17 files per diffstat (about 1191 insertions), maps to XXL by file count; roughly half are test suites, fixtures and values files, so effort is lower than the score implies." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -24,10 +24,13 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import bleach
+import yaml
 
 from codemie.clients.postgres import get_async_session
 from codemie.configs.config import config, mcp_connect_available
@@ -35,6 +38,7 @@ from codemie.configs import component_resolution
 from codemie.configs.component_resolution import Overrides
 from codemie.configs.customer_config import CONFIG_IDS, Component, ComponentSetting, customer_config
 from codemie.configs.logger import logger
+from codemie.service.email_brand.loader import brand_config_path
 from codemie.rest_api.models.dynamic_config import ConfigValueType
 from codemie.rest_api.security.user import User
 from codemie.service.activity.activity_models import (
@@ -156,8 +160,125 @@ def _parse_override(key: str, raw_value: str, declaration: SettingDeclaration) -
     return {name: value[name] for name in declaration.field_names if name in value}
 
 
+_BRAND_OVERLAY_FIELDS = ("name", "url")
+_BRAND_MAX_LENGTH = {"name": 100, "url": 2000}
+
+# (key, links): key is (path, mtime_ns, size); a missing or unreadable file gets the (path, -1, -1) key.
+# Failures are cached under the key too, so a broken file is parsed and logged once per file version.
+_brand_links_cache: tuple[tuple[str, int, int], dict[str, Any]] | None = None
+_brand_links_checked_at = 0.0
+_brand_links_lock = threading.Lock()
+
+
+def _known_component_ids() -> set[str]:
+    return {c.id for c in customer_config.components} | {c.id for c in customer_config.get_runtime_components()}
+
+
+def _is_safe_brand_value(component_id: str, field: str, link: dict[str, Any]) -> bool:
+    """Fail closed: a brand value that is blank, too long, not text, or whose scheme executes script is dropped."""
+    value = link.get(field)
+    if value is None:
+        return False
+    if not isinstance(value, str):
+        logger.warning(f"Ignoring brand link value that is not text. {component_id=}, {field=}")
+        return False
+    if not value.strip():
+        logger.warning(f"Ignoring blank brand link value. {component_id=}, {field=}")
+        return False
+    if len(value) > _BRAND_MAX_LENGTH[field]:
+        logger.warning(f"Ignoring brand link value that is too long. {component_id=}, {field=}")
+        return False
+    if _has_scripting_scheme(value):
+        logger.warning(f"Ignoring brand link value with a disallowed URL scheme. {component_id=}, {field=}")
+        return False
+    return True
+
+
+def _clean_brand_links(links: dict[str, Any]) -> dict[str, Any]:
+    """Keep known components with safe ``name``/``url`` values; every drop is logged once per file version."""
+    known_ids = _known_component_ids()
+    cleaned: dict[str, Any] = {}
+    for component_id, link in links.items():
+        if component_id not in known_ids:
+            logger.warning(f"Ignoring brand link for an unknown component. {component_id=}")
+        elif not isinstance(link, dict):
+            logger.warning(f"Ignoring brand link entry that is not an object. {component_id=}")
+        else:
+            safe = {f: link[f] for f in _BRAND_OVERLAY_FIELDS if _is_safe_brand_value(component_id, f, link)}
+            if safe:
+                cleaned[component_id] = safe
+    return cleaned
+
+
+def _read_brand_links(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError:
+        return {}
+    except Exception as error:
+        logger.warning(f"Failed to load brand links overlay. {path=}, {error=}")
+        return {}
+    links = data.get("links") if isinstance(data, dict) else None
+    if links is None:
+        return {}
+    if not isinstance(links, dict):
+        logger.warning(f"Ignoring brand links section that is not an object. {path=}")
+        return {}
+    return _clean_brand_links(links)
+
+
+def _brand_file_key(path: Path) -> tuple[str, int, int]:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return (str(path), -1, -1)
+    except OSError as error:
+        logger.warning(f"Failed to stat brand links overlay. {path=}, {error=}")
+        return (str(path), -1, -1)
+    return (str(path), stat.st_mtime_ns, stat.st_size)
+
+
+def _load_brand_links() -> dict[str, Any]:
+    """Return the cleaned white-label links overlay from brand.yaml; empty when absent or unreadable.
+
+    The file is checked at most once per ``CUSTOMER_CONFIG_CACHE_TTL_SECONDS``, so a request in between does no
+    filesystem call. A check re-parses only when (path, mtime_ns, size) changed.
+    """
+    global _brand_links_cache, _brand_links_checked_at  # noqa: PLW0603 - cache of the brand.yaml overlay, guarded by the lock
+    with _brand_links_lock:
+        now = time.monotonic()
+        cached = _brand_links_cache
+        if cached is not None and now - _brand_links_checked_at < config.CUSTOMER_CONFIG_CACHE_TTL_SECONDS:
+            return cached[1]
+        path = brand_config_path()
+        key = _brand_file_key(path)
+        if cached is None or cached[0] != key:
+            cached = _brand_links_cache = (key, _read_brand_links(path))
+        _brand_links_checked_at = now
+        return cached[1]
+
+
+def _apply_brand_links(components: list[Component], brand_links: dict[str, Any]) -> list[Component]:
+    """Overlay ``name``/``url`` from the cleaned brand links on matching components; every other field is untouched."""
+    overlaid = []
+    for component in components:
+        update = brand_links.get(component.id)
+        if not update:
+            overlaid.append(component)
+            continue
+        overlaid.append(component.model_copy(update={"settings": component.settings.model_copy(update=update)}))
+    return overlaid
+
+
 async def resolve_components() -> list[Component]:
-    """Return the enabled components, plus those reported when disabled, with overrides applied before the filter."""
+    """Return the enabled components, plus those reported when disabled, with overrides and the brand links
+    overlay applied before the enabled filter.
+
+    Precedence for ``name`` and ``url`` is: YAML default < DB override < brand overlay. The
+    brand.yaml overlay runs after the DB overrides, so it overwrites a link name or URL that an
+    admin saved. Link components are not declared as dynamic configuration, so an admin cannot save
+    a link name or URL today. Other fields are not touched by the overlay.
+    """
     await override_cache.get()
 
     resolved = component_resolution.resolve_all(
@@ -165,6 +286,11 @@ async def resolve_components() -> list[Component]:
         customer_config.get_runtime_components(),
         set(CONFIG_IDS.values()),
     )
+
+    brand_links = _load_brand_links()
+    if brand_links:
+        resolved = _apply_brand_links(resolved, brand_links)
+
     enabled = [
         component
         for component in resolved
@@ -286,16 +412,21 @@ def _validate_text(field: FieldDeclaration, value: str) -> str:
     return value
 
 
+def _has_scripting_scheme(value: str) -> bool:
+    """Whether a value, once a browser has decoded and de-noised it, starts with a scripting scheme."""
+    # \s already covers \x09-\x0d, so the range starts after it to keep the class duplicate-free
+    canonical = re.sub(r"[\s\x00-\x08\x0e-\x1f]", "", html.unescape(value))
+
+    return bool(_DANGEROUS_VALUE_SCHEMES.match(canonical))
+
+
 def _reject_scripting_scheme(field: FieldDeclaration, value: str) -> None:
     """Refuse a value whose own scheme executes script when a browser follows it.
 
     Character references and inner control characters are stripped first: a browser
     decodes and ignores them inside an href, so the raw spelling alone is not enough.
     """
-    # \s already covers \x09-\x0d, so the range starts after it to keep the class duplicate-free
-    canonical = re.sub(r"[\s\x00-\x08\x0e-\x1f]", "", html.unescape(value))
-
-    if _DANGEROUS_VALUE_SCHEMES.match(canonical):
+    if _has_scripting_scheme(value):
         raise ExtendedHTTPException(
             code=400,
             message=_UNSAFE_LINK_MESSAGE,

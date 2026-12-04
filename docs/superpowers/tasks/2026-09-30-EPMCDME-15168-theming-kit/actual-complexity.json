@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-10-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 30,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New kit (apply-theme script, JSON schema, manifest, example, bats tests, CI workflow, docs) plus review-driven corrections in sibling repos (API chart brand mount, codemie-ui main.tsx brand application)." },
+    { "dimension": "technical_risk", "reason": "New theming-application script consuming user-supplied package files validated by a schema; no exact precedent in the repo; input validation and edge-case tests required." },
+    { "dimension": "file_change_estimate", "reason": "30 files changed per diffstat (1670 insertions), mostly new kit files; the count excludes sibling-repo corrections." },
+    { "dimension": "affected_layers", "reason": "Docs/UI branding, CI infrastructure, config/Helm chart mount, and a shell tooling layer; no DB layer." }
+  ],
+  "red_flags_applied": [
+    "Multi-repo changes with distinct content across 3 repos - scope scored additively.",
+    "Integration across API chart and UI repos bumped Component Scope."
+  ],
+  "split_recommendation": null
+}

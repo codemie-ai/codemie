@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-15168_white-label-theming",
+ "head": "465b06cd031e0b65c6e02a7b8bf330633334b2de",
+ "runner": "npm",
+ "started_at": "2026-10-13T17:08:21.407036Z",
+ "completed_at": "2026-10-13T17:08:21.407036Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "typecheck",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "npm run typecheck",
+   "exit_code": 0
+  },
+  {
+   "id": "lint-eslint",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "npm run lint:eslint",
+   "exit_code": 0
+  },
+  {
+   "id": "lint-prettier",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 3000,
+   "command": "npm run lint:prettier",
+   "exit_code": 0
+  },
+  {
+   "id": "lint-markdown",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "npm run lint:markdown",
+   "exit_code": 0
+  },
+  {
+   "id": "lint-spelling",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "npm run lint:spelling",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 10000,
+   "command": "npm run build",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "hook",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "npm run secrets:check",
+   "exit_code": 0
+  },
+  {
+   "id": "kit-bats",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 181000,
+   "command": "bats docs/admin/configuration/white-label/kit/tests/apply-theme.bats",
+   "exit_code": 0
+  }
+ ],
+ "failures": {}
+}

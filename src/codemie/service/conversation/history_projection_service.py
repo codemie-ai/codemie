@@ -22,6 +22,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
+from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
 from codemie.agents.tools.code.tools_vars import CODE_SEARCH_TOOL, REPO_TREE_TOOL
 from codemie.agents.tools.kb.search_kb import SEARCH_KB_TOOL
 from codemie.agents.utils import adapt_tool_name, sanitize_datasource_name
@@ -45,6 +46,8 @@ NATIVE_TOOLS_MODE = "native_tools"
 PLAIN_CHAT_MODE = "plain_chat"
 GENERIC_THOUGHT_NAMES = {"CodeMie Thoughts"}
 NORMALIZED_GENERIC_THOUGHT_NAMES = {"codemie_thoughts"}
+# Generic thoughts saved under an earlier brand name end with this suffix.
+GENERIC_THOUGHT_SUFFIX = " Thoughts"
 VALID_TOOL_NAME_PATTERN = re.compile(r"[a-zA-Z0-9_\-]+")
 
 
@@ -308,8 +311,10 @@ class ConversationHistoryProjectionService:
 
     @classmethod
     def _is_replayable_tool(cls, author_name: str | None, author_type: str | None, metadata: dict[str, Any]) -> bool:
+        # Same label the callbacks write, fixed once at import: do not re-read the brand file per thought.
+        current_label = AgentStreamingCallback.GENERIC_TOOL_NAME
         normalized_name = cls._normalize_tool_name(str(metadata.get("tool_name") or author_name or ""))
-        if normalized_name in NORMALIZED_GENERIC_THOUGHT_NAMES:
+        if normalized_name in NORMALIZED_GENERIC_THOUGHT_NAMES | {cls._normalize_tool_name(current_label)}:
             return False
 
         if metadata.get("replay_type") == TOOL_REPLAY_TYPE:
@@ -318,7 +323,12 @@ class ConversationHistoryProjectionService:
         if author_type != ThoughtAuthorType.Tool.value:
             return False
 
-        return bool(author_name and author_name not in GENERIC_THOUGHT_NAMES)
+        if not author_name or author_name in GENERIC_THOUGHT_NAMES | {current_label}:
+            return False
+
+        # A thought saved under an earlier brand name (renamed or removed brand) has no tool metadata:
+        # it is generic reasoning, not a tool call.
+        return not author_name.strip().endswith(GENERIC_THOUGHT_SUFFIX)
 
     @classmethod
     def _resolve_tool_windows(

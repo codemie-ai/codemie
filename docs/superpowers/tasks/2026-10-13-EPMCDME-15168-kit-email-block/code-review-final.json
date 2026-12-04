@@ -1,0 +1,62 @@
+{
+  "decision": "request-changes",
+  "rationale": "Three blocking defects in kit/apply-theme: unchecked logo file name, key-order-sensitive mount merge (AC5 partial; real-world reachability of non-kit key order unconfirmed), and env-var size limit for large logos. Standards not audited in balanced profile; AC9 bats run is pending Stage 7. 0 deferred, 2 dismissed as noise.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "AC1: bad email field exits 1, names the field, no output, no helm/kubectl call", "status": "pass", "notes": "schema + bash checks; bats assert"},
+    {"kind": "spec", "item": "AC2: package without email renders as before; guide documents defaults", "status": "pass", "notes": "del(email) when null; guide section present"},
+    {"kind": "spec", "item": "AC3: valid package renders identity, email, binaryData logo", "status": "pass", "notes": "bats compares decoded bytes"},
+    {"kind": "spec", "item": "AC4: file mount and /etc/codemie/brand-assets dir mount on codemie-brand, no chart change", "status": "pass", "notes": "second _append_block; bats mount test"},
+    {"kind": "spec", "item": "AC5: merge keyed on mountPath/volume name; idempotent", "status": "partial", "notes": "_has_entry matches exact lines only; see CR-002"},
+    {"kind": "spec", "item": "AC6: checksum covers logo bytes, email text, palette", "status": "pass", "notes": "bats checksum tests"},
+    {"kind": "spec", "item": "AC7: apply mode restarts backend deployment for email package", "status": "pass", "notes": "bats greps kubectl-calls"},
+    {"kind": "spec", "item": "AC8: guide documents defaults, palette, checksum, EMAIL_FROM_NAME note; api-configuration.md fixed", "status": "pass", "notes": "present in guide hunks"},
+    {"kind": "spec", "item": "AC9: existing 31 bats tests pass, new tests cover each item", "status": "pending-stage-7", "notes": "needs bats execution"},
+    {"kind": "spec", "item": "S2/S3 package contract and validation split", "status": "pass", "notes": "closed schema, dotted error names, magic bytes, size limit"},
+    {"kind": "spec", "item": "S4-S7, S9 brand.yaml shape, checksum, palette, template, example, fixtures, guide, non-goals", "status": "pass", "notes": "all present per acceptance lens"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "na", "notes": "standards audit not run in balanced profile"},
+    {"kind": "code-quality", "status": "na", "notes": "standards audit not run in balanced profile"},
+    {"kind": "security", "status": "na", "notes": "standards audit not run in balanced profile"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/docs/admin/configuration/white-label/kit/apply-theme",
+      "line": 176,
+      "title": "Logo file name skips asset name rule",
+      "problem": "email.images.logo is checked only for slashes, backslash and '..', then extension, symlink, existence, size and magic bytes. It is not matched against ASSET_FILE_RE (line 87). Names with spaces, '@', unicode, more than 100 chars, or a leading dot (e.g. '.png') pass validation.",
+      "impact": "The name becomes a ConfigMap binaryData key. An invalid key makes helm or kubectl fail after validation passed, which breaks the promise that bad email fields fail before any action. Reachability confirmed by reading the validation block.",
+      "recommendation": "Check logo_name against ASSET_FILE_RE and add an error 'email.images.logo: invalid file name' naming the field."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/docs/admin/configuration/white-label/kit/apply-theme",
+      "line": 347,
+      "title": "Mount merge matches exact lines only",
+      "problem": "_has_entry compares each trimmed line to exactly 'mountPath: <path>' or '- name: codemie-brand'. If the current release values have mountPath as first key ('- mountPath: ...'), quoted values, a trailing comment, or a volume written 'configMap: ... name:' first, the entry is not found and the block is appended again. Spec AC5 asks for a merge keyed on mountPath and volume name.",
+      "impact": "Duplicate volume or mountPath makes the pod spec invalid and the upgrade fail. Untested: bats cover only the kit's own format. Whether real --codemie-values input uses another key order (e.g. sorted dumps) was not confirmed, so severity is capped at major.",
+      "recommendation": "Make the check independent of key order and quoting (strip quotes and leading '- ', match the key anywhere in the item) or parse with yq. Add bats cases for first-key mountPath, quoted values and trailing comments."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/docs/admin/configuration/white-label/kit/apply-theme",
+      "line": 376,
+      "title": "Logo base64 exported as env var",
+      "problem": "B64_EMAIL_LOGO is exported and read in yq with strenv (line 392). The validator accepts logos up to 256 KiB, whose base64 is about 350 KB. Linux limits one environment string to 128 KiB.",
+      "impact": "For logos above about 96 KiB, exec of yq fails with E2BIG on Linux and the render aborts, although validation accepted the file.",
+      "recommendation": "Pass the base64 through a temp file (yq load_str) instead of an env var. Add a test with a logo near the size limit."
+    }
+  ]
+}

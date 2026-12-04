@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Extend the docs white-label kit so apply-theme validates and renders the backend brand.yaml email block, including a binaryData logo image, a second directory mount and an image-aware checksum, with tests, fixtures, guide pages and a release note.",
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Within one repo: JSON schema, package template, apply-theme validate and render phases, example package, bats tests and fixtures, two guide pages. Several components, but one subsystem and clear patterns." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing links-only brand ConfigMap and the UI asset checks. They do not cover binaryData images, a second mount of the same volume, or magic-byte and size validation of untrusted files. The idempotence check keyed on volume name is a known pitfall (silently skips the directory mount when upgrading from slice 1 output). Acceptance criteria enumerate per-message-id token, field, palette and image edge cases, and no existing binary-image fixtures or test template cover them." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 modified or new files in several directories (kit, tests, fixtures, guide), including new binary image fixtures." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: closest pattern (UI asset checks) does not cover image magic-byte validation or the new mount/idempotence behaviour; enumerated edge cases have no existing test template."
+  ],
+  "split_recommendation": null
+}

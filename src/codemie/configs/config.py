@@ -418,7 +418,7 @@ class Config(BaseSettings):
     EMAIL_SMTP_USERNAME: str = ""
     EMAIL_SMTP_PASSWORD: str = ""
     EMAIL_FROM_ADDRESS: str = ""
-    EMAIL_FROM_NAME: str = "CodeMie"
+    EMAIL_FROM_NAME: str = ""
     EMAIL_USE_TLS: bool = True
     FRONTEND_URL: str = "http://localhost:5173"  # For email links
 

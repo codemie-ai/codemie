@@ -1264,6 +1264,16 @@ async def _shutdown_services(app: FastAPI, tasks: list):
         otel_provider.shutdown()
 
 
+def _validate_email_brand() -> None:
+    from codemie.service.email_brand import BrandConfigError, get_email_brand, validate_templates
+
+    try:
+        validate_templates(get_email_brand())
+    except BrandConfigError as e:
+        logger.error(f"Invalid brand configuration, aborting startup: {e}")
+        raise
+
+
 def _instrument_sqlalchemy_engines() -> None:
     # Instrument SQLAlchemy engines explicitly after they are created.
     # PostgresClient uses from-imports (sqlmodel.create_engine /
@@ -1301,7 +1311,7 @@ def _instrument_sqlalchemy_engines() -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already above the limit before the brand check
     logger.info(f"Starting CodeMie application. Config={config.to_safe_dict()}")
 
     if config.STANDALONE and not retrieval_available(config):
@@ -1319,6 +1329,9 @@ async def lifespan(app: FastAPI):
     from codemie.core.event_loop import set_main_event_loop
 
     set_main_event_loop(asyncio.get_running_loop())
+
+    # Validate the email brand first: an invalid brand file must stop startup (fail fast).
+    _validate_email_brand()
 
     # Initialize database and default data
     _initialize_database_and_defaults()

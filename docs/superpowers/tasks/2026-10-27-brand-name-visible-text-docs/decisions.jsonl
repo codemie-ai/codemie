@@ -1,0 +1,2 @@
+{"ts":"2026-10-27T16:10:49Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved the docs plan","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-10-27T16:19:16Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved the docs review","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

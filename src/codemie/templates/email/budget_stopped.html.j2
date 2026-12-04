@@ -1,0 +1,11 @@
+{% extends "base.html.j2" %}
+{% block content %}
+            <p>{{ m.intro }}</p>
+            {% if d.cause == "cost_center" %}
+            <p>It was stopped because its cost center{% if d.costCenterName %} {{ d.costCenterName }}{% endif %} is marked as inactive.</p>
+            <p>All resource spend will now be redirected to personal budgets until the cost center is reactivated.</p>
+            {% else %}
+            <p>It was stopped because the project is marked as inactive.</p>
+            <p>All resource spend will now be redirected to personal budgets until the project is reactivated.</p>
+            {% endif %}
+{% endblock %}

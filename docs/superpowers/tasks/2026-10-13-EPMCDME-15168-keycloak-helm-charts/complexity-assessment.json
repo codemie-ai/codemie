@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Parametrize the Keycloak realm CR in the oauth2-proxy chart and add ConfigMap-based child login+email theme delivery to the keycloak-helm chart, across three per-cloud values files each, with first helm-unittest suites.",
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "No exact precedent in these charts: keycloakx extra* values are tpl strings that --reuse-values replaces whole, so child delivery needs a new map block and chart-owned template. Partial spec.smtp rendering may wipe realm SMTP; required smtp fields unverified; empty emailTheme must not reset the realm. Closest pattern is the UI chart brand block (enabled flag, checksum annotation), which covers restart but not the operator CR or mount-on-subdirectory concerns. No existing unittest templates in this repo; AC lists edge cases (absent block, unset email theme)."
+    },
+    { "dimension": "file_change_estimate", "reason": "6 per-cloud values files, keycloakrealm.yaml, possibly a keycloak-helm values/annotation wiring; 1-2 new templates plus new unittest suites and tests dirs in two charts, across two chart directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk set at L: no exact precedent and CRD smtp shape unverified, reuse-values interaction"
+  ],
+  "split_recommendation": null
+}

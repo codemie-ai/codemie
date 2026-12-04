@@ -14,11 +14,31 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
+from codemie.service.email_brand import reset_email_brand_cache
 from codemie.service.email_service import EmailService, email_service
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+
+@pytest.fixture(autouse=True)
+def neutral_brand(tmp_path, monkeypatch):
+    """Default brand (no file) unless a test writes brand.yaml itself."""
+    (tmp_path / "brand.yaml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("BRAND_CONFIG_PATH", str(tmp_path / "brand.yaml"))
+    monkeypatch.setenv("BRAND_ASSETS_DIR", str(tmp_path))
+    reset_email_brand_cache()
+    yield tmp_path
+    reset_email_brand_cache()
+
+
+def write_brand(tmp_path, text: str):
+    (tmp_path / "brand.yaml").write_text(text, encoding="utf-8")
+    reset_email_brand_cache()
 
 
 class TestEmailService:
@@ -35,7 +55,7 @@ class TestEmailService:
     async def test_send_email_success(self, mock_config, mock_aiosmtplib_send, service):
         """Test that send_email successfully sends via SMTP"""
         # Arrange
-        mock_config.EMAIL_FROM_NAME = "CodeMie"
+        mock_config.EMAIL_FROM_NAME = "Env Sender"
         mock_config.EMAIL_FROM_ADDRESS = "noreply@codemie.com"
         mock_config.EMAIL_SMTP_HOST = "smtp.example.com"
         mock_config.EMAIL_SMTP_PORT = 587
@@ -61,7 +81,8 @@ class TestEmailService:
         message = call_args[0][0]
         assert message["To"] == to
         assert message["Subject"] == subject
-        assert message["From"] == "CodeMie <noreply@codemie.com>"
+        assert message["From"] == "Env Sender <noreply@codemie.com>"
+        assert not message.is_multipart()
 
         # Verify SMTP parameters
         assert call_args[1]["hostname"] == "smtp.example.com"
@@ -77,7 +98,7 @@ class TestEmailService:
     async def test_send_email_smtp_failure_raises(self, mock_config, mock_aiosmtplib_send, service):
         """Test that send_email propagates SMTP exceptions"""
         # Arrange
-        mock_config.EMAIL_FROM_NAME = "CodeMie"
+        mock_config.EMAIL_FROM_NAME = "Env Sender"
         mock_config.EMAIL_FROM_ADDRESS = "noreply@codemie.com"
         mock_config.EMAIL_SMTP_HOST = "smtp.example.com"
         mock_config.EMAIL_SMTP_PORT = 587
@@ -113,7 +134,7 @@ class TestEmailService:
 
         call_args = mock_send_email.call_args
         assert call_args[0][0] == email
-        assert call_args[0][1] == "Verify your CodeMie account"
+        assert call_args[0][1] == "Verify your Platform account"
 
         html_body = call_args[0][2]
         expected_url = f"https://codemie.example.com/verify-email?token={token}"
@@ -136,7 +157,7 @@ class TestEmailService:
 
         # Assert
         assert result is True
-        mock_send_email.assert_called_once_with(email, "Verify your CodeMie account", ANY)
+        mock_send_email.assert_called_once_with(email, "Verify your Platform account", ANY, inline_images=[])
 
     @pytest.mark.asyncio
     @patch.object(EmailService, "send_email", new_callable=AsyncMock)
@@ -157,7 +178,7 @@ class TestEmailService:
 
         call_args = mock_send_email.call_args
         assert call_args[0][0] == email
-        assert call_args[0][1] == "Reset your CodeMie password"
+        assert call_args[0][1] == "Reset your Platform password"
 
         html_body = call_args[0][2]
         expected_url = f"https://codemie.example.com/reset-password?token={token}"
@@ -352,3 +373,155 @@ class TestBudgetSoftLimitNotificationEmail:
         (_, subject, _), _ = m.call_args
         assert "\r" not in subject
         assert "\n" not in subject
+
+
+def _smtp_config(mock_config, env_name=""):
+    mock_config.EMAIL_FROM_NAME = env_name
+    mock_config.EMAIL_FROM_ADDRESS = "noreply@example.com"
+    mock_config.EMAIL_SMTP_HOST = "smtp.example.com"
+    mock_config.EMAIL_SMTP_PORT = 587
+    mock_config.EMAIL_SMTP_USERNAME = "u"
+    mock_config.EMAIL_SMTP_PASSWORD = "p"
+    mock_config.EMAIL_USE_TLS = True
+    mock_config.FRONTEND_URL = "https://app.example.com"
+
+
+async def _sent_message(mock_config, env_name, coro_factory):
+    _smtp_config(mock_config, env_name)
+    with patch("codemie.service.email_service.aiosmtplib.send", new_callable=AsyncMock) as send:
+        await coro_factory()
+    send.assert_awaited_once()
+    return send.call_args[0][0]
+
+
+class TestSenderPrecedence:
+    """AC5: brand senderName > non-empty EMAIL_FROM_NAME > default."""
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_brand_wins_over_env(self, mock_config, neutral_brand):
+        write_brand(neutral_brand, "email:\n  senderName: Brand Sender\n")
+        msg = await _sent_message(mock_config, "Env", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>"))
+        assert msg["From"] == "Brand Sender <noreply@example.com>"
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_env_wins_over_default(self, mock_config):
+        msg = await _sent_message(mock_config, "Env", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>"))
+        assert msg["From"] == "Env <noreply@example.com>"
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_default_when_nothing_set(self, mock_config):
+        msg = await _sent_message(mock_config, "", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>"))
+        assert msg["From"] == "Platform Notifications <noreply@example.com>"
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_whitespace_env_falls_back(self, mock_config):
+        msg = await _sent_message(mock_config, "   ", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>"))
+        assert msg["From"].startswith("Platform Notifications <")
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_from_display_name_with_comma_is_quoted(self, mock_config):
+        msg = await _sent_message(mock_config, "Acme, Inc", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>"))
+        assert len(msg["From"].addresses) == 1
+        assert msg["From"].addresses[0].display_name == "Acme, Inc"
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_from_crlf_stripped(self, mock_config):
+        msg = await _sent_message(
+            mock_config, "Env\r\nBcc: evil@x.com", lambda: EmailService().send_email("a@b.c", "S", "<p>x</p>")
+        )
+        assert "\r" not in msg["From"] and "\n" not in msg["From"]
+        assert msg["Bcc"] is None
+
+
+class TestInlineImages:
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_branded_message_is_related_and_cid_matches(self, mock_config, neutral_brand):
+        (neutral_brand / "logo.png").write_bytes(PNG)
+        write_brand(neutral_brand, "email:\n  images:\n    logo: logo.png\n")
+        msg = await _sent_message(mock_config, "", lambda: EmailService().send_verification_email("a@b.c", "tok"))
+        assert msg.get_content_type() == "multipart/related"
+        html_part = msg.get_body(preferencelist=("html",))
+        assert "cid:brand-logo" in html_part.get_content()
+        cids = [p["Content-ID"] for p in msg.iter_attachments()]
+        assert cids == ["<brand-logo>"]
+        assert next(msg.iter_attachments()).get_content_type() == "image/png"
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.email_service.config")
+    async def test_no_logo_is_single_part(self, mock_config):
+        msg = await _sent_message(mock_config, "", lambda: EmailService().send_verification_email("a@b.c", "tok"))
+        assert not msg.is_multipart()
+        assert "<img" not in msg.get_content()
+
+
+class TestBrandedSends:
+    @pytest.mark.asyncio
+    async def test_budget_stopped_branded_subject(self, neutral_brand):
+        write_brand(
+            neutral_brand,
+            'email:\n  messages:\n    budget_stopped:\n      subject: "Halted {projectName} ({costCenterName})"\n',
+        )
+        svc = EmailService()
+        with patch.object(svc, "send_email", new=AsyncMock(return_value=True)) as m:
+            await svc.send_budget_stopped_email("a@b.c", "Proj", "cost_center", "CC")
+        (to, subject, body), kwargs = m.call_args
+        assert (to, subject) == ("a@b.c", "Halted Proj (CC)")
+        assert "CC" in body
+        assert kwargs["inline_images"] == []
+
+    @pytest.mark.asyncio
+    async def test_budget_restored_default_subject_and_error_propagates(self):
+        svc = EmailService()
+        with patch.object(svc, "send_email", new=AsyncMock(return_value=True)) as m:
+            await svc.send_budget_restored_email("a@b.c", "Proj")
+        assert m.call_args[0][1] == "Project budget restored: Proj"
+        with patch.object(svc, "send_email", new=AsyncMock(side_effect=RuntimeError("down"))):
+            with pytest.raises(RuntimeError):
+                await svc.send_budget_restored_email("a@b.c", "Proj")
+            with pytest.raises(RuntimeError):
+                await svc.send_budget_stopped_email("a@b.c", "Proj", "project")
+
+    @pytest.mark.asyncio
+    async def test_no_vendor_strings_in_default_emails(self):
+        svc = EmailService()
+        with patch.object(svc, "send_email", new=AsyncMock(return_value=True)) as m:
+            await svc.send_verification_email("a@b.c", "t")
+            await svc.send_password_reset_email("a@b.c", "t")
+            await svc.send_budget_soft_limit_notification("a@b.c", "B", "b", 2.0, 1.0)
+        for call in m.call_args_list:
+            text = (call[0][1] + call[0][2]).lower()
+            for word in ("codemie", "epam", "ai/run", "github.com"):
+                assert word not in text
+
+
+def test_public_signatures_unchanged():
+    import inspect
+
+    assert list(inspect.signature(EmailService.send_verification_email).parameters) == ["self", "email", "token"]
+    assert list(inspect.signature(EmailService.send_password_reset_email).parameters) == ["self", "email", "token"]
+    assert list(inspect.signature(EmailService.send_budget_soft_limit_notification).parameters) == [
+        "self",
+        "email",
+        "budget_name",
+        "budget_id",
+        "current_spend",
+        "soft_limit",
+        "project_name",
+        "budget_category",
+        "sibling_budgets",
+    ]
+
+
+def test_email_service_module_has_no_vendor_literals():
+    import codemie.service.email_service as mod
+
+    src = Path(mod.__file__).read_text(encoding="utf-8").lower()
+    for word in ("codemie <", "epam ai", "github.com", "#4f46e5"):
+        assert word not in src

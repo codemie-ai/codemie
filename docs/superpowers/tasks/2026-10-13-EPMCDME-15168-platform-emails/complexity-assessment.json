@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "task": "Make the platform's five email send paths carry a theme package's sender name, subject, copy and palette via a Jinja2 layer and strict brand loader in the backend, plus the email block in the docs kit.",
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two repos: backend email_service, new brand loader/renderer, templates, config, lifespan startup hook, three budget services; docs kit schema, template, apply-theme, bats, guide. New abstractions (renderer, strict brand model)." },
+    { "dimension": "requirements_clarity", "reason": "Open design questions: palette mapping, fallback copy, sender precedence, image route (CID vs URL) and size cap, scope of three raw send_email callers. Prior notes contradict Story 1 mount path." },
+    { "dimension": "technical_risk", "reason": "No email template or strict brand loader precedent; existing _load_brand_links fails open, opposite of the startup AC. User-supplied copy into HTML needs autoescape and header-injection stripping (existing html.escape/CRLF helper covers only the old f-strings). AC lists edge/error cases with no existing parameterized test template for brand. Single-file subPath mount cannot carry images." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 12+ modified (email_service, config, main, 3 budget services, tests, schema, apply-theme, package yaml, 2 guide pages) and 8+ new (brand module, renderer, 3 templates, defaults, fixtures, tests)." },
+    { "dimension": "affected_layers", "reason": "Service, startup/API lifecycle, Infrastructure (Helm values, ConfigMap, mounts, checksum), External (SMTP), across two repos with config in each." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security-sensitive HTML/header injection surface not fully covered by closest pattern (_build_subject_and_safe_names)",
+    "Technical Risk bumped: enumerated edge/error ACs with no existing brand test template",
+    "Borderline 26->27: lean higher because Technical Risk and Component Scope are XL (Affected Layers set to XL)",
+    "Affects multiple workflows: five send paths"
+  ],
+  "split_recommendation": {
+    "strategy": "by-component",
+    "secondary_strategy": null,
+    "ordering_note": "Backend first (defines brand.yaml email contract and fail-fast loader), then docs kit that produces and validates it.",
+    "slices": [
+      {
+        "title": "Backend brand loader and Jinja2 email layer",
+        "slice_slug": "backend-email-brand",
+        "component": "codemie",
+        "feature": "platform-emails",
+        "scope": "Strict brand loader with neutral defaults, Jinja2 templates for the five send paths, image delivery, fail-fast startup validation, and updated tests.",
+        "depends_on": null
+      },
+      {
+        "title": "Docs kit email block and guide",
+        "slice_slug": "kit-email-block",
+        "component": "docs",
+        "feature": "platform-emails",
+        "scope": "Email block in theme-package schema and template, apply-theme validation and rendering (palette, images, mounts, checksum), bats tests and fixtures, guide pages.",
+        "depends_on": "Backend brand loader and Jinja2 email layer"
+      }
+    ]
+  }
+}

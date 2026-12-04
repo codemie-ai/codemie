@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-10-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "8 files changed (diffstat): 5 source (2 callbacks, new brand_label service, export_utils, history projection) and 3 test files; mostly small edits." },
+    { "dimension": "technical_risk", "reason": "New failure-safe label resolver reusing the email brand loader; never raises, falls back to legacy label; legacy label stays accepted in history projection. No security or perf-critical path." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

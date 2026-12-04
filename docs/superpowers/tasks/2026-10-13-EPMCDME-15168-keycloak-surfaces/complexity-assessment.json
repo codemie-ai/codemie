@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "task": "Make the Keycloak login page and emails follow the white-label theme package via a brand-aware child login theme, an email theme, parametrized realm settings, and new apply-theme Keycloak phases across codemie-ui, the docs kit and codemie-helm-charts.",
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 6, "label": "XXL" }
+  },
+  "total": 29,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Three repos (codemie-ui keycloakify bundle and packaging, docs kit apply-theme/schema/guide, codemie-helm-charts oauth2-proxy and keycloak-helm); new abstractions: child theme, email theme, third Helm release, realm handling; shared StandaloneLayout touched." },
+    { "dimension": "requirements_clarity", "reason": "Core ACs are defined, but replacement mechanism, spec.themes/SMTP parametrization, default delivery form and test strategy are open questions; the overlay premise of the earlier analysis is not backed by the repo; Keycloak mail ids have no package fields." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the story-1 brand.css contract and the kit's two-release apply flow; neither covers the Keycloak origin, CR handling, email theme or ConfigMap tree delivery. Unverified: child properties reaching kcContext, operator CRD SMTP support. Silent vendor fallback must be redesigned (AC4). Parent jar must release before child. Nearest bundled XL example not read; calibration vs the original L 22 estimate: this assessment is higher because of the cross-repo scope and the two unverified assumptions." },
+    { "dimension": "file_change_estimate", "reason": "Estimated 16+ files: nine login pages/Template/StandaloneLayout/index-keycloak.html/vite config/Dockerfile, new email theme and tests in codemie-ui; apply-theme, schema, package template, example, bats in the kit; guide pages; realm template and values in helm charts." },
+    { "dimension": "affected_layers", "reason": "UI (login theme), Service/deploy scripting (apply-theme), Infrastructure (Helm releases, ConfigMap/JAR delivery, init containers), External (Keycloak operator CR, SMTP) across multiple codebases." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security-adjacent auth surface (login page) and no existing pattern for silent-vendor-fallback removal",
+    "Component Scope and Affected Layers: integration with operator-managed KeycloakRealm resource and a third Helm release",
+    "Requirements Clarity: open design questions and unverified assumptions"
+  ],
+  "split_recommendation": {
+    "strategy": "by-component",
+    "secondary_strategy": null,
+    "ordering_note": "codemie-ui first (parent theme jar and child theme contract), then codemie-helm-charts (realm and delivery parametrization), then docs kit (apply-theme phases, schema, guide) which consumes both.",
+    "slices": [
+      {
+        "title": "Brand-aware Keycloak login and email theme in codemie-ui",
+        "slice_slug": "ui-login-email-theme",
+        "component": "codemie-ui",
+        "feature": "keycloak-surfaces",
+        "scope": "Make the keycloakify login bundle read brand values from theme properties, remove vendor literals and the silent vendor fallback, add the child login theme and email theme, and add first-time login theme tests.",
+        "depends_on": null
+      },
+      {
+        "title": "Parametrize realm themes and theme delivery in helm charts",
+        "slice_slug": "helm-realm-theme-delivery",
+        "component": "codemie-helm-charts",
+        "feature": "keycloak-surfaces",
+        "scope": "Parametrize spec.themes (and SMTP sender if the CRD allows) in the oauth2-proxy chart and add keycloak-helm values and mounts for delivering the child theme by ConfigMap directory or JAR image.",
+        "depends_on": "Brand-aware Keycloak login and email theme in codemie-ui"
+      },
+      {
+        "title": "apply-theme Keycloak phases, schema and guide in docs kit",
+        "slice_slug": "kit-keycloak-apply",
+        "component": "docs",
+        "feature": "keycloak-surfaces",
+        "scope": "Add Keycloak render and apply phases and a third Helm release to apply-theme, extend the package schema, template and example, add bats cases, and write the guide pages.",
+        "depends_on": "Parametrize realm themes and theme delivery in helm charts"
+      }
+    ]
+  }
+}

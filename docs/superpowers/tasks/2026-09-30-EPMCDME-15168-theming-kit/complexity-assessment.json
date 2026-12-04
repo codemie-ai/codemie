@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Define the white-label theme package contract and make the codemie-ui application shell consume it at deploy time, with no vendor brand left in the built shell.",
+  "generated": "2026-09-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 26,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New abstraction (theme package contract) must be consumed across the build-time token layer (tailwind.config.ts, themeHelpers.ts), the runtime per-user appearance engine (customAppearance/*), static brand assets (NavigationLogo, index.html, favicons, pageTitles), and the deploy-time Helm chart — 4+ components across build, runtime and infra." },
+    { "dimension": "requirements_clarity", "reason": "story.md lists three unresolved open questions that are explicit design decisions for this slice's planning: which layer (build-time tokens vs deploy-time CSS override) is authoritative, whether theme-name literals baked into the html class change, and whether package fields can be exposed through the unauthenticated /v1/config endpoint." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for reconciling two already-diverged mechanisms (in-repo token layer vs out-of-repo upgrade-package CSS override); the AC also requires a fail-fast validation path for incomplete/malformed packages, and no existing test template in this codebase covers that defensive pattern — auto-bump applied per rubric." },
+    { "dimension": "file_change_estimate", "reason": "Likely touches tailwind.config.ts, themeHelpers.ts, several customAppearance/* files (allow-list extension), NavigationLogo.tsx, index.html, index-keycloak.html, pageTitles.ts, usePageTitle tests, favicon assets, deploy-templates values/configmap, plus new package-schema files — 11-15 files across 3+ directories." },
+    { "dimension": "affected_layers", "reason": "UI shell, build-time infra (Helm/deploy-templates), and the config API surface are all touched; no DB/persistence layer involved." }
+  ],
+  "red_flags_applied": [
+    "Requirements Clarity bumped toward XL: three explicit unresolved architectural decisions (authoritative theming layer, theme-name literal ownership, public config exposure) flagged in story.md Open Questions",
+    "Technical Risk bumped: AC requires fail-fast validation for malformed theme packages, an error-path/edge-case pattern with no existing defensive test template in this codebase"
+  ],
+  "split_recommendation": null
+}

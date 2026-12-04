@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "One kit touched across the apply-theme script, JSON schema, template, acme example, test stubs and fixtures, and two guide pages; shared script gained validation, rendering and ordered apply of four Helm releases." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for ordered multi-release apply, properties escaping and size cap, and a read-only preflight; the contract-drift test and extended helm stub add defensive test patterns." },
+    { "dimension": "file_change_estimate", "reason": "11 files changed (about 1573 insertions, 82 deletions), several of them new fixtures and tests, in one docs subtree." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk kept at L: input escaping and validation work on values that reach Helm releases"
+  ],
+  "split_recommendation": null
+}

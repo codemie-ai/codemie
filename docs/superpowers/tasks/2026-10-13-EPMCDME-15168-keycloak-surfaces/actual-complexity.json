@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 17,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Brand resolver (brand.ts), Login page, Template, keycloakify entry, new email theme (FTL and properties), shared StandaloneLayout change (logoNode/showGradients), realm template JSON. All inside codemie-ui." },
+    { "dimension": "file_change_estimate", "reason": "17 files per diffstat (10 source/config/doc, 7 new test files). Diffstat mapping 16+ gives XXL, although 7 files are tests and the change is in one repo." }
+  ],
+  "red_flags_applied": ["Touches shared StandaloneLayout component: considered for Component Scope, already at L"],
+  "split_recommendation": null
+}

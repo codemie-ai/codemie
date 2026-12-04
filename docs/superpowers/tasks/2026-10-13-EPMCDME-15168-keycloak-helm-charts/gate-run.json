@@ -1,0 +1,197 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-15168_white-label-theming",
+ "head": "e5ac98ca1662db848437dcda194f15a86614f63c",
+ "runner": "custom",
+ "started_at": "2026-10-13T00:00:00Z",
+ "completed_at": "2026-10-13T00:05:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint-oauth2-proxy-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint oauth2-proxy -f oauth2-proxy/values-aws.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-oauth2-proxy-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template oauth2-proxy -f oauth2-proxy/values-aws.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-oauth2-proxy-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "lint-oauth2-proxy-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint oauth2-proxy -f oauth2-proxy/values-azure.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-oauth2-proxy-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template oauth2-proxy -f oauth2-proxy/values-azure.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-oauth2-proxy-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "lint-oauth2-proxy-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint oauth2-proxy -f oauth2-proxy/values-gcp.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-oauth2-proxy-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template oauth2-proxy -f oauth2-proxy/values-gcp.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-oauth2-proxy-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "lint-keycloak-helm-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint keycloak-helm -f keycloak-helm/values-aws.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-keycloak-helm-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template keycloak-helm -f keycloak-helm/values-aws.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-keycloak-helm-aws",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "lint-keycloak-helm-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint keycloak-helm -f keycloak-helm/values-azure.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-keycloak-helm-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template keycloak-helm -f keycloak-helm/values-azure.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-keycloak-helm-azure",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "lint-keycloak-helm-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm lint keycloak-helm -f keycloak-helm/values-gcp.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "template-keycloak-helm-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm template keycloak-helm -f keycloak-helm/values-gcp.yaml",
+   "exit_code": 0
+  },
+  {
+   "id": "baseline-keycloak-helm-gcp",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "cmp vs /tmp/helm-baseline",
+   "exit_code": 0,
+   "notes": "byte-identical to main baseline"
+  },
+  {
+   "id": "unittest",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "helm unittest oauth2-proxy keycloak-helm",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "hook",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "make gitleaks",
+   "exit_code": 0,
+   "notes": "no leaks found"
+  },
+  {
+   "id": "dependency-build",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "helm dependency build",
+   "exit_code": 1,
+   "notes": "helm repo definitions not added locally (no repository definition for oauth2-proxy.github.io); existing charts/ used, renders and tests passed"
+  },
+  {
+   "id": "pre-commit-hooks",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "pre-commit run",
+   "notes": "pre-commit not installed; manual check of changed files found no trailing whitespace/CR; no .sh files changed so shellcheck N/A"
+  }
+ ],
+ "failures": {}
+}

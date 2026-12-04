@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15168_white-label-theming",
+  "head": "453b8f455efa27253656506b2dd5743f36526df4",
+  "runner": "npm",
+  "started_at": "2026-10-13T14:08:00Z",
+  "completed_at": "2026-10-13T14:16:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 14000,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10000,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3000,
+      "command": "npm run secrets:check",
+      "exit_code": 0,
+      "notes": "Output: 'no leaks found'"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 164000,
+      "command": "npm run test:unit:slnt",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 55000,
+      "command": "npm run test:integration:slnt",
+      "exit_code": 0,
+      "notes": "First run failed once in DataSourceCreatePage.integration.test.tsx (typing truncation, flaky, unrelated to diff); rerun passed 549/549."
+    },
+    {
+      "id": "build",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 21000,
+      "command": "npm run build",
+      "exit_code": 0,
+      "notes": "Not in guide; run as extra. Typecheck + vite build."
+    },
+    {
+      "id": "license-headers",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "npm run license-headers:check",
+      "exit_code": 0,
+      "notes": "0 missing of 2240 files"
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "npm run sonar-local",
+      "notes": "Needs local SonarQube; only CI settles it."
+    },
+    {
+      "id": "build-keycloak",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npm run build:keycloak",
+      "notes": "Needs JDK 17 and Maven, not installed."
+    },
+    {
+      "id": "test-harness",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npm run test-harness",
+      "notes": "Needs live stack; not run per caller."
+    }
+  ],
+  "failures": {}
+}

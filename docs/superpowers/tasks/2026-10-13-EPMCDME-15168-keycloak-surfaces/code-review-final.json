@@ -1,0 +1,55 @@
+{
+  "decision": "request-changes",
+  "rationale": "Two major patches in keycloakify.tsx: untested entry-point brand wiring, and an empty realm displayName giving a blank title (spec: displayName or 'Sign in'). Email jar packaging concern dismissed (keycloakify 11.15 copies <themeSrcDir>/email). 14 candidates dismissed as noise or by-design; Decision 1 stand check is pending-stage-7.",
+  "confidence": "high",
+  "risk_flags": ["public-api"],
+  "business_review": [
+    {"kind": "spec", "item": "Login heading uses product name; vendor literals removed", "status": "pass", "notes": "Login.tsx, index-keycloak.html, StandaloneLayout alt, realm template"},
+    {"kind": "spec", "item": "Logo alt = '<product name> logo'; light/dark follows useTheme().isDark", "status": "pass", "notes": "Template.test.tsx covers both"},
+    {"kind": "spec", "item": "Email template escapes values, logo fallback, per-key neutral palette", "status": "pass", "notes": "email/html/template.ftl; email.test.ts"},
+    {"kind": "spec", "item": "README section: three states, neutral default, stand check", "status": "pass", "notes": "README Keycloak Theme Branding section"},
+    {"kind": "spec", "item": "Decision 1 gate: stand check shows child properties reach kcContext", "status": "pending-stage-7", "notes": "Runtime evidence on local stand"},
+    {"kind": "spec", "item": "Decision 2/3: three states, one pure resolver, neutral default", "status": "pass", "notes": "brand.ts; title fallback empty-string gap tracked as CR-002"},
+    {"kind": "spec", "item": "Decision 5/6: Keycloak pages never read getBrand; head applied before createRoot", "status": "pass", "notes": "StandaloneLayout logoNode; keycloakify.tsx order"},
+    {"kind": "spec", "item": "Decision 7: email theme codemie, parent=base, in jar", "status": "pass", "notes": "keycloakify 11.15 copies <themeSrcDirPath>/email into the jar; verify in built jar at stand check"},
+    {"kind": "story-ac", "item": "AC1 Branded properties applied", "status": "pass", "notes": "Login/Template/brand tests"},
+    {"kind": "story-ac", "item": "AC2 No vendor literals in rendered DOM in all three states", "status": "pass", "notes": "Login.test.tsx, Template.test.tsx"},
+    {"kind": "story-ac", "item": "AC3 unbranded/incomplete neutral default; incomplete logs", "status": "pass", "notes": "brand.ts, brand.test.ts"},
+    {"kind": "story-ac", "item": "AC4 Keycloak origin never calls getBrand()", "status": "pass", "notes": "not-called assertions"},
+    {"kind": "story-ac", "item": "AC5 Jar contains email theme; static test; stand render check", "status": "pass", "notes": "Packaging by keycloakify; real FTL render is stand evidence"},
+    {"kind": "story-ac", "item": "AC6 Source guard test over keycloak-theme and index-keycloak.html", "status": "pass", "notes": "literals.test.ts"},
+    {"kind": "story-ac", "item": "AC7 StandaloneLayout tests unchanged and cover overrides", "status": "pass", "notes": "StandaloneLayout overrides describe"},
+    {"kind": "story-ac", "item": "AC8 Slice 2/3 scope", "status": "na", "notes": "assigned to later slices"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "6 subjects in range all match EPMCDME-XXXX: Capital sentence, non-zero ID, no trailing period"},
+    {"kind": "code-quality", "status": "na", "notes": "guide .ai-run/guides/standards/code-quality.md absent from the repo and no ref passed"},
+    {"kind": "security", "status": "pass", "notes": "security-patterns.md checked against brand.ts and email template.ftl; values validated, ftl escapes with ?html and allowlists logo URL and colors"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/authentication/keycloak-theme/keycloakify.tsx",
+      "line": 36,
+      "title": "Entry-point brand wiring has no test",
+      "problem": "The entry point calls applyBrandToHead(document, resolveBrand(kcContext.properties ?? {}), resourcesPath, title) before render. Tests call applyBrandToHead only directly; no test loads keycloakify.tsx.",
+      "impact": "If the call is removed or gets wrong resourcesPath or properties, branded pages ship with the neutral title, no brand.css and no favicon, and no test fails. This wiring is the properties contract used by slices 2 and 3.",
+      "recommendation": "Add a test that imports keycloakify.tsx with window.kcContext set to a branded context (react-dom/client and kc.gen mocked) and asserts document.title is the product name and a link[href$='/css/brand.css'] exists in document.head."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/authentication/keycloak-theme/keycloakify.tsx",
+      "line": 40,
+      "title": "Empty realm displayName gives blank title",
+      "problem": "kcContext.realm.displayName ?? 'Sign in' keeps an empty string, so the page title is blank. The spec rule is realm.displayName or 'Sign in'.",
+      "impact": "Realms with an empty displayName show a blank tab title on the unbranded and incomplete states (reachability: live, realm.displayName is a plain Keycloak string).",
+      "recommendation": "Use kcContext.realm.displayName?.trim() || 'Sign in'."
+    }
+  ]
+}

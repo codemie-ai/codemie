@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 13,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Schema, apply-theme validation, rendering (brand.yaml, binaryData logo, second mount, checksum), tests and docs all change in one kit." },
+    { "dimension": "technical_risk", "reason": "Logo magic-byte and size validation is input validation (security-sensitive); no exact precedent for binary assets; many edge cases covered by 63 bats tests." },
+    { "dimension": "file_change_estimate", "reason": "13 files changed (745 insertions, 39 deletions), including new fixtures, example asset and tests; mostly in one kit directory plus docs." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk raised: input validation of untrusted binary logo (magic bytes, size)."
+  ],
+  "split_recommendation": null
+}

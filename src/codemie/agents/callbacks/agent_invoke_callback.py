@@ -36,6 +36,7 @@ from codemie.chains.base import Thought, ThoughtOutputFormat, ThoughtAuthorType
 from codemie.configs import logger
 from codemie.core.constants import OUTPUT_FORMAT
 from codemie.core.routing_info import LastRoutingTracker, RoutingInfo
+from codemie.service.brand_label import is_brand_label, generic_thoughts_label
 from codemie.service.llm_service.llm_service import llm_service
 
 
@@ -48,7 +49,7 @@ class AgentInvokeCallback(StreamingStdOutCallbackHandler):
     a list of thoughts with their relationships and manages the current active thought.
     """
 
-    GENERIC_TOOL_NAME = "CodeMie Thoughts"
+    GENERIC_TOOL_NAME = generic_thoughts_label()
 
     def __init__(self, name_resolver: NameResolver | None = None):
         super().__init__()
@@ -182,7 +183,10 @@ class AgentInvokeCallback(StreamingStdOutCallbackHandler):
             self.thought_processing(current_thought)
 
         # Resolve display name (handles handoff tool name mapping)
-        display_name = resolve_tool_display_name(tool_name, self.name_resolver)
+        if is_brand_label(tool_name, self.GENERIC_TOOL_NAME):
+            display_name = tool_name
+        else:
+            display_name = resolve_tool_display_name(tool_name, self.name_resolver)
 
         author_thoughts[run_key] = Thought(
             # SupervisorCoordinator (coordinator.py) sets a nested child's parent_id to

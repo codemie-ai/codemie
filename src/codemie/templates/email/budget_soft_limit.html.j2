@@ -1,0 +1,67 @@
+{% extends "base.html.j2" %}
+{% block content %}
+            <p>{{ m.intro }}</p>
+            {% if d.project_name and d.budget_category %}
+            <p>The <b>{{ d.budget_category }}</b> budget for project <b>{{ d.project_name }}</b> has exceeded its soft limit.</p>
+            {% endif %}
+            <p style="font-size:16px;font-weight:bold;margin:24px 0 12px 0">Triggered Budget</p>
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="border-left:4px solid {{ palette.primary }};background-color:{{ palette.background }}">
+              <tr>
+                <td style="padding:20px">
+                  <div style="font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:8px">{% if d.project_name and d.budget_category %}Project / Category{% else %}Budget{% endif %}</div>
+                  <b style="font-size:17px;display:block;margin-bottom:4px">{{ d.budget_name }}</b>
+                  <div style="font-size:12px;font-family:monospace;margin-bottom:16px">ID: {{ d.budget_id }}</div>
+                  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+                    <tr>
+                      <td width="48%" style="background-color:{{ palette.surface }};padding:12px 14px">
+                        <div style="font-size:11px;margin-bottom:4px">Current spend</div>
+                        <div style="font-size:22px;font-weight:700">{{ d.current_spend | money }}</div>
+                      </td>
+                      <td width="4%">&nbsp;</td>
+                      <td width="48%" style="background-color:{{ palette.surface }};padding:12px 14px">
+                        <div style="font-size:11px;margin-bottom:4px">Soft limit</div>
+                        <div style="font-size:22px;font-weight:700">{{ d.soft_limit | money }}</div>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+            {% if d.sibling_budgets %}
+            <p style="font-size:16px;font-weight:bold;margin:24px 0 12px 0">Project Budget Overview</p>
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin-bottom:12px">
+              <tr>
+                <td width="50%" style="background-color:{{ palette.background }};padding:12px 14px">
+                  <div style="font-size:11px;margin-bottom:4px">Project</div>
+                  <div style="font-size:17px;font-weight:700">{{ d.project_name }}</div>
+                </td>
+                <td width="4%">&nbsp;</td>
+                <td width="46%" style="background-color:{{ palette.background }};padding:12px 14px">
+                  <div style="font-size:11px;margin-bottom:4px">Total budget</div>
+                  <div style="font-size:17px;font-weight:700">{{ d.sibling_budgets | sum(attribute="max_budget") | money(2) }}</div>
+                </td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+              <tr>
+                <td style="font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;padding:0 14px 6px 14px">Category</td>
+                <td style="font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;padding:0 14px 6px 14px">Soft limit</td>
+                <td style="font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;padding:0 14px 6px 14px">Max budget</td>
+              </tr>
+              {% for b in d.sibling_budgets %}
+              <tr>
+                <td style="background-color:{{ palette.background }};padding:10px 14px;font-weight:{{ '700' if b.triggered else '400' }}">
+                  {{ b.category | capitalize }}{% if b.triggered %}<span style="background-color:{{ palette.primary }};color:{{ palette.primaryText }};font-size:10px;font-weight:700;padding:2px 7px;margin-left:6px">SOFT LIMIT</span>{% endif %}<br>
+                  <span style="font-size:11px;font-weight:400">{{ b.budget_name }}</span>
+                </td>
+                <td style="background-color:{{ palette.background }};padding:10px 14px;font-weight:{{ '700' if b.triggered else '400' }}">{{ b.soft_budget | money }}</td>
+                <td style="background-color:{{ palette.background }};padding:10px 14px">{{ b.max_budget | money }}</td>
+              </tr>
+              <tr><td colspan="3" style="height:4px"></td></tr>
+              {% endfor %}
+            </table>
+            {% endif %}
+            <p style="text-align:center;margin:28px 0 8px 0">
+              <a href="{{ d.admin_link }}" style="display:inline-block;background-color:{{ palette.primary }};color:{{ palette.primaryText }};text-decoration:none;padding:13px 32px;border-radius:8px;font-size:14px;font-weight:600">{{ m.buttonLabel }}</a>
+            </p>
+{% endblock %}

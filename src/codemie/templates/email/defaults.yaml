@@ -1,0 +1,42 @@
+# Packaged vendor-neutral defaults for platform emails.
+# This file is the authoritative list of brand fields. A brand.yaml may override any leaf.
+# Tokens: {productName} (any string field); {projectName} and {costCenterName} where noted by the loader.
+identity:
+  productName: Platform
+email:
+  senderName: Platform Notifications
+  signature: "The {productName} Team"
+  palette:
+    primary: "#4F46E5"
+    primaryText: "#FFFFFF"
+    text: "#333333"
+    background: "#F4F4F5"
+    surface: "#FFFFFF"
+  images: {}
+  messages:
+    verification:
+      subject: "Verify your {productName} account"
+      heading: "Welcome to {productName}!"
+      intro: "Thank you for registering. Please verify your email address by clicking the button below:"
+      buttonLabel: "Verify Email Address"
+      footer: "If you didn't create this account, please ignore this email."
+    password_reset:
+      subject: "Reset your {productName} password"
+      heading: "Password Reset Request"
+      intro: "You requested to reset your {productName} password. Click the button below to create a new password:"
+      buttonLabel: "Reset Password"
+      footer: "If you didn't request this password reset, please ignore this email. Your password will remain unchanged."
+    budget_soft_limit:
+      subject: "{productName} budget soft limit reached"
+      heading: "Budget Soft Limit Reached"
+      intro: "A budget soft limit has been reached. Review the details below and take action if needed."
+      buttonLabel: "Open Budgets in {productName}"
+      footer: "You are receiving this because you are the notification owner for this budget. Update the owner in the {productName} admin console to reroute these alerts."
+    budget_stopped:
+      subject: "Project budget stopped: {projectName}"
+      heading: "Project Budget Stopped"
+      intro: "The budget for project {projectName} has been stopped."
+    budget_restored:
+      subject: "Project budget restored: {projectName}"
+      heading: "Project Budget Restored"
+      intro: "The budget for project {projectName} has been restored."

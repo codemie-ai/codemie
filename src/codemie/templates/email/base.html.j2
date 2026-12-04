@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>{{ m.heading }}</title>
+</head>
+<body style="margin:0;padding:0;background-color:{{ palette.background }};color:{{ palette.text }};font-family:Arial,sans-serif;font-size:14px;line-height:22px">
+<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="background-color:{{ palette.background }}">
+  <tr>
+    <td align="center" style="padding:20px">
+      <table width="600" cellpadding="0" cellspacing="0" border="0" role="presentation" style="width:100%;max-width:600px;background-color:{{ palette.surface }};color:{{ palette.text }}">
+        <tr>
+          <td align="center" style="background-color:{{ palette.primary }};color:{{ palette.primaryText }};padding:20px">
+            {% if has_logo %}<img src="cid:brand-logo" alt="{{ product_name }}" height="40" style="display:block;margin:0 auto 12px auto;border:0">{% endif %}
+            <h1 style="margin:0;font-size:24px;line-height:30px;color:{{ palette.primaryText }}">{{ m.heading }}</h1>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px;color:{{ palette.text }}">
+{% block content %}{% endblock %}
+          </td>
+        </tr>
+        {% if m.get('footer') %}
+        <tr>
+          <td style="padding:0 24px 16px 24px;font-size:12px;color:{{ palette.text }}">{{ m.footer }}</td>
+        </tr>
+        {% endif %}
+        <tr>
+          <td style="padding:0 24px 24px 24px;color:{{ palette.text }}">{{ signature }}</td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

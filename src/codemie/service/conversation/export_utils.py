@@ -195,7 +195,7 @@ class ExportUtils:
 
         When export_full_thought is True, includes all thoughts.
         When export_full_thought is False, only includes thoughts where author_name contains "thoughts"
-        (case-insensitive), such as "CodeMie Thoughts", "CODEMIE THOUGHTS", etc.
+        (case-insensitive), such as "CodeMie Thoughts", "Acme Thoughts" (any brand label), "CODEMIE THOUGHTS", etc.
 
         Always filters out:
         - Empty thoughts

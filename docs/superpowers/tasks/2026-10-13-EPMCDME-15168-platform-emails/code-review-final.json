@@ -1,0 +1,52 @@
+{
+  "decision": "request-changes",
+  "rationale": "Three real defects remain: an unverified/wrong pyproject include glob (spec 4.4 partial), unquoted brand senderName in the From header, and an unannotated parameter violating the code-quality guide. Reachability was checked for the key candidates only; about 20 blind/edge candidates were dismissed as noise or by-design (the EMAIL_FROM_NAME default change is spec-mandated D4). No deferred items.",
+  "confidence": "medium",
+  "risk_flags": ["breaking-change"],
+  "business_review": [
+    {"kind": "spec", "item": "4.4 templates in templates/email (base + one child per id + defaults.yaml); pyproject include gains templates/email/**/*; image must contain them (verify)", "status": "partial", "notes": "include glob is root-relative and matches nothing; no evidence image or wheel was checked"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "5 subjects in range all match the documented EPMCDME-####: Description format"},
+    {"kind": "code-quality", "status": "partial", "notes": "_merge_strings in src/codemie/service/email_brand/loader.py:110 leaves parameter tokens_for unannotated"},
+    {"kind": "security", "status": "pass", "notes": "Jinja autoescape=True, yaml.safe_load, no credential logging"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "pyproject.toml",
+      "line": 15,
+      "title": "Template include glob matches nothing",
+      "problem": "include = [\"templates/email/**/*\"] is relative to the repo root, but templates and defaults.yaml live under src/codemie/templates/email. Spec 4.4 requires verifying the image contains them; the packaging test only greps pyproject text.",
+      "impact": "If the files are not packaged, startup fails on the missing defaults.yaml in a built image. Inclusion currently depends on implicit package auto-include.",
+      "recommendation": "Use include = [\"llm-templates/**/*\", \"src/codemie/templates/email/**/*\"] and make the packaging test check the built file list or the resolved path."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/email_brand/loader.py",
+      "line": 110,
+      "title": "tokens_for parameter lacks type annotation",
+      "problem": "_merge_strings declares tokens_for=None with no type. code-quality.md forbids unannotated duck-typed parameters in new code.",
+      "impact": "Documented code-quality standard is not met in new code (blocking standards partial).",
+      "recommendation": "Annotate as tokens_for: Callable[[str], set[str]] | None = None."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/email_service.py",
+      "line": 79,
+      "title": "From display name not quoted or encoded",
+      "problem": "message[\"From\"] is built with an f-string from the brand senderName. A name containing a comma, quote or non-ASCII character is not quoted. Brand senderName accepts any non-blank string.",
+      "impact": "A name such as \"Acme, Inc\" parses as two addresses, so the send fails or the From header is wrong for every one of the five email types. Reachability was not exercised at runtime.",
+      "recommendation": "Use email.utils.formataddr((_single_line(sender), config.EMAIL_FROM_ADDRESS)) or the Address/Header API."
+    }
+  ]
+}

@@ -466,6 +466,7 @@ async def test_leaderboard_component_follows_leaderboard_enabled_env(patched_yam
     with _patch_rows([]):
         with patch("codemie.service.customer_config_service.config") as mock_cfg:
             mock_cfg.LEADERBOARD_ENABLED = flag_enabled
+            mock_cfg.CUSTOMER_CONFIG_CACHE_TTL_SECONDS = 0
             components = await resolve_components()
 
     if flag_enabled:
@@ -558,6 +559,8 @@ async def test_mcp_connect_follows_availability_only_in_standalone(
             mock_cfg.STANDALONE = standalone
             mock_cfg.MCP_CONNECT_ENABLED = mcp_enabled
             mock_cfg.MCP_CONNECT_URL = mcp_url
+            # The brand links overlay compares its last check time with this TTL.
+            mock_cfg.CUSTOMER_CONFIG_CACHE_TTL_SECONDS = 30
             components = await resolve_components()
 
     assert (_find(components, "mcpConnect") is not None) == expected_present
@@ -571,6 +574,8 @@ async def test_mcp_connect_filter_is_noop_when_component_absent(patched_yaml):
             mock_cfg.STANDALONE = True
             mock_cfg.MCP_CONNECT_ENABLED = True
             mock_cfg.MCP_CONNECT_URL = ""
+            # The brand links overlay compares its last check time with this TTL.
+            mock_cfg.CUSTOMER_CONFIG_CACHE_TTL_SECONDS = 30
             components = await resolve_components()
 
     assert _find(components, "mcpConnect") is None

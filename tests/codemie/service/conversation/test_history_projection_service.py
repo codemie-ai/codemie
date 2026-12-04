@@ -13,10 +13,12 @@
 # limitations under the License.
 
 import re
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
 from codemie.chains.base import Thought, ThoughtAuthorType
 from codemie.core.constants import MAX_TOOL_NAME_LENGTH, ChatRole
 from codemie.rest_api.models.assistant import Context, ContextType
@@ -721,3 +723,61 @@ def test_build_for_request_normalizes_long_display_name_with_suffix():
     for name in (records[0].tool_name, ai_message.tool_calls[0]["name"], tool_message.additional_kwargs["name"]):
         assert len(name) <= MAX_TOOL_NAME_LENGTH
         assert TOOL_NAME_REGEX.match(name)
+
+
+@pytest.mark.parametrize(
+    "thought_name, brand_label, replayable",
+    [
+        ("CodeMie Thoughts", "Acme Thoughts", False),
+        ("CodeMie Thoughts", "CodeMie Thoughts", False),
+        ("Acme Thoughts", "Acme Thoughts", False),
+        ("Other Tool", "Acme Thoughts", True),
+    ],
+)
+def test_is_replayable_tool_excludes_old_and_current_generic_labels(thought_name, brand_label, replayable):
+    with patch.object(AgentStreamingCallback, "GENERIC_TOOL_NAME", brand_label):
+        result = ConversationHistoryProjectionService._is_replayable_tool(
+            thought_name, ThoughtAuthorType.Tool.value, {}
+        )
+
+    assert result is replayable
+
+
+@pytest.mark.parametrize(
+    "stored_name", ["MyProduct Thoughts", "Myproduct Thoughts", "CodeMie Thoughts", "Codemie Thoughts"]
+)
+def test_is_replayable_tool_skips_every_stored_generic_form(stored_name):
+    with patch.object(AgentStreamingCallback, "GENERIC_TOOL_NAME", "MyProduct Thoughts"):
+        result = ConversationHistoryProjectionService._is_replayable_tool(stored_name, ThoughtAuthorType.Tool.value, {})
+
+    assert result is False
+
+
+def test_is_replayable_tool_uses_label_fixed_by_writers_not_current_brand_file(tmp_path):
+    with (
+        patch.object(AgentStreamingCallback, "GENERIC_TOOL_NAME", "MyProduct Thoughts"),
+        patch("codemie.service.brand_label.brand_config_path", return_value=tmp_path / "missing.yaml"),
+    ):
+        result = ConversationHistoryProjectionService._is_replayable_tool(
+            "MyProduct Thoughts", ThoughtAuthorType.Tool.value, {}
+        )
+
+    assert result is False
+
+
+@pytest.mark.parametrize("current_label", ["CodeMie Thoughts", "Other Brand Thoughts"])
+@pytest.mark.parametrize("stored_name", ["Acme Thoughts", "Acme Thoughts "])
+def test_is_replayable_tool_skips_thoughts_saved_under_an_earlier_brand(stored_name, current_label):
+    with patch.object(AgentStreamingCallback, "GENERIC_TOOL_NAME", current_label):
+        result = ConversationHistoryProjectionService._is_replayable_tool(stored_name, ThoughtAuthorType.Tool.value, {})
+
+    assert result is False
+
+
+def test_is_replayable_tool_keeps_tool_with_replay_metadata_and_thoughts_suffix():
+    with patch.object(AgentStreamingCallback, "GENERIC_TOOL_NAME", "CodeMie Thoughts"):
+        result = ConversationHistoryProjectionService._is_replayable_tool(
+            "Deep Thoughts", ThoughtAuthorType.Tool.value, {"replay_type": TOOL_REPLAY_TYPE, "tool_name": "deep_tool"}
+        )
+
+    assert result is True

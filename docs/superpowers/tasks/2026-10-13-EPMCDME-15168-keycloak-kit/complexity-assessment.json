@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Extend the docs white-label kit so one apply-theme run validates, renders and applies the Keycloak child login+email theme and realm switch, with schema, tests and guide updates.",
+  "generated": "2026-10-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "apply-theme script (validate, render, ordered apply), JSON schema, package template, acme example, bats suite with stubs, two guide pages. All in one repo (docs), but shares a contract with the UI and Helm chart repos." },
+    { "dimension": "requirements_clarity", "reason": "Email logo handling is an open decision (data URI vs https URL vs skip). New namespace and release flags are not fixed. Properties escaping policy is undecided. The stand-check gate from slice 1 may change the contract." },
+    { "dimension": "technical_risk", "reason": "No precedent for multi-release ordered apply, key: null stale-key deletion under --reuse-values, or properties escaping. Closest pattern is the existing _upgrade and _has_item logic, which does not cover escaping or injection checks for ${ and properties. Bumped for that gap and for the enumerated edge cases (size cap 400000, ${ rejection, stale keys) with no existing parameterized template for them." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 files changed (script, schema, template, example, bats, stubs, two guides, workflow) plus new fixtures. Spread over several directories." },
+    { "dimension": "affected_layers", "reason": "Infrastructure (Helm, kubectl, two more releases in separate namespaces), External (Keycloak operator realm), validation and docs. The persistence/config layer is touched through ConfigMap and realm values." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: closest pattern (_upgrade/_has_item) does not cover escaping or injection validation for ${ and properties values",
+    "Technical Risk bumped: acceptance criteria list specific edge and error cases (size cap, ${, stale keys) with no existing parameterized test template"
+  ],
+  "split_recommendation": null
+}

@@ -43,6 +43,7 @@ from codemie.configs.logger import current_username, set_logging_info
 from codemie.core.routing_info import LastRoutingTracker, RoutingInfo
 from codemie.core.thread import ThreadedGenerator
 from codemie.core.thought_queue import ThoughtQueue
+from codemie.service.brand_label import is_brand_label, generic_thoughts_label
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.models import MCPToolInvocationResponse
 
@@ -82,7 +83,8 @@ class ThoughtInMemoryStorage(dict[str, Thought]):
         is_agent_tool = tool_name.startswith(ToolNamePrefix.AGENT.value)
         if is_agent_tool:
             tool_name = tool_name[len(ToolNamePrefix.AGENT.value) :]
-        tool_name = tool_name.replace('_', ' ').title()
+        if not is_brand_label(tool_name, AgentStreamingCallback.GENERIC_TOOL_NAME):
+            tool_name = tool_name.replace('_', ' ').title()
         author_type = ThoughtAuthorType.Agent.value if is_agent_tool else ThoughtAuthorType.Tool.value
 
         thought_id = str(run_id) if by_run_id else str(uuid.uuid4())
@@ -117,7 +119,7 @@ class ThoughtInMemoryStorage(dict[str, Thought]):
 
 
 class AgentStreamingCallback(StreamingStdOutCallbackHandler):
-    GENERIC_TOOL_NAME = "CodeMie Thoughts"
+    GENERIC_TOOL_NAME = generic_thoughts_label()
 
     def __init__(self, gen: ThoughtQueue | ThreadedGenerator, name_resolver: NameResolver | None = None):
         super().__init__()

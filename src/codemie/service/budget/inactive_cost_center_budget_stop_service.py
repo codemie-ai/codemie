@@ -41,7 +41,7 @@ class InactiveCostCenterBudgetStopService:
             return
 
         stopped_count = 0
-        projects_to_notify: list[str] = []
+        projects_to_notify: list[tuple[str, str]] = []
         for cost_center_name in inactive_names:
             project_names = await application_repository.aget_project_names_by_cost_center_name(
                 session, cost_center_name
@@ -70,7 +70,7 @@ class InactiveCostCenterBudgetStopService:
                     )
                     stopped_count += 1
 
-                projects_to_notify.append(project_name)
+                projects_to_notify.append((project_name, cost_center_name))
 
         if not projects_to_notify:
             logger.info("component=inactive_cost_center_budget_stop event=no_active_budgets_found")
@@ -79,8 +79,8 @@ class InactiveCostCenterBudgetStopService:
         await session.commit()
         clear_budget_resolution_cache()
 
-        for project_name in projects_to_notify:
-            await self._notify_project_admins(session, project_name)
+        for project_name, cost_center_name in projects_to_notify:
+            await self._notify_project_admins(session, project_name, cost_center_name)
 
         logger.info(
             f"component=inactive_cost_center_budget_stop event=budgets_stopped "
@@ -88,7 +88,7 @@ class InactiveCostCenterBudgetStopService:
         )
 
     @staticmethod
-    async def _notify_project_admins(session: AsyncSession, project_name: str) -> None:
+    async def _notify_project_admins(session: AsyncSession, project_name: str, cost_center_name: str) -> None:
         from codemie.rest_api.models.user_management import UserDB, UserProject
         from codemie.service.email_service import email_service
 
@@ -106,19 +106,15 @@ class InactiveCostCenterBudgetStopService:
         admin_emails = result.scalars().all()
 
         for email_addr in admin_emails:
-            subject = f"Project budget stopped: {project_name}"
-            html_body = (
-                f"<p>The budget for project <strong>{project_name}</strong> has been stopped "
-                f"because its cost center is marked as inactive.</p>"
-                f"<p>All resource spend will now be redirected to personal budgets until "
-                f"the cost center is reactivated.</p>"
-            )
             try:
-                await email_service.send_email(email_addr, subject, html_body)
+                await email_service.send_budget_stopped_email(
+                    email_addr, project_name, cause="cost_center", cost_center_name=cost_center_name
+                )
             except Exception:
                 logger.warning(
                     f"component=inactive_cost_center_budget_stop event=admin_notify_failed "
-                    f"project={project_name!r} email={email_addr!r}"
+                    f"project={project_name!r} email={email_addr!r}",
+                    exc_info=True,
                 )
 
 

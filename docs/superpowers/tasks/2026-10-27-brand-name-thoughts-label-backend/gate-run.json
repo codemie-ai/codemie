@@ -1,0 +1,9 @@
+{"schema":1,"branch":"EPMCDME-15168_white-label-theming","head":"afd30941e0a24ab6206f41ab532acb5cfd7b1407","runner":"poetry","started_at":"2026-10-27T14:57:21Z","completed_at":"2026-10-27T14:59:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":1400,"command":"make ruff","exit_code":0},
+{"id":"license","source":"guide","status":"PASS","duration_ms":2000,"command":"make license-check","exit_code":0},
+{"id":"unit","source":"guide","status":"PASS","duration_ms":11630,"command":"poetry run pytest <affected paths>","exit_code":0,"notes":"458 passed; scoped to requested modules"},
+{"id":"build","source":"guide","status":"N/A","duration_ms":0,"command":"make build","exit_code":null,"notes":"out of requested scope"},
+{"id":"gitleaks","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make gitleaks","exit_code":null,"notes":"not requested; needs Docker; pre-commit hook codemie-gitleaks and sonar-local not run, only CI/hook can settle"},
+{"id":"test-harness","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make test-harness","exit_code":null,"notes":"excluded by caller"}],
+"failures":{}}

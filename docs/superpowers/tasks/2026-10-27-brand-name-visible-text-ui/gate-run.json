@@ -1,0 +1,11 @@
+{"schema":1,"branch":"EPMCDME-15168_white-label-theming","head":"2e34d8fa0aa90d302bf684677c2e3f303ee2257d","runner":"npm","started_at":"2026-10-27T16:45:00Z","completed_at":"2026-10-27T16:58:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":13000,"command":"npm run lint","exit_code":0},
+{"id":"typecheck","source":"guide","status":"PASS","duration_ms":11000,"command":"npm run typecheck","exit_code":0},
+{"id":"prettier","source":"hook","status":"PASS","duration_ms":3000,"command":"npx prettier --check <changed files>","exit_code":0},
+{"id":"unit","source":"guide","status":"PASS","duration_ms":193000,"command":"npm run test:unit:slnt","exit_code":0,"notes":"7129 passed, 1 skipped"},
+{"id":"integration","source":"guide","status":"PASS","duration_ms":60000,"command":"npm run test:integration:slnt","exit_code":0,"notes":"559 passed, 1 skipped"},
+{"id":"license-check","source":"guide","status":"N/A","command":"npm run license-check","notes":"No dependency changed"},
+{"id":"secrets","source":"guide","status":"SKIPPED","command":"npm run secrets:check","notes":"Out of requested scope; needs Docker"},
+{"id":"test-harness","source":"guide","status":"SKIPPED","command":"npm run test-harness","notes":"Excluded by caller; CI/compliance still owes it"}
+],"failures":{}}

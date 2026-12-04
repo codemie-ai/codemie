@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "branch": "white-label-theming",
+  "head": "a9ce8992961347a6518c6bc9a3e3fa90e2e6e943",
+  "runner": "npm",
+  "started_at": "2026-10-09T00:00:00Z",
+  "completed_at": "2026-10-09T00:02:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "typecheck",
+      "command": "npm run typecheck",
+      "source": "hook",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-eslint",
+      "command": "npm run lint:eslint",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-prettier",
+      "command": "npm run lint:prettier",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-markdown",
+      "command": "npm run lint:markdown",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-spelling",
+      "command": "npm run lint:spelling",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "command": "npm run build",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "command": "npm run secrets:check",
+      "source": "hook",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "kit-bats",
+      "command": "bats docs/admin/configuration/white-label/kit/tests/apply-theme.bats",
+      "source": "ci",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks-ci",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "gitleaks-action (PR only)",
+      "exit_code": null,
+      "notes": "Covered locally by secrets:check (no leaks found); CI action itself only runs on PR."
+    },
+    {
+      "id": "commitlint",
+      "source": "hook",
+      "status": "N/A",
+      "command": "commitlint",
+      "exit_code": null,
+      "notes": "Commit-msg/PR-title check; runs at commit/PR time."
+    }
+  ],
+  "failures": {}
+}

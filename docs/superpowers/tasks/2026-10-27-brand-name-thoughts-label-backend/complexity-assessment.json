@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Make the generic chat thought label follow the brand product name with a failure-safe source, keeping the old label accepted in history projection and export.",
+  "generated": "2026-10-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 14,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two callbacks, langgraph_agent, history projection and a new guarded label source over the email brand loader; pattern is clear." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the lenient _load_brand_links reader. The loader raises on invalid files, so a guarded read with CodeMie fallback is needed. History projection must keep both the old and brand labels. No precedent for this exact fallback." },
+    { "dimension": "file_change_estimate", "reason": "About 4 source files, 1 small new helper and 2-3 test files, in 3 directories." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
