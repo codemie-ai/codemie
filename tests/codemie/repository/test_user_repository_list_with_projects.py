@@ -389,6 +389,29 @@ class TestApplyFilters:
         query.where.assert_called_once()
         assert result is query
 
+    def test_exclude_service_accounts_adds_where_clause_when_user_type_unset(self):
+        """exclude_service_accounts adds WHERE user_type != service_account when user_type is unset."""
+        query = self._make_mock_query()
+
+        result = UserRepository._apply_filters(
+            query, search=None, filters=UserListFilters(), exclude_service_accounts=True
+        )
+
+        query.where.assert_called_once()
+        assert result is query
+
+    def test_exclude_service_accounts_ignored_when_user_type_set(self):
+        """An explicit user_type filter takes precedence over exclude_service_accounts."""
+        query = self._make_mock_query()
+
+        result = UserRepository._apply_filters(
+            query, search=None, filters=UserListFilters(user_type="external"), exclude_service_accounts=True
+        )
+
+        # user_type filter only (no exclude clause)
+        query.where.assert_called_once()
+        assert result is query
+
     def test_projects_filter_adds_exists_where_clause(self):
         """projects filter adds WHERE EXISTS user_projects clause."""
         query = self._make_mock_query()

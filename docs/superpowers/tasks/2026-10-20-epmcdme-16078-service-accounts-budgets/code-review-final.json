@@ -1,0 +1,24 @@
+{
+  "decision": "approve",
+  "rationale": "All three lenses ran with the spec present; no criterion failed and no concrete security defect was found. 3 findings deferred as pre-existing or out of spec (unscoped search and the budgets/is_auditor filters without projects still list users platform-wide; non-object `filters` JSON raises 500 before authorization). 11 others dismissed (intended spec behaviour, fail-closed defaults, exact-match filters, Python >=3.12 makes the nested f-string valid).",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "Regular user, projects=[own project] -> 200", "status": "pass", "notes": "set(projects) <= member_projects; test_non_privileged_can_list_members_of_own_project"},
+    {"kind": "spec", "item": "Regular user, projects=[foreign] -> 403", "status": "pass", "notes": "403 'you can only list members of your projects'; test added"},
+    {"kind": "spec", "item": "Regular user, projects=[own, foreign] -> 403", "status": "pass", "notes": "subset check rejects any foreign project"},
+    {"kind": "spec", "item": "Project admin of P, projects=[P], user_type=service_account -> 200, only P's service accounts", "status": "pass", "notes": "guard passes for member; filter reaches query_users unchanged"},
+    {"kind": "spec", "item": "Admin/maintainer/auditor, any project -> 200", "status": "pass", "notes": "router derives is_privileged; guard skipped when privileged"},
+    {"kind": "spec", "item": "Any user, no projects filter (search) -> 200 unchanged", "status": "pass", "notes": "guard fires only with projects or user_type=service_account"},
+    {"kind": "spec", "item": "Regular user, user_type=service_account, no projects -> 403", "status": "pass", "notes": "covers projects None and []; repository filter is exact-match so no case bypass"},
+    {"kind": "spec", "item": "Admin/maintainer/auditor, user_type=service_account, no projects -> 200", "status": "pass", "notes": "test_privileged_can_list_service_accounts_without_projects"},
+    {"kind": "spec", "item": "No new roles, no response-shape changes", "status": "pass", "notes": "is_privileged is keyword-only and defaults to False; no model changes"},
+    {"kind": "spec", "item": "Optional tidy: _validate_user_type message lists actual valid types", "status": "pass", "notes": "built from sorted(VALID_USER_TYPES); assertion added"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "EPMCDME-16078: prefixed subjects on both commits"},
+    {"kind": "code-quality", "status": "pass", "notes": "make ruff passes; existing admin-role guard folded into the new membership guard (any->all membership, dead branch removed) with two existing tests updated"},
+    {"kind": "security", "status": "pass", "notes": "fail-closed default for is_privileged; membership guard runs before any query; no secrets or logging added"}
+  ],
+  "findings": []
+}

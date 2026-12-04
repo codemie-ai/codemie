@@ -175,6 +175,7 @@ def list_users(
         per_page=per_page,
         search=search,
         filters=list_filters,
+        is_privileged=user.is_admin_or_maintainer or getattr(user, "is_auditor", False),
         sort_by=sort_by,
         sort_order=sort_order,
     )

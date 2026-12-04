@@ -37,7 +37,11 @@ from codemie.enterprise.mcp_auth.dependencies import enqueue_mcp_auth_cleanup
 from codemie.repository.user_repository import user_repository
 from codemie.rest_api.security.permissions import is_admin_or_maintainer
 from codemie.rest_api.security.user import User, resolve_membership_default
-from codemie.rest_api.security.user_type_validator import VALID_USER_TYPES, _describe_valid_user_types
+from codemie.rest_api.security.user_type_validator import (
+    SERVICE_ACCOUNT_USER_TYPE,
+    VALID_USER_TYPES,
+    _describe_valid_user_types,
+)
 from codemie.service.user.active_user import require_active_user
 from codemie.service.user.authentication_service import invalidate_user_from_cache
 from codemie.rest_api.models.user_management import (
@@ -469,6 +473,52 @@ class UserManagementService:
         return user_repository.get_by_id(session, user_id)
 
     @staticmethod
+    def _enforce_list_users_visibility(
+        session: Session, requesting_user_id: str, resolved_filters: UserListFilters
+    ) -> bool:
+        """Apply non-privileged visibility rules for list_users.
+
+        Returns:
+            True if service accounts must be excluded from the query (user_type left unset and the
+            caller is not admin of every listed project).
+
+        Raises:
+            ExtendedHTTPException: 403 if the caller filters by a project they are not a member of,
+                or lists service accounts by project without being that project's admin
+        """
+        from codemie.repository.user_project_repository import user_project_repository
+
+        admin_projects = (
+            {up.project_name for up in user_project_repository.get_admin_projects(session, requesting_user_id)}
+            if resolved_filters.projects
+            else set()
+        )
+        listed_projects = set(resolved_filters.projects or [])
+
+        if resolved_filters.user_type == SERVICE_ACCOUNT_USER_TYPE:
+            if not listed_projects or not listed_projects <= admin_projects:
+                raise ExtendedHTTPException(
+                    code=403,
+                    message="Access denied: service accounts can only be listed by project admins of that project",
+                )
+            return False
+
+        if listed_projects:
+            member_projects = user_project_repository.get_project_names_for_user(session, requesting_user_id)
+            if not listed_projects <= member_projects:
+                raise ExtendedHTTPException(
+                    code=403, message="Access denied: you can only list members of your projects"
+                )
+
+        if resolved_filters.user_type is not None:
+            return False
+
+        # Leaving user_type unset must not silently surface service accounts (and their
+        # budget_assignments) to a caller who never asked for, or was vetted for, them.
+        # A project admin listing only projects they administer already sees those members.
+        return not (listed_projects and listed_projects <= admin_projects)
+
+    @staticmethod
     def reactivate_user(session: Session, user_id: str, actor_user_id: str) -> None:
         """Reactivate a deactivated user.
 
@@ -515,6 +565,7 @@ class UserManagementService:
         search: Optional[str] = None,
         filters: Optional[UserListFilters] = None,
         *,
+        is_privileged: bool = False,
         sort_by: Literal["name"] | None = None,
         sort_order: Literal["asc", "desc"] = "asc",
     ) -> PaginatedUserListResponse:
@@ -528,27 +579,52 @@ class UserManagementService:
             per_page: Items per page
             search: Search term
             filters: Structured filter object (projects, user_type, platform_role)
+            is_privileged: Whether requesting user is admin, maintainer or auditor (may list any project)
             sort_by: Optional sort field ("name"); default is A to Z by name (falls back to username),
                 ties broken by email then id
             sort_order: Direction for sort_by ("asc" or "desc"); ignored without sort_by
 
         Returns:
             PaginatedUserListResponse
+
+        Raises:
+            ExtendedHTTPException: 403 if a non-privileged caller filters by a project they are not a member of,
+                or lists service accounts by project without being that project's admin
         """
         from codemie.repository.user_project_repository import user_project_repository
 
         resolved_filters = filters or UserListFilters()
+        if not resolved_filters.user_type:
+            # An empty string must be treated like an unset filter, not like a distinct type that
+            # skips both the explicit service-account guard and the exclusion default below.
+            resolved_filters = resolved_filters.model_copy(update={"user_type": None})
+        exclude_service_accounts = False
 
-        if not is_project_admin and resolved_filters.platform_role == PlatformRole.ADMIN:
-            if not resolved_filters.projects:
-                raise ExtendedHTTPException(code=403, message="Access denied: only admins can filter by admin role")
-            user_project_names = user_project_repository.get_project_names_for_user(session, requesting_user_id)
-            if not any(p in user_project_names for p in resolved_filters.projects):
-                raise ExtendedHTTPException(code=403, message="Access denied: only admins can filter by admin role")
+        if not is_privileged:
+            exclude_service_accounts = UserManagementService._enforce_list_users_visibility(
+                session, requesting_user_id, resolved_filters
+            )
 
-        total = user_repository.count_users(session, search, resolved_filters)
+        # With projects present, the membership guard above has already run.
+        if (
+            not is_project_admin
+            and resolved_filters.platform_role == PlatformRole.ADMIN
+            and not resolved_filters.projects
+        ):
+            raise ExtendedHTTPException(code=403, message="Access denied: only admins can filter by admin role")
+
+        total = user_repository.count_users(
+            session, search, resolved_filters, exclude_service_accounts=exclude_service_accounts
+        )
         users = user_repository.query_users(
-            session, search, resolved_filters, page, per_page, sort_by=sort_by, sort_order=sort_order
+            session,
+            search,
+            resolved_filters,
+            page,
+            per_page,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            exclude_service_accounts=exclude_service_accounts,
         )
 
         if not users:
@@ -723,7 +799,7 @@ class UserManagementService:
         return filters.model_copy(update={"is_active": True})
 
     @staticmethod
-    def list_users_with_flow(
+    def list_users_with_flow(  # noqa: PLR0913 - flat keyword args mirror the call sites
         requesting_user_id: str,
         is_project_admin: bool,
         page: int = 0,
@@ -731,6 +807,7 @@ class UserManagementService:
         search: Optional[str] = None,
         filters: Optional[UserListFilters] = None,
         *,
+        is_privileged: bool = False,
         sort_by: Literal["name"] | None = None,
         sort_order: Literal["asc", "desc"] = "asc",
     ) -> PaginatedUserListResponse:
@@ -747,6 +824,7 @@ class UserManagementService:
             per_page: Items per page
             search: Search term
             filters: Structured filter object (projects, user_type, platform_role)
+            is_privileged: Whether requesting user is admin, maintainer or auditor (may list any project)
             sort_by: Optional sort field ("name"); default is A to Z by name (falls back to username),
                 ties broken by email then id
             sort_order: Direction for sort_by ("asc" or "desc"); ignored without sort_by
@@ -765,6 +843,7 @@ class UserManagementService:
                 per_page=per_page,
                 search=search,
                 filters=filters,
+                is_privileged=is_privileged,
                 sort_by=sort_by,
                 sort_order=sort_order,
             )

@@ -335,6 +335,44 @@ class TestBackwardCompatibility:
                             ), f"{method} {path} should use admin_access_only"
 
 
+class TestUserListPrivilegeFlag:
+    """EPMCDME-16078: router tells the service whether the caller may list any project."""
+
+    @staticmethod
+    def _user(**overrides):
+        with patch.object(config, 'ENV', 'dev'):
+            return User(
+                id="u1",
+                email="u1@example.com",
+                username="u1",
+                name="U1",
+                project_names=["project-a"],
+                admin_project_names=[],
+                **overrides,
+            )
+
+    @pytest.mark.parametrize(
+        "overrides,expected",
+        [
+            ({"is_admin": True}, True),
+            ({"is_maintainer": True}, True),
+            ({"is_auditor": True}, True),
+            ({"admin_project_names": ["project-a"]}, False),
+            ({}, False),
+        ],
+        ids=["admin", "maintainer", "auditor", "project_admin", "regular"],
+    )
+    @patch("codemie.rest_api.routers.user_management_router.user_management_service")
+    def test_is_privileged_passed_to_service(self, mock_service, overrides, expected):
+        user = self._user(**{k: v for k, v in overrides.items() if k != "admin_project_names"})
+        if "admin_project_names" in overrides:
+            user.admin_project_names = overrides["admin_project_names"]
+
+        list_users(page=0, per_page=20, search=None, filters=None, sort_by=None, sort_order="asc", user=user)
+
+        assert mock_service.list_users_with_flow.call_args[1]["is_privileged"] is expected
+
+
 class TestRemapUserEndpoint:
     """Test POST /v1/admin/users/remap endpoint (EPMCDME-16560)."""
 

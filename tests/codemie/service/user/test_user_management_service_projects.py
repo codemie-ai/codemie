@@ -236,8 +236,8 @@ class TestListUsersSortForwarding:
         args, kwargs = mock_repo.query_users.call_args
         assert args[0] is mock_session
         assert args[1:] == ("bob", args[2], 1, 10)
-        assert kwargs == {"sort_by": "name", "sort_order": "desc"}
-        assert mock_repo.count_users.call_args.kwargs == {}
+        assert kwargs == {"sort_by": "name", "sort_order": "desc", "exclude_service_accounts": True}
+        assert mock_repo.count_users.call_args.kwargs == {"exclude_service_accounts": True}
 
     @patch("codemie.clients.postgres.get_session")
     @patch("codemie.service.user.user_management_service.user_repository")
@@ -248,7 +248,11 @@ class TestListUsersSortForwarding:
 
         UserManagementService.list_users_with_flow(requesting_user_id="admin-user", is_project_admin=True)
 
-        assert mock_repo.query_users.call_args.kwargs == {"sort_by": None, "sort_order": "asc"}
+        assert mock_repo.query_users.call_args.kwargs == {
+            "sort_by": None,
+            "sort_order": "asc",
+            "exclude_service_accounts": True,
+        }
 
 
 class TestProjectInfoModel:

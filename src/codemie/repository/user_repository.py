@@ -26,6 +26,7 @@ from sqlmodel import Session, select, func, or_
 from codemie.core.constants import MAX_POSTGRES_QUERY_ARGUMENTS
 from codemie.core.db_utils import escape_like_wildcards
 from codemie.core.models import Application
+from codemie.rest_api.security.user_type_validator import SERVICE_ACCOUNT_USER_TYPE
 from codemie.rest_api.models.user_management import (
     UserDB,
     UserListFilters,
@@ -250,12 +251,14 @@ class UserRepository:
         session: Session,
         search: Optional[str] = None,
         filters: UserListFilters = UserListFilters(),
+        *,
+        exclude_service_accounts: bool = False,
     ) -> int:
         """Count users matching search + filters (no pagination)."""
-        query = self._apply_filters(select(UserDB), search, filters)
+        query = self._apply_filters(select(UserDB), search, filters, exclude_service_accounts=exclude_service_accounts)
         return session.exec(select(func.count()).select_from(query.subquery())).one()
 
-    def query_users(
+    def query_users(  # noqa: PLR0913 - flat keyword args mirror the call sites
         self,
         session: Session,
         search: Optional[str] = None,
@@ -265,6 +268,7 @@ class UserRepository:
         *,
         sort_by: Literal["name"] | None = None,
         sort_order: Literal["asc", "desc"] = "asc",
+        exclude_service_accounts: bool = False,
     ) -> list[UserDB]:
         """Return a paginated page of users matching search + filters.
 
@@ -272,7 +276,7 @@ class UserRepository:
         Without it, ``sort_order`` is ignored and users are ordered A to Z by name (falling back to
         username), with ``email`` and ``id`` as ascending tie-breakers.
         """
-        query = self._apply_filters(select(UserDB), search, filters)
+        query = self._apply_filters(select(UserDB), search, filters, exclude_service_accounts=exclude_service_accounts)
         if sort_by:
             sort_column = self._SORT_COLUMN_MAP[sort_by]
             primary = sort_column.desc() if sort_order == "desc" else sort_column.asc()
@@ -790,7 +794,9 @@ class UserRepository:
         return list(result.scalars().all())
 
     @staticmethod
-    def _apply_filters(query, search: Optional[str], filters: UserListFilters):
+    def _apply_filters(
+        query, search: Optional[str], filters: UserListFilters, *, exclude_service_accounts: bool = False
+    ):
         """Apply search text and structured filters to a UserDB SELECT query.
 
         Deactivated users are included unless filters.is_active narrows the result.
@@ -808,6 +814,8 @@ class UserRepository:
 
         if filters.user_type:
             query = query.where(UserDB.user_type == filters.user_type)
+        elif exclude_service_accounts:
+            query = query.where(UserDB.user_type != SERVICE_ACCOUNT_USER_TYPE)
 
         if filters.is_active is not None:
             query = query.where(_ACTIVE if filters.is_active else not_(_ACTIVE))
