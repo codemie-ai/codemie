@@ -27,7 +27,6 @@ from typing import Any, NamedTuple
 
 import yaml
 from fastapi import status
-from pydantic import ValidationError as PydanticValidationError
 
 from codemie.configs import logger
 from codemie.configs.logger import current_username, logging_user_id
@@ -45,7 +44,6 @@ from codemie.core.models import CreatedByUser
 from codemie.repository.base_file_repository import FileRepository
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.repository.skill_repository import SkillRepository
-from codemie.rest_api.models.assistant import ToolKitDetails
 from codemie.rest_api.models.skill import (
     MarketplaceFilter,
     Skill,
@@ -67,7 +65,6 @@ from codemie.service.monitoring.skill_monitoring_service import SkillMonitoringS
 from codemie.service.skill_bundle_seed_policy import compute_bundle_warning, compute_preview_bundle_warning
 from codemie.service.file_service.blob_ref_rules import content_addressed_key
 from codemie.service.skill_file_storage import SkillFileStorage
-from codemie.service.toolkit_governance_service import enforce_toolkit_policy
 
 INVALID_SKILL_BUNDLE_MESSAGE = "Invalid skill bundle"
 
@@ -78,7 +75,6 @@ class FrontmatterResult(NamedTuple):
     name: str | None
     description: str | None
     content: str
-    toolkits: list[ToolKitDetails] | None = None
 
 
 class ExportResult(NamedTuple):
@@ -106,7 +102,6 @@ class SkillErrors:
     INVALID_FRONTMATTER_START = "File must start with YAML frontmatter (---)"
     INVALID_FRONTMATTER_END = "Could not find closing YAML frontmatter delimiter (---)"
     INVALID_FRONTMATTER_PARSE = "Failed to parse YAML frontmatter: {error}"
-    INVALID_FRONTMATTER_TOOLKITS = "Invalid 'toolkits' in YAML frontmatter: {error}"
     MISSING_FRONTMATTER_FIELDS = "Skill file must have 'name' and 'description' in YAML frontmatter"
 
     # Content errors
@@ -588,8 +583,6 @@ class SkillService:
 
         skill_data["mcp_servers"] = MCPAccessControlService.sanitize_for_save(skill_data.get("mcp_servers"))
 
-        enforce_toolkit_policy(request.toolkits or [], user)
-
         skill = SkillRepository.create(skill_data)
         logger.info(f"Created skill '{skill.name}' (ID: {skill.id}) by user '{user.id}'")
 
@@ -742,11 +735,6 @@ class SkillService:
         # Build remaining updates
         updates.update(SkillService._build_skill_updates(request, skill))
 
-        # Check the selection the skill will have after this save: the supplied toolkits, or the
-        # stored ones when the update leaves them untouched (a stored tool may have been removed
-        # from policy since it was approved).
-        enforce_toolkit_policy(updates.get("toolkits", skill.toolkits or []), user)
-
         if request.companion_files is not None:
             # Skill blobs are versioned by content and may be referenced by agent workspaces: they must never be
             # overwritten or deleted without a reference check (the old versions are intentionally left in place).
@@ -835,43 +823,8 @@ class SkillService:
 
         name = metadata.get("name")
         description = metadata.get("description")
-        raw_toolkits = metadata.get("toolkits")
-        toolkits = SkillService._parse_frontmatter_toolkits(raw_toolkits)
 
-        return FrontmatterResult(name=name, description=description, content=body_content, toolkits=toolkits)
-
-    @staticmethod
-    def _parse_frontmatter_toolkits(raw_toolkits: Any) -> list[ToolKitDetails] | None:
-        """Parse the optional 'toolkits' frontmatter field into ToolKitDetails.
-
-        Absent field stays None (unchanged behavior for skills without toolkits). Any
-        malformed value - not a list, an entry that isn't a mapping, or a mapping missing
-        a required field - raises the same clean 400 'Invalid skill format' response every
-        other malformed-frontmatter case gets, instead of an unhandled TypeError or
-        pydantic ValidationError surfacing as a raw 500.
-        """
-        if raw_toolkits is None:
-            return None
-
-        if not isinstance(raw_toolkits, list):
-            raise ExtendedHTTPException(
-                code=status.HTTP_400_BAD_REQUEST,
-                message=SkillErrors.INVALID_SKILL_FORMAT,
-                details=SkillErrors.INVALID_FRONTMATTER_TOOLKITS.format(
-                    error="'toolkits' must be a list of toolkit entries"
-                ),
-                help="Ensure 'toolkits' in the YAML frontmatter is a list of toolkit mappings",
-            )
-
-        try:
-            return [ToolKitDetails(**entry) for entry in raw_toolkits]
-        except (TypeError, PydanticValidationError) as e:
-            raise ExtendedHTTPException(
-                code=status.HTTP_400_BAD_REQUEST,
-                message=SkillErrors.INVALID_SKILL_FORMAT,
-                details=SkillErrors.INVALID_FRONTMATTER_TOOLKITS.format(error=str(e)),
-                help="Ensure each 'toolkits' entry in the YAML frontmatter is a valid toolkit mapping",
-            ) from e
+        return FrontmatterResult(name=name, description=description, content=body_content)
 
     @staticmethod
     def delete_skill(skill_id: str, user: User) -> None:
@@ -976,7 +929,6 @@ class SkillService:
                 project=project,
                 visibility=visibility,
                 categories=[],  # Categories empty on import
-                toolkits=result.toolkits or [],
             ),
             user,
         )
@@ -1066,10 +1018,6 @@ description: {skill.description}
 
         SkillService._raise_if_no_access(user, skill, Action.READ)
 
-        # Re-validate the skill's stored toolkits against the current policy: they may have
-        # been approved when the skill was created and later removed from policy.
-        enforce_toolkit_policy(skill.toolkits or [], user)
-
         # Add skill if not already attached
         current_skill_ids = assistant.skill_ids or []
         if skill_id not in current_skill_ids:
@@ -1122,11 +1070,6 @@ description: {skill.description}
             )
 
         SkillService._raise_if_no_access(user, skill, Action.READ)
-
-        # Re-validate the skill's stored toolkits against the current policy once, before any
-        # assistant is processed: they may have been approved when the skill was created and
-        # later removed from policy.
-        enforce_toolkit_policy(skill.toolkits or [], user)
 
         # Track results
         success_count = 0

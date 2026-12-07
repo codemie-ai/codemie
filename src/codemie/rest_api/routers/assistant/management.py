@@ -40,7 +40,6 @@ from codemie.rest_api.models.assistant import (
 from codemie.rest_api.routers.assistant._shared import (
     _index_marketplace_assistant,
     _raise_assistant_operation_error,
-    _remove_marketplace_assistant,
     _track_assistant_management_metric,
     _validate_remote_entities_and_raise,
 )
@@ -63,10 +62,10 @@ from codemie.service.assistant_service import AssistantService
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.access_control import MCPAccessControlService
-from codemie.service.toolkit_governance_service import enforce_toolkit_policy
 from codemie.service.assistant.assistant_version_compare_service import AssistantVersionCompareService
 from typing import Optional
 from codemie.rest_api.routers.assistant._publish_support import _publish_gate_findings
+from codemie.rest_api.routers.assistant._shared import _remove_marketplace_assistant
 from codemie.configs.marketplace_management import is_approval_gate_armed
 from codemie.service.assistant.assistant_share_service import AssistantShareService
 
@@ -334,8 +333,6 @@ def create_assistant(request: AssistantRequest, user: User = Depends(authenticat
 
     request.mcp_servers = MCPAccessControlService.sanitize_for_save(request.mcp_servers, include_location_hint=True)
 
-    enforce_toolkit_policy(request.toolkits or [], user)
-
     assistant = _build_assistant_from_create_request(request, user)
 
     # Ensure Application exists for the project
@@ -533,11 +530,6 @@ def update_assistant(
     # Must run AFTER encryption to avoid double-encrypting already-encrypted values.
     if request.prompt_variables:
         restore_existing_encrypted_values(request, assistant)
-
-    # request.toolkits is the full replacement list the PUT body carries, so this checks the
-    # final state, not just the delta. Kept outside the try/except below so a rejection
-    # propagates as ValidationException instead of being wrapped into a generic 400.
-    enforce_toolkit_policy(request.toolkits or [], user)
 
     # Capture marketplace status before edit for re-review trigger (EPMCDME-14734)
     pre_edit_status = assistant.marketplace_status

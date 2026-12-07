@@ -1014,7 +1014,7 @@ def _env(assistants, policies, built: dict[str, dict]):
             "codemie.service.tool_permissions_service.ToolPermissionsService.get_effective_permissions",
             _permissions,
         ),
-        patch(f"{svc}.ToolkitService.collect_agent_tools", return_value=AgentToolsResult(tools=[])),
+        patch(f"{svc}.ToolkitService.get_tools", return_value=[]),
         patch(
             "codemie.rest_api.models.assistant.Assistant.get_by_ids",
             side_effect=lambda user, ids, parent_assistant=None: [assistants[i] for i in ids],

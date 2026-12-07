@@ -51,7 +51,6 @@ class WorkflowErrorFormat(str, Enum):
 class WorkflowAssistantTool(BaseModel):
     name: str
     integration_alias: str | None = None
-    toolkit: str | None = None
 
 
 class WorkflowAssistant(BaseModel):
@@ -128,7 +127,6 @@ class WorkflowTool(BaseModel):
     # Tools a workspace script of this step may call, chosen like the tools of a workflow assistant: an alias pins the
     # integration, no alias means the automatic lookup. Only for the execute_workspace_script tool.
     tool_access: list[WorkflowAssistantTool] | None = None
-    toolkit: str | None = None
 
 
 class CustomWorkflowNode(BaseModel):

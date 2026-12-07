@@ -31,17 +31,6 @@ from codemie.service.tools.tools_info_service import ToolsInfoService
 SETTING_NOT_FOUND_ERROR = "Setting with alias {alias} not found"
 TOOLKIT_NOT_FOUND_ERROR = "Toolset *{toolkit}* not found.\nAvailable:\n- {available_toolkits}"
 TOOL_NOT_FOUND_ERROR = "Tool *{tool_name}* not found.\nAvailable:\n- {available_tools}"
-AMBIGUOUS_TOOL_NAME_ERROR = "Tool '{tool_name}' matches multiple toolkits: {toolkits}; cannot resolve unambiguously."
-
-
-class AmbiguousToolNameError(ValueError):
-    """Raised by find_toolkit_for_tool(strict=True) when a bare tool name matches more
-    than one available toolkit, so the caller cannot say which toolkit actually owns it.
-
-    Subclasses ValueError so existing `except ValueError` callers (which only ever pass
-    strict=False and therefore never see this) keep working unchanged; callers that opt
-    into strict=True are expected to catch this subclass ahead of ValueError to tell
-    "ambiguous" apart from "not found" wherever the distinction matters."""
 
 
 class ToolsService:
@@ -244,17 +233,7 @@ class ToolsService:
         return tool
 
     @staticmethod
-    def find_toolkit_for_tool(user: User, tool_name: str, *, strict: bool = False):
-        """Resolve which available toolkit owns `tool_name`.
-
-        When the same tool name exists in more than one available toolkit, the default
-        (`strict=False`) behavior is unchanged: the last matching toolkit in
-        `available_toolkits` wins, preserving today's behavior for every existing caller.
-
-        `strict=True` instead raises `AmbiguousToolNameError` (a `ValueError` subclass) on
-        that same collision instead of silently picking one, for callers - like toolkit
-        governance enforcement - that must not guess which toolkit actually owns the tool.
-        """
+    def find_toolkit_for_tool(user: User, tool_name: str):
         available_toolkits = ToolsService._get_available_toolkits(user)
         toolkit_found = None
 
@@ -265,20 +244,11 @@ class ToolsService:
             if toolkit_found:
                 return toolkit_found
 
-        matches = []
         for toolkit in available_toolkits:
             tool_found = next((item for item in toolkit["tools"] if item["name"] == tool_name), None)
 
             if tool_found:
                 toolkit_found = toolkit
-                matches.append(toolkit)
-
-        if strict:
-            matched_toolkit_names = sorted({toolkit["toolkit"] for toolkit in matches})
-            if len(matched_toolkit_names) > 1:
-                raise AmbiguousToolNameError(
-                    AMBIGUOUS_TOOL_NAME_ERROR.format(tool_name=tool_name, toolkits=matched_toolkit_names)
-                )
 
         if not toolkit_found:
             available_tools = [[tool["name"] for tool in toolkit["tools"]] for toolkit in available_toolkits]

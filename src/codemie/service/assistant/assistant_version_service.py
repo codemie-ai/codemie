@@ -31,7 +31,6 @@ from codemie.service.assistant.assistant_share_service import AssistantShareServ
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.core.models import CreatedByUser
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.service.toolkit_governance_service import enforce_toolkit_policy
 from fastapi import status
 
 
@@ -317,8 +316,6 @@ class AssistantVersionService:
             created_by=CreatedByUser(id=user.id, username=user.username, name=user.name),
             change_notes=rollback_notes,
         )
-
-        enforce_toolkit_policy(target_config.toolkits or [], user)
 
         new_config.save()
 

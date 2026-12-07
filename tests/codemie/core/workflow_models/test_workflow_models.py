@@ -29,7 +29,6 @@ from codemie.core.workflow_models.workflow_models import (
     InvalidCredentialsError,
     TruncatedOutputError,
     WorkflowAssistant,
-    WorkflowAssistantTool,
     WorkflowNextState,
     WorkflowRetryPolicy,
     WorkflowState,
@@ -411,25 +410,6 @@ class TestWorkflowTool:
         assert tool.trace is True
         assert tool.mcp_server is not None
         assert tool.resolve_dynamic_values_in_response is True
-
-    def test_workflow_tool_toolkit_defaults_none_and_serializes(self):
-        """toolkit is in-memory-only metadata, set later by the GET handler's enrichment step."""
-        tool = WorkflowTool(id="test_tool", tool="test_tool_name")
-        assert tool.toolkit is None
-
-        tool.toolkit = "git"
-        assert tool.model_dump()["toolkit"] == "git"
-
-
-class TestWorkflowAssistantTool:
-    """Tests for WorkflowAssistantTool's toolkit metadata field."""
-
-    def test_workflow_assistant_tool_toolkit_defaults_none_and_serializes(self):
-        tool = WorkflowAssistantTool(name="test_tool_name")
-        assert tool.toolkit is None
-
-        tool.toolkit = "research"
-        assert tool.model_dump()["toolkit"] == "research"
 
 
 class TestWorkflowPoolConfig:

@@ -223,19 +223,6 @@ SCHEDULERS = SettingDeclaration(
     ],
 )
 
-TOOLKIT_GOVERNANCE = SettingDeclaration(
-    component_id="features:toolkitManagement",
-    label="Toolkit management",
-    description="Restricts which built-in toolkits and tools may be used, per a stored approved list.",
-    fields=[
-        FieldDeclaration(
-            name="enabled",
-            type=FieldType.SWITCH,
-            label="Enable toolkit management",
-        ),
-    ],
-)
-
 HOSTED_APPLICATIONS = SettingDeclaration(
     component_id="features:hostedApplications",
     label="Custom applications",
@@ -507,7 +494,6 @@ DECLARATIONS: tuple[SettingDeclaration, ...] = (
     HOSTED_APPLICATIONS,
     MCP_CUSTOM_SERVERS_DISABLED,
     WORKSPACE_SCRIPT_BRIDGE,
-    TOOLKIT_GOVERNANCE,
     CLI_ANALYTICS,
     MARKETPLACE_THRESHOLDS,
     MARKETPLACE_CORE_GATES,

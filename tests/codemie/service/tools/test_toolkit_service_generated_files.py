@@ -95,7 +95,7 @@ def test_collect_agent_tools_forwards_request_conversation_to_get_core_tools():
         patch("codemie.service.tools.toolkit_service.instructions_for_tools", return_value=""),
     ):
         ToolkitService.collect_agent_tools(
-            assistant=Mock(toolkits=[]), request=request, user=Mock(), llm_model="m", request_uuid="r"
+            assistant=Mock(), request=request, user=Mock(), llm_model="m", request_uuid="r"
         )
     assert core.call_args.kwargs["conversation_id"] == "conv-1"
 

@@ -17,7 +17,6 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from codemie.core.exceptions import ValidationException
 from codemie.rest_api.models.assistant import Assistant, AssistantConfiguration, AssistantRequest
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_version_service import AssistantVersionService
@@ -516,63 +515,3 @@ class TestCreateNewVersion:
         # Assert
         call_kwargs = mock_config_class.call_args[1]
         assert call_kwargs['custom_metadata'] is None
-
-
-class TestRollbackToVersionToolkitGovernance:
-    """Tests for enforce_toolkit_policy wiring in rollback_to_version"""
-
-    @patch('codemie.service.assistant.assistant_version_service.enforce_toolkit_policy')
-    @patch('codemie.service.assistant.assistant_version_service.AssistantConfiguration')
-    @patch.object(AssistantVersionService, 'get_version')
-    def test_rollback_raises_when_target_version_toolkits_not_approved(
-        self, mock_get_version, mock_config_class, mock_enforce_toolkit_policy, mock_assistant, mock_user
-    ):
-        """rollback_to_version must raise ValidationException and never call save() when
-        the target version's stored toolkits are rejected by toolkit governance policy."""
-        # Setup
-        mock_assistant.version_count = 3
-        target_config = MagicMock(spec=AssistantConfiguration)
-        target_config.toolkits = [MagicMock()]
-        mock_get_version.return_value = target_config
-
-        mock_new_config = MagicMock()
-        mock_config_class.return_value = mock_new_config
-
-        mock_enforce_toolkit_policy.side_effect = ValidationException(
-            "Toolkit 'evil' is not approved by platform policy."
-        )
-
-        # Execute & Verify
-        with pytest.raises(ValidationException):
-            AssistantVersionService.rollback_to_version(
-                assistant=mock_assistant, target_version_number=1, user=mock_user
-            )
-
-        mock_enforce_toolkit_policy.assert_called_once_with(target_config.toolkits, mock_user)
-        mock_new_config.save.assert_not_called()
-
-    @patch('codemie.service.assistant.assistant_version_service.AssistantConfiguration')
-    @patch.object(AssistantVersionService, 'get_version')
-    def test_rollback_saves_when_toolkit_policy_is_flag_off(
-        self, mock_get_version, mock_config_class, mock_assistant, mock_user
-    ):
-        """No regression: with toolkit governance off (default test config), rollback still
-        proceeds normally and save() is called."""
-        # Setup
-        mock_assistant.version_count = 3
-        target_config = MagicMock(spec=AssistantConfiguration)
-        target_config.toolkits = []
-        mock_get_version.return_value = target_config
-
-        mock_new_config = MagicMock()
-        mock_config_class.return_value = mock_new_config
-
-        # Execute
-        result, disabled_mcp = AssistantVersionService.rollback_to_version(
-            assistant=mock_assistant, target_version_number=1, user=mock_user
-        )
-
-        # Verify
-        assert result == mock_new_config
-        assert disabled_mcp == []
-        mock_new_config.save.assert_called_once()

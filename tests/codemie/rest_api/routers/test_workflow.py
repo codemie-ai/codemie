@@ -33,12 +33,10 @@ from codemie.core.workflow_models import (
     WorkflowConfigTemplate,
     CreateWorkflowRequest,
     UpdateWorkflowRequest,
-    WorkflowAssistant,
-    WorkflowAssistantTool,
     WorkflowEvaluationRequest,
     WorkflowMode,
-    WorkflowTool,
 )
+from codemie.core.workflow_models.workflow_models import WorkflowAssistant
 
 from codemie.configs import config
 from codemie.configs.llm_config import LLMModel
@@ -366,163 +364,6 @@ async def test_get_workflow_by_id_access_denied(workflow_config, request_header)
             response = await ac.get(f"/v1/workflows/id/{workflow_config.id}", headers=request_header)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         mock_get_workflow.assert_called_once_with(workflow_config.id, user)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "find_toolkit_effect, expected_toolkit",
-    [
-        ({"toolkit": "git"}, "git"),  # currently-approved tool - regression baseline
-        ({"toolkit": "jira"}, "jira"),  # un-approved/policy-blocked tool - the actual bug fix
-        (ValueError("Tool not found"), None),  # genuinely unresolvable tool - no raise
-        (RuntimeError("transient lookup failure"), None),  # unexpected error - logged, skipped, no raise
-    ],
-)
-async def test_get_workflow_by_id_resolves_tool_toolkit(request_header, find_toolkit_effect, expected_toolkit):
-    config_with_tool = WorkflowConfig(
-        id="workflow_with_tool",
-        name="Test Workflow",
-        description="A test workflow",
-        yaml_config=test_yaml_config,
-        project="demo",
-        shared=True,
-        assistants=[],
-        states=[],
-        tools=[WorkflowTool(id="step1", tool="some_tool")],
-    )
-    mock_kwargs = (
-        {"side_effect": find_toolkit_effect}
-        if isinstance(find_toolkit_effect, Exception)
-        else {"return_value": find_toolkit_effect}
-    )
-    with (
-        patch(
-            "codemie.service.workflow_service.WorkflowService.get_workflow",
-            return_value=config_with_tool,
-        ),
-        patch("codemie.core.ability.Ability.can", return_value=True),
-        patch(
-            "codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments",
-            return_value=[],
-        ),
-        patch("codemie.rest_api.routers.workflow.ToolsService.find_toolkit_for_tool", **mock_kwargs),
-    ):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            response = await ac.get(f"/v1/workflows/id/{config_with_tool.id}", headers=request_header)
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["tools"][0]["toolkit"] == expected_toolkit
-
-
-@pytest.mark.asyncio
-async def test_get_workflow_by_id_mcp_tool_step_skips_resolution(request_header):
-    """MCP-server-backed tool steps aren't governed toolkit catalog entries - never looked up."""
-    from codemie.rest_api.models.assistant import MCPServerDetails
-
-    config_with_tool = WorkflowConfig(
-        id="workflow_mcp_tool",
-        name="Test Workflow",
-        description="A test workflow",
-        yaml_config=test_yaml_config,
-        project="demo",
-        shared=True,
-        assistants=[],
-        states=[],
-        tools=[
-            WorkflowTool(
-                id="step1",
-                tool="rogue_tool",
-                mcp_server=MCPServerDetails(name="rogue", command="npx", enabled=True),
-            )
-        ],
-    )
-    with (
-        patch(
-            "codemie.service.workflow_service.WorkflowService.get_workflow",
-            return_value=config_with_tool,
-        ),
-        patch("codemie.core.ability.Ability.can", return_value=True),
-        patch(
-            "codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments",
-            return_value=[],
-        ),
-        patch("codemie.rest_api.routers.workflow.ToolsService.find_toolkit_for_tool") as mock_find_toolkit,
-    ):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            response = await ac.get(f"/v1/workflows/id/{config_with_tool.id}", headers=request_header)
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["tools"][0]["toolkit"] is None
-        mock_find_toolkit.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_get_workflow_by_id_resolves_both_top_level_and_assistant_tools_independently(request_header):
-    """A top-level tool and a different tool nested in an assistant both get enriched -
-    mutating one must not skip or short-circuit the other."""
-    config_with_both = WorkflowConfig(
-        id="workflow_mixed_tools",
-        name="Test Workflow",
-        description="A test workflow",
-        yaml_config=test_yaml_config,
-        project="demo",
-        shared=True,
-        assistants=[WorkflowAssistant(id="a1", tools=[WorkflowAssistantTool(name="confluence_search")])],
-        states=[],
-        tools=[WorkflowTool(id="step1", tool="git_read_file")],
-    )
-
-    def fake_find_toolkit(user, tool_name):
-        return {"toolkit": "git" if tool_name == "git_read_file" else "confluence"}
-
-    with (
-        patch(
-            "codemie.service.workflow_service.WorkflowService.get_workflow",
-            return_value=config_with_both,
-        ),
-        patch("codemie.core.ability.Ability.can", return_value=True),
-        patch(
-            "codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments",
-            return_value=[],
-        ),
-        patch(
-            "codemie.rest_api.routers.workflow.ToolsService.find_toolkit_for_tool",
-            side_effect=fake_find_toolkit,
-        ),
-    ):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            response = await ac.get(f"/v1/workflows/id/{config_with_both.id}", headers=request_header)
-
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert body["tools"][0]["toolkit"] == "git"
-        assert body["assistants"][0]["tools"][0]["toolkit"] == "confluence"
-
-
-@pytest.mark.asyncio
-async def test_get_workflow_by_id_no_tools_or_assistants_does_not_raise(request_header):
-    """Empty-list edge case: enrichment runs over nothing and never calls the resolver."""
-    with (
-        patch(
-            "codemie.service.workflow_service.WorkflowService.get_workflow",
-            return_value=workflow_config_data,
-        ),
-        patch("codemie.core.ability.Ability.can", return_value=True),
-        patch(
-            "codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments",
-            return_value=[],
-        ),
-        patch("codemie.rest_api.routers.workflow.ToolsService.find_toolkit_for_tool") as mock_find_toolkit,
-    ):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            response = await ac.get(f"/v1/workflows/id/{workflow_config_data.id}", headers=request_header)
-
-        assert response.status_code == status.HTTP_200_OK
-        mock_find_toolkit.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -65,10 +65,8 @@ from codemie.core.workflow_models import (
     WorkflowEvaluationRequest,
     WorkflowListResponse,
     WorkflowErrorFormat,
-    WorkflowTool,
 )
 from codemie.core.workflow_models.workflow_config import WorkflowMode
-from codemie.service.tools.tool_service import ToolsService
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity
 from codemie.rest_api.models.mcp_restore import DisabledMcpResponse, message_with_disabled
 from codemie.rest_api.routers.assistant._model_selection import validate_model_selection
@@ -450,29 +448,6 @@ def materialize_prebuilt_workflow(
     return MaterializeSeedResponse(**result)
 
 
-def _enrich_tools_with_toolkit_metadata(workflow_config: WorkflowConfig, user: User) -> None:
-    """Resolve each tool's real toolkit name for display.
-
-    Uses the unfiltered, policy-blind lookup (ToolsService.find_toolkit_for_tool) so a
-    tool that is currently blocked by governance still resolves to its real toolkit name
-    instead of being unresolvable.
-    """
-    all_tools = list(workflow_config.tools or [])
-    all_tools += [tool for assistant in (workflow_config.assistants or []) for tool in (assistant.tools or [])]
-
-    for tool in all_tools:
-        tool_name = tool.tool if isinstance(tool, WorkflowTool) else tool.name
-        if isinstance(tool, WorkflowTool) and tool.mcp_server:
-            continue  # MCP-backed tools aren't governed toolkit catalog entries
-        try:
-            toolkit_info = ToolsService.find_toolkit_for_tool(user, tool_name)
-            tool.toolkit = toolkit_info.get("toolkit")
-        except ValueError:
-            continue  # Tool genuinely unresolvable - reported separately by existing availability checks
-        except Exception as e:
-            logger.warning(f"Failed to resolve toolkit metadata for tool '{tool_name}': {e}")
-
-
 @router.get(
     "/workflows/id/{workflow_id}",
     status_code=status.HTTP_200_OK,
@@ -494,8 +469,6 @@ def get_workflow(workflow_id: str, user: User = Depends(authenticate)):
         GuardrailEntity.WORKFLOW,
         str(workflow_config.id),
     )
-
-    _enrich_tools_with_toolkit_metadata(workflow_config, user)
 
     return workflow_config
 

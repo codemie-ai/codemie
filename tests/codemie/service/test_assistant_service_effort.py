@@ -23,7 +23,6 @@ from codemie.core.workflow_models import WorkflowAssistant
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
 from codemie.service.assistant_service import AssistantService
-from codemie.service.tools.agent_tools_result import AgentToolsResult
 
 
 def _mock_assistant(effort):
@@ -68,10 +67,7 @@ class TestBuildAgentEffort:
     @patch('codemie.service.assistant_service.AIToolsAgent')
     @patch('codemie.service.assistant_service.LangGraphAgent')
     @patch('codemie.service.assistant_service.config')
-    @patch(
-        'codemie.service.assistant_service.ToolkitService.collect_agent_tools',
-        return_value=AgentToolsResult(tools=[]),
-    )
+    @patch('codemie.service.assistant_service.ToolkitService.get_tools', return_value=[])
     @patch('codemie.service.assistant_service.llm_service')
     @patch('codemie.service.assistant_service.set_llm_context')
     @patch('codemie.service.assistant_service.build_unique_file_objects', return_value={})
@@ -113,10 +109,7 @@ class TestBuildAgentForWorkflowEffort:
     @patch('codemie.service.assistant_service.AIToolsAgent')
     @patch('codemie.service.assistant_service.LangGraphAgent')
     @patch('codemie.service.assistant_service.config')
-    @patch(
-        'codemie.service.assistant_service.ToolkitService.collect_agent_tools',
-        return_value=AgentToolsResult(tools=[]),
-    )
+    @patch('codemie.service.assistant_service.ToolkitService.get_tools', return_value=[])
     @patch('codemie.service.assistant_service.llm_service')
     @patch('codemie.service.assistant_service.set_llm_context')
     @patch('codemie.service.assistant_service.build_unique_file_objects_list', return_value=[])

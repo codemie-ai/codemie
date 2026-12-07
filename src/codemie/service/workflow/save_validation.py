@@ -39,10 +39,8 @@ from codemie.repository.application_repository import application_repository
 from codemie.rest_api.security.user import User
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.access_control import MCPAccessControlService, UnavailableLink
-from codemie.service.toolkit_governance_service import enforce_toolkit_policy_for_tools
 from codemie.service.workflow_config.workflow_marketplace_service import WorkflowMarketplaceService
 from codemie.service.workflow_mcp_links import find_unavailable_mcp_links
-from codemie.service.workflow_service import WorkflowService
 from codemie.workflows.validation.contract_issues import build_contract_issues, contract_line_finder
 from codemie.workflows.validation.line_lookup import ValidationSourceContext
 from codemie.workflows.validation.resources import collect_consumer_slot_integration_warnings
@@ -177,8 +175,7 @@ def validate(  # noqa: PLR0913 - keyword-only builder/internal helper; a paramet
     """Run the save-time gates on a prepared candidate.
 
     ``link_contracts=None`` follows the platform flag. Raises what the gates raise (MCP `ValidationException`,
-    marketplace exceptions, toolkit governance `ValidationException`, `SQLAlchemyError`, executor `ValueError`)
-    untouched; the routers wrap them.
+    marketplace exceptions, `SQLAlchemyError`, executor `ValueError`) untouched; the routers wrap them.
     ``request_dump=None`` (rollback) gates the candidate only and skips the advisory warnings.
     """
     linked = contract_linking_enabled() if link_contracts is None else link_contracts
@@ -191,7 +188,6 @@ def validate(  # noqa: PLR0913 - keyword-only builder/internal helper; a paramet
     _, report = WorkflowExecutor.validate_workflow_with_report(
         candidate, user, error_format, linked, source_context=source_context, unavailable_mcp=unavailable_mcp
     )
-    enforce_toolkit_policy_for_tools(WorkflowService._collect_governed_tool_names(candidate), user)
 
     if request_dump is None:
         return SaveValidationResult([], None, 0)
