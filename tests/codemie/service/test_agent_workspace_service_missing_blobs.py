@@ -79,3 +79,50 @@ def test_grep_skips_an_unreadable_file_and_still_finds_matches(service: AgentWor
     matches = service.grep_files("ws-1", "needle", MagicMock(id="u1"))
 
     assert [m.file_path for m in matches] == ["ok.py"]
+
+
+GOOD_URL = "sandbox:/good.txt"
+GONE_URL = "sandbox:/gone.txt"
+
+
+@pytest.fixture
+def registering_service() -> AgentWorkspaceService:
+    from codemie_tools.base.file_object import FileObject
+
+    svc = AgentWorkspaceService.__new__(AgentWorkspaceService)
+    svc.repository = MagicMock()
+    svc.repository.list_files.return_value = []
+    svc.repository.get_file.return_value = None
+    svc.repository.save_file.side_effect = lambda workspace_file: workspace_file
+    svc.file_repository = MagicMock()
+    svc._get_or_create_workspace = MagicMock(return_value=MagicMock(id="ws-1"))  # type: ignore[method-assign]
+    svc._get_conversation_uploaded_files = MagicMock(return_value=[])  # type: ignore[method-assign]
+    svc._user_can_open = MagicMock(return_value=True)  # type: ignore[method-assign]
+    svc._is_registrable_blob_ref = MagicMock(return_value=True)  # type: ignore[method-assign]
+    files = {
+        GONE_URL: FileObject(name="gone.txt", mime_type="text/plain", owner="owner-1", content=None),
+        GOOD_URL: FileObject(name="good.txt", mime_type="text/plain", owner="owner-1", content=None),
+    }
+    svc._decode_workspace_file_url = MagicMock(side_effect=lambda url: files.get(url))  # type: ignore[method-assign]
+    return svc
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("gone.txt"), FileNotFoundError(2, "No such file or directory")])
+def test_register_generated_files_skips_a_missing_blob_and_keeps_later_links(
+    registering_service: AgentWorkspaceService, error: FileNotFoundError
+) -> None:
+    def read_file(file_name, owner, mime_type=None):
+        if file_name == "gone.txt":
+            raise error
+        return SimpleNamespace(content=b"hello")
+
+    registering_service.file_repository.read_file.side_effect = read_file
+
+    with patch.object(service_module, "logger") as log:
+        registered = registering_service.register_generated_files("conv-1", [GONE_URL, GOOD_URL], MagicMock(id="u1"))
+
+    assert [item.path for item in registered] == ["good.txt"]
+    saved = [call.args[0].path for call in registering_service.repository.save_file.call_args_list]
+    assert saved == ["good.txt"]
+    message = log.warning.call_args.args[0]
+    assert "'owner-1'" in message and "'gone.txt'" in message

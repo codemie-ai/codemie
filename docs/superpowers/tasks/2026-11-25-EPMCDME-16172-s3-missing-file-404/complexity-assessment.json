@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Map a missing S3 object to 404 in the files router, quiet Mermaid and markdown cache probes, and warn when a final-answer file link differs from a tool-produced link.",
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "AWSFileRepository, files router, markdown_cache_service and agent.py link extraction; the repository read_file failure contract is consumed by about 17 call sites, roughly six with no catch and one catching only FileNotFoundError." },
+    { "dimension": "requirements_clarity", "reason": "Tasks 1 and 2 are well specified. Task 3 leaves the warning presentation (appended text or stream message) and a possible codemie-ui change open. Where the missing-object mapping lives (repository or router) and whether the ERROR log keeps the bucket name are also undecided." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the MISSING_CODES check in hosted_applications/s3_backend.py, which is not shared and does not cover the security aspect of no bucket, ARN or raw error text in 5xx bodies or the new WARNING. Enumerated edge cases (NoSuchKey, 404, AccessDenied never read as missing, throttling) have no existing parameterized test template, and the router tests have no caplog pattern. Changing the exception type affects callers such as agent_workspace_service.py:803." },
+    { "dimension": "file_change_estimate", "reason": "About 4 to 5 source files (aws_file_repository, files router, markdown_cache_service, agent.py, a possible sandbox_links helper) plus 4 to 5 test files, across 3 or more directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped for the security-sensitive aspect (no leak of bucket or raw error text) not covered by the nearest pattern, and for edge-case enumeration with no matching test template",
+    "Touches the shared file-repository read contract used by multiple readers"
+  ],
+  "split_recommendation": null
+}

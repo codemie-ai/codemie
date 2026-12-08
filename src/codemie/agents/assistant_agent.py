@@ -100,6 +100,8 @@ from codemie.service.constants import AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KE
 from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.models import MCPToolInvocationResponse
+from codemie.service.file_service.link_check import append_link_warning, storage_file_exists
+from codemie.service.file_service.sandbox_links import collect_tool_tokens, collect_user_tokens
 from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.templates.agents.assistant_base import (
@@ -165,6 +167,15 @@ def get_react_json_prompt_template(system_prompt):
         MessagesPlaceholder("agent_scratchpad"),
     ]
     return ChatPromptTemplate.from_messages(messages)
+
+
+def _observation_text(observation: Any) -> str:
+    """The text of a tool observation: a string, or the non-image text items of an MCP response."""
+    if isinstance(observation, str):
+        return observation
+    if isinstance(observation, MCPToolInvocationResponse):
+        return "\n".join(str(item) for item in observation.content if not item.is_image())
+    return str(observation)
 
 
 class AIToolsAgent(WorkspaceAwareAgent):
@@ -640,11 +651,13 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 output = response.generated
                 token_used = calculate_tokens(output)
             else:
-                response = self._invoke_agent(self._get_inputs())
+                inputs = self._get_inputs()
+                response = self._invoke_agent(inputs)
                 output = response.get('output', '')
                 # Some LLMs (Bedrock, Anthropic with thinking) return a list of content blocks; keep the text blocks
                 if isinstance(output, list) and len(output) > 0:
                     output = extract_text_from_llm_output(output)
+                output = self._with_link_warning(output, self._step_observations(response), inputs)
 
                 token_used = calculate_tokens(output)
 
@@ -794,14 +807,55 @@ class AIToolsAgent(WorkspaceAwareAgent):
         run_config = self._get_run_config()
         trace_ctx = run_config.pop("_trace_ctx", contextlib.nullcontext())
         with trace_ctx:
-            stream = self.agent_executor.stream(self._get_inputs(), config=run_config)
+            inputs = self._get_inputs()
+            stream = self.agent_executor.stream(inputs, config=run_config)
+            observations: list[Any] = []
             for chunk in stream:
                 if self.thread_generator.is_closed():
                     self._stop_closed_stream(stream)
                     break
                 if not chunk:
                     continue
+                observations.extend(getattr(step, "observation", None) for step in chunk.get("steps", []))
                 AIToolsAgent.process_chunk(chunk, chunks_collector)
+            else:
+                answer = "".join(chunks_collector)
+                warned = self._with_link_warning(answer, observations, inputs)
+                if warned != answer:
+                    chunks_collector.append(warned[len(answer) :])
+
+    @staticmethod
+    def _step_observations(response: Any) -> list[Any]:
+        try:
+            return [step[1] for step in response.get("intermediate_steps") or []]
+        except Exception:  # noqa: BLE001 - observations only feed the warn-only link check
+            return []
+
+    @staticmethod
+    def _with_link_warning(answer: Any, observations: list[Any], inputs: dict[str, Any]) -> Any:
+        """Append the altered-link warning (EPMCDME-16172). Warn-only: any failure leaves the answer as it is.
+
+        Provenance matches LangGraphAgent: one message list (replayed history, the current request, this run's
+        tool observations) feeds the same two collectors, so both runtimes trust the same links.
+        """
+        if not isinstance(answer, str):
+            return answer
+        try:
+            messages = list(inputs.get("chat_history") or [])
+            if isinstance(inputs.get("input"), str):
+                messages.append(HumanMessage(content=inputs["input"]))
+            messages.extend(
+                ToolMessage(content=_observation_text(observation), tool_call_id="") for observation in observations
+            )
+            return append_link_warning(
+                answer,
+                collect_tool_tokens(messages),
+                collect_user_tokens(messages),
+                file_exists=storage_file_exists,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("Link check skipped", exc_info=True)
+            return answer
 
     def _stop_closed_stream(self, stream):
         cancelled_by_hedging = self.thread_generator.cancellation_reason == HedgingCancellationReason.FAST_PATH_WON

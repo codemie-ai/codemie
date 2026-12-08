@@ -61,6 +61,39 @@ def test_read_file(aws_repo):
     assert file_object.name == FILE_NAME
 
 
+def _client_error(code: str, status: int) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": code, "Message": "boom"}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetObject"
+    )
+
+
+@pytest.mark.parametrize("code,status", [("NoSuchKey", 404), ("404", 404), ("NotFound", 404), ("Unknown", 404)])
+def test_read_file_missing_raises_file_not_found(aws_repo, code, status):
+    repo, mock_s3_client = aws_repo
+    mock_s3_client.get_object.side_effect = _client_error(code, status)
+    with patch("codemie.repository.aws_file_repository.logger") as mock_logger:
+        with pytest.raises(FileNotFoundError) as exc_info:
+            repo.read_file(FILE_NAME, OWNER)
+    assert exc_info.value.args == (FILE_NAME,)
+    mock_logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "code,status",
+    [("AccessDenied", 403), ("NoSuchBucket", 404), ("SlowDown", 503), ("InternalError", 500)],
+)
+def test_read_file_other_client_errors_reraise(aws_repo, code, status):
+    repo, mock_s3_client = aws_repo
+    mock_s3_client.get_object.side_effect = _client_error(code, status)
+    with patch("codemie.repository.aws_file_repository.logger") as mock_logger:
+        with pytest.raises(ClientError):
+            repo.read_file(FILE_NAME, OWNER)
+    mock_logger.error.assert_called_once()
+    # Provider details stay out of the error log; only the exception type is recorded
+    assert "ClientError" in str(mock_logger.error.call_args)
+    assert BUCKET_NAME not in str(mock_logger.error.call_args)
+
+
 @pytest.mark.parametrize("operation", ["write", "read"])
 def test_provider_failures_are_propagated_without_logging_provider_details(aws_repo, operation):
     repo, client = aws_repo

@@ -254,6 +254,8 @@ def read_file(
 
         return response
     except FileNotFoundError:
+        # Owner and name come from the already-parsed FileObject; !r escapes control characters.
+        logger.warning(f"Stored file not found: owner={file_object.owner!r}, name={file_object.name!r}")
         _raise_file_not_found()
     except Exception:
         logger.exception(f"Unexpected error reading file: file_name={file_name!r}, user_id={user.id}")

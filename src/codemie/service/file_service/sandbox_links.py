@@ -25,6 +25,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from langchain_core.messages import HumanMessage, ToolMessage
+
 SANDBOX_FILE_PREFIX = "sandbox:/v1/files/"
 
 # Matches a whole sandbox file URL; the backtick is excluded so a URL quoted as `sandbox:...` yields a clean token.
@@ -50,4 +52,29 @@ def collect_message_file_tokens(messages: Iterable[Any]) -> list[str]:
     for message in messages:
         tokens.extend(getattr(message, "file_names", None) or [])
         tokens.extend(_tokens_in(getattr(message, "message", None)))
+    return tokens
+
+
+def collect_tool_tokens(messages: Iterable[Any]) -> list[str]:
+    """Return the encoded file tokens found in the text of `ToolMessage` items only.
+
+    Human and AI messages are skipped: a token a tool produced is the only trusted reference for the
+    link check, whereas the model's own links are what gets checked.
+    """
+    tokens: list[str] = []
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            tokens.extend(_tokens_in(message.content))
+    return tokens
+
+
+def collect_user_tokens(messages: Iterable[Any]) -> list[str]:
+    """Return the encoded file tokens found in the text of `HumanMessage` items.
+
+    A link the user supplied is a valid reference the answer may repeat, so the link check never flags it.
+    """
+    tokens: list[str] = []
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            tokens.extend(_tokens_in(message.content))
     return tokens

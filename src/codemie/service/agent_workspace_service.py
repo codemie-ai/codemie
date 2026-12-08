@@ -352,14 +352,10 @@ class AgentWorkspaceService:
 
         registered_files: list[WorkspaceFileItemResponse] = []
         for generated_file_url in generated_file_urls:
-            file_object = self._decode_workspace_file_url(generated_file_url)
-            workspace_path = self._generated_file_path(file_object) if file_object else None
-            if (
-                file_object is None
-                or workspace_path is None
-                or not self._user_can_open(file_object, generated_file_url, user)
-            ):
+            resolved = self._resolve_generated_file(generated_file_url, user)
+            if resolved is None:
                 continue
+            file_object, workspace_path = resolved
 
             blob_key = self._blob_identity_key(file_object.owner, file_object.name, file_object.mime_type)
             if blob_key in request_blob_keys or blob_key in conversation_blob_keys or blob_key in known_blob_keys:
@@ -367,11 +363,30 @@ class AgentWorkspaceService:
             if self._skip_reserved(workspace_path) or self._skip_artifact(workspace_path):
                 continue
 
-            workspace_file = self._upsert_workspace_file_reference(workspace.id, workspace_path, file_object)
+            try:
+                workspace_file = self._upsert_workspace_file_reference(
+                    workspace.id, workspace_path, file_object, require_blob=True
+                )
+            except FileNotFoundError:
+                logger.warning(
+                    f"Skipping generated file whose blob is missing: owner={file_object.owner!r} "
+                    f"name={file_object.name!r}"
+                )
+                continue
             registered_files.append(WorkspaceFileItemResponse.from_model(workspace_file))
             known_blob_keys.add(blob_key)
 
         return registered_files
+
+    def _resolve_generated_file(self, generated_file_url: str, user: User) -> tuple[FileObject, str] | None:
+        """The file object and workspace path for a generated-file link the user may open, or None to skip it."""
+        file_object = self._decode_workspace_file_url(generated_file_url)
+        if file_object is None:
+            return None
+        workspace_path = self._generated_file_path(file_object)
+        if workspace_path is None or not self._user_can_open(file_object, generated_file_url, user):
+            return None
+        return file_object, workspace_path
 
     def _generated_file_path(self, file_object: FileObject) -> str | None:
         """The workspace path for a file the model's reply refers to, or None when it must not be registered."""
@@ -800,7 +815,7 @@ class AgentWorkspaceService:
         return self.repository.save_file(workspace_file)
 
     def _upsert_workspace_file_reference(
-        self, workspace_id: str, file_path: str, file_object: FileObject
+        self, workspace_id: str, file_path: str, file_object: FileObject, *, require_blob: bool = False
     ) -> AgentWorkspaceFile:
         if not self._is_registrable_blob_ref(file_object):
             raise ValidationException(f"File '{file_object.name}' cannot be referenced from a workspace")
@@ -814,6 +829,8 @@ class AgentWorkspaceService:
                 mime_type=file_object.mime_type,
             )
         except FileNotFoundError:
+            if require_blob:
+                raise
             repository_file = None
 
         raw_content = repository_file.content if repository_file and repository_file.content is not None else b""
