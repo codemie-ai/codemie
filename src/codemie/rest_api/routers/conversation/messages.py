@@ -38,7 +38,7 @@ from codemie.rest_api.routers.feedback import CONVERSATION_NOT_FOUND_MESSAGE, CO
 from codemie.rest_api.routers.utils import raise_access_denied, remove_nulls
 from codemie.utils.datetime_utils import get_timestamp_bounds
 from codemie.rest_api.security.authentication import authenticate
-from codemie.rest_api.routers.conversation._common import _with_stripped_history
+from codemie.rest_api.routers.conversation._common import _with_stripped_history, refuse_before_expansion
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.mcp_secrets import mask_mcp_server_payloads
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
@@ -116,6 +116,7 @@ def export_conversation(
     per_page: Optional[int] = Query(None, ge=1, le=MAX_HISTORY_ITEMS_PER_PAGE),
     include_tool_outputs: bool = False,
 ):
+    refuse_before_expansion(conversation_id, user, Action.READ, lambda: raise_access_denied("view"))
     # Pagination: if params provided, use DB-level slicing
     if page is not None or per_page is not None:
         page_val: int = DEFAULT_PAGE if page is None else page
@@ -236,6 +237,7 @@ def update_conversation_message_output(
     from codemie.service.workflow_execution.workflow_update_output_service import WorkflowUpdateOutputService
     from codemie.service.workflow_service import WorkflowService
 
+    refuse_before_expansion(conversation_id, user, Action.READ, lambda: raise_access_denied("view"))
     conversation = Conversation.find_by_id(conversation_id)
 
     if not conversation:

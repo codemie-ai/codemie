@@ -23,6 +23,7 @@ from codemie.rest_api.models.assistant import (
     AssistantVersionCompareResponse,
     AssistantRequest,
 )
+from codemie.service.external_agent.kinds import reserved_config_values
 
 
 # Non-versioned fields a marketplace reviewer judges (name/category gates, injected
@@ -64,6 +65,49 @@ class AssistantVersionCompareService:
             assistant, request
         )
 
+    @staticmethod
+    def _dump_or_self(value: Any) -> Any:
+        return value.model_dump() if value and hasattr(value, 'model_dump') else value
+
+    @classmethod
+    def _candidate_config(cls, request: AssistantRequest) -> dict[str, Any]:
+        """The request's versioned fields, shaped like the stored version configuration."""
+        dump = cls._dump_or_self
+        return {
+            'description': request.description or "",
+            'system_prompt': request.system_prompt or "",
+            'llm_model_type': request.llm_model_type,
+            'enable_image_generation': request.enable_image_generation,
+            'hide_tool_outputs': request.hide_tool_outputs,
+            'image_generation_model': request.image_generation_model,
+            'temperature': request.temperature,
+            'top_p': request.top_p,
+            'effort': request.effort,
+            'tools_tokens_size_limit': request.tools_tokens_size_limit,
+            'context': [dump(ctx) for ctx in request.context],
+            'toolkits': [dump(tk) for tk in request.toolkits],
+            'mcp_servers': [dump(mcp) for mcp in request.mcp_servers],
+            'assistant_ids': request.assistant_ids,
+            'conversation_starters': request.conversation_starters,
+            'bedrock': dump(request.bedrock),
+            'agent_card': dump(request.agent_card),
+            **{
+                field: dump(value)
+                for field, value in reserved_config_values(lambda field: getattr(request, field)).items()
+            },
+            'custom_metadata': request.custom_metadata,
+            'disabled_context_tools': request.disabled_context_tools,
+        }
+
+    @staticmethod
+    def _overlay_set_fields(current: dict, candidate: dict, fields_set: set[str]) -> dict:
+        """``current`` with the candidate values of the fields the request explicitly set."""
+        merged = dict(current)
+        for key, value in candidate.items():
+            if key in fields_set:
+                merged[key] = value
+        return merged
+
     @classmethod
     def has_configuration_changes(cls, assistant_id: str, request: AssistantRequest) -> bool:
         """
@@ -95,36 +139,9 @@ class AssistantVersionCompareService:
         # request.model_fields_set) keep the current version's value, so a partial update is
         # not mistaken for a change just because omitted optional fields default to None/[].
         fields_set = request.model_fields_set
-        candidate = {
-            'description': request.description or "",
-            'system_prompt': request.system_prompt or "",
-            'llm_model_type': request.llm_model_type,
-            'enable_image_generation': request.enable_image_generation,
-            'hide_tool_outputs': request.hide_tool_outputs,
-            'image_generation_model': request.image_generation_model,
-            'temperature': request.temperature,
-            'top_p': request.top_p,
-            'effort': request.effort,
-            'tools_tokens_size_limit': request.tools_tokens_size_limit,
-            'context': [ctx.model_dump() if hasattr(ctx, 'model_dump') else ctx for ctx in request.context],
-            'toolkits': [tk.model_dump() if hasattr(tk, 'model_dump') else tk for tk in request.toolkits],
-            'mcp_servers': [mcp.model_dump() if hasattr(mcp, 'model_dump') else mcp for mcp in request.mcp_servers],
-            'assistant_ids': request.assistant_ids,
-            'conversation_starters': request.conversation_starters,
-            'bedrock': request.bedrock.model_dump()
-            if request.bedrock and hasattr(request.bedrock, 'model_dump')
-            else request.bedrock,
-            'agent_card': request.agent_card.model_dump()
-            if request.agent_card and hasattr(request.agent_card, 'model_dump')
-            else request.agent_card,
-            'custom_metadata': request.custom_metadata,
-            'disabled_context_tools': request.disabled_context_tools,
-        }
+        candidate = cls._candidate_config(request)
 
-        new_dict = dict(current_dict)
-        for key, value in candidate.items():
-            if key in fields_set:
-                new_dict[key] = value
+        new_dict = cls._overlay_set_fields(current_dict, candidate, fields_set)
 
         # Match _prepare_for_comparison's toolkit cleaning for any overlaid toolkits.
         if 'toolkits' in fields_set and new_dict.get('toolkits'):

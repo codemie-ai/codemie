@@ -109,7 +109,8 @@ class ToolCallConfirmationMixin:
         if not pending:
             return False
 
-        items = [self._decision_item(call) for _, gate in pending for call in gate.calls]
+        calls = [call for _, gate in pending for call in gate.calls]
+        items = [self._decision_item(call) for call in calls]
         waiting = [self._waiting_chunk(item) for item in items if item.shown]
         request = self._pause_request()
         record = StoredPendingToolCall(
@@ -119,6 +120,11 @@ class ToolCallConfirmationMixin:
             original_user_message=getattr(request, "text", None) or "",
             thoughts=self.thread_generator.thoughts_after([json.loads(chunk)["thought"] for chunk in waiting]),
             payload=build_resume_payload(self, carried_ids=self._carried_ids(items)),
+            access={
+                item.thought_id: "read" if call.is_safe else "write"
+                for call, item in zip(calls, items, strict=True)
+                if call.is_safe is not None
+            },
         )
         ConversationCheckpointService().write_pause(self.conversation_id, record)
         # Set before any waiting step streams: a streaming failure still leaves the run paused.

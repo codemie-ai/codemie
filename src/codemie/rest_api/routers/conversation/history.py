@@ -34,7 +34,11 @@ from codemie.rest_api.models.conversation import (
     UpsertHistoryRequest,
     UpsertHistoryResponse,
 )
-from codemie.rest_api.routers.conversation._common import CONVERSATION_NOT_FOUND_MSG, _with_stripped_history
+from codemie.rest_api.routers.conversation._common import (
+    CONVERSATION_NOT_FOUND_MSG,
+    _with_stripped_history,
+    refuse_before_expansion,
+)
 from codemie.rest_api.routers.feedback import CONVERSATION_NOT_FOUND_MESSAGE, CONVERSATION_NOT_FOUND_HELP
 from codemie.rest_api.routers.utils import raise_access_denied, raise_forbidden
 from codemie.rest_api.security.authentication import admin_access_only, authenticate
@@ -62,6 +66,7 @@ def delete_conversation_history_by_index(
     """
     Remove a conversation history item by provided history index
     """
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     conversation = Conversation.get_by_id(conversation_id)
 
     if not Ability(user).can(Action.WRITE, conversation):
@@ -83,6 +88,7 @@ def delete_conversation_history(conversation_id: str, user: User = Depends(authe
     """
     Clear conversation history
     """
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     conversation = Conversation.get_by_id(conversation_id)
 
     if not Ability(user).can(Action.WRITE, conversation):
@@ -106,6 +112,7 @@ def update_conversation_history_by_index(
     """
     Update a conversation history ai message item by provided history index
     """
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     conversation = Conversation.get_by_id(conversation_id)
 
     if not Ability(user).can(Action.WRITE, conversation):
@@ -130,6 +137,7 @@ def finish_conversation(conversation_id: str, user: User = Depends(authenticate)
     Already-finished conversations return HTTP 409. Further message-append/edit
     operations on a finished conversation also return HTTP 409.
     """
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_forbidden("write"))
     conversation = Conversation.find_by_id(conversation_id)
     if not conversation:
         raise ExtendedHTTPException(
@@ -239,6 +247,7 @@ def upsert_conversation_history(
         )
 
     # Authorization check for existing conversations
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     existing_conversation = Conversation.find_by_id(conversation_id)
     if existing_conversation and not Ability(user).can(Action.WRITE, existing_conversation):
         raise_access_denied("write")
@@ -274,6 +283,7 @@ def export_conversation_message(
     """
     Export a specific assistant message from the conversation history as PDF or DOCX file.
     """
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     conversation = Conversation.get_by_id(conversation_id)
 
     if not conversation:

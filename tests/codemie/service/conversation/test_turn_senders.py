@@ -1,0 +1,114 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The parts of a chat request a sender may refuse (AR-10), and the default sender honouring the whole request."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.models import AssistantChatRequest
+from codemie.rest_api.routers.assistant import execution
+from codemie.service.conversation import assistant_turns
+from codemie.service.conversation.turn_senders import PART_TEXT, TurnMessage, message_parts, refuse_unsupported
+
+
+def _sent(**fields) -> AssistantChatRequest:
+    """A chat request as the send route builds it: the client's fields plus the route's own."""
+    return AssistantChatRequest.model_validate(
+        {**fields, "conversation_id": "c-1", "stream": True, "background_task": False}
+    )
+
+
+def _message(chat: AssistantChatRequest) -> TurnMessage:
+    return TurnMessage(
+        conversation_id="c-1",
+        assistant=SimpleNamespace(id="a-1"),
+        user=SimpleNamespace(id="u-1"),
+        chat=chat,
+        request=SimpleNamespace(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "parts"),
+    [
+        ({"text": "hi"}, {"text"}),
+        ({"text": "hi", "contentRaw": "<p>hi</p>"}, {"text"}),
+        ({"text": "hi", "file_names": ["a.pdf"]}, {"text", "attachments"}),
+        ({"text": "hi", "llmModel": "gpt-4o"}, {"text", "model"}),
+        ({"text": "hi", "saveHistory": False}, {"text", "save_history"}),
+        ({"text": "hi", "topK": 3, "version": 2}, {"text", "top_k", "version"}),
+        ({"text": "hi", "a2uiAction": {"action": {"name": "ok"}}}, {"text", "a2ui_action"}),
+    ],
+)
+def test_every_field_the_client_set_to_ask_for_something_is_a_part(fields, parts):
+    assert message_parts(_sent(**fields)) == parts
+
+
+def test_route_fields_context_and_do_nothing_values_are_no_part():
+    chat = _sent(
+        text="hi",
+        file_names=[],
+        llmModel=None,
+        history=[{"role": "User", "message": "earlier"}],
+        historyIndex=4,
+        a2uiSupportedCatalogs=["catalog"],
+        mcpServerSingleUsage=False,
+        topK=10,
+        systemPrompt="",
+        toolsConfig=[],
+        saveHistory=True,
+    )
+
+    assert message_parts(chat) == {PART_TEXT}
+
+
+def test_refuse_unsupported_lists_the_parts_sorted():
+    with pytest.raises(ExtendedHTTPException) as raised:
+        refuse_unsupported(_message(_sent(text="hi", version=2, file_names=["a"])), {PART_TEXT})
+
+    assert (raised.value.code, raised.value.details) == (
+        422,
+        {"reason": "unsupported", "parts": ["attachments", "version"]},
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_default_sender_hands_the_whole_request_to_the_assistant_chat(monkeypatch):
+    """The assistant chat honours every part: the request reaches it unchanged, nothing refused."""
+    chat = _sent(text="hi", file_names=["a.pdf"], llmModel="gpt-4o", saveHistory=False, historyIndex=0, version=2)
+    seen = []
+
+    async def ask(request, assistant_id, background, chat_request, user, **options):
+        seen.append(chat_request)
+        return "answer"
+
+    monkeypatch.setattr(execution, "ask_assistant_by_id_admitted", ask)
+
+    start = assistant_turns._chat_start(_message(chat), SimpleNamespace(), None)
+
+    assert await start() == "answer"
+    assert seen == [chat]
+
+
+def test_the_turn_sender_continues_a_completed_decision_group():
+    """AC19: ``continue_after`` is the one continuation path, and the default sender implements it."""
+    from codemie.service.conversation.turn_senders import TurnSender
+
+    assert callable(getattr(TurnSender, "continue_after", None))
+    assert callable(getattr(assistant_turns.AssistantTurnSender, "continue_after", None))

@@ -1250,7 +1250,7 @@ class TestGuardConversationNotFinished:
         request.conversation_id = "conv-abc"
 
         with patch(
-            "codemie.rest_api.handlers.assistant_handlers.Conversation.find_by_id",
+            "codemie.rest_api.handlers.assistant_handlers.Conversation.find_owner_ref",
             return_value=None,
         ):
             handler._guard_conversation_not_finished(request)  # must not raise

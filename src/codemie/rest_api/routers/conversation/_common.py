@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import AsyncIterator, Callable
+
+from codemie.core.ability import Ability, Action
 from codemie.rest_api.models.conversation import Conversation
+from codemie.rest_api.security.user import User
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
 from codemie.service.monitoring.conversation_monitoring_service import ConversationMonitoringService
 
@@ -21,6 +25,26 @@ conversation_monitoring_service = ConversationMonitoringService()
 
 
 CONVERSATION_NOT_FOUND_MSG = "Conversation not found"
+
+
+async def close_lines(lines: AsyncIterator[str]) -> None:
+    """Close a turn's streamed lines once their response ended, also when the client went before the body was read
+    (a never-read stream ends its turn only on its close). The response's background task."""
+    close = getattr(lines, "aclose", None)
+    if close is not None:
+        await close()
+
+
+def refuse_before_expansion(conversation_id: str, user: User, action: Action, deny: Callable[[], None]) -> None:
+    """Check ``action`` on the raw row (``find_owner_ref``: id and owner, no history) and call ``deny`` when it fails.
+
+    Runs before any expanding load (``Conversation.find_by_id`` / ``get_by_id`` / the history slice): expansion reads
+    session events and writes the fold cache, so it must never run for a conversation the user may not touch. A
+    missing row is left to the route's own not-found handling.
+    """
+    ref = Conversation.find_owner_ref(conversation_id)
+    if ref is not None and not Ability(user).can(action, ref):
+        deny()
 
 
 def _with_stripped_history(conversation: Conversation) -> Conversation:

@@ -35,6 +35,7 @@ from codemie.rest_api.models.assistant import (
 from codemie.service.assistant_generator_service import AssistantGeneratorService
 from codemie.service.assistant.inline_credentials import validate_assistant_inline_integrations
 from codemie.rest_api.routers.assistant._shared import (
+    ensure_tree_publishable,
     _index_marketplace_assistant,
     _raise_assistant_operation_error,
     _track_assistant_management_metric,
@@ -199,6 +200,7 @@ def validate_assistant_for_marketplace(assistant_id: str, user: User = Depends(a
     # Get the assistant
     assistant = get_assistant_by_id_or_raise(assistant_id)
     check_user_can_access_assistant(user, assistant, "write", Action.WRITE)
+    ensure_tree_publishable(assistant, user)
     _validate_remote_entities_and_raise(assistant)
 
     # Check for inline integration credentials in main assistant
@@ -357,6 +359,7 @@ def gate_check_assistant_for_marketplace(
     """
     assistant = get_assistant_by_id_or_raise(assistant_id)
     check_user_can_access_assistant(user, assistant, "write", Action.WRITE)
+    ensure_tree_publishable(assistant, user)
 
     # Always override gate-relevant fields with the unsaved form values so the
     # gate engine evaluates what the user is about to save, not what is in the DB.
@@ -576,6 +579,7 @@ def publish_assistant_to_marketplace(
     # Get the assistant
     assistant = get_assistant_by_id_or_raise(assistant_id)
     _validate_publish_marketplace(assistant, user, request.categories)
+    ensure_tree_publishable(assistant, user)
 
     # Set LiteLLM context with user's credentials
     from codemie.service.llm_service.utils import set_llm_context

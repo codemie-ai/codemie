@@ -76,6 +76,7 @@ from sqlmodel import select
 
 from codemie.clients.postgres import get_session
 from codemie.rest_api.models.assistant import Assistant
+from codemie.service.external_agent.kinds import ensure_publishable
 from codemie.rest_api.models.user_management import UserDB
 from codemie.service.activity.activity_models import (
     ActivityDomain,
@@ -380,6 +381,7 @@ class MarketplaceQueueService:
         closes the TOCTOU window that exists when the check and the commit run
         in separate DB round-trips (CR-004).
         """
+        self._ensure_publishable(assistant_id)
         return self.decide(
             assistant_id=assistant_id,
             decision=ReviewDecision.APPROVE,
@@ -443,6 +445,7 @@ class MarketplaceQueueService:
         Computed in the pre-CAS hook, as approve does, so the findings are the ones
         in force when the decision committed. A replay returns the stored body.
         """
+        self._ensure_publishable(assistant_id)
         recorded: dict[str, Any] = {"bypassed_gate_findings": []}
 
         def _record_bypassed_findings(entity_id: str) -> None:
@@ -468,6 +471,19 @@ class MarketplaceQueueService:
             audit_run_id=audit_run_id,
             extras=DecisionExtras(result_extra=recorded, pre_cas_hook=_record_bypassed_findings),
         )
+
+    @staticmethod
+    def _ensure_publishable(assistant_id: str) -> None:
+        """Refuse, before the transition that makes it public, an assistant, or a sub-assistant it carries, of a kind
+        that cannot be published. A sub-assistant may have changed kind after submission; a missing one is skipped."""
+        assistant = Assistant.find_by_id(assistant_id)
+        if assistant is None:
+            return
+        ensure_publishable(assistant)
+        for sub_id in assistant.assistant_ids or []:
+            sub_assistant = Assistant.find_by_id(sub_id)
+            if sub_assistant is not None:
+                ensure_publishable(sub_assistant)
 
     @staticmethod
     def _critical_gate_findings(assistant_id: str) -> Optional[list[dict[str, str]]]:

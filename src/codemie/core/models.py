@@ -43,6 +43,7 @@ from codemie.core.constants import CodeIndexType, ChatRole, BackgroundTaskStatus
 from codemie.core.headroom_savings import HeadroomSavings
 from codemie.core.routing_info import RoutingInfo
 from codemie.core.run_attributes import RUN_ATTRIBUTES_REQUEST_DESC, RunAttributesError, validate_run_attributes
+from codemie.core.tool_confirmation_policy import ToolCallPolicy  # noqa: F401  (re-export)
 
 if TYPE_CHECKING:
     from codemie.rest_api.security.user import User
@@ -645,30 +646,6 @@ class RunAttributesValidatorMixin:
             raise ValueError(str(exc)) from exc
 
 
-class ToolCallPolicy(str, Enum):
-    """How tool calls are confirmed during an assistant conversation."""
-
-    ASK_FOR_APPROVAL = "ask_for_approval"
-    AUTO_APPROVE = "auto_approve"
-    APPROVE_FOR_ME = "approve_for_me"
-
-    @property
-    def strictness(self) -> int:
-        """Relative confirmation strictness; higher requires more user approval."""
-        match self:
-            case ToolCallPolicy.ASK_FOR_APPROVAL:
-                return 2
-            case ToolCallPolicy.APPROVE_FOR_ME:
-                return 1
-            case _:
-                return 0
-
-    @staticmethod
-    def stricter(a: "ToolCallPolicy", b: "ToolCallPolicy") -> "ToolCallPolicy":
-        """Return whichever policy requires more confirmation."""
-        return a if a.strictness >= b.strictness else b
-
-
 class ToolCallAction(str, Enum):
     """User decision on a paused tool-call confirmation."""
 
@@ -1018,8 +995,9 @@ SYSTEM_USER = CreatedByUser(id="00000000-0000-0000-0000-000000000000", username=
 
 
 class TokensUsage(BaseModel):
-    input_tokens: int
-    output_tokens: int
+    # None on a pending turn means the ledger fills it by request_id.
+    input_tokens: int | None
+    output_tokens: int | None
     cached_tokens: int = 0
     # AD-28 rule 3: a truthful settled subtotal, never a fabricated total - money_spent stays
     # a required float, but no longer implies "this is the whole cost" on its own; check the

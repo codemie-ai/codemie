@@ -160,6 +160,7 @@ from codemie.service.customer_config_service import override_cache, refresh_over
 
 # Rate limiting imports (EPMCDME-10160)
 from slowapi.middleware import SlowAPIMiddleware
+from codemie.rest_api.middleware.disconnect import install_disconnect_hooks
 from codemie.rest_api.middleware.security_headers import HSTS_HEADER_VALUE, SecurityHeadersMiddleware
 from slowapi.errors import RateLimitExceeded
 from codemie.rest_api.rate_limit import limiter
@@ -170,6 +171,16 @@ from codemie.rest_api.litellm_models_recovery import (
     initialize_litellm_models as _initialize_litellm_models,
     schedule_litellm_models_recovery as _schedule_litellm_models_recovery,
 )
+from codemie.service.conversation.assistant_decisions import register as register_assistant_decisions
+from codemie.service.conversation.assistant_turns import ASSISTANT_SOURCE, register as register_assistant_turns
+from codemie.service.conversation import turn_owner
+
+# The assistant decision source is always on (spec Part 3, AR-11).
+register_assistant_decisions()
+# The assistant chat is the default turn sender and an always-on live source of the conversation stream (AR-3).
+register_assistant_turns()
+# The owner pod aborts its turns flagged to stop or taken over: re-checked after every listener connect (AC5, AC6).
+turn_owner.register(ASSISTANT_SOURCE)
 
 
 def _setup_litellm_cache_cleanup_scheduler():
@@ -832,47 +843,31 @@ def _setup_activity_events_retention_scheduler(app: FastAPI):
 
     from datetime import datetime, timedelta, timezone
 
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-    from apscheduler.triggers.cron import CronTrigger
     from sqlmodel import Session
 
     from codemie.clients.postgres import PostgresClient
     from codemie.service.activity.activity_repository import activity_event_repository
-    from codemie.utils.leader_lock import async_leader_lock
+    from codemie.utils.daily_purge import schedule_daily_purge
 
-    _lock_id = 987654326
+    def _purge() -> str:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=config.ACTIVITY_EVENTS_RETENTION_DAYS)
+        with Session(PostgresClient.get_engine()) as session:
+            deleted = activity_event_repository.delete_older_than(cutoff, session)
+            session.commit()
+        return (
+            f"[activity_events] retention purge: deleted {deleted} event(s) older than {cutoff.date()} "
+            f"(retention={config.ACTIVITY_EVENTS_RETENTION_DAYS} days)"
+        )
 
-    async def _purge():
-        async with async_leader_lock(_lock_id) as acquired:
-            if not acquired:
-                logger.info("[activity_events] retention purge: not the leader, skipping")
-                return
-
-            def _do_purge():
-                cutoff = datetime.now(timezone.utc) - timedelta(days=config.ACTIVITY_EVENTS_RETENTION_DAYS)
-                with Session(PostgresClient.get_engine()) as session:
-                    deleted = activity_event_repository.delete_older_than(cutoff, session)
-                    session.commit()
-                return deleted, cutoff.date()
-
-            try:
-                deleted, cutoff_date = await asyncio.to_thread(_do_purge)
-                logger.info(
-                    f"[activity_events] retention purge: deleted {deleted} event(s) older than {cutoff_date} "
-                    f"(retention={config.ACTIVITY_EVENTS_RETENTION_DAYS} days)"
-                )
-            except Exception as exc:
-                logger.error(f"[activity_events] retention purge failed: {exc}", exc_info=True)
-
-    retention_scheduler = AsyncIOScheduler()
-    retention_scheduler.add_job(
-        _purge,
-        CronTrigger.from_crontab("0 2 * * *", timezone="UTC"),
-        id="activity_events_retention_purge",
-        replace_existing=True,
+    schedule_daily_purge(
+        app,
+        state_attr="activity_events_retention_scheduler",
+        job_id="activity_events_retention_purge",
+        lock_id=987654326,
+        log_tag="[activity_events]",
+        purge=_purge,
+        failure_exc_info=True,
     )
-    retention_scheduler.start()
-    app.state.activity_events_retention_scheduler = retention_scheduler
     logger.info(
         f"Activity events retention scheduler started "
         f"(retention={config.ACTIVITY_EVENTS_RETENTION_DAYS} days, runs daily at 02:00 UTC)"
@@ -976,57 +971,41 @@ def _setup_marketplace_audit_retention_scheduler(app: FastAPI):
 
     from datetime import datetime, timedelta, timezone
 
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-    from apscheduler.triggers.cron import CronTrigger
+    from codemie.utils.daily_purge import schedule_daily_purge
 
-    # Dedicated to this purge: see MR !4070 review comment #15 — reusing
-    # 987654327 (metrics rotation, inactive-cost-center budget stop) silently
-    # starved those jobs whenever this one held the advisory lock.
-    _lock_id = 987654330
+    def _purge() -> str:
+        import sqlmodel
 
-    async def _purge():
-        from codemie.utils import leader_lock as leader_lock_module
+        from codemie.clients.postgres import PostgresClient
+        from codemie.service.marketplace_management import audit_retention
 
-        async with leader_lock_module.async_leader_lock(_lock_id) as acquired:
-            if not acquired:
-                logger.info("[marketplace_audit] retention purge: not the leader, skipping")
-                return
-
-            def _do_purge():
-                import sqlmodel
-
-                from codemie.clients.postgres import PostgresClient
-                from codemie.service.marketplace_management import audit_retention
-
-                cutoff = datetime.now(timezone.utc) - timedelta(days=config.MARKETPLACE_AUDIT_RETENTION_DAYS)
-                removed = 0
-                with sqlmodel.Session(PostgresClient.get_engine()) as session:
-                    for entity_kind in ("ASSISTANT", "WORKFLOW"):
-                        removed += audit_retention.marketplace_audit_retention_repository.delete_older_than(
-                            entity_kind=entity_kind, cutoff=cutoff, session=session
-                        )
-                    session.commit()
-                return removed, cutoff.date()
-
-            try:
-                removed, cutoff_date = await asyncio.to_thread(_do_purge)
-                logger.info(
-                    f"[marketplace_audit] retention purge: deleted {removed} audit run(s) "
-                    f"older than {cutoff_date} "
-                    f"(retention={config.MARKETPLACE_AUDIT_RETENTION_DAYS} days)"
+        cutoff = datetime.now(timezone.utc) - timedelta(days=config.MARKETPLACE_AUDIT_RETENTION_DAYS)
+        removed = 0
+        with sqlmodel.Session(PostgresClient.get_engine()) as session:
+            for entity_kind in ("ASSISTANT", "WORKFLOW"):
+                removed += audit_retention.marketplace_audit_retention_repository.delete_older_than(
+                    entity_kind=entity_kind, cutoff=cutoff, session=session
                 )
-            except Exception as exc:
-                logger.error(f"[marketplace_audit] retention purge failed: {exc}", exc_info=True)
+            session.commit()
+        return (
+            f"[marketplace_audit] retention purge: deleted {removed} audit run(s) "
+            f"older than {cutoff.date()} "
+            f"(retention={config.MARKETPLACE_AUDIT_RETENTION_DAYS} days)"
+        )
 
-    retention_scheduler = AsyncIOScheduler()
-    retention_scheduler.add_job(
-        _purge,
-        CronTrigger.from_crontab("30 2 * * *", timezone="UTC"),
-        id="marketplace_audit_retention_purge",
-        replace_existing=True,
+    schedule_daily_purge(
+        app,
+        state_attr="marketplace_audit_retention_scheduler",
+        job_id="marketplace_audit_retention_purge",
+        # Dedicated to this purge: see MR !4070 review comment #15 — reusing
+        # 987654327 (metrics rotation, inactive-cost-center budget stop) silently
+        # starved those jobs whenever this one held the advisory lock.
+        lock_id=987654330,
+        log_tag="[marketplace_audit]",
+        purge=_purge,
+        cron="30 2 * * *",
+        failure_exc_info=True,
     )
-    retention_scheduler.start()
-    app.state.marketplace_audit_retention_scheduler = retention_scheduler
     logger.info(
         f"Marketplace audit retention scheduler started "
         f"(retention={config.MARKETPLACE_AUDIT_RETENTION_DAYS} days, runs daily at 02:30 UTC)"
@@ -1423,7 +1402,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
     # CLI Analytics storage: PostgreSQL prepares its schema and runs rollup/partition jobs.
     app.state.cli_analytics_jobs = await start_cli_analytics_runtime()
 
-    await _start_hosted_applications(app)
+    await _start_sandbox_runtimes(app)
 
     # Last, so the blocking startup work above is not reported as event-loop lag (EPMCDME-15537).
     _schedule_event_loop_lag_monitor(tasks)
@@ -1431,7 +1410,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
     yield
 
     # Cleanup on shutdown
-    await _stop_hosted_applications(app)
+    await _stop_sandbox_runtimes(app)
     await _shutdown_services(app, tasks)
 
 
@@ -1460,6 +1439,41 @@ async def _start_hosted_applications(app: FastAPI) -> None:
                 logger.warning(f"Hosted applications cleanup after a failed start: {type(close_error).__name__}")
         return
     app.state.hosted_applications = hosted
+
+
+async def _start_sandbox_runtimes(app: FastAPI) -> None:
+    """The feed wake, then hosted applications; none blocks platform startup."""
+    await _start_feed_wake()
+    await _start_hosted_applications(app)
+
+
+async def _stop_sandbox_runtimes(app: FastAPI) -> None:
+    """Reverse of ``_start_sandbox_runtimes``: hosted applications, then the feed wake."""
+    await _stop_hosted_applications(app)
+    await _stop_feed_wake()
+
+
+async def _start_feed_wake() -> None:
+    """The conversation feed's wake, always on: the hub the commit hook wakes and, on PostgreSQL, the cross-process
+    listener. A failure is logged by type name only and leaves the feed not live (503 on /events until the listener
+    connects)."""
+    from codemie.service.live_wake import runtime as feed_wake_runtime
+
+    try:
+        await feed_wake_runtime.start(listen=feed_wake_runtime.listens_on_postgres())
+    except Exception as exc:
+        logger.warning(f"Feed wake failed to start; the feed stays not live: {type(exc).__name__}")
+    # The owner's turn-stop waiter runs on the installed hub (nothing starts without one) until the feed wake stops.
+    turn_owner.start(ASSISTANT_SOURCE)
+
+
+async def _stop_feed_wake() -> None:
+    from codemie.service.live_wake import runtime as feed_wake_runtime
+
+    try:
+        await feed_wake_runtime.stop()
+    except Exception as exc:
+        logger.warning(f"Feed wake stop failed: {type(exc).__name__}")
 
 
 def custom_openapi():
@@ -1640,25 +1654,7 @@ app.include_router(get_cimd_router())
 
 @app.middleware("http")
 async def add_disconnect_handler(request: Request, call_next):
-    async def wait_for_disconnect():
-        while True:
-            if await request.is_disconnected():
-                break
-            message = await request.receive()
-            if message["type"] == "http.disconnect":
-                break
-        if request.state.disconnect_handler:
-            request.state.disconnect_handler()
-
-    def on_disconnect(handler):
-        request.state.disconnect_handler = handler
-        if request._is_disconnected:
-            handler()
-
-    request.state.disconnect_handler = None
-    request.state.wait_for_disconnect = wait_for_disconnect
-    request.state.on_disconnect = on_disconnect
-
+    install_disconnect_hooks(request)
     return await call_next(request)
 
 

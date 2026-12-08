@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie_integrations.rules.http_methods import SAFE_HTTP_METHODS, http_method_is_safe
 from codemie_tools.base import tool_registry
 from codemie_tools.base.errors import TruncatedOutputError
 from codemie_tools.base.execution_timing import (
@@ -110,7 +111,7 @@ class CodeMieTool(BaseTool):
     base_llm_model_name: str = "gpt-4.1-mini"
     output_format: ToolOutputFormat = ToolOutputFormat.TEXT
 
-    _SAFE_HTTP_METHODS: ClassVar[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
+    _SAFE_HTTP_METHODS: ClassVar[frozenset[str]] = SAFE_HTTP_METHODS
 
     # Opt-in for workspace scripts: a tool is callable through the bridge only when its class sets this to True.
     script_callable: ClassVar[bool] = False
@@ -129,7 +130,7 @@ class CodeMieTool(BaseTool):
     def _http_method_is_safe(args: dict, method_key: str = "method") -> bool:
         """Return True when the HTTP method in args is a safe (read-only) method."""
         method = (args.get(method_key) or "").strip().upper()
-        return method in CodeMieTool._SAFE_HTTP_METHODS
+        return http_method_is_safe(method)
 
     def is_safe(self, args: dict) -> bool:
         """Return True if this tool call produces no side effects (safe to auto-approve).

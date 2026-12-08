@@ -59,6 +59,7 @@ from codemie.service.assistant.agent_build_policy import (
     resolve_build_policy,
 )
 from codemie.service.assistant.assistant_user_mapping_service import assistant_user_mapping_service
+from codemie.service.external_agent.kinds import RunPath, ensure_runs, path_for_build
 from codemie.service.aws_bedrock.bedrock_orchestration_service import BedrockOrchestratorService
 from codemie.service.llm.model_availability_service import ModelAvailabilityService, resolve_assistant_model
 from codemie.service.headroom.scope import WorkflowHeadroomLayers, resolve_headroom_config
@@ -626,6 +627,8 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         The effective tool-call policy is resolved exactly once here, before tool assembly and the
         agent class choice; sub-assistants are built from ``build_context`` (or a root context for ``channel``).
         """
+        if (path := path_for_build(channel, is_subagent)) is not None:
+            ensure_runs(assistant, path)
         cache_disabled = get_disable_prompt_cache()
         logger.info(
             f"Building agent. Started. "
@@ -975,6 +978,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         assistant = cls._load_and_configure_workflow_assistant(
             workflow_assistant, user, project_name, execution_id, owner_user_id=owner_user_id
         )
+        ensure_runs(assistant, RunPath.workflow)
         # Billing follows the saved assistant itself (rows 1-8 for the user who started the run); only an inline
         # assistant belongs to the marketplace workflow and is billed as global (EPMCDME-16625 rows 10-11).
         billing_asset = assistant

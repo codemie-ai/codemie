@@ -93,6 +93,14 @@ class AssistantType(str, Enum):
     BEDROCK_AGENTCORE_RUNTIME = "bedrock_agentcore_runtime"
 
 
+# The types the assistant side runs itself; any other type belongs to a kind registered in
+# ``service.external_agent.kinds``.
+ASSISTANT_OWNED_TYPES: frozenset[AssistantType] = frozenset(AssistantType)
+
+# Assistant fields that hold a registered kind's config; each is owned by the kind whose ``config_field`` names it.
+RESERVED_CONFIG_FIELDS: tuple[str, ...] = ()
+
+
 class AssistantOrigin(str, Enum):
     UNKNOWN = "unknown"
     BEDROCK_AGENT_CORE = "bedrock_agentcore"
@@ -333,6 +341,61 @@ class ToolPermissionsConfig(BaseModel):
     allow_override: bool = True
 
 
+def _apply_explicit_type(assistant: Any, explicit_type: AssistantType) -> None:
+    """Set the explicit type and clear every reserved config field its kind does not own."""
+    from codemie.service.external_agent import kinds
+
+    assistant.type = explicit_type
+    own = kinds.kind_of(assistant)
+    own_field = own.config_field if own is not None else None
+    for field in RESERVED_CONFIG_FIELDS:
+        if field != own_field:
+            setattr(assistant, field, None)
+
+
+def _inferred_assistant_type(assistant: Any) -> AssistantType | None:
+    """The type the assistant's reserved config fields point to, or None when none does."""
+    from codemie.service.external_agent import kinds
+
+    if owners := kinds.config_owners(assistant):
+        return AssistantType(owners[0].name)
+    if assistant.agent_card is not None:
+        return AssistantType.A2A
+    if assistant.bedrock and assistant.bedrock.bedrock_agent_id:
+        return AssistantType.BEDROCK_AGENT
+    if assistant.bedrock_agentcore_runtime and assistant.bedrock_agentcore_runtime.runtime_endpoint_id:
+        return AssistantType.BEDROCK_AGENTCORE_RUNTIME
+    return None
+
+
+def derive_assistant_type(assistant: Any, explicit_type: AssistantType | None) -> None:
+    """Set ``type`` from what the assistant carries; works on a request and on a merged row alike.
+
+    An explicit type wins and clears every reserved config field its kind does not own; otherwise a reserved
+    config field holding a value gives its owning kind's type, ``agent_card`` an A2A assistant and the Bedrock ids
+    a Bedrock one, else the type is kept. The resulting kind's ``normalize`` hook then applies its field defaults.
+    """
+    from codemie.service.external_agent import kinds
+
+    if explicit_type is not None:
+        _apply_explicit_type(assistant, explicit_type)
+    elif (inferred := _inferred_assistant_type(assistant)) is not None:
+        assistant.type = inferred
+
+    kind = kinds.kind_of(assistant)
+    if kind is not None and kind.normalize is not None:
+        kind.normalize(assistant)
+
+
+def codemie_requirement_error(assistant: Any) -> str | None:
+    """The message refusing a Codemie assistant without a system prompt or a model, else None."""
+    if assistant.system_prompt is None:
+        return "system_prompt is required when type is Codemie"
+    if assistant.llm_model_type is None:
+        return "llm_model_type is required when type is Codemie"
+    return None
+
+
 class AssistantRequest(BaseModel):
     """
     Model for creating or updating an assistant.
@@ -459,25 +522,44 @@ class AssistantRequest(BaseModel):
 
     @model_validator(mode='after')
     def validate_and_set_assistant_type(self) -> Self:
-        # If agent_card is provided, automatically set type to A2A
-        if self.agent_card is not None:
-            self.type = AssistantType.A2A
+        fields_set = set(self.model_fields_set)
+        type_is_explicit = "type" in fields_set
+        explicit_type = self.type if type_is_explicit else None
+        # An agent card or Bedrock ids on the request set the type even over an explicit one, as before.
+        derive_assistant_type(self, None if self._has_runtime_config() else explicit_type)
+        self._discard_derived_fields_set(fields_set)
+        self._check_derived_type(fields_set, type_is_explicit)
+        return self
+
+    def _has_runtime_config(self) -> bool:
+        return (
+            self.agent_card is not None
+            or bool(self.bedrock and self.bedrock.bedrock_agent_id)
+            or bool(self.bedrock_agentcore_runtime and self.bedrock_agentcore_runtime.runtime_endpoint_id)
+        )
+
+    def _discard_derived_fields_set(self, fields_set: set[str]) -> None:
+        for derived in ("tool_permissions", "system_prompt"):
+            if derived not in fields_set:
+                # A derived default is not a client value: an update must keep the stored policy and prompt.
+                self.__pydantic_fields_set__.discard(derived)
+
+    def _check_derived_type(self, fields_set: set[str], type_is_explicit: bool) -> None:
+        from codemie.service.external_agent.kinds import kind_of
+
+        kind = kind_of(self)
+        if self.type == AssistantType.A2A and self.agent_card is not None:
             self.system_prompt = ""
             self.description = self.agent_card.description
-
-        elif self.bedrock and self.bedrock.bedrock_agent_id:
-            self.type = AssistantType.BEDROCK_AGENT
-
-        elif self.bedrock_agentcore_runtime and self.bedrock_agentcore_runtime.runtime_endpoint_id:
-            self.type = AssistantType.BEDROCK_AGENTCORE_RUNTIME
-
-        # Validate Codemie type requirements
-        elif self.type == AssistantType.CODEMIE:
-            if self.system_prompt is None:
-                raise ValueError("system_prompt is required when type is Codemie")
-            if self.llm_model_type is None:
-                raise ValueError("llm_model_type is required when type is Codemie")
-        return self
+        elif kind is not None and kind.request_check is not None:
+            # A registered kind's request rules; its ValueError becomes the request's 422.
+            kind.request_check(self, fields_set)
+        elif self.type == AssistantType.CODEMIE and type_is_explicit:
+            # Without an explicit type the validator cannot tell create from update: the create
+            # route and the merged row on update enforce the Codemie requirements instead.
+            error = codemie_requirement_error(self)
+            if error:
+                raise ValueError(error)
 
 
 class MCPServerCheckRequest(BaseModel):
@@ -1040,6 +1122,12 @@ class AssistantBase(CommonBaseModel, Owned):
         # Note: system_prompt_history is now populated from AssistantConfiguration versions
         if self._should_update_system_prompt(request, fields_set):
             self.system_prompt = request.system_prompt
+
+        derive_assistant_type(self, request.type if "type" in fields_set else None)
+        if self.type == AssistantType.CODEMIE:
+            error = codemie_requirement_error(self)
+            if error:
+                raise ValueError(error)
 
     def validate_fields(self) -> str:
         for check in (

@@ -13,18 +13,23 @@
 # limitations under the License.
 
 """
-Service for materializing workflow execution references in conversation history.
+Registry that materializes reference entries (workflow executions, ...) in conversation history.
 
 This module provides functionality to resolve workflow execution references stored
 in conversation history into their full materialized form (thoughts, output, etc.).
 """
 
-from dataclasses import dataclass, field
-from typing import List, Optional
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from codemie.configs import logger
 from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionStatusEnum
 from codemie.rest_api.models.conversation import GeneratedMessage
+
+if TYPE_CHECKING:
+    from codemie.rest_api.models.conversation import Conversation
 
 _VISIBLE_WITHOUT_OUTPUT = {
     WorkflowExecutionStatusEnum.IN_PROGRESS,
@@ -34,52 +39,96 @@ _VISIBLE_WITHOUT_OUTPUT = {
 }
 
 
-@dataclass
-class MaterializedConversation:
-    history: list[GeneratedMessage] = field(default_factory=list)
+#: Expands the entries of one kind. Receives every entry of that kind in history order (so a kind can
+#: batch its lookups) plus the conversation, and returns the expanded entries in the same order and count.
+Materializer = Callable[[list[GeneratedMessage], "Conversation"], list[GeneratedMessage]]
+
+WORKFLOW_KIND = "workflow"
+
+_MATERIALIZERS: dict[str, Materializer] = {}
+_LIGHT_MATERIALIZERS: dict[str, Materializer] = {}
 
 
-def materialize_workflow_conversation(
-    history: List[GeneratedMessage], workflow_id: Optional[str] = None
-) -> MaterializedConversation:
+def register(kind: str, materializer: Materializer, *, light: Materializer | None = None) -> None:
+    """Register (or replace) the materializer for a reference kind. ``light`` is the kind's expansion for a load
+    that does not render the history (``materialize(..., content=False)``): only the fields bookkeeping reads (cost),
+    with no read of the referenced content; without one, such a load leaves the kind's entries raw."""
+    _MATERIALIZERS[kind] = materializer
+    if light is None:
+        _LIGHT_MATERIALIZERS.pop(kind, None)
+    else:
+        _LIGHT_MATERIALIZERS[kind] = light
+
+
+def reference_kind(message: GeneratedMessage) -> str | None:
+    """The reference kind of a history entry, or None for an ordinary entry.
+
+    The only mapping from `history_ref.kind` / `workflow_execution_ref` + `execution_id` to a kind string.
     """
-    Materialize workflow execution references in conversation history and capture
-    the status of the last execution.
+    if message.history_ref is not None:
+        return message.history_ref.kind
+    if message.workflow_execution_ref and message.execution_id:
+        return WORKFLOW_KIND
+    return None
 
-    Detects GeneratedMessage entries with workflow_execution_ref=True and replaces
-    them with the actual materialized content (thoughts, output, tokens) from the
-    execution.
 
-    Args:
-        history: List of GeneratedMessage objects that may contain execution references
-        workflow_id: Optional workflow ID to set as assistant_id for materialized messages
+def materialize(
+    history: list[GeneratedMessage], conversation: Conversation, *, content: bool = True
+) -> list[GeneratedMessage]:
+    """Expand the reference entries of `history` through the registered materializers.
 
-    Returns:
-        MaterializedConversation with resolved history
+    Order is preserved. Entries of an unregistered kind pass through; if a kind's materializer raises
+    (or breaks the same-count contract) its entries stay raw and only ids are logged. ``content=False`` (a load that
+    does not render the history) uses each kind's light materializer and leaves a kind without one raw.
     """
     if not history:
-        return MaterializedConversation()
+        return []
+    registry = _MATERIALIZERS if content else _LIGHT_MATERIALIZERS
 
-    materialized_history = []
+    positions_by_kind: dict[str, list[int]] = {}
+    for position, message in enumerate(history):
+        kind = reference_kind(message)
+        if kind is not None and kind in registry:
+            positions_by_kind.setdefault(kind, []).append(position)
 
-    for message in history:
-        if message.workflow_execution_ref and message.execution_id:
-            try:
-                materialized = _materialize_execution_reference(message, workflow_id)
-                materialized_history.append(materialized)
-            except Exception as e:
-                logger.error(
-                    f"Failed to materialize execution reference {message.execution_id}: {e}",
-                    exc_info=True,
-                )
-                materialized_history.append(message)
-        else:
-            materialized_history.append(message)
+    result = list(history)
+    for kind, positions in positions_by_kind.items():
+        entries = [history[position] for position in positions]
+        try:
+            expanded = registry[kind](entries, conversation)
+            if len(expanded) != len(entries):
+                raise ValueError("materializer changed the number of entries")
+        except Exception as e:
+            logger.error(
+                f"Failed to materialize '{kind}' references of conversation {getattr(conversation, 'id', None)} "
+                f"(history_index={[m.history_index for m in entries]}): {type(e).__name__}"
+            )
+            continue
+        for position, message in zip(positions, expanded, strict=True):
+            result[position] = message
+    return result
 
-    return MaterializedConversation(history=materialized_history)
+
+def _materialize_workflow_entries(
+    entries: list[GeneratedMessage], conversation: Conversation
+) -> list[GeneratedMessage]:
+    workflow_id = conversation.initial_assistant_id
+    expanded = []
+    for message in entries:
+        try:
+            expanded.append(_materialize_execution_reference(message, workflow_id))
+        except Exception as e:
+            logger.error(
+                f"Failed to materialize execution reference {message.execution_id}: {type(e).__name__}",
+            )
+            expanded.append(message)
+    return expanded
 
 
-def _materialize_execution_reference(message: GeneratedMessage, workflow_id: Optional[str] = None) -> GeneratedMessage:
+register(WORKFLOW_KIND, _materialize_workflow_entries)
+
+
+def _materialize_execution_reference(message: GeneratedMessage, workflow_id: str | None = None) -> GeneratedMessage:
     """
     Materialize a single workflow execution reference into full message with thoughts.
 
@@ -127,7 +176,7 @@ def _materialize_execution_reference(message: GeneratedMessage, workflow_id: Opt
     )
 
 
-def _resolve_execution_output(execution: WorkflowExecution, thoughts: List[dict], execution_id: str) -> str:
+def _resolve_execution_output(execution: WorkflowExecution, thoughts: list[dict], execution_id: str) -> str:
     """Return hydrated assistant text, empty while the workflow run is still in progress."""
     run_in_progress = execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
     if run_in_progress:
@@ -141,7 +190,7 @@ def _resolve_execution_output(execution: WorkflowExecution, thoughts: List[dict]
     return final_output
 
 
-def _get_last_completed_state_output(execution_id: str) -> Optional[str]:
+def _get_last_completed_state_output(execution_id: str) -> str | None:
     from codemie.core.workflow_models import WorkflowExecutionState
 
     try:
@@ -156,9 +205,9 @@ def _get_last_completed_state_output(execution_id: str) -> Optional[str]:
 
 def _get_execution_thoughts(
     execution_id: str,
-    history_index: Optional[int] = None,
+    history_index: int | None = None,
     run_status: WorkflowExecutionStatusEnum | None = None,
-) -> List[dict]:
+) -> list[dict]:
     """
     Retrieve thoughts for a workflow execution ordered by creation time.
 

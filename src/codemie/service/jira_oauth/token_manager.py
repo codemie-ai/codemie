@@ -14,8 +14,11 @@
 
 """Jira OAuth token lifecycle manager backed by enterprise TMS."""
 
+from codemie_integrations.values import ConsentRequired
+
 from codemie.core.exceptions import ExtendedHTTPException, JiraAuthRequiredException
 from codemie.rest_api.models.settings import Settings
+from codemie.service.integration_credentials.token_source import PortTokenSource
 from codemie.service.oauth.token_port import ToolOAuthTokenPort, map_tms_error_to_http
 from codemie.service.oauth.folded_credentials import OAUTH_PROVIDER_JIRA, oauth_provider
 
@@ -35,12 +38,14 @@ class JiraOAuthTokenManager:
                 400, f"Setting '{setting_id}' is not a Jira OAuth credential (type: {setting.credential_type})"
             )
         try:
-            token_data = ToolOAuthTokenPort.get_oauth2_token_or_none(user_id=user_id, integration_id=setting_id)
+            token = PortTokenSource().access_token(
+                provider=OAUTH_PROVIDER_JIRA, integration_id=setting_id, user_id=user_id
+            )
         except Exception as exc:
             raise map_tms_error_to_http("Jira", exc)
-        if token_data is None or not token_data.access_token:
+        if isinstance(token, ConsentRequired):
             raise JiraAuthRequiredException(setting_id)
-        return token_data.access_token
+        return token
 
     def get_cloud_id(self, setting_id: str, user_id: str) -> str:
         try:

@@ -14,7 +14,7 @@
 
 from typing import List
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import (
@@ -26,6 +26,7 @@ from codemie.rest_api.models.base import BaseModelWithSQLSupport
 from codemie.rest_api.models.conversation_folder import ConversationFolder
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie.service import conversation_hooks
 from codemie.service.conversation_service import ConversationService
 
 
@@ -73,17 +74,20 @@ def move_conversations_to_folder(
 )
 def remove_folder(
     folder: str,
+    background_tasks: BackgroundTasks,
     remove_conversations: bool = False,
     user: User = Depends(authenticate),
 ) -> BaseResponse:
     """
     Reset folder for user's conversations
     """
-    ConversationService.delete_conversation_folder(
+    removed_row_ids = ConversationService.delete_conversation_folder(
         user=user,
         folder=folder,
         remove_conversations=remove_conversations,
     )
+    # The hook takes the removed chats' row ids (Conversation.id, what sessions store).
+    background_tasks.add_task(conversation_hooks.notify_deleted, removed_row_ids)
 
     return BaseResponse(message="Folder removed")
 

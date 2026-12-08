@@ -14,7 +14,8 @@
 
 """Service for managing assistant version operations"""
 
-from typing import Optional
+from types import SimpleNamespace
+from typing import Any, Optional
 from datetime import datetime, UTC
 
 from codemie.configs.marketplace_management import is_approval_gate_armed
@@ -23,15 +24,23 @@ from codemie.rest_api.models.assistant import (
     Assistant,
     AssistantConfiguration,
     AssistantRequest,
+    AssistantType,
     AssistantVersionHistoryResponse,
+    RESERVED_CONFIG_FIELDS,
+    derive_assistant_type,
 )
 from codemie.rest_api.models.mcp_restore import DisabledMcpServer
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_share_service import AssistantShareService
+from codemie.service.external_agent.kinds import ensure_publishable, kind_of, reserved_config_values
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.core.models import CreatedByUser
 from codemie.core.exceptions import ExtendedHTTPException
 from fastapi import status
+
+
+# The marketplace statuses at which an edit is held for review, as the update route reads them
+_LISTED_STATUSES = frozenset({"APPROVED", "PENDING_REVIEW"})
 
 
 class AssistantVersionService:
@@ -76,6 +85,7 @@ class AssistantVersionService:
             conversation_starters=request.conversation_starters,
             bedrock=request.bedrock,
             agent_card=request.agent_card,
+            **reserved_config_values(lambda field: getattr(request, field)),
             custom_metadata=request.custom_metadata,
             created_by=CreatedByUser(id=user.id, username=user.username, name=user.name),
             change_notes="Initial version",
@@ -137,6 +147,7 @@ class AssistantVersionService:
             conversation_starters=versioned('conversation_starters'),
             bedrock=versioned('bedrock'),
             agent_card=versioned('agent_card'),
+            **reserved_config_values(versioned),
             custom_metadata=versioned('custom_metadata'),
             created_by=CreatedByUser(id=user.id, username=user.username, name=user.name),
             change_notes=change_notes or "Configuration updated",
@@ -270,6 +281,20 @@ class AssistantVersionService:
         # Get target version
         target_config = cls.get_version(assistant.id, target_version_number)
 
+        # Derive the restored row on a stand-in, so a refusal leaves the stored row and its versions untouched
+        restored = SimpleNamespace(
+            id=assistant.id,
+            type=assistant.type,
+            skill_ids=assistant.skill_ids,
+            tool_permissions=assistant.tool_permissions,
+        )
+        cls.update_assistant_config_fields(restored, target_config)
+        cls.ensure_listing_allows(assistant, restored)
+        # Restore is a save of the restored kind: the restorer must be able to use every setting the version names
+        restored_kind = kind_of(restored)
+        if restored_kind is not None and restored_kind.check_settings is not None:
+            restored_kind.check_settings(restored, user, assistant.project)
+
         # A version saved before restricted mode was enabled may hold servers that are no longer allowed
         MCPAccessControlService.validate_on_restore(target_config.mcp_servers)
         # Restoring a version must not reintroduce personal integrations onto a shared assistant
@@ -311,6 +336,7 @@ class AssistantVersionService:
             conversation_starters=target_config.conversation_starters,
             bedrock=target_config.bedrock,
             agent_card=target_config.agent_card,
+            **reserved_config_values(lambda field: getattr(target_config, field)),
             custom_metadata=target_config.custom_metadata,
             # New metadata
             created_by=CreatedByUser(id=user.id, username=user.username, name=user.name),
@@ -346,6 +372,15 @@ class AssistantVersionService:
         return new_config, disabled_mcp
 
     @staticmethod
+    def ensure_listing_allows(stored: Assistant, derived: Any) -> None:
+        """Refuse an edit that leaves a public or reviewed assistant as a kind that cannot be published.
+
+        ``stored`` is the row as saved, ``derived`` the row as the edit will leave it.
+        """
+        if stored.is_global or stored.marketplace_status in _LISTED_STATUSES:
+            ensure_publishable(derived)
+
+    @staticmethod
     def _re_submit_after_rollback(assistant: Assistant, user: User) -> None:
         """RE_SUBMIT an APPROVED or PENDING_REVIEW assistant after a rollback (content already committed)."""
         from codemie.service.marketplace_management.queue_service import (
@@ -371,7 +406,7 @@ class AssistantVersionService:
             ) from conflict
 
     @classmethod
-    def update_assistant_config_fields(cls, assistant: Assistant, config: AssistantConfiguration) -> None:
+    def update_assistant_config_fields(cls, assistant: Any, config: AssistantConfiguration) -> None:
         """
         Update the assistant's configuration fields from a version configuration.
 
@@ -382,6 +417,8 @@ class AssistantVersionService:
             assistant: The assistant master record to update (modified in place)
             config: The version configuration to apply
         """
+        # Any: the body only reads/writes scalar config fields, RESERVED_CONFIG_FIELDS (setattr), custom_metadata, id,
+        # and what kind_of/derive_assistant_type read (type and the reserved kind config fields)
         assistant.description = config.description
         assistant.system_prompt = config.system_prompt
         assistant.llm_model_type = config.llm_model_type
@@ -402,6 +439,13 @@ class AssistantVersionService:
         assistant.bedrock = config.bedrock
         assistant.bedrock_agentcore_runtime = config.bedrock_agentcore_runtime
         assistant.agent_card = config.agent_card
+        for field in RESERVED_CONFIG_FIELDS:
+            setattr(assistant, field, getattr(config, field, None))
+        kind = kind_of(assistant)
+        if kind is not None and kind.config_field is not None and getattr(config, kind.config_field, None) is None:
+            # The version carries no config for the row's kind, so the row must not stay that kind
+            assistant.type = AssistantType.CODEMIE
+        derive_assistant_type(assistant, None)
         assistant.custom_metadata = config.custom_metadata
 
         logger.debug(f"Updated assistant {assistant.id} configuration fields from version {config.version_number}")

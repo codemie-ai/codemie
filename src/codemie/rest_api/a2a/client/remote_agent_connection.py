@@ -78,6 +78,10 @@ class RemoteAgentConnections:
             return None
         return await self._send_non_streaming(request, payload, task_callback)
 
+    async def cancel(self, task_id: str) -> None:
+        """Ask the remote agent to cancel a task, through the client that sent it (same headers)."""
+        await self.agent_client.cancel_task({"id": task_id})
+
     async def _send_streaming(self, request: SendMessageRequest, payload: dict, task_callback) -> None:
         if task_callback:
             task_callback(

@@ -57,6 +57,7 @@ from codemie.core.models import CodeRepoType
 from codemie.rest_api.models.settings import CredentialValues, Settings, TestSettingRequest
 from codemie_tools.base.models import CredentialTypes
 from codemie.service.settings.settings import SettingsService
+from codemie.service.settings.config_builder import build_config
 
 
 ENDPOINT_CHANGED_DETAILS = "The endpoint was changed. Re-enter the credentials to test the new endpoint."
@@ -182,7 +183,7 @@ class SettingsTester(SettingsService):
         return SharePointTool(config=SharePointConfig(**self.credential_values)).healthcheck()
 
     def _test_jira(self) -> Tuple[bool, str]:
-        return GenericJiraIssueTool(config=JiraConfig(**self.credential_values)).healthcheck()
+        return GenericJiraIssueTool(config=build_config(JiraConfig, self.credential_values)).healthcheck()
 
     def _test_confluence(self) -> Tuple[bool, str]:
         return GenericConfluenceTool(config=ConfluenceConfig(**self.credential_values)).healthcheck()

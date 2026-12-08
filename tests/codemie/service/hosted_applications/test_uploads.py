@@ -26,7 +26,7 @@ from sqlalchemy.dialects import postgresql
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.protocol import etag
-from codemie.repository.hosted_applications.contract import WriterLease, build_writer_lease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.filesystem import HostedFileStorage, _prefix
 from codemie.repository.hosted_applications.repository import HostedApplicationRepository
 from codemie.rest_api.models.user_management import UserDB, UserProject
@@ -326,8 +326,10 @@ class RecordingStorage(HostedFileStorage):
 def test_writer_lease_ends_at_the_earlier_of_lease_and_write_deadline():
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     near, far = now + timedelta(seconds=30), now + timedelta(seconds=900)
-    assert build_writer_lease(near, far, now, 7.5) == WriterLease(until=near, database_now=now, received_at=7.5)
-    assert build_writer_lease(far, near, now, 8.5).until == near
+    assert LeaseGrant.build(near, far, db_now=now, received_at=7.5) == LeaseGrant(
+        until=near, db_now=now, received_at=7.5
+    )
+    assert LeaseGrant.build(far, near, db_now=now, received_at=8.5).until == near
 
 
 @pytest.mark.asyncio
@@ -383,7 +385,7 @@ async def test_upload_writer_gets_claim_lease_and_renewals(upload_service, ident
     # The writer signs from these values: each must be the row's lease end, never a longer window.
     assert claims[0]["lease"].until == claim_rows[0]
     assert [lease.until for lease in beats] == beat_rows
-    assert all(lease.until - lease.database_now <= timedelta(seconds=30) for lease in [claims[0]["lease"], *beats])
+    assert all(lease.until - lease.db_now <= timedelta(seconds=30) for lease in [claims[0]["lease"], *beats])
 
 
 @pytest.mark.asyncio

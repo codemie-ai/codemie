@@ -40,5 +40,5 @@ class TestGithubConfig(unittest.TestCase):
         # Use invoke() instead of execute() to go through _run() which validates
         result = tool.invoke({"query": query})
 
-        # Empty token results in GitHub API authentication error
-        self.assertIn("GitHub API request failed", result)
+        # The core refuses an empty token before any request is sent
+        self.assertIn("no credential for this request: token is missing", result)

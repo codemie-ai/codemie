@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.filesystem import StoredObject
 from codemie.repository.hosted_applications.object_storage import (
     FENCES_ROOT,
@@ -84,7 +84,7 @@ class FencedPrefixWriter(_PrefixWriter):
         prefix: str,
         byte_limit: int,
         object_limit: int,
-        lease: WriterLease | None,
+        lease: LeaseGrant | None,
     ):
         super().__init__(storage, prefix, byte_limit, object_limit, lease)
         self.token = uuid4().hex

@@ -15,6 +15,9 @@
 from codemie_tools.base.models import ToolMetadata
 from .models import GithubConfig
 
+GITHUB_API_BASE = "https://api.github.com"
+"""The API base the default description and ``GithubInput`` name; a configuration with another base renames it."""
+
 GITHUB_TOOL = ToolMetadata(
     name="github",
     description="""
@@ -118,3 +121,8 @@ GITHUB_TOOL = ToolMetadata(
     settings_config=True,
     config_class=GithubConfig,
 )
+
+
+def github_tool_description(api_base: str) -> str:
+    """The tool description with the API base of the configuration in place of the github.com one."""
+    return GITHUB_TOOL.description.replace(GITHUB_API_BASE, api_base)

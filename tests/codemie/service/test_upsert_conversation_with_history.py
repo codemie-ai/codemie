@@ -100,7 +100,10 @@ def test_resolve_import_source_mapping(client_type, cli_header, expected):
 @patch("codemie.rest_api.routers.conversation.history.config.CONVERSATION_HISTORY_UPSERT_NOOP_ENABLED", False)
 @patch("codemie.rest_api.routers.conversation.history.ConversationService.upsert_conversation_with_history")
 @patch("codemie.rest_api.routers.conversation.history.Conversation.find_by_id", return_value=None)
-def test_upsert_history_resolves_headers_before_calling_service(mock_find, mock_upsert, headers, expected, mock_user):
+@patch("codemie.rest_api.models.conversation.Conversation.find_owner_ref", return_value=None)
+def test_upsert_history_resolves_headers_before_calling_service(
+    _mock_owner_ref, mock_find, mock_upsert, headers, expected, mock_user
+):
     mock_upsert.return_value = {
         "conversation_id": "conv-1",
         "new_messages": 1,

@@ -59,9 +59,12 @@ def test_create_assistant_refusal_carries_location_hint():
 
 
 def test_update_assistant_refusal_carries_location_hint():
+    # A plain, unlisted stored row: the kind and listing checks of the save pass and the MCP refusal is reached.
+    stored = MagicMock(is_global=False, marketplace_status=None)
     with (
         patch.object(router, "project_access_check"),
-        patch.object(router, "get_assistant_by_id_or_raise", return_value=MagicMock()),
+        patch.object(router, "get_assistant_by_id_or_raise", return_value=stored),
+        patch.object(router, "check_kind_settings_on_save"),
         patch.object(router, "check_user_can_access_assistant"),
         patch.object(router.AssistantShareService, "ensure_no_personal_integration_if_shared"),
         patch.object(router, "_validate_remote_entities_and_raise"),

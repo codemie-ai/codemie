@@ -439,3 +439,14 @@ async def test_empty_stream_frame_is_skipped(agent_card_streaming, sample_reques
     calls = []
     await connection.send_task(sample_request, lambda arg, card: calls.append(arg))
     assert [c.status.state for c in calls] == [TaskState.SUBMITTED, TaskState.COMPLETED]
+
+
+@pytest.mark.asyncio
+async def test_cancel_asks_the_remote_to_cancel_the_task_through_the_same_client_as_send():
+    connection = RemoteAgentConnections(_card(True))
+    connection.agent_client = MagicMock()
+    connection.agent_client.cancel_task = AsyncMock()
+
+    await connection.cancel("task-7")
+
+    connection.agent_client.cancel_task.assert_awaited_once_with({"id": "task-7"})

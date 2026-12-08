@@ -102,6 +102,24 @@ def test_send_conversation_metric_omits_money_when_pending(mock_send_count_metri
 
 
 @patch.object(ConversationMonitoringService, "send_count_metric")
+def test_send_conversation_metric_emits_null_tokens_when_unset(mock_send_count_metric, mock_user, mock_assistant):
+    """A pending turn has no tokens yet: the metric says null, not a fabricated 0."""
+    ConversationMonitoringService.send_conversation_metric(
+        user=mock_user,
+        assistant=mock_assistant,
+        tokens_usage=TokensUsage(input_tokens=None, output_tokens=None, money_spent=0.0, money_spent_pending=True),
+        time_elapsed=1.0,
+        conversation_id="conv-1",
+        llm_model="gpt-4",
+        status=ConversationStatus.SUCCESS,
+    )
+
+    attributes = mock_send_count_metric.call_args.kwargs["attributes"]
+    assert attributes[MetricsAttributes.INPUT_TOKENS] is None
+    assert attributes[MetricsAttributes.OUTPUT_TOKENS] is None
+
+
+@patch.object(ConversationMonitoringService, "send_count_metric")
 def test_send_conversation_metric_includes_money_when_settled(mock_send_count_metric, mock_user, mock_assistant):
     """A settled TokensUsage still emits the money attribute with its value."""
     settled_tokens_usage = TokensUsage(

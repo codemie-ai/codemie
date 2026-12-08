@@ -37,6 +37,11 @@ from codemie.rest_api.models.assistant import (
     AssistantOrigin,
     IntegrationValidationResult,
 )
+from codemie.rest_api.routers.assistant.save_checks import (
+    check_kind_settings_on_save,
+    merged_update,
+    require_type_fields_on_create,
+)
 from codemie.rest_api.routers.assistant._shared import (
     _index_marketplace_assistant,
     _raise_assistant_operation_error,
@@ -307,7 +312,9 @@ def create_assistant(request: AssistantRequest, user: User = Depends(authenticat
     from codemie.service.llm.model_availability_service import ModelAvailabilityService
     from codemie.core.exceptions import ModelNotWhitelistedException
 
+    require_type_fields_on_create(request)
     project_access_check(user, request.project)
+    check_kind_settings_on_save(request, user)
 
     if masked_fields := find_masked_fields(request.mcp_servers):
         raise masked_secrets_error(masked_fields)
@@ -508,6 +515,11 @@ def update_assistant(
     check_user_can_access_assistant(user, assistant, "update", Action.WRITE)
     AssistantShareService.ensure_no_personal_integration_if_shared(assistant_id, request)
     _validate_remote_entities_and_raise(assistant)
+    from codemie.service.assistant.assistant_version_service import AssistantVersionService
+
+    merged = merged_update(assistant, request)
+    check_kind_settings_on_save(merged, user)
+    AssistantVersionService.ensure_listing_allows(assistant, merged)
 
     validation_response = _update_validation_response(request, user, assistant_id)
     if validation_response:

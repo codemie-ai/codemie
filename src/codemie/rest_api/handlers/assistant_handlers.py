@@ -73,6 +73,12 @@ from codemie.rest_api.a2a.types import (
 )
 from codemie.rest_api.a2a.utils import convert_to_task_request, convert_to_base_model_response
 from codemie.rest_api.handlers.execution_model import RequestExecutionModel
+from codemie.rest_api.handlers.remote_stream_stop import (
+    _REMOTE_CANCEL_TIMEOUT_S,
+    RemoteStreamCall,
+    register_stoppable,
+    run_remote_call,
+)
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.models.conversation import Conversation
@@ -89,12 +95,10 @@ from codemie.service.conversation.history_projection_service import (
     NATIVE_TOOLS_MODE,
     PLAIN_CHAT_MODE,
     TEXT_LEDGER_MODE,
-    TOOL_REPLAY_TYPE,
     ConversationHistoryProjectionService,
 )
 from codemie.service.background_tasks_service import BackgroundTasksService
 from codemie.service.constants import (
-    AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KEY,
     AI_AGENT_QUEUE_POLL_TIMEOUT_SECONDS_KEY,
 )
 from codemie.service.agent_workspace_service import AgentWorkspaceService
@@ -109,11 +113,16 @@ from codemie.rest_api.handlers.tool_call_resume import (
 from codemie.service.conversation_service import ConversationService, UpsertChatHistoryParams, _guard_finished
 from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.llm_service.llm_service import llm_service
+from codemie.service.external_agent import frames, turns
+from codemie.service.external_agent.kinds import RunPath, ensure_runs
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.configs.pyroscope_config import pyroscope_profile
 
 # Constants
 ACCESS_DENIED_MESSAGE = "Access denied"
+# Seconds an A2A stream's reader waits, before it releases the turn, for its remote worker to finish: the worker
+# awaits the stop's best-effort remote cancel (``_REMOTE_CANCEL_TIMEOUT_S``), plus a margin for the loop to end.
+_A2A_WORKER_DONE_TIMEOUT_S = _REMOTE_CANCEL_TIMEOUT_S + 1.0
 
 
 def _is_empty_answer_result(result: Any) -> bool:
@@ -198,13 +207,7 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
         The 403 is raised BEFORE any history read, so structured-answer intake cannot
         become an existence/answered-state oracle for another user's conversation.
         """
-        conversation = Conversation.find_by_id(conversation_id) if conversation_id else None
-        if conversation and not Ability(self.user).can(Action.READ, conversation):
-            raise ExtendedHTTPException(
-                code=status.HTTP_403_FORBIDDEN,
-                message=ACCESS_DENIED_MESSAGE,
-                details=f"You don't have permission to access conversation {conversation_id}.",
-            )
+        conversation = self._load_readable_conversation(conversation_id) if conversation_id else None
         return conversation.history if conversation else []
 
     def _validate_a2ui_action(self, request: AssistantChatRequest) -> None:
@@ -257,11 +260,24 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
         if not Ability(self.user).can(Action.READ, conversation):
             self._deny_conversation_access(conversation, conversation_id)
 
+    def _load_readable_conversation(self, conversation_id: str) -> Conversation | None:
+        """Load a conversation for the chat path, checking READ on the raw row BEFORE history expansion.
+
+        Expansion (``Conversation.find_by_id``) may fold events and write the fold cache,
+        so it must never run for a conversation the user cannot read. READ is checked on the
+        primary-key row (``find_owner_ref``), the same row the expanding loader returns.
+        """
+        raw = Conversation.find_owner_ref(conversation_id)
+        if raw is None:
+            return None
+        self._require_conversation_read(raw, conversation_id)
+        return Conversation.find_by_id(conversation_id)
+
     def _guard_conversation_not_finished(self, request: AssistantChatRequest) -> None:
         """Reject requests that target a finished conversation before inference starts; end a pending pause."""
         if not request.conversation_id:
             return
-        conversation = Conversation.find_by_id(request.conversation_id)
+        conversation = self._load_readable_conversation(request.conversation_id)
         if not conversation:
             return
         self._require_conversation_read(conversation, request.conversation_id)
@@ -295,7 +311,7 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
             return
 
         # Retrieve existing conversation using the same pattern as the router
-        conversation = Conversation.find_by_id(request.conversation_id)
+        conversation = self._load_readable_conversation(request.conversation_id)
 
         if not conversation:
             logger.debug(f"Conversation {request.conversation_id} not found for user {self.user.id}")
@@ -351,7 +367,7 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
         if not request.conversation_id:
             return
 
-        conversation = Conversation.find_by_id(request.conversation_id)
+        conversation = self._load_readable_conversation(request.conversation_id)
 
         if not conversation:
             logger.debug(f"Conversation {request.conversation_id} not found for user {self.user.id}")
@@ -483,6 +499,7 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
                 user_message_received_at=data.user_message_received_at,
                 a2ui_envelopes=data.a2ui_envelopes,
                 request_id=self.request_uuid,
+                history_key=self.history_key,
                 background_tasks=self.background_tasks,
                 in_progress=data.in_progress,
                 client_source=self.client_source,
@@ -495,76 +512,16 @@ class AssistantRequestHandler(ToolCallResumeMixin, ABC):
 
     @staticmethod
     def _build_routing(thought: dict) -> RoutingInfo | None:
-        """Build a RoutingInfo from a persisted thought dict's nested 'routing' sub-dict.
-
-        Pre-migration persisted thoughts (flat keys) have no 'routing' sub-dict and
-        yield None here — acceptable, no history migration.
-        """
-        routing = thought.get('routing') or {}
-        if not routing:
-            return None
-        return RoutingInfo(
-            routed_model=routing.get('routed_model'),
-            routed_model_label=routing.get('routed_model_label')
-            or llm_service.get_model_label(routing.get('routed_model')),
-            classifier_cost_usd=routing.get('classifier_cost_usd'),
-        )
+        """Build a RoutingInfo from a persisted thought dict's nested 'routing' sub-dict (see `turns.build_routing`)."""
+        return turns.build_routing(thought)
 
     @staticmethod
     def _filter_thoughts(thoughts: List[Thought]):
-        if not AssistantRequestHandler._is_conversation_replay_v2_enabled():
-            return [
-                Thought(
-                    id=thought.get('id'),
-                    parent_id=thought.get('parent_id'),
-                    message=thought.get('message'),
-                    author_name=thought.get('author_name'),
-                    author_type=thought.get('author_type'),
-                    children=thought.get('children') if thought.get('children') else [],
-                    input_text=thought.get('input_text', ''),
-                    error=thought.get('error', False),
-                    aborted=thought.get('aborted', False),
-                    interrupted=thought.get('interrupted', False),
-                    routing=AssistantRequestHandler._build_routing(thought),
-                )
-                for thought in thoughts
-                if thought.get('message', '') or thought.get('aborted', False) or thought.get('interrupted', False)
-            ]
-
-        return [
-            Thought(
-                id=thought.get('id'),
-                parent_id=thought.get('parent_id'),
-                message=thought.get('message'),
-                author_name=thought.get('author_name'),
-                author_type=thought.get('author_type'),
-                children=thought.get('children') if thought.get('children') else [],
-                input_text=thought.get('input_text', ''),
-                error=thought.get('error', False),
-                aborted=thought.get('aborted', False),
-                interrupted=thought.get('interrupted', False),
-                metadata=thought.get('metadata') or {},
-                output_format=thought.get('output_format'),
-                in_progress=thought.get('in_progress', False),
-                routing=AssistantRequestHandler._build_routing(thought),
-            )
-            for thought in thoughts
-            if (
-                thought.get('message')
-                or thought.get('input_text')
-                or thought.get('error', False)
-                or thought.get('aborted', False)
-                or thought.get('interrupted', False)
-                or (thought.get('metadata') or {}).get('replay_type') == TOOL_REPLAY_TYPE
-            )
-        ]
+        return turns.filter_thoughts(thoughts, AssistantRequestHandler._is_conversation_replay_v2_enabled())
 
     @staticmethod
     def _is_conversation_replay_v2_enabled() -> bool:
-        return DynamicConfigService.get_bool_value_safe(
-            AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KEY,
-            default=config.AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED,
-        )
+        return turns.is_replay_v2_enabled()
 
     def _get_queue_poll_timeout_seconds(self) -> int:
         return max(
@@ -1441,12 +1398,17 @@ class A2AAssistantHandler(AssistantRequestHandler):
         )
 
         answer_streamed = False
-        remote_responded = threading.Event()
+        # worker_done: the remote thread ended, after a stop's best-effort remote cancel (see _drain_stream)
+        remote_responded, worker_done = threading.Event(), threading.Event()
         version_error: list[A2AProtocolVersionError] = []
+        remote = RemoteStreamCall(self.remote_connection, task_request.params.message.taskId, self.agent_card.name)
+
+        generations = register_stoppable(generator_queue, request.conversation_id, remote, remote_responded)
 
         # Define a callback that will format and send responses to the generator_queue
         def task_callback(task_arg: TaskCallbackArg, agent_card: AgentCard):
             nonlocal answer_streamed
+            remote.saw_frame(task_arg)
             status_ = getattr(task_arg, "status", None)
             # RemoteAgentConnections first reports a local SUBMITTED placeholder carrying the outgoing message
             if not (status_ and status_.message is task_request.params.message):
@@ -1466,19 +1428,14 @@ class A2AAssistantHandler(AssistantRequestHandler):
                 if response_data and not response_data.last and response_data.thought and not answer_streamed:
                     # Workaround to extract final thoughts to GenerationResult if agent require additional input
                     generator_queue.send(
-                        StreamedGenerationResult(
-                            generated=response_data.thought.message,
-                            time_elapsed=time() - execution_start,
-                            generated_chunk="",
-                            last=True,
-                        ).model_dump_json()
+                        frames.final_frame(response_data.thought.message, time() - execution_start).model_dump_json()
                     )
                 generator_queue.close()
             return task_arg
 
         def run_remote() -> None:
             try:
-                asyncio.run(self.remote_connection.send_task(task_request.params, task_callback))
+                asyncio.run(run_remote_call(self.remote_connection, task_request.params, task_callback, remote))
             except A2AProtocolVersionError as e:
                 logger.error(f"Remote A2A agent rejected the protocol version. Agent: {self.agent_card.name}. {e}")
                 if remote_responded.is_set():
@@ -1495,6 +1452,8 @@ class A2AAssistantHandler(AssistantRequestHandler):
                 # A remote stream may end without a final update; never leave the consumer waiting.
                 generator_queue.close()
                 remote_responded.set()
+                # Set last: run_remote_call returned, so a stop's remote cancel was awaited (or timed out).
+                worker_done.set()
 
         # The remote call runs on its own thread so chunks reach the UI while it runs and the server loop is free.
         threading.Thread(target=contextvars.copy_context().run, args=(run_remote,), daemon=True).start()
@@ -1503,6 +1462,9 @@ class A2AAssistantHandler(AssistantRequestHandler):
         # while an HTTP status can still be returned.
         remote_responded.wait()
         if version_error:
+            # The turn's start ends the turn on this raise: the registration goes without its end hook.
+            generations.drop_on_end(self.request_uuid)
+            generations.unregister(request.conversation_id, generator_queue)
             raise ExtendedHTTPException(
                 code=status.HTTP_400_BAD_REQUEST,
                 message="Remote A2A agent does not support the required protocol version",
@@ -1512,12 +1474,55 @@ class A2AAssistantHandler(AssistantRequestHandler):
 
         return StreamingResponse(
             content=self._drain_stream(
-                generator_queue, request, execution_start, include_tool_errors, error_detail_level
+                generator_queue,
+                request,
+                execution_start,
+                include_tool_errors,
+                error_detail_level,
+                worker_done=worker_done,
             ),
             media_type=NDJSON_MEDIA_TYPE,
         )
 
     async def _drain_stream(
+        self,
+        generator_queue: ThreadedGenerator,
+        request: AssistantChatRequest,
+        execution_start: float,
+        include_tool_errors: bool = False,
+        error_detail_level: ErrorDetailLevel = ErrorDetailLevel.STANDARD,
+        *,
+        worker_done: threading.Event | None = None,
+    ):
+        """Yield the stream's chunks, then unregister its generator however the stream ends (which ends the turn).
+
+        The turn is released after the history save (inside ``_drain_chunks``) and after the remote worker finished,
+        or after ``_A2A_WORKER_DONE_TIMEOUT_S``: the remote cancel stays best effort and never blocks the release.
+        This ``finally`` runs inside an async generator on the event loop, so the wait goes to a thread; a
+        cancellation of the wait (Stop, client disconnect) still reaches the inner ``finally`` and unregisters.
+        After a stop ``GenerationManager.abort`` has already discarded the generator, so a later turn-owner settle
+        of the flagged row may clear it during this wait; otherwise the row answers 409 until the release below.
+        """
+        from codemie.service.generation_manager import GenerationManager
+
+        try:
+            async for chunk in self._drain_chunks(
+                generator_queue, request, execution_start, include_tool_errors, error_detail_level
+            ):
+                yield chunk
+        finally:
+            try:
+                if worker_done is not None and not await asyncio.to_thread(
+                    worker_done.wait, _A2A_WORKER_DONE_TIMEOUT_S
+                ):
+                    logger.warning(
+                        f"Remote A2A worker did not finish within {_A2A_WORKER_DONE_TIMEOUT_S}s; releasing the turn. "
+                        f"Agent: {self.agent_card.name}"
+                    )
+            finally:
+                GenerationManager().unregister(request.conversation_id, generator_queue)
+
+    async def _drain_chunks(
         self,
         generator_queue: ThreadedGenerator,
         request: AssistantChatRequest,
@@ -1540,7 +1545,13 @@ class A2AAssistantHandler(AssistantRequestHandler):
                 break
             if value is StopIteration:
                 final_chunk = self._finish_stream(
-                    generator_queue, request, execution_start, response, answer_chunks, final_sent
+                    generator_queue,
+                    request,
+                    execution_start,
+                    response,
+                    answer_chunks,
+                    final_sent,
+                    aborted=generator_queue.cancellation_reason is CancellationReason.ABORTED_BY_USER,
                 )
                 if final_chunk:
                     yield final_chunk
@@ -1581,7 +1592,7 @@ class A2AAssistantHandler(AssistantRequestHandler):
         )
         return timeout_result.model_dump_json()
 
-    def _finish_stream(
+    def _finish_stream(  # noqa: PLR0913  # positional signature pinned by the frames golden test; aborted is kw-only
         self,
         generator_queue: ThreadedGenerator,
         request: AssistantChatRequest,
@@ -1589,17 +1600,28 @@ class A2AAssistantHandler(AssistantRequestHandler):
         response: StreamedGenerationResult,
         answer_chunks: list[str],
         final_sent: bool,
+        *,
+        aborted: bool = False,
     ) -> str | None:
-        """Persist the chat history; return the closing chunk when none was streamed yet."""
+        """Persist the chat history; return the closing chunk when none was streamed yet.
+
+        A user stop is no natural end: no closing chunk, and the partial reply is saved with the stop's status.
+        """
+        if aborted:
+            self.save_chat_history(
+                ChatHistoryData(
+                    execution_start=execution_start,
+                    request=request,
+                    response="".join(answer_chunks) or response.generated,
+                    thoughts=finalize_thoughts(generator_queue.thoughts),
+                    status=_resolve_turn_status_from_result(response, generator_queue.cancellation_reason),
+                )
+            )
+            return None
         final_chunk = None
         if answer_chunks and not final_sent:
             # The UI ends the message at the first `last` chunk, so send exactly one, at the end
-            response = StreamedGenerationResult(
-                generated="".join(answer_chunks),
-                generated_chunk="",
-                time_elapsed=time() - execution_start,
-                last=True,
-            )
+            response = frames.final_frame("".join(answer_chunks), time() - execution_start)
             final_chunk = response.model_dump_json()
         self.save_chat_history(
             ChatHistoryData(
@@ -1613,14 +1635,7 @@ class A2AAssistantHandler(AssistantRequestHandler):
 
     @staticmethod
     def _send_stream_error(generator_queue: ThreadedGenerator, error: Exception, execution_start: float) -> None:
-        generator_queue.send(
-            StreamedGenerationResult(
-                generated=f"Error: {error}",
-                time_elapsed=time() - execution_start,
-                generated_chunk="",
-                last=True,
-            ).model_dump_json()
-        )
+        generator_queue.send(frames.error_frame(error, time() - execution_start).model_dump_json())
 
     def _format_stream_update(
         self, task_arg: TaskCallbackArg, execution_start: float, answer_streamed: bool = False
@@ -1644,15 +1659,12 @@ class A2AAssistantHandler(AssistantRequestHandler):
                 if status_.state == TaskState.SUBMITTED:
                     input_text = thought_message
                     thought_message = ""
-                return StreamedGenerationResult(
-                    thought=Thought(
-                        id=str(uuid.uuid4()),
-                        author_name=self.agent_card.name,
-                        author_type="Agent",
-                        in_progress=True,
-                        message=thought_message,
-                        input_text=input_text,
-                    )
+                return frames.thought_frame(
+                    self.agent_card.name,
+                    "Agent",
+                    thought_message,
+                    in_progress=True,
+                    input_text=input_text,
                 )
         if isinstance(task_arg, Task) and task_arg.artifacts and is_final_update(task_arg) and not answer_streamed:
             # A final Task snapshot carries the answer as artifacts, unless they already streamed
@@ -1668,12 +1680,7 @@ class A2AAssistantHandler(AssistantRequestHandler):
         """An incremental answer chunk; `last` is sent once, when the stream ends."""
         if not texts:
             return None
-        text = " ".join(texts)
-        return StreamedGenerationResult(
-            generated_chunk=f"\n\n{text}" if separate else text,
-            time_elapsed=time() - execution_start,
-            last=False,
-        )
+        return frames.answer_chunk(" ".join(texts), time() - execution_start, separate=separate)
 
     @staticmethod
     def _text_parts(parts) -> list[str]:
@@ -1718,8 +1725,16 @@ class A2AAssistantHandler(AssistantRequestHandler):
         return model_response
 
 
-def get_request_handler(assistant: Assistant, user: User, request_uuid: str) -> AssistantRequestHandler:
-    """Factory function to create appropriate handler based on assistant type"""
+def get_request_handler(
+    assistant: Assistant, user: User, request_uuid: str, path: RunPath | None = RunPath.chat
+) -> AssistantRequestHandler:
+    """Factory function to create appropriate handler based on assistant type.
+
+    ``path`` is the run path the caller serves; a kind that does not run there is refused before a handler is
+    chosen. ``None`` skips the check (the error save and the resume route, which gates after its access check).
+    """
+    if path is not None:
+        ensure_runs(assistant, path)
     if assistant.type == AssistantType.A2A:
         return A2AAssistantHandler(assistant, user, request_uuid)
     if assistant.hedging_config is not None and customer_config.is_feature_enabled("requestHedging"):

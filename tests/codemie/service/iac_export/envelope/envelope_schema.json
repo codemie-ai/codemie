@@ -616,11 +616,11 @@
           "type": "string"
         },
         "disabled_context_tools": {
+          "default": [],
           "items": {
             "type": "string"
           },
-          "type": "array",
-          "default": []
+          "type": "array"
         },
         "enable_image_generation": {
           "anyOf": [
@@ -806,6 +806,17 @@
           "anyOf": [
             {
               "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
             },
             {
               "type": "null"

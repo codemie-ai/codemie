@@ -35,7 +35,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 
 CHUNK_BYTES = 1024 * 1024
 STORAGE_UNAVAILABLE_MESSAGE = "Application storage is unavailable"
@@ -206,7 +206,7 @@ class PrefixWriter:
         self.used_bytes, self.used_objects = used_bytes, used_objects
         self.closed = False
 
-    def renew(self, lease: WriterLease) -> None:
+    def renew(self, lease: LeaseGrant) -> None:
         """A filesystem writer holds a kernel lock, not a lease: nothing to renew."""
 
     async def _write(self, file, parent, chunks, expected_size, expected_digest, written):
@@ -343,7 +343,7 @@ class HostedFileStorage:
             ) from exc
 
     @asynccontextmanager
-    async def writer(self, prefix, *, byte_limit, object_limit, lease: WriterLease | None = None):
+    async def writer(self, prefix, *, byte_limit, object_limit, lease: LeaseGrant | None = None):
         # Every metadata/lock syscall runs in a joined worker thread: cancellation cannot leak the descriptor
         # or the exclusive prefix lock, and slow shared volumes never stall the event loop.
         lock = await joined_io(self._lock, prefix, cancel_dispose=os.close)

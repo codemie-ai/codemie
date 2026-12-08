@@ -28,9 +28,16 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from codemie.core.ability import Action
-from codemie.rest_api.models.assistant import Assistant, MCPServerDetails, PromptVariable, ToolDetails, ToolKitDetails
+from codemie.rest_api.models.assistant import (
+    Assistant,
+    MCPServerDetails,
+    PromptVariable,
+    ToolDetails,
+    ToolKitDetails,
+)
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.rest_api.routers.utils import check_user_can_access_assistant, get_assistant_by_id_or_raise
+from codemie.service.external_agent.kinds import config_owners, kind_of
 from codemie.service.iac_export.credential_ref import env_ref
 from codemie.service.iac_export.document import ExportDocument, ExportError, ExportMeta
 from codemie.service.iac_export.redaction import (
@@ -138,6 +145,7 @@ class AssistantSpec(BaseModel):
     file_attachment_enabled: bool | None = None
     prompt_variables: list[PromptVariableSpec] = Field(default_factory=list)
     tool_permissions: ToolPermissionsSpec | None = None
+    type: str | None = None  # only for a registered kind
 
 
 def _setting_id(setting: SettingsBase | None) -> str | None:
@@ -156,7 +164,18 @@ def _collect_integration_ids(assistant: Assistant) -> list[str]:
         settings.extend(tool.settings for tool in toolkit.tools)
     for server in assistant.mcp_servers:
         settings.extend([server.settings, server.mcp_connect_auth_token])
-    return sorted({sid for sid in map(_setting_id, settings) if sid})
+    ids = {sid for sid in map(_setting_id, settings) if sid}
+    for kind in config_owners(assistant):
+        ids.update(kind.setting_ids(assistant))
+    return sorted(ids)
+
+
+def _kind_fields(a: Assistant, names: dict[str, str]) -> dict[str, Any]:
+    """The document fields a registered kind adds for its own config, or none."""
+    kind = kind_of(a)
+    if kind is None or kind.export_fields is None:
+        return {}
+    return kind.export_fields(a, names)
 
 
 def _tool_spec(tool: ToolDetails, names: dict[str, str]) -> ToolSpec:
@@ -315,6 +334,7 @@ def _build_spec(a: Assistant, resolver: NameResolver) -> AssistantSpec:
         toolkits=[_toolkit_spec(t, integrations) for t in a.toolkits or []],
         mcp_servers=[_mcp_server_spec(m, ident, integrations) for m in a.mcp_servers or []],
         prompt_variables=[_prompt_variable_spec(v) for v in a.prompt_variables or []],
+        **_kind_fields(a, integrations),
     )
 
 

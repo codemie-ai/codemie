@@ -19,33 +19,15 @@ from pydantic import BaseModel, model_validator, Field
 
 from codemie.configs.customer_config import customer_config
 
+# The config base model and its helpers live in the integration core; re-exported here for their users.
+from codemie_integrations.config.base import (  # noqa: F401
+    CodeMieToolConfig,
+    CredentialTypes,
+    FileConfigMixin,
+    RequiredField,
+)
+
 get_tool_default = customer_config.get_tool_default
-
-
-def RequiredField(default="", **kwargs):
-    """
-    Field that must be provided at runtime (lazy validation).
-
-    This helper marks a field as required for tool execution, even though
-    it has a default value to allow initialization with empty config.
-
-    Args:
-        default: Default value (typically "" for lazy validation pattern)
-        **kwargs: Additional Field parameters
-
-    Returns:
-        Field: Pydantic Field with required_at_runtime metadata
-
-    Example:
-        url: Optional[str] = RequiredField(
-            description="Service URL",
-            json_schema_extra={"placeholder": "https://example.com"}
-        )
-    """
-    json_schema_extra = kwargs.get('json_schema_extra', {})
-    json_schema_extra['required_at_runtime'] = True
-    kwargs['json_schema_extra'] = json_schema_extra
-    return Field(default=default, **kwargs)
 
 
 class ToolMetadata(BaseModel):
@@ -62,56 +44,6 @@ class ToolMetadata(BaseModel):
         if self.settings_config and self.config_class is None:
             raise ValueError("config_class must be provided when settings_config is True")
         return self
-
-
-class CredentialTypes(str, Enum):
-    """
-    Credential types for tool configurations.
-    This enum defines all supported credential/authentication types for tools.
-    """
-
-    # User settings
-    JIRA = "Jira"
-    CONFLUENCE = "Confluence"
-    GIT = "Git"
-    SVN = "SVN"
-    KUBERNETES = "Kubernetes"
-    AWS = "AWS"
-    GCP = "GCP"
-    KEYCLOAK = "Keycloak"
-    AZURE = "Azure"
-    ELASTIC = "Elastic"
-    OPEN_API = "OpenAPI"
-    PLUGIN = "Plugin"
-    FILE_SYSTEM = "FileSystem"
-    SCHEDULER = "Scheduler"
-    WEBHOOK = "Webhook"
-    EMAIL = "Email"
-    AZURE_DEVOPS = "AzureDevOps"
-    SONAR = "Sonar"
-    SQL = "SQL"
-    TELEGRAM = "Telegram"
-    ZEPHYR_SCALE = "ZephyrScale"
-    _ZEPHYR_CLOUD = "ZephyrCloud"  # Deprecated
-    XRAY = "Xray"
-    SERVICENOW = "ServiceNow"
-    REPORT_PORTAL = "ReportPortal"
-    ENVIRONMENT_VARS = "MCP"
-    AUTH_TOKEN = "AuthToken"
-    A2A = "A2A"  # Assistant-to-Assistant integration
-    LITE_LLM = "LiteLLM"
-    SHAREPOINT = "SharePoint"
-    XWIKI = "XWiki"
-    GOOGLE_OAUTH = "GoogleOAuth"
-    # EPMCDME-14586/14587: Jira/Confluence/GitLab OAuth are no longer standalone credential types.
-    # They are folded into the existing Jira/Confluence/Git types, marked by auth_type=oauth in
-    # credential_values. Existing rows are rewritten by the data migration; see
-    # codemie.service.oauth.folded_credentials.
-
-    # Project settings
-    DIAL = "DIAL"
-    MS_TEAMS = "MSTeams"
-    MS_EXCHANGE = "MSExchange"
 
 
 class ToolSet(str, Enum):
@@ -200,22 +132,3 @@ class ToolKit(BaseModel):
 class ToolOutputFormat(str, Enum):
     TEXT = "text"
     MARKDOWN = "markdown"
-
-
-class FileConfigMixin(BaseModel):
-    """Mixin for tool configs that support file operations."""
-
-    input_files: Optional[List[Any]] = Field(default=None, exclude=True)
-
-
-class CodeMieToolConfig(BaseModel):
-    """
-    Base Pydantic class for CodeMie tool configuration.
-
-    All tool configs should inherit from this class and define their credential_type.
-    The credential_type field should be overridden in subclasses with frozen=True to prevent modification.
-    """
-
-    credential_type: Optional[CredentialTypes] = Field(
-        default=None, description="Credential type for this configuration", exclude=True, frozen=True
-    )

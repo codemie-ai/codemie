@@ -327,3 +327,145 @@ def test_send_after_close_does_not_reach_subscribers(generator):
     generator.send('chunk_after_close')
     assert sub_q.empty()
     assert generator._history_chunks == []
+
+
+def test_stamper_stamps_main_queue_history_and_subscriber_with_the_chunk_index(generator):
+    calls = []
+
+    def stamper(data, index):
+        calls.append((data, index))
+        return f'{index}|{data}'
+
+    generator.stamper = stamper
+    _, sub_q, _ = generator.subscribe()
+
+    generator.send('a')
+    generator.send('b')
+
+    assert calls == [('a', 0), ('b', 1)]
+    assert generator._history_chunks == ['0|a', '1|b']
+    assert [generator.queue.get_nowait(), generator.queue.get_nowait()] == ['0|a', '1|b']
+    assert [sub_q.get_nowait(), sub_q.get_nowait()] == ['0|a', '1|b']
+
+
+def test_send_without_stamper_is_unchanged(generator):
+    _, sub_q, _ = generator.subscribe()
+
+    generator.send('raw')
+
+    assert generator.stamper is None
+    assert generator.history_key is None
+    assert generator.hide_tool_output is None
+    assert generator._history_chunks == ['raw']
+    assert generator.queue.get_nowait() == 'raw'
+    assert sub_q.get_nowait() == 'raw'
+
+
+def test_stamper_runs_before_the_thought_is_parsed(generator):
+    generator.stamper = lambda data, index: json.dumps({**json.loads(data), 'frame_id': f'f:{index}'})
+
+    generator.send(json.dumps({'thought': {'id': 't1', 'message': 'm'}}))
+
+    assert json.loads(generator.queue.get_nowait())['frame_id'] == 'f:0'
+    assert generator.thoughts[0]['id'] == 't1'
+
+
+def test_subscribe_notifier_is_called_once_per_chunk_and_once_on_close(generator):
+    notified = []
+    _, sub_q, _ = generator.subscribe(lambda: notified.append(sub_q.qsize()))
+
+    generator.send('a')
+    generator.send('b')
+    assert notified == [1, 2]
+
+    generator.close()
+    assert notified == [1, 2, 3]
+    assert sub_q.get_nowait() == 'a'
+    assert sub_q.get_nowait() == 'b'
+    assert sub_q.get_nowait() is StopIteration
+
+
+def test_notifier_runs_outside_the_sub_lock_so_it_may_resubscribe(generator):
+    done = threading.Event()
+
+    def notify():
+        generator.subscribe()
+        done.set()
+
+    generator.subscribe(notify)
+    worker = threading.Thread(target=generator.send, args=('a',), daemon=True)
+    worker.start()
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert done.is_set()
+
+
+def test_a_raising_notifier_does_not_break_send_or_other_notifiers(generator):
+    other = []
+
+    def boom():
+        raise RuntimeError('secret chunk text')
+
+    _, bad_q, _ = generator.subscribe(boom)
+    _, good_q, _ = generator.subscribe(lambda: other.append(1))
+
+    generator.send('chunk')
+
+    assert generator.queue.get_nowait() == 'chunk'
+    assert bad_q.get_nowait() == 'chunk'
+    assert good_q.get_nowait() == 'chunk'
+    assert other == [1]
+
+
+def test_unsubscribe_drops_the_notifier(generator):
+    notified = []
+    _, sub_q, _ = generator.subscribe(lambda: notified.append(1))
+    generator.unsubscribe(sub_q)
+
+    generator.send('a')
+    generator.close()
+
+    assert notified == []
+
+
+def test_close_with_error_puts_error_then_stop_iteration_and_notifies_once(generator):
+    notified = []
+    _, sub_q, _ = generator.subscribe(lambda: notified.append(1))
+    error = ValueError('boom')
+
+    generator.close(error)
+
+    assert sub_q.get_nowait() is error
+    assert sub_q.get_nowait() is StopIteration
+    assert notified == [1]
+
+
+def test_a_close_hook_runs_once_with_the_reason_and_outside_the_close_lock(generator):
+    seen = []
+
+    def hook(reason):
+        assert generator._close_lock.acquire(
+            blocking=False
+        )  # a hook that closes or reads the generator cannot deadlock
+        generator._close_lock.release()
+        seen.append(reason)
+
+    generator.close_hook = hook
+
+    generator.close(reason="aborted_by_user")
+    generator.close(reason="again")
+
+    assert seen == ["aborted_by_user"]
+
+
+def test_a_failing_close_hook_does_not_stop_the_close(generator):
+    def hook(reason):
+        raise RuntimeError("boom")
+
+    generator.close_hook = hook
+
+    generator.close()
+
+    assert generator.is_closed()
+    assert generator.queue.get_nowait() is StopIteration

@@ -13,26 +13,11 @@
 # limitations under the License.
 
 from dataclasses import dataclass
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
-
-class PendingCallLocation(BaseModel):
-    """Where a waiting call of a sub-assistant sits: the step of the delegation into it."""
-
-    parent_thought_id: str
-
-
-class ToolCallPendingEvent(BaseModel):
-    pending_tool_call_id: str
-    tool_name: str
-    tool_args: dict
-    display_name: Optional[str] = None
-    history_index: Optional[int] = None
-    original_user_message: str = ""
-    all_tool_call_ids: list[str] = []
-    location: PendingCallLocation | None = None
+from codemie.core.tool_call_pending import PendingCallLocation, ToolCallPendingEvent  # noqa: F401
 
 
 class DecisionItem(BaseModel):
@@ -55,21 +40,49 @@ class DecisionItem(BaseModel):
 
 
 class StoredPendingToolCall(BaseModel):
-    """The pending row of a pause.
+    """A pause as its resume reads it: the pending row with the decision rows of its group.
 
     ``thoughts`` is the snapshot of the generator's thoughts, with every shown call's waiting step.
     ``payload`` carries ``carried_ids``: the allowed steps of an earlier pause still running at this one.
+    ``decisions`` maps a shown item's ``thought_id`` to the ``allow`` or ``deny`` recorded on its decision row (one at
+    a time, through the conversation's decide route); a new pause starts with none.
+    ``access`` maps an item's ``thought_id`` to ``read`` (its tool called it safe when the pause was written) or
+    ``write``; an item without one has unknown access.
+    ``group_id`` is the pause's group of decision rows and ``decision_ids`` maps a shown item's ``thought_id`` to its
+    row; both are set on a pause read back from storage.
     """
 
     items: list[DecisionItem]
+    group_id: str | None = None
+    decision_ids: dict[str, str] = {}
     root_assistant_id: str
     history_index: int | None = None
     original_user_message: str
     thoughts: list[dict[str, Any]]
     payload: dict[str, Any]
+    decisions: dict[str, Literal["allow", "deny"]] = {}
+    access: dict[str, Literal["read", "write"]] = {}
+
+    @field_validator("decisions", "access", mode="before")
+    @classmethod
+    def _empty_when_null(cls, value: Any) -> Any:
+        """A row written before the column existed holds NULL: nothing recorded."""
+        return {} if value is None else value
 
     def shown_items(self) -> list[DecisionItem]:
         return [item for item in self.items if item.shown]
+
+    def decisions_complete(self) -> bool:
+        """Every shown item has a recorded decision."""
+        return all(item.thought_id in self.decisions for item in self.shown_items())
+
+    def recorded_applied(self) -> "list[AppliedDecision]":
+        """Every item paired with its recorded action, for a resume whose body carries no decisions.
+
+        Raises:
+            ValueError: a shown item has no recorded decision
+        """
+        return applied_decisions(self.items, dict(self.decisions))
 
 
 @dataclass(frozen=True)

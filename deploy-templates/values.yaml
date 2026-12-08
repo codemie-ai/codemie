@@ -1138,7 +1138,7 @@ livenessProbe:
 
 readinessProbe:
   httpGet:
-    path: /v1/healthcheck
+    path: /v1/healthcheck/ready
     port: 8080
   # -- Minimum consecutive failures for the probe to be considered failed after having succeeded
   failureThreshold: 3

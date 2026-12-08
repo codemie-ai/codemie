@@ -316,7 +316,7 @@ A Helm chart for AI/Run API
 | proxyPool.service.port | int | `8080` | proxy-pool service port |
 | proxyPool.service.type | string | `"ClusterIP"` | proxy-pool service type |
 | readinessProbe.failureThreshold | int | `3` | Minimum consecutive failures for the probe to be considered failed after having succeeded |
-| readinessProbe.httpGet.path | string | `"/v1/healthcheck"` |  |
+| readinessProbe.httpGet.path | string | `"/v1/healthcheck/ready"` |  |
 | readinessProbe.httpGet.port | int | `8080` |  |
 | readinessProbe.initialDelaySeconds | int | `20` | Number of seconds after the container has started before probe is initiated |
 | readinessProbe.periodSeconds | int | `30` | How often (in seconds) to perform the probe |

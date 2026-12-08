@@ -68,3 +68,10 @@ def test_export_error_defaults_to_422():
     assert err.message == "bad"
     assert err.status_code == 422
     assert ExportError("x", status_code=404).status_code == 404
+
+
+def test_bearer_prose_in_a_string_does_not_fail_the_export():
+    doc = ExportDocument(
+        meta=_Meta(kind="assistant", version="v1"), spec=_Spec(name="a", description="Authenticate with a Bearer token")
+    )
+    assert b"Bearer token" in to_canonical_bytes(doc)

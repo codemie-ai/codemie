@@ -14,16 +14,27 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import Type, Any, Union
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import requests
 from langchain_core.tools import ToolException
 from pydantic import BaseModel, Field
 
 from codemie_tools.base.codemie_tool import CodeMieTool
+from codemie_integrations.api import IntegrationApi
+from codemie_integrations.rules.http_methods import http_method_is_safe
+from codemie_integrations.registry import api_for
+from codemie_integrations.values import (
+    ConsentRequired,
+    CredentialFacts,
+    CredentialPlan,
+    Origin,
+    Refusal,
+)
 from codemie_tools.base.http_result import HttpResult
-from codemie_tools.core.vcs.utils import _build_headers
+from codemie_tools.core.vcs.utils import _merge_custom_headers
 from .image_download import GitlabMultimodalResponse, build_image_response, detect_image_mime
 from .models import GitlabConfig
 from .tools_vars import GITLAB_TOOL
@@ -31,6 +42,25 @@ from .tools_vars import GITLAB_TOOL
 logger = logging.getLogger(__name__)
 
 GITLAB_DEFAULT_HEADERS = {"Accept": "application/json"}
+
+
+@dataclass(frozen=True)
+class _Target:
+    """A request target: the full URL to call, and its path and query at the origin."""
+
+    url: str
+    path: str
+    query: str
+
+
+class _ManagerTokenSource:
+    """The core's ``TokenSource`` over ``GitLabOAuthTokenManager``, which reads the token once, maps TMS errors to
+    HTTP errors and raises ``GitLabAuthRequiredException`` when consent is missing."""
+
+    def access_token(self, *, provider: str, integration_id: str, user_id: str) -> str | ConsentRequired:  # noqa: ARG002 - signature fixed by the protocol or callback
+        from codemie.service.gitlab_oauth.token_manager import GitLabOAuthTokenManager
+
+        return GitLabOAuthTokenManager().get_valid_access_token(integration_id, user_id)
 
 
 class GitlabInput(BaseModel):
@@ -94,7 +124,18 @@ class GitlabTool(CodeMieTool):
                 query = json.loads(query)
             except Exception:
                 return False
-        return self._http_method_is_safe(query)
+        if not isinstance(query, dict):
+            return False
+        method = query.get("method")
+        if not isinstance(method, str) or not method.strip():
+            return False
+        api = api_for(self.config)
+        if isinstance(api, Refusal):
+            return False
+        target = self._target(api, str(query.get("url") or ""))
+        if isinstance(target, str):
+            return False
+        return http_method_is_safe(method.strip().upper())
 
     def _parse_input(self, tool_input: str | dict, tool_call_id: str | None = None):
         """Treat a dict without ``query`` as the request itself, so ``execute`` reports what is wrong with it.
@@ -130,24 +171,31 @@ class GitlabTool(CodeMieTool):
             return requests.request(method=method, url=url, headers=headers, json=method_arguments)
         return requests.request(method=method, url=url, headers=headers, data=method_arguments)
 
-    @staticmethod
-    def _origin_of(url: str) -> str:
-        parsed = urlparse(url)
-        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    def _target(self, api: IntegrationApi, raw_url: str) -> "_Target | str":
+        """Resolve a relative or absolute URL against the configured GitLab URL.
 
-    def _build_url(self, raw_url: str) -> str | None:
-        """Prefix a relative URL with the configured GitLab URL; accept an absolute one only on the same origin.
-
-        Returns ``None`` for an absolute URL whose scheme, host or port differs from the configured GitLab URL,
-        so the access token is never sent to a foreign origin.
+        Returns the request target, or a message when an absolute URL carries userinfo or its origin is none of the
+        Api's origins, so the credential is never sent to a foreign origin.
         """
-        if not str(raw_url).lower().startswith(("http://", "https://")):
-            return f"{self.config.url.rstrip('/')}/{str(raw_url).lstrip('/')}"
-        if self._origin_of(raw_url) != self._origin_of(self.config.url):
-            return None
-        parsed = urlparse(raw_url)
-        url = f"{self._origin_of(self.config.url)}{parsed.path}"
-        return f"{url}?{parsed.query}" if parsed.query else url
+        if not raw_url.lower().startswith(("http://", "https://")):
+            url = f"{self.config.url.rstrip('/')}/{raw_url.lstrip('/')}"
+            parts = urlsplit(url)
+            return _Target(url, parts.path, parts.query)
+        try:
+            parts = urlsplit(raw_url)
+            origin = Origin(parts.scheme, parts.hostname or "", parts.port)
+        except ValueError:
+            return "GitLab tool: absolute URL rejected, it cannot be parsed."
+        if "@" in parts.netloc:
+            return "GitLab tool: absolute URL rejected, it must not carry userinfo."
+        if origin not in api.upstream().origins():
+            return (
+                f"GitLab tool: absolute URL rejected, origin {origin.url()} "
+                f"does not match the configured GitLab origin {api.upstream().primary.url()}. "
+                "Use a relative URL or an absolute URL on the configured GitLab host."
+            )
+        url = f"{origin.url()}{parts.path}"
+        return _Target(f"{url}?{parts.query}" if parts.query else url, parts.path, parts.query)
 
     def _validate_config(self) -> None:
         """Require `token` for PAT auth, but waive it for OAuth-backed configs.
@@ -163,22 +211,21 @@ class GitlabTool(CodeMieTool):
             return
         super()._validate_config()
 
-    def _resolve_access_token(self) -> str:
-        """Return a freshly minted access token.
+    def _credential(self, api: IntegrationApi) -> CredentialPlan:
+        """The credential plan of the tool: a Bearer token, as for the API route, on every path of the origin.
 
-        For OAuth-backed settings this consults the token manager on every call so
-        rotated refresh tokens (in-process or from another worker) are picked up
-        transparently. PAT-backed settings just return the stored token.
+        The tool also fetches same-origin non-API paths (``/group/proj/uploads/...`` images) with that token, so the
+        plan is asked for the API route, not for the request path. The OAuth token comes through the token manager.
         """
-        if self.config.auth_type == "oauth":
-            if not self.config.integration_id:
-                raise ToolException("GitLab OAuth configuration is incomplete: 'integration_id' is required.")
-            from codemie.service.gitlab_oauth.token_manager import GitLabOAuthTokenManager
+        api_path = f"{api.upstream().base_path}/api/v4/"
+        plan = api.credential(CredentialFacts(path=api_path), _ManagerTokenSource())
+        if isinstance(plan, ConsentRequired):
+            from codemie.core.exceptions import GitLabAuthRequiredException
 
-            return GitLabOAuthTokenManager().get_valid_access_token(
-                self.config.integration_id, self.config.acting_user_id
-            )
-        return self.config.token
+            raise GitLabAuthRequiredException(plan.integration_id)
+        if isinstance(plan, Refusal):
+            raise ToolException(f"GitLab tool: no credential for this request: {plan.reason}.")
+        return plan
 
     def execute(self, query: Union[str, dict[str, Any]], *args) -> str:
         """
@@ -217,18 +264,18 @@ class GitlabTool(CodeMieTool):
                 raise ToolException(
                     "GitLab tool: 'url' is required. Example: {\"method\": \"GET\", \"url\": \"/api/v4/user\", \"method_arguments\": {}}."
                 )
-            url = self._build_url(query.get('url'))
-            if url is None:
-                return (
-                    f"GitLab tool: absolute URL rejected, origin {self._origin_of(query.get('url'))} "
-                    f"does not match the configured GitLab origin {self._origin_of(self.config.url)}. "
-                    "Use a relative URL or an absolute URL on the configured GitLab host."
-                )
+            api = api_for(self.config)
+            if isinstance(api, Refusal):
+                raise ToolException(f"GitLab tool: the configuration is not usable: {api.reason}.")
+            target = self._target(api, str(query.get('url')))
+            if isinstance(target, str):
+                return target
+            url = target.url
             method_arguments = query.get("method_arguments", {})
 
             custom_headers = query.get('custom_headers')
-            access_token = self._resolve_access_token()
-            headers = _build_headers(GITLAB_DEFAULT_HEADERS, access_token, custom_headers)
+            plan = self._credential(api)
+            headers = {**GITLAB_DEFAULT_HEADERS, **_merge_custom_headers(custom_headers), **dict(plan.headers)}
             response = self._make_request(method, url, headers, method_arguments, stream=method == "GET")
 
             image_mime = self._image_mime_for(method, response, url)

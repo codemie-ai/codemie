@@ -1,0 +1,159 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Registry of the turn senders of ``POST /v1/conversations/{id}/messages`` and ``POST /v1/conversations/{id}/stop``:
+``assistant type -> TurnSender``, plus the default sender (the assistant chat) for every other type.
+
+The conversation side owns the registry and never imports a sender; the product that owns an assistant type fills it
+at start-up (the CodeMinion bridge registers ``CodeMinion``; app start-up sets the default). A sender delivers the
+message, refusing with an ``ExtendedHTTPException`` before any byte is streamed, starts the turn on the server and
+returns its frames as NDJSON lines in the assistant streaming format. It continues a turn whose decision group was
+completed (``continue_after``, the one continuation path of ``/decisions``, AC19); a sender that has no such method
+streams nothing there (a registered sender may predate it). It also stops whatever it runs in a conversation
+(``stop``): the stop route asks every sender (``all_senders``), so a stop stops whoever is answering (AR-4).
+
+A message is the whole typed chat request (``TurnMessage.chat``: text, attachments, model and options), handed to the
+sender unchanged. A sender that cannot honour a part refuses the message (``refuse_unsupported``) instead of dropping
+the part (AR-10). Every request field the client set is a part (``message_parts``), except the fields the send route
+sets itself (``ROUTE_FIELDS``), the client's context the server keeps on its own (``CONTEXT_FIELDS``) and a value that
+asks for nothing (unset, empty or the field's default). The default sender, the assistant chat, honours the whole
+request and refuses no part.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
+
+from codemie.core.exceptions import ExtendedHTTPException
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+    from codemie.core.models import AssistantChatRequest
+    from codemie.rest_api.security.user import User
+    from codemie.service.conversation.decisions import DecideOutcome, DecisionContext
+
+UNSUPPORTED_MSG = "The assistant cannot take this part of the message"
+# The part names of the request fields that have one of their own; every other field is a part by its field name.
+PART_TEXT = "text"
+PART_ATTACHMENTS = "attachments"
+PART_MODEL = "model"
+_PART_NAMES = {"text": PART_TEXT, "content_raw": PART_TEXT, "file_names": PART_ATTACHMENTS, "llm_model": PART_MODEL}
+# The fields the send route sets on every message (``routers/conversation/send.py``): never the client's part.
+ROUTE_FIELDS = frozenset({"conversation_id", "stream", "background_task"})
+# The client's copy of the chat it sends with every message (the history and the position it expects): the server
+# keeps both itself, so a sender honours them by its own history. An edit or regenerate of an earlier message is not
+# told apart here: the client sends the same fields for it.
+CONTEXT_FIELDS = frozenset({"history", "history_index", "a2ui_supported_catalogs"})
+
+
+@dataclass(frozen=True)
+class TurnMessage:
+    """One message sent to a conversation: its id, the assistant it addresses, the sender, the whole chat request
+    (``chat``) and the error options of the response."""
+
+    conversation_id: str
+    assistant: Any
+    user: User
+    chat: AssistantChatRequest
+    request: Request
+    include_tool_errors: bool = False
+    error_detail_level: Any = None
+
+    @property
+    def text(self) -> str:
+        return self.chat.text or ""
+
+
+def message_parts(chat: AssistantChatRequest) -> set[str]:
+    """The parts a chat request carries: each field the client set (``model_fields_set``) to a value that asks for
+    something, by its part name (``text``, ``attachments`` for ``file_names``, ``model`` for ``llm_model``, else the
+    field name). Not parts: the route's fields, the client's context and a value that asks for nothing (``_asks``)."""
+    parts: set[str] = set()
+    for name in chat.model_fields_set - ROUTE_FIELDS - CONTEXT_FIELDS:
+        field = type(chat).model_fields.get(name)
+        if field is not None and _asks(getattr(chat, name), field.get_default(call_default_factory=True)):
+            parts.add(_PART_NAMES.get(name, name))
+    return parts
+
+
+def _asks(value: Any, default: Any) -> bool:
+    """Whether a field set to ``value`` asks for anything: not its default, and not blank (None, False or empty) where
+    its default is blank too (``mcp_server_single_usage = false`` asks for nothing; ``save_history = false`` does)."""
+    return value != default and not (_blank(value) and _blank(default))
+
+
+def _blank(value: Any) -> bool:
+    return value is None or value is False or (isinstance(value, str | list | dict | tuple) and not value)
+
+
+def refuse_unsupported(message: TurnMessage, supported: set[str]) -> None:
+    """Refuse (422, ``details.reason = unsupported``) a message carrying a part the sender cannot honour."""
+    unsupported = sorted(message_parts(message.chat) - supported)
+    if unsupported:
+        raise ExtendedHTTPException(
+            code=422,
+            message=UNSUPPORTED_MSG,
+            details={"reason": "unsupported", "parts": unsupported},
+        )
+
+
+class TurnSender(Protocol):
+    async def send(self, message: TurnMessage) -> AsyncIterator[str]:
+        """Deliver ``message`` and return its turn's NDJSON lines; raise ``ExtendedHTTPException`` to refuse it."""
+        ...
+
+    async def continue_after(self, outcome: DecideOutcome, context: DecisionContext) -> AsyncIterator[str]:
+        """Continue the turn the decision's completed group paused (``outcome.group_complete``), for a first decision
+        and a same-action repeat alike, and return its NDJSON lines; the turn is started before it returns. Raise
+        ``TurnRunning`` when a live turn holds the conversation, ``ExtendedHTTPException`` to refuse it."""
+        ...
+
+    async def stop(self, conversation_id: str, user: User, request: Request) -> None:
+        """Stop what this sender runs in the conversation; nothing running is no error. Raise
+        ``ExtendedHTTPException`` to refuse it."""
+        ...
+
+
+_SENDERS: dict[str, TurnSender] = {}
+_DEFAULT: list[TurnSender] = []
+
+
+def register(assistant_type: str, sender: TurnSender) -> None:
+    """Register (or replace) the sender of ``assistant_type``."""
+    _SENDERS[assistant_type] = sender
+
+
+def set_default(sender: TurnSender) -> None:
+    """Set (or replace) the sender of every type with no sender of its own: the assistant chat."""
+    _DEFAULT[:] = [sender]
+
+
+def sender_for(assistant: Any) -> TurnSender | None:
+    """The sender registered for the assistant's type, else the default; None when there is neither."""
+    value = getattr(assistant, "type", None)
+    value = getattr(value, "value", value)
+    found = _SENDERS.get(value) if isinstance(value, str) else None
+    return found or (_DEFAULT[0] if _DEFAULT else None)
+
+
+def all_senders() -> list[TurnSender]:
+    """Every sender once: the default first, then the registered ones."""
+    found: list[TurnSender] = list(_DEFAULT)
+    for sender in _SENDERS.values():
+        if all(sender is not seen for seen in found):
+            found.append(sender)
+    return found

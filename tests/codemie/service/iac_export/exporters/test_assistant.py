@@ -332,6 +332,11 @@ def test_mcp_config_pure_template_values_stay_literal():
     assert_conforms(doc)
 
 
+def test_regular_assistant_export_has_no_type():
+    spec = json.loads(to_canonical_bytes(_export()))["spec"]
+    assert "type" not in spec
+
+
 def test_integration_references_are_aliases_in_settings():
     spec = json.loads(to_canonical_bytes(_export()))["spec"]
     toolkit = spec["toolkits"][0]

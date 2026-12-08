@@ -21,6 +21,10 @@ from typing import List, Type, Set, TypeVar, Optional
 
 from codemie_tools.base.base_toolkit import BaseToolkit, DiscoverableToolkit
 from codemie_tools.base.models import Tool, ToolKit, CodeMieToolConfig
+from codemie_tools.core.project_management.jira.models import JiraConfig
+from codemie_tools.core.vcs.github.models import GithubConfig
+from codemie_tools.core.vcs.gitlab.models import GitlabConfig
+from codemie.service.settings.config_builder import schema_with_defaults
 
 T = TypeVar('T')
 
@@ -29,6 +33,18 @@ logger = logging.getLogger(__name__)
 __CODEMIE_TOOLS_ALLOWED_PACKAGES = [
     "codemie_tools",
 ]
+
+# Configs that live in codemie_integrations keep the codemie_tools path they are published under
+# (the /tools/configs "class" and the discovery id); the core does not pretend to live elsewhere.
+_PUBLIC_CLASS_PATH: dict[type, str] = {
+    GitlabConfig: "codemie_tools.core.vcs.gitlab.models.GitlabConfig",
+    GithubConfig: "codemie_tools.core.vcs.github.models.GithubConfig",
+    JiraConfig: "codemie_tools.core.project_management.jira.models.JiraConfig",
+}
+
+
+def _public_class_path(cls: type) -> str:
+    return _PUBLIC_CLASS_PATH.get(cls) or f"{cls.__module__}.{cls.__name__}"
 
 
 # NOTE: static tool facts (name -> classes) live in codemie_tools/base/tool_registry.py; extend it, do not add a scan.
@@ -60,7 +76,7 @@ def _process_module_generic(
         # Find target classes in this module
         for name, obj in inspect.getmembers(module):
             if is_target_class(obj):
-                item_id = f"{obj.__module__}.{obj.__name__}"
+                item_id = _public_class_path(obj)
                 if item_id not in seen_ids:
                     seen_ids.add(item_id)
                     items.append(obj)
@@ -430,7 +446,7 @@ def _process_config_class(config_class) -> tuple:
         config_name = config_class.__name__.lower()  # Convert to lowercase for JSON compliance
 
         # Get the model schema which contains field information
-        model_schema = config_class.model_json_schema()
+        model_schema = schema_with_defaults(config_class)
 
         # Extract field information
         fields = {}
@@ -439,7 +455,7 @@ def _process_config_class(config_class) -> tuple:
                 fields[field_name] = _extract_field_data(field_info)
 
         # Create config info with class field and fields
-        config_info = {"class": f"{config_class.__module__}.{config_class.__name__}", **fields}
+        config_info = {"class": _public_class_path(config_class), **fields}
 
         # Return the config info as a dictionary with the config name as key
         return {config_name: config_info}, True

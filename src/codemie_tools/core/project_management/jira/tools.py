@@ -24,11 +24,15 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from langchain_core.language_models import BaseChatModel
 
+from langchain_core.tools import ToolException
+
+from codemie_integrations.values import Refusal
 from codemie_tools.base.codemie_tool import CodeMieTool
 from codemie_tools.base.file_tool_mixin import FileToolMixin
 from codemie_tools.base.http_result import HttpResult
 from codemie_tools.base.image_constants import IMAGE_MIME_TYPES, MAX_IMAGE_SIZE_BYTES
 from codemie_tools.base.script_result import ScriptResult
+from codemie_tools.core.project_management.jira import core_target
 from codemie_tools.core.project_management.jira.attachment_mixin import JiraAttachmentMixin
 from codemie_tools.core.project_management.jira.models import JiraConfig
 from codemie_tools.core.project_management.jira.tools_vars import (
@@ -120,7 +124,7 @@ class JiraInput(BaseModel):
 
 
 # Paths of the calls written_refs recognises, after it normalises the URL (EPMCDME-16835)
-_SEARCH_PATH = r"/rest/api/(\d+|latest)/search"
+_SEARCH_PATH = r"/rest/api/(\d+|latest)/search(/jql)?/?$"
 _ISSUE_CREATE_PATH = r"/rest/api/(\d+|latest)/issue/?$"
 _BULK_CREATE_PATH = r"/rest/api/(\d+|latest)/issue/bulk/?$"
 
@@ -139,12 +143,12 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
     _client_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def is_safe(self, args: dict) -> bool:
-        return self._http_method_is_safe(args)
+        return core_target.is_safe(self.config, args)
 
     def written_refs(self, args: dict, output: str) -> tuple[str, ...] | None:
         """Issue keys a successful write call created or changed.
 
-        Read calls (GET, and POST to a search endpoint) write nothing. An issue create names the key from the
+        Read calls (GET, HEAD, OPTIONS, and POST to a search endpoint) write nothing. An issue create names the key from the
         response body, a bulk create every key in its `issues`; any other write names the issue keys in its URL.
         A create whose response body cannot be read, or a POST to an endpoint not recognised here that names no
         key, returns None, so the caller falls back to the output itself.
@@ -202,11 +206,15 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
             validate_jira_creds(jira)
             return jira
 
+        api = core_target.core_api(self.config)
+        if isinstance(api, Refusal):
+            raise ToolException(f"Jira tool: the configuration is not usable: {api.reason}.")
+        username, secret = core_target.credential_values(api)
         jira = Jira(
             url=self.config.url,
-            username=self.config.username if self.config.username else None,
-            token=self.config.token if not self.config.cloud else None,
-            password=self.config.token if self.config.cloud else None,
+            username=username,
+            token=None if self.config.cloud else secret,
+            password=secret if self.config.cloud else None,
             cloud=self.config.cloud,
         )
         validate_jira_creds(jira)
@@ -250,6 +258,7 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
 
     def _perform(self, method: str, relative_url: str, params: Optional[str], *, raise_for_status: bool):
         """The request itself; ``raise_for_status`` says whether a non-2xx answer is an error (the model path)."""
+        relative_url = self._checked_url(relative_url)
         self._ensure_client()
         if self._is_attachment_operation(relative_url):
             all_files = self._resolve_files()
@@ -313,6 +322,10 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
                 return multimodal
 
         return http_result
+
+    def _checked_url(self, relative_url: str) -> str:
+        """The URL to send: refuses an absolute URL on a foreign origin (a PAT setting; 3LO keeps its handling)."""
+        return core_target.checked_url(self.config, relative_url)
 
     def _is_issue_create_request(self, relative_url: str) -> bool:
         """Check whether the URL targets issue creation (not a sub-resource or search)."""

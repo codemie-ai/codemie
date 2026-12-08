@@ -54,7 +54,7 @@ from sqlalchemy import select
 
 from codemie.configs import config
 from codemie.core.hosted_applications.errors import HostedApplicationError
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.filesystem import HostedFileStorage
 from codemie.repository.hosted_applications.object_storage import (
     OBJECT_EXECUTOR,
@@ -170,7 +170,7 @@ def seed(object_storage):
 def lease(seconds=30):
     """A writer lease that has ``seconds`` left, received now on the default monotonic clock."""
     now = datetime.now(timezone.utc)
-    return WriterLease(until=now + timedelta(seconds=seconds), database_now=now, received_at=time.monotonic())
+    return LeaseGrant(until=now + timedelta(seconds=seconds), db_now=now, received_at=time.monotonic())
 
 
 @pytest.fixture

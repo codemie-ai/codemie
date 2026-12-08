@@ -550,6 +550,34 @@ def test_validate_git_request_still_accepts_pat():
     validate_git_request(request)
 
 
+@pytest.mark.parametrize("provider", ["gitlab", "github"])
+def test_validate_git_request_accepts_known_provider(provider):
+    request = _git_request(
+        [
+            CredentialValues(key="auth_type", value="pat"),
+            CredentialValues(key="token", value="xxx"),
+            CredentialValues(key="provider", value=provider),
+        ]
+    )
+    validate_git_request(request)
+
+
+@pytest.mark.parametrize(
+    "auth_values",
+    [
+        [CredentialValues(key="auth_type", value="pat"), CredentialValues(key="token", value="xxx")],
+        [CredentialValues(key="auth_type", value="oauth")],
+        [CredentialValues(key="auth_type", value="github_app")],
+    ],
+)
+def test_validate_git_request_rejects_unknown_provider_for_any_auth_type(auth_values):
+    request = _git_request([*auth_values, CredentialValues(key="provider", value="bitbucket")])
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_git_request(request)
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "Invalid provider: 'bitbucket'" in exc_info.value.message
+
+
 def test_validate_git_request_rejects_unknown_auth_type():
     request = _git_request([CredentialValues(key="auth_type", value="bogus")])
     with pytest.raises(ExtendedHTTPException) as exc_info:

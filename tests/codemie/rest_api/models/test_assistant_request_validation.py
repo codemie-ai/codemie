@@ -150,3 +150,80 @@ def test_tools_tokens_size_limit_rejects_non_positive(value):
             llm_model_type="gpt-4",
             tools_tokens_size_limit=value,
         )
+
+
+# --- Type derivation (EPMCDME-17754) ---
+
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+
+from codemie.rest_api.models.assistant import Assistant, derive_assistant_type  # noqa: E402
+
+
+def _stored_assistant(**overrides) -> Assistant:
+    data = {
+        "id": "a-1",
+        "name": "Plain",
+        "description": "d",
+        "system_prompt": "p",
+        "llm_model_type": "gpt-4",
+        "type": AssistantType.CODEMIE,
+    }
+    data.update(overrides)
+    return Assistant(**data)
+
+
+def test_request_without_explicit_type_defers_codemie_requirement():
+    # The shared validator cannot tell create from update; the create route and the merged row enforce it.
+    request = AssistantRequest.model_validate({"name": "Plain"})
+
+    assert request.type == AssistantType.CODEMIE
+
+
+def test_create_route_requires_system_prompt_without_explicit_type():
+    from codemie.rest_api.routers.assistant.management import create_assistant
+
+    request = AssistantRequest.model_validate({"name": "Plain", "llm_model_type": "gpt-4"})
+
+    with pytest.raises(RequestValidationError, match="system_prompt is required when type is Codemie"):
+        create_assistant(request, user=None)
+
+
+def test_create_route_requires_llm_model_type_without_explicit_type():
+    from codemie.rest_api.routers.assistant.management import create_assistant
+
+    request = AssistantRequest.model_validate({"name": "Plain", "system_prompt": "p"})
+
+    with pytest.raises(RequestValidationError, match="llm_model_type is required when type is Codemie"):
+        create_assistant(request, user=None)
+
+
+def test_merged_codemie_row_without_llm_model_type_is_refused():
+    assistant = _stored_assistant(llm_model_type=None)
+
+    with pytest.raises(ValueError, match="llm_model_type is required when type is Codemie"):
+        assistant._map_assistant_request(AssistantRequest.model_validate({"name": "Plain"}))
+
+
+def test_derive_keeps_type_without_markers():
+    assistant = _stored_assistant()
+
+    derive_assistant_type(assistant, None)
+
+    assert assistant.type == AssistantType.CODEMIE
+
+
+def test_bedrock_request_type_unchanged():
+    request = AssistantRequest.model_validate(
+        {
+            "name": "B",
+            "bedrock": {
+                "bedrock_agent_id": "ag",
+                "bedrock_agent_alias_id": "al",
+                "bedrock_agent_name": "n",
+                "bedrock_agent_version": "1",
+                "bedrock_aws_settings_id": "s",
+            },
+        }
+    )
+
+    assert request.type == AssistantType.BEDROCK_AGENT

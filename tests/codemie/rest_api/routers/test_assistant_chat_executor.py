@@ -136,11 +136,13 @@ async def test_resume_route_runs_on_the_assistant_chat_executor():
     background_tasks = MagicMock()
     user = _user()
     request = MagicMock(spec=ToolCallResumeRequest)
+    request.conversation_id = "c-1"
     assistant = MagicMock()
 
     with (
         patch.object(execution, "run_in_assistant_chat_executor", new=AsyncMock(return_value="ok")) as run,
         patch.object(execution, "get_assistant_by_id_or_raise", return_value=assistant),
+        patch.object(execution, "own_conversation_for_write", return_value=(None, False)),  # not the caller's own
     ):
         result = await execution.resume_tool_call(raw_request, "a-1", background_tasks, request, user)
 
@@ -152,6 +154,7 @@ async def test_resume_route_runs_on_the_assistant_chat_executor():
         request,
         user,
         background_tasks,
+        False,
     )
     assert run.call_args.kwargs == {}
 

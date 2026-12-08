@@ -80,6 +80,7 @@ from codemie.service.oauth.folded_credentials import (
     oauth_provider,
 )
 from codemie.service.settings.base_settings import BaseSettingsService, SearchFields
+from codemie.service.settings.config_builder import build_config
 from codemie.rest_api.security.user_context import get_current_user
 from codemie.service.settings.settings_handler import build_settings_handlers
 from codemie.service.settings.settings_util import user_can_access_setting
@@ -1003,7 +1004,7 @@ class SettingsService(BaseSettingsService):
 
         # Use tool_config if provided: explicit creds short-circuit; an integration_id narrows lookup.
         if tool_config and tool_config.tool_creds:
-            return config_class(**tool_config.tool_creds)
+            return build_config(config_class, tool_config.tool_creds)
         if tool_config and tool_config.integration_id:
             integration_id = tool_config.integration_id
 
@@ -1024,7 +1025,7 @@ class SettingsService(BaseSettingsService):
             if not setting:
                 return None
 
-        config = config_class(**cls._inject_oauth_config_values(setting, user_id=user_id))
+        config = build_config(config_class, cls._inject_oauth_config_values(setting, user_id=user_id))
         cls._refresh_sharepoint_config(setting, config, user_id)
         return config
 

@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import queue
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from starlette.responses import StreamingResponse
 
 from codemie.configs import logger
@@ -26,11 +27,12 @@ from codemie.core.models import (
 from codemie.rest_api.models.conversation import (
     Conversation,
 )
-from codemie.rest_api.routers.conversation._common import CONVERSATION_NOT_FOUND_MSG
+from codemie.rest_api.routers.conversation._common import CONVERSATION_NOT_FOUND_MSG, refuse_before_expansion
 from codemie.rest_api.routers.utils import raise_access_denied, NDJSON_MEDIA_TYPE
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.tool_output_visibility import is_any_hidden, strip_stream
+from codemie.service.conversation import turn_senders, turns
 from codemie.service.generation_manager import GenerationManager
 from codemie.service.workflow_execution.workflow_execution_service import WorkflowExecutionService
 
@@ -46,11 +48,14 @@ LIVE_STREAM_QUEUE_TIMEOUT_SECONDS = 60.0
     "/conversations/{conversation_id}/abort",
     response_model=BaseResponse,
 )
-def abort_conversation_generation(conversation_id: str, user: User = Depends(authenticate)) -> BaseResponse:
+async def abort_conversation_generation(
+    raw_request: Request, conversation_id: str, user: User = Depends(authenticate)
+) -> BaseResponse:
     """
-    Abort conversation generation by ID.
+    Abort conversation generation by ID: the same stop as ``/stop`` (``stop_conversation_work``).
     """
-    conversation = Conversation.find_by_id(conversation_id)
+    refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("edit"))
+    conversation = await asyncio.to_thread(Conversation.find_by_id, conversation_id)
     if not conversation:
         raise ExtendedHTTPException(
             code=status.HTTP_404_NOT_FOUND,
@@ -61,9 +66,34 @@ def abort_conversation_generation(conversation_id: str, user: User = Depends(aut
     if not Ability(user).can(Action.WRITE, conversation):
         raise_access_denied("edit")
 
-    from codemie.service.generation_manager import GenerationManager
+    await stop_conversation_work(conversation_id, user, raw_request, conversation)
+    return BaseResponse(message=CONVERSATION_ABORTED_SUCCESS_MSG)
 
-    aborted = GenerationManager().abort(conversation_id)
+
+async def stop_conversation_work(
+    conversation_id: str, user: User, request: Request, conversation: Conversation | None = None
+) -> None:
+    """Stop whoever answers in the conversation; the one stop of ``/stop`` and ``/abort`` (review AR-1).
+
+    Every turn sender is asked first (the assistant's server-side turns are flagged and stop on their pods; a
+    CodeMinion's session stops). Then what no sender covers: this pod's other generations of the conversation (a turn
+    started on the routes kept for API clients; the server-side turns are left to their own flag), the conversation's
+    workflow executions, and an in-progress last history entry marked interrupted. The first sender refusal is raised
+    after all of it ran. Access is the caller's.
+    """
+    refused: ExtendedHTTPException | None = None
+    for sender in turn_senders.all_senders():
+        try:
+            await sender.stop(conversation_id, user, request)
+        except ExtendedHTTPException as exc:
+            refused = refused or exc
+    await asyncio.to_thread(_abort_the_rest, conversation_id, user, conversation)
+    if refused is not None:
+        raise refused
+
+
+def _abort_the_rest(conversation_id: str, user: User, conversation: Conversation | None) -> None:
+    aborted = GenerationManager().abort(conversation_id, skip=turns.owned_here().keys())
     logger.info(f"Explicitly aborted conversation generation for id={conversation_id}, aborted={aborted}")
 
     try:
@@ -78,7 +108,8 @@ def abort_conversation_generation(conversation_id: str, user: User = Depends(aut
     try:
         from codemie.rest_api.models.base import ConversationStatus
 
-        if conversation.history:
+        conversation = conversation or Conversation.find_by_id(conversation_id)
+        if conversation is not None and conversation.history:
             last_msg = conversation.history[-1]
             if last_msg.in_progress:
                 last_msg.in_progress = False
@@ -87,8 +118,6 @@ def abort_conversation_generation(conversation_id: str, user: User = Depends(aut
                 logger.info(f"Marked conversation {conversation_id} last message as INTERRUPTED in DB.")
     except Exception as update_exc:
         logger.error(f"Error marking conversation as aborted in DB: {str(update_exc)}")
-
-    return BaseResponse(message=CONVERSATION_ABORTED_SUCCESS_MSG)
 
 
 def empty_stream():
@@ -137,6 +166,7 @@ def get_conversation_stream(
     Subscribe to the live streaming response of an ongoing generation for a conversation.
     Replays all chunks generated so far, then yields live chunks as they arrive.
     """
+    refuse_before_expansion(conversation_id, user, Action.READ, lambda: raise_access_denied("view"))
     conversation = Conversation.find_by_id(conversation_id)
     if not conversation:
         raise ExtendedHTTPException(
@@ -149,7 +179,8 @@ def get_conversation_stream(
         raise_access_denied("view")
 
     gen = GenerationManager().get_generator(conversation_id)
-    if not gen:
+    # A stream handle (an A2A or hedged turn) stands in for a generator and has no live stream to replay.
+    if not gen or not hasattr(gen, "subscribe"):
         return StreamingResponse(empty_stream(), media_type=NDJSON_MEDIA_TYPE)
 
     history_snapshot, sub_queue, is_closed = gen.subscribe()

@@ -1,0 +1,55 @@
+# Import contracts, checked by `make ruff` (via `make lint-imports`).
+#
+# Boundary (EPMCDME-17754):
+# - codemie_integrations is the pure integration core. It ships in the same distribution as the backend but
+#   must stay free of I/O, ORM, LangChain and platform code. Gateway and tool adapters live outside it and import it.
+[importlinter]
+root_packages =
+    codemie
+    codemie_tools
+    codemie_integrations
+include_external_packages = True
+
+# import-linter accepts no partial wildcards (langchain*, psycopg*), so every installed member of
+# those families is listed; add new ones here when a dependency brings one in. The same goes for
+# datastore and other I/O clients (elasticsearch, redis, aiohttp, boto3, ...): add each new one.
+[importlinter:contract:integrations-core-is-pure]
+name = codemie_integrations imports no platform, I/O or ORM code
+type = forbidden
+source_modules =
+    codemie_integrations
+forbidden_modules =
+    codemie
+    codemie_tools
+    langchain
+    langchain_aws
+    langchain_anthropic
+    langchain_classic
+    langchain_community
+    langchain_core
+    langchain_elasticsearch
+    langchain_experimental
+    langchain_google_community
+    langchain_google_vertexai
+    langchain_markitdown
+    langchain_openai
+    langchain_protocol
+    langchain_tavily
+    langchain_text_splitters
+    langgraph
+    requests
+    httpx
+    sqlalchemy
+    sqlmodel
+    psycopg
+    psycopg2
+    psycopg_pool
+    asyncpg
+    elasticsearch
+    redis
+    aiohttp
+    urllib3
+    boto3
+    botocore
+    fastapi
+    codemie_enterprise

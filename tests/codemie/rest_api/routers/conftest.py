@@ -67,3 +67,13 @@ def _empty_dashboard_cache():
     reset_dashboard_cache()
     yield
     reset_dashboard_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_raw_conversation_row(monkeypatch):
+    """The routes check the Ability on the raw row (``Conversation.find_owner_ref``) before any expanding load. Under
+    the session-wide mocked engine that read would build a row from mocks, so it finds none by default and each route's
+    own (patched) loader and checks decide; a test that needs the raw row patches ``find_owner_ref`` itself."""
+    from codemie.rest_api.models.conversation import Conversation
+
+    monkeypatch.setattr(Conversation, "find_owner_ref", classmethod(lambda cls, id_: None))

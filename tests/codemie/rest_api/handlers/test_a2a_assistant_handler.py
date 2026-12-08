@@ -365,3 +365,333 @@ def test_stream_delivers_chunks_while_the_remote_call_is_still_running():
         asyncio.run(drain(response.body_iterator))
 
     assert remote_timed_out == [False]
+
+
+# ---- stop reaches the remote request (thread 6) ----
+
+from unittest.mock import AsyncMock  # noqa: E402
+
+from codemie.core.thread import CancellationReason, ThreadedGenerator  # noqa: E402
+from codemie.rest_api.a2a.utils import convert_to_task_request  # noqa: E402
+from codemie.rest_api.handlers.remote_stream_stop import RemoteStreamCall  # noqa: E402
+from codemie.service.generation_manager import GenerationManager  # noqa: E402
+
+CONV = "c-stop"
+
+
+class _Remote:
+    """A fake remote connection: ``send_task`` plays the frames, then waits until it is cancelled."""
+
+    def __init__(self, handler, frames=(), hold=True):
+        self.cancelled_local = threading.Event()
+        self.sent = threading.Event()
+        self.frames = list(frames)
+        self.hold = hold
+        self.cancel = AsyncMock()
+        handler.remote_connection.send_task = self.send_task
+        handler.remote_connection.cancel = self.cancel
+        self.card = handler.agent_card
+
+    async def send_task(self, params, callback):
+        try:
+            for frame in self.frames:
+                callback(frame, self.card)
+                await asyncio.sleep(0)
+            self.sent.set()
+            if self.hold:
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled_local.set()
+            raise
+
+
+def _stream_request(task_id="outgoing-1"):
+    request = AssistantChatRequest(text="run", stream=True, conversation_id=CONV)
+    task_request = convert_to_task_request(request, MagicMock())
+    task_request.params.message.taskId = task_id
+    return request, task_request
+
+
+def _stop_later(handler, delay=0.05, reason=CancellationReason.ABORTED_BY_USER):
+    timer = threading.Timer(delay, lambda: GenerationManager().abort(CONV, request_id=handler.request_uuid))
+    timer.start()
+    return timer
+
+
+@pytest.fixture(autouse=True)
+def _clean_generations():
+    yield
+    GenerationManager().abort(CONV)
+
+
+def test_stop_before_the_first_frame_cancels_the_local_call_asks_the_remote_to_cancel_and_ends_the_wait():
+    handler = _handler(streaming=True)
+    remote = _Remote(handler)
+    request, task_request = _stream_request()
+    _stop_later(handler)
+
+    response = handler._handle_a2a_stream(request, task_request)
+
+    assert remote.cancelled_local.wait(2)
+    remote.cancel.assert_awaited_once_with("outgoing-1")
+    assert response.status_code == 200
+
+
+def test_stop_mid_stream_cancels_the_remote_once_with_the_frame_id():
+    handler = _handler(streaming=True)
+    working = TaskStatusUpdateEvent(taskId="frame-9", contextId="c", status=TaskStatus(state=TaskState.WORKING))
+    remote = _Remote(handler, frames=[working])
+    request, task_request = _stream_request()
+    response = handler._handle_a2a_stream(request, task_request)
+    assert remote.sent.wait(2)
+
+    GenerationManager().abort(CONV, request_id=handler.request_uuid)
+    GenerationManager().abort(CONV, request_id=handler.request_uuid)
+
+    assert remote.cancelled_local.wait(2)
+    with patch.object(handler, "save_chat_history"):
+        asyncio.run(_drain_all(response))
+    remote.cancel.assert_awaited_once_with("frame-9")
+
+
+async def _drain_all(response):
+    return [chunk async for chunk in response.body_iterator]
+
+
+def test_a_stop_without_any_task_id_cancels_locally_only():
+    handler = _handler(streaming=True)
+    remote = _Remote(handler)
+    request, task_request = _stream_request(task_id=None)
+    _stop_later(handler)
+
+    handler._handle_a2a_stream(request, task_request)
+
+    assert remote.cancelled_local.wait(2)
+    remote.cancel.assert_not_awaited()
+
+
+def test_the_stream_registers_its_generator_and_unregisters_it_when_the_stream_ends():
+    handler = _handler(streaming=True)
+    final = TaskStatusUpdateEvent(taskId="t", contextId="c", status=TaskStatus(state=TaskState.COMPLETED))
+    _Remote(handler, frames=[final], hold=False)
+    request, task_request = _stream_request()
+
+    response = handler._handle_a2a_stream(request, task_request)
+
+    assert GenerationManager().has_request(CONV, handler.request_uuid)
+    with patch.object(handler, "save_chat_history"):
+        asyncio.run(_drain_all(response))
+    assert not GenerationManager().has_request(CONV, handler.request_uuid)
+
+
+def test_a_version_rejection_leaves_nothing_registered_and_ends_no_turn_through_the_end_hook():
+    handler = _handler(streaming=True)
+    ended = []
+    GenerationManager().on_end(handler.request_uuid, lambda: ended.append("end"))
+    remote = _Remote(handler, hold=False)
+
+    async def reject(params, callback):
+        raise A2AProtocolVersionError("old")
+
+    handler.remote_connection.send_task = reject
+    request, task_request = _stream_request()
+
+    with pytest.raises(ExtendedHTTPException):
+        handler._handle_a2a_stream(request, task_request)
+
+    assert not GenerationManager().has_request(CONV, handler.request_uuid)
+    assert ended == []  # the turn's start ends it once, on the raise
+    assert remote.cancel.await_count == 0
+
+
+def test_a_natural_end_does_not_cancel_the_remote():
+    handler = _handler(streaming=True)
+    final = TaskStatusUpdateEvent(taskId="t", contextId="c", status=TaskStatus(state=TaskState.COMPLETED))
+    remote = _Remote(handler, frames=[final], hold=False)
+    request, task_request = _stream_request()
+
+    response = handler._handle_a2a_stream(request, task_request)
+    with patch.object(handler, "save_chat_history"):
+        asyncio.run(_drain_all(response))
+
+    remote.cancel.assert_not_awaited()
+    assert not remote.cancelled_local.is_set()
+
+
+def test_the_generator_is_marked_to_be_stopped_while_its_turn_is_held():
+    handler = _handler(streaming=True)
+    _Remote(handler)
+    request, task_request = _stream_request()
+    seen = []
+    GenerationManager().on_register(handler.request_uuid, seen.append)
+    timer = _stop_later(handler)
+
+    handler._handle_a2a_stream(request, task_request)
+    timer.join()
+
+    [generator] = seen
+    assert isinstance(generator, ThreadedGenerator) and generator.abort_when_held is True
+
+
+# the remote call object: sticky stop, loop gone, idempotent
+
+
+def test_a_stop_before_the_loop_exists_is_not_lost():
+    connection = MagicMock()
+    connection.cancel = AsyncMock()
+    call = RemoteStreamCall(connection, "out-1", "Remote")
+    call.stop()
+
+    async def main():
+        task = asyncio.ensure_future(asyncio.Event().wait())
+        call.attach(asyncio.get_running_loop(), task)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await call.finish()
+
+    asyncio.run(main())
+
+    connection.cancel.assert_awaited_once_with("out-1")
+
+
+def test_a_stop_after_the_loop_ended_is_swallowed_and_stop_is_idempotent():
+    connection = MagicMock()
+    connection.cancel = AsyncMock()
+    call = RemoteStreamCall(connection, "out-1", "Remote")
+
+    async def main():
+        call.attach(asyncio.get_running_loop(), asyncio.ensure_future(asyncio.sleep(0)))
+        await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+
+    call.stop()
+    call.stop()
+
+    connection.cancel.assert_not_awaited()
+
+
+# ---- a stop is not a natural end; the turn is released after the remote worker's cleanup ----
+
+import time  # noqa: E402
+
+from codemie.rest_api.handlers import assistant_handlers  # noqa: E402
+from codemie.rest_api.models.conversation import ConversationStatus  # noqa: E402
+
+_FINAL = TaskStatusUpdateEvent(taskId="t", contextId="c", status=TaskStatus(state=TaskState.COMPLETED))
+
+
+def _record_end(handler, events):
+    GenerationManager().on_end(handler.request_uuid, lambda: events.append("unregister"))
+
+
+def test_a_stop_mid_stream_sends_no_last_frame_and_saves_the_partial_reply_interrupted():
+    handler = _handler(streaming=True)
+    remote = _Remote(handler, frames=[_artifact("partial")])
+    request, task_request = _stream_request()
+    response = handler._handle_a2a_stream(request, task_request)
+    assert remote.sent.wait(2)
+
+    GenerationManager().abort(CONV, request_id=handler.request_uuid)
+    with patch.object(handler, "save_chat_history") as save:
+        chunks = [json.loads(chunk) for chunk in asyncio.run(_drain_all(response))]
+
+    assert [c["generated_chunk"] for c in _answer_chunks(chunks)] == ["partial"]
+    assert all(c["last"] is False for c in chunks)
+    saved = save.call_args[0][0]
+    assert saved.status is ConversationStatus.INTERRUPTED and saved.response == "partial"
+
+
+def test_the_turn_is_released_after_the_history_save_and_after_the_remote_worker_finished():
+    handler = _handler(streaming=True)
+    events = []
+
+    async def send_task(params, callback):
+        callback(_FINAL, handler.agent_card)
+        await asyncio.sleep(0.2)  # the worker's cleanup outlives the reader's history save
+        events.append("worker_done")
+
+    handler.remote_connection.send_task = send_task
+    request, task_request = _stream_request()
+    _record_end(handler, events)
+    response = handler._handle_a2a_stream(request, task_request)
+
+    with patch.object(handler, "save_chat_history", side_effect=lambda _: events.append("save")):
+        asyncio.run(_drain_all(response))
+
+    assert events == ["save", "worker_done", "unregister"]
+
+
+def _stuck_worker(handler, release):
+    async def send_task(params, callback):
+        callback(_FINAL, handler.agent_card)
+        await asyncio.to_thread(release.wait, 5)
+
+    handler.remote_connection.send_task = send_task
+
+
+def test_a_worker_that_never_finishes_releases_the_turn_after_the_bound():
+    handler = _handler(streaming=True)
+    release, events = threading.Event(), []
+    _stuck_worker(handler, release)
+    request, task_request = _stream_request()
+    _record_end(handler, events)
+    response = handler._handle_a2a_stream(request, task_request)
+
+    started = time.monotonic()
+    try:
+        with (
+            patch.object(assistant_handlers, "_A2A_WORKER_DONE_TIMEOUT_S", 0.2),
+            patch.object(handler, "save_chat_history"),
+        ):
+            asyncio.run(_drain_all(response))
+    finally:
+        release.set()
+
+    assert events == ["unregister"]
+    assert time.monotonic() - started >= 0.2
+
+
+def test_a_failing_remote_cancel_does_not_block_the_release():
+    handler = _handler(streaming=True)
+    remote = _Remote(handler, frames=[_artifact("partial")])
+    remote.cancel.side_effect = RuntimeError("remote down")
+    request, task_request = _stream_request()
+    events = []
+    _record_end(handler, events)
+    response = handler._handle_a2a_stream(request, task_request)
+    assert remote.sent.wait(2)
+
+    GenerationManager().abort(CONV, request_id=handler.request_uuid)
+    with patch.object(handler, "save_chat_history"):
+        asyncio.run(_drain_all(response))
+
+    remote.cancel.assert_awaited_once_with("t")
+    assert events == ["unregister"]
+
+
+def test_cancelling_the_stream_while_it_waits_for_the_worker_still_releases_the_turn():
+    handler = _handler(streaming=True)
+    release, events = threading.Event(), []
+    _stuck_worker(handler, release)
+    request, task_request = _stream_request()
+    _record_end(handler, events)
+    response = handler._handle_a2a_stream(request, task_request)
+
+    async def main():
+        reader = asyncio.ensure_future(_drain_all(response))
+        while "save" not in events:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # the reader now waits for the stuck worker
+        assert events == ["save"]
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+    try:
+        with patch.object(handler, "save_chat_history", side_effect=lambda _: events.append("save")):
+            asyncio.run(main())
+    finally:
+        release.set()
+
+    assert events == ["save", "unregister"]

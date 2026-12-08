@@ -30,6 +30,14 @@ build:
 test:
 	poetry run pytest tests/
 
+# Runs the PostgreSQL-only tests (migrations, repository SQL), which skip themselves without HOSTED_TEST_DATABASE_URL.
+# Fails instead of skipping when it is unset. PG_TESTS narrows the run (default: all of tests/); -n 0 avoids the
+# parallel table-creation race on a fresh database.
+PG_TESTS ?= tests/
+test-pg:
+	@test -n "$$HOSTED_TEST_DATABASE_URL" || { echo "test-pg: set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database"; exit 1; }
+	poetry run pytest -n 0 $(PG_TESTS)
+
 # Fails when the Alembic migration history has more than one head (also against what origin/main brings in).
 check-alembic:
 	python scripts/check_alembic_heads.py --merge-with origin/main
@@ -43,7 +51,11 @@ check-deps:
 ruff-changed:
 	poetry run python scripts/check_ruff_changed.py --base origin/main
 
-ruff:
+# Fails when an import breaks a boundary declared in .importlinter.
+lint-imports:
+	poetry run lint-imports --config .importlinter
+
+ruff: lint-imports
 	poetry run ruff format
 	poetry run ruff check --fix
 	poetry run ruff check

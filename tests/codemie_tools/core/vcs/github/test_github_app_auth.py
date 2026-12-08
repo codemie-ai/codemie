@@ -17,6 +17,7 @@
 import pytest
 from unittest.mock import Mock, patch
 
+from codemie_integrations.values import CredentialPlan
 from codemie_tools.core.vcs.github.models import GithubConfig
 from codemie_tools.core.vcs.github.github_client import GithubClient
 from langchain_core.tools import ToolException
@@ -77,14 +78,12 @@ def test_github_config_is_github_app_property():
 # ===== GithubClient Tests =====
 
 
-def test_github_client_pat_authentication():
-    """Test GithubClient returns PAT token directly."""
-    config = GithubConfig(token="ghp_test_token")
-    client = GithubClient(config)
+def test_github_client_does_not_serve_a_pat_token():
+    """A PAT credential comes from the integration core's plan, not from the client."""
+    client = GithubClient(GithubConfig(token="ghp_test_token"))
 
-    token = client.get_auth_token()
-
-    assert token == "ghp_test_token"
+    with pytest.raises(ToolException):
+        client.get_auth_token()
 
 
 @patch('github.GithubIntegration')
@@ -221,7 +220,7 @@ def test_github_client_token_refresh_on_expiration(mock_time, mock_integration_c
 
 @patch('codemie_tools.core.vcs.github.github_client.requests')
 def test_github_client_make_request_with_pat(mock_requests):
-    """Test GithubClient.make_request uses PAT token correctly."""
+    """Test GithubClient.make_request applies the PAT credential plan."""
     # Setup
     mock_response = Mock()
     mock_response.status_code = 200
@@ -233,7 +232,10 @@ def test_github_client_make_request_with_pat(mock_requests):
 
     # Make request
     result = client.make_request(
-        method="GET", url="https://api.github.com/repos/test/repo", headers={"Accept": "application/json"}
+        method="GET",
+        url="https://api.github.com/repos/test/repo",
+        headers={"Accept": "application/json"},
+        credential=CredentialPlan.bearer("ghp_test_token"),
     )
 
     # Verify

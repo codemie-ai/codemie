@@ -77,6 +77,7 @@ class TestForcePublishRecordsBypassed:
 
         with (
             patch.object(service, "decide", side_effect=fake_decide),
+            patch.object(MarketplaceQueueService, "_ensure_publishable"),
             patch.object(MarketplaceQueueService, "_critical_gate_findings", return_value=findings),
         ):
             service.force_publish("a-1", "admin", override_notice="because")

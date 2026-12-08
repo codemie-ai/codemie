@@ -16,6 +16,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 from codemie.rest_api.main import app
+from codemie.service.conversation.turns import TurnRow
 from codemie.service.generation_manager import GenerationManager
 from codemie.core.thread import CancellationReason, ThreadedGenerator
 from codemie.rest_api.routers.conversation.streaming import CONVERSATION_ABORTED_SUCCESS_MSG
@@ -27,6 +28,17 @@ from codemie.service.conversation_service import ConversationService, UpsertChat
 from codemie.core.models import AssistantChatRequest, TokensUsage
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def no_turn_row():
+    """The abort endpoint asks the assistant turn sender to flag a stop; no turn runs here, so its row is idle and the
+    flag write (a database statement) is not made."""
+    with patch(
+        "codemie.service.conversation.assistant_turns.turns.request_stop",
+        side_effect=lambda conversation_id, source=None: TurnRow(conversation_id, None, None, None, False),
+    ):
+        yield
 
 
 @pytest.fixture

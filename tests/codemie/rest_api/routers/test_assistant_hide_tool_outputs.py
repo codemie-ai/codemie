@@ -32,6 +32,7 @@ from codemie.rest_api.routers.assistant.execution import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_version_service import AssistantVersionService
+from codemie.service.generation_manager import GenerationManager
 
 
 def _line(**kwargs) -> str:
@@ -214,7 +215,7 @@ def _version(hide: bool) -> AssistantConfiguration:
 def _ask_pinned(route, master: Assistant, pinned: AssistantConfiguration, raw_request, user):
     handler = MagicMock()
     handler.process_request.return_value = _stream()
-    request = AssistantChatRequest(text="hi", version=1)
+    request = AssistantChatRequest(text="hi", version=1, conversation_id="c-pin")
     with (
         patch("codemie.rest_api.routers.assistant._ask.assistant_user_interaction_service.record_usage"),
         patch("codemie.rest_api.routers.assistant._ask.request_summary_manager.create_request_summary"),
@@ -255,3 +256,62 @@ def test_version_pin_unhidden_when_both_off(route, raw_request, user):
     resp = _ask_pinned(route, _real_assistant(False), _version(False), raw_request, user)
 
     assert len(_chunks(resp)) == 2
+
+
+@pytest.fixture
+def registered_generator():
+    """A generator registered for request ``req-1`` of conversation ``c-pin`` / ``c1``, removed afterwards."""
+    manager = GenerationManager()
+    registered = []
+
+    def _register(conversation_id: str):
+        gen = MagicMock()
+        gen.request_uuid = "req-1"
+        gen.hide_tool_output = None
+        manager.register(conversation_id, gen)
+        registered.append((conversation_id, gen))
+        return gen
+
+    yield _register
+    for conversation_id, gen in registered:
+        manager.unregister(conversation_id, gen)
+
+
+@pytest.mark.parametrize("route", ["id", "slug"])
+@pytest.mark.parametrize(
+    ("master_hide", "pinned_hide", "expected"), [(True, False, True), (False, True, True), (False, False, False)]
+)
+def test_send_route_records_the_effective_decision_on_the_generator(
+    route, master_hide, pinned_hide, expected, raw_request, user, registered_generator
+):
+    gen = registered_generator("c-pin")
+
+    _ask_pinned(route, _real_assistant(master_hide), _version(pinned_hide), raw_request, user)
+
+    assert gen.hide_tool_output is expected
+
+
+@pytest.mark.parametrize(
+    ("master_hides", "version_hides", "expected"), [(False, False, False), (True, False, True), (False, True, True)]
+)
+def test_resume_route_records_the_effective_decision_on_the_generator(
+    raw_request, user, registered_generator, master_hides, version_hides, expected
+):
+    gen = registered_generator("c1")
+    handler = MagicMock()
+    handler.resume_tool_call.return_value = (_stream(), _assistant(version_hides))
+    request = ToolCallResumeRequest(conversation_id="c1", action="allow")
+
+    with patch("codemie.rest_api.handlers.assistant_handlers.get_request_handler", return_value=handler):
+        _ask_assistant_resume(_assistant(master_hides), raw_request, request, user, MagicMock())
+
+    assert gen.hide_tool_output is expected
+
+
+def test_send_route_without_a_registered_generator_is_unchanged(raw_request, user):
+    handler = MagicMock()
+    handler.process_request.return_value = _stream()
+
+    resp = _ask(_assistant(True), raw_request, user, handler)
+
+    assert [c["generated_chunk"] for c in _chunks(resp)] == ["a"]

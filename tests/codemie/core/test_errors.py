@@ -26,6 +26,7 @@ from codemie.core.errors import (
     InternalError,
     InternalErrorClassifier,
     LiteLLMErrorClassifier,
+    lite_llm_error_payload,
 )
 
 
@@ -271,6 +272,25 @@ class TestLiteLLMErrorClassifier:
         assert parsed["error_code"] == ErrorCode.LITE_LLM_BUDGET_EXCEEDED_ERROR
         details = parsed.get("details") or {}
         assert BUDGET_MESSAGE_KEY in details or CURRENT_COST_KEY in details or MAX_BUDGET_KEY in details
+
+    def test_lite_llm_error_payload_matches_classifier_code_and_message(self):
+        """The shared builder yields the classifier's error_code and message for a budget refusal."""
+        from codemie.configs import config
+
+        exc_str = (
+            '{"error": {"message": "litellm.BudgetExceededError: Budget exceeded. '
+            'Your current spending: 15.0, available budget: 10.0", '
+            '"type": "None", "param": "None", "code": "402"}}'
+        )
+        classified = LiteLLMErrorClassifier().classify(Exception(exc_str)).lite_llm_error
+
+        payload = lite_llm_error_payload(
+            ErrorCode.LITE_LLM_BUDGET_EXCEEDED_ERROR, {BUDGET_MESSAGE_KEY: config.LITELLM_MSG_BUDGET_EXCEEDED}
+        )
+
+        assert payload["error_code"] == classified.error_code
+        assert payload["message"] == classified.message
+        assert payload["details"] == {BUDGET_MESSAGE_KEY: config.LITELLM_MSG_BUDGET_EXCEEDED}
 
     def test_parse_exception_enriches_details_for_schema_validation_error(self):
         """_parse_exception enriches details with schema_validation_context for LITE_LLM_BAD_REQUEST_ERROR."""

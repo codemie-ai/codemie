@@ -20,7 +20,14 @@ from fastapi import status
 
 from codemie.configs.customer_config import customer_config
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.settings import ASSISTANT_IDS_KEY, CredentialValues, Settings, SettingRequest, SettingType
+from codemie.rest_api.models.settings import (
+    ASSISTANT_IDS_KEY,
+    CredentialValues,
+    GitProvider,
+    Settings,
+    SettingRequest,
+    SettingType,
+)
 from codemie.service.assistant.assistant_service import AssistantService
 from codemie.service.oauth.folded_credentials import OAUTH_AUTH_TYPE
 from codemie.service.settings.scheduler_settings_service import (
@@ -219,6 +226,15 @@ def validate_git_request(request: SettingRequest):
         ExtendedHTTPException: If validation fails
     """
     values = {cv.key: cv.value for cv in request.credential_values}
+
+    provider = values.get("provider")
+    if provider is not None and provider not in {p.value for p in GitProvider}:
+        raise ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message=f"Invalid provider: '{provider}'",
+            details="provider must be 'gitlab' or 'github'.",
+            help=GIT_AUTH_HELP_MESSAGE,
+        )
 
     # Get auth_type (defaults to "pat" for backward compatibility)
     auth_type = values.get("auth_type", "pat")

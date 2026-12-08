@@ -19,7 +19,8 @@ import pytest
 import requests
 
 from codemie_tools.core.vcs.github.models import GithubConfig
-from codemie_tools.core.vcs.github.tools import GithubTool
+from codemie_tools.core.vcs.github.tools import GithubInput, GithubTool
+from codemie_tools.core.vcs.github.tools_vars import GITHUB_TOOL
 
 
 class TestGithubTool:
@@ -225,3 +226,47 @@ class TestGithubTool:
 
         with pytest.raises(ToolException, match="Failed to connect to GitHub API"):
             tool.execute(query)
+
+
+class TestGithubToolForTheConfiguration:
+    @pytest.mark.parametrize(
+        ("config_url", "api_base"),
+        [
+            ("https://ghe.corp.com", "https://ghe.corp.com/api/v3"),
+            ("ghe.corp.com", "https://ghe.corp.com/api/v3"),
+            ("https://tenant.ghe.com", "https://api.tenant.ghe.com"),
+        ],
+    )
+    def test_description_and_query_field_name_the_configured_api(self, config_url, api_base):
+        tool = GithubTool(config=GithubConfig(token="t", url=config_url))
+        query_text = tool.args_schema.model_fields["query"].description
+
+        assert api_base in tool.description
+        assert api_base in query_text
+        assert "api.github.com" not in tool.description
+        assert "api.github.com" not in query_text
+
+    def test_default_config_keeps_the_github_com_text(self):
+        tool = GithubTool(config=GithubConfig(token="t"))
+
+        assert tool.description == GITHUB_TOOL.description
+        assert tool.args_schema is GithubInput
+
+    def test_tools_of_different_configs_keep_their_own_text(self):
+        ghe = GithubTool(config=GithubConfig(token="t", url="https://ghe.corp.com"))
+        cloud = GithubTool(config=GithubConfig(token="t", url="https://tenant.ghe.com"))
+        default = GithubTool(config=GithubConfig(token="t"))
+
+        assert "https://ghe.corp.com/api/v3" in ghe.description
+        assert "https://api.tenant.ghe.com" in cloud.description
+        assert "api.github.com" in default.description
+        assert "https://ghe.corp.com/api/v3" in ghe.args_schema.model_fields["query"].description
+        assert "https://api.tenant.ghe.com" in cloud.args_schema.model_fields["query"].description
+        assert "api.github.com" in GithubInput.model_fields["query"].description
+        assert set(GithubInput.model_fields) == {"query"}
+
+    def test_unresolvable_config_keeps_the_generic_text_and_schema(self):
+        tool = GithubTool(config=GithubConfig(token="t", url="https://user@ghe.corp.com:bad"))
+
+        assert tool.description == GITHUB_TOOL.description
+        assert tool.args_schema is GithubInput

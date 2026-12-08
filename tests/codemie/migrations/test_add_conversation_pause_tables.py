@@ -128,7 +128,10 @@ def test_pending_tool_call_columns(monkeypatch):
         "thoughts",
         "payload",
     }
-    assert set(ConversationPendingToolCallRow.__table__.c.keys()) == set(columns)
+    # f3a8d6c2b9e1 adds the recorded ``decisions`` later, b5e1c9a7d3f4 the calls' ``access``; a3c7e2f9b1d4 moves
+    # the calls into conversation_decisions (``decisions`` and ``access`` go, ``group_id`` comes; ``items`` stays for
+    # the previous release until TO-DO-DROP-ITEMS)
+    assert set(ConversationPendingToolCallRow.__table__.c.keys()) == set(columns) | {"group_id"}
     assert "saved" not in columns
     assert "run_id" not in columns
     assert "claimed_at" not in columns
@@ -160,7 +163,7 @@ def test_revision_follows_the_previous_head():
     script = ScriptDirectory(str(versions.parent))
     heads = script.get_heads()
     # Later migrations may chain after this one; the history must stay linear and still contain it
-    assert len(heads) == 1
+    assert heads == ["9d3b6e0a4f17"]
     assert module.revision in {rev.revision for rev in script.walk_revisions("base", heads[0])}
 
 

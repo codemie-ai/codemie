@@ -437,6 +437,17 @@ class ErrorResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Exception classifier
 # ---------------------------------------------------------------------------
+def lite_llm_error_payload(error_code: ErrorCode | None, details: dict[str, Any]) -> dict[str, Any]:
+    """The error_code / message / details keys of a LiteLLM error, message from LITELLM_ERROR_FRIENDLY_MESSAGES."""
+    return {
+        "error_code": error_code,
+        "message": LITELLM_ERROR_FRIENDLY_MESSAGES.get(
+            error_code, LITELLM_ERROR_FRIENDLY_MESSAGES[ErrorCode.LLM_UNKNOWN_ERROR]
+        ),
+        "details": details,
+    }
+
+
 class LiteLLMErrorClassifier:
     """Classifies exceptions as LiteLLM errors when proxy is enabled
     and the exception string matches the proxy format"""
@@ -579,15 +590,7 @@ class LiteLLMErrorClassifier:
             return None
 
         error_code: ErrorCode | None = self._get_error_code(inner)
-        result = {
-            "error": inner,
-            "details": error_dict,
-            "error_code": error_code,
-            "message": LITELLM_ERROR_FRIENDLY_MESSAGES.get(
-                error_code,
-                LITELLM_ERROR_FRIENDLY_MESSAGES[ErrorCode.LLM_UNKNOWN_ERROR],
-            ),
-        }
+        result = {"error": inner, **lite_llm_error_payload(error_code, error_dict)}
 
         result: dict[str, Any] = self._enrich_details(result, error_code, inner, exception, error_dict)
 

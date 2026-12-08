@@ -35,6 +35,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_user_interaction_service import assistant_user_interaction_service
 from codemie.service.aws_bedrock.bedrock_orchestration_service import BedrockOrchestratorService
 from codemie.service.security.token_providers.base_provider import BrokerAuthRequiredException
+from codemie.service.generation_manager import GenerationManager
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.service.spend.origin_context import spend_origin
@@ -175,7 +176,7 @@ def _save_error(
     """
     Saves error information to chat history
     """
-    handler = get_request_handler(assistant, user, request_uuid)
+    handler = get_request_handler(assistant, user, request_uuid, path=None)
     handler.save_chat_history(
         ChatHistoryData(
             execution_start=time(),
@@ -261,6 +262,13 @@ def _try_save_error(request_uuid, request, error, user, assistant, context: str)
         logger.exception('Failed to persist %s error for request %s', context, request_uuid)
 
 
+def _record_hide_decision(conversation_id: str, request_id: str, hidden: bool) -> None:
+    """Record the route's effective hide decision on the turn's generator, for the live-text tap on this pod."""
+    generator = GenerationManager().by_request(conversation_id, request_id)
+    if generator is not None:
+        generator.hide_tool_output = hidden
+
+
 def _ask_assistant(
     assistant: Assistant,
     raw_request: Request,
@@ -315,19 +323,22 @@ def _ask_assistant(
             request.text = guardrailed_text
 
     try:
-        assistant_user_interaction_service.record_usage(assistant=assistant, user=user)
-
-        request_summary_manager.create_request_summary(
-            request_id=request_uuid,
-            project_name=assistant.project,
-            user=user.as_user_model(),
-        )
-
         # The streaming and sync branches build the agent, and the agent its model, on this thread;
         # the background branch hands a copy of this context to its worker. The header the model
         # sends reads the origin where it is constructed and again on every call it makes.
         with spend_origin(TrafficOrigin.CONVERSATION):
+            # Resolved first: a kind that does not run on chat is refused here, before a usage record or a
+            # request summary exists, so a refused chat leaves nothing behind but its error turn.
             handler = get_request_handler(assistant, user, request_uuid)
+
+            assistant_user_interaction_service.record_usage(assistant=assistant, user=user)
+
+            request_summary_manager.create_request_summary(
+                request_id=request_uuid,
+                project_name=assistant.project,
+                user=user.as_user_model(),
+            )
+
             # Pass error handling options to handler
             response = handler.process_request(
                 request,
@@ -337,6 +348,7 @@ def _ask_assistant(
                 error_detail_level=error_detail_level,
             )
         hidden = is_hidden(assistant) if hide_tool_outputs is None else hide_tool_outputs
+        _record_hide_decision(request.conversation_id, request_uuid, hidden)
         return strip_response(response) if hidden else response
 
     except MCPAuthenticationRequiredException as exc:

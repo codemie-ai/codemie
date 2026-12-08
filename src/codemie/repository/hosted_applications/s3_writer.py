@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.filesystem import StoredObject
 from codemie.repository.hosted_applications.object_storage import (
     PART_BYTES,
@@ -89,7 +89,7 @@ class MultipartPrefixWriter(_PrefixWriter):
     """Writes immutable objects under one attempt prefix, fenced by the database writer lease.
 
     Every object is a multipart upload. Create and Complete are presigned at send time with an expiry
-    of ``floor((until - database_now) - (monotonic() - received_at))`` from the latest lease, so a
+    of ``floor(lease.remaining())`` (on the storage's monotonic clock) from the latest lease, so a
     writer that lost its lease cannot commit after cleanup starts. Parts use plain SDK calls: a part
     commits nothing. Complete carries ``If-None-Match: *``, so a key is never overwritten.
     """
@@ -100,7 +100,7 @@ class MultipartPrefixWriter(_PrefixWriter):
         prefix: str,
         byte_limit: int,
         object_limit: int,
-        lease: WriterLease | None,
+        lease: LeaseGrant | None,
     ):
         super().__init__(storage, prefix, byte_limit, object_limit, lease)
         # upload id -> key of every upload this writer created and did not complete or abort.
@@ -114,9 +114,7 @@ class MultipartPrefixWriter(_PrefixWriter):
         """Whole seconds left on the lease, measured on the monotonic clock since its receipt."""
         lease = self.lease
         if lease is not None:
-            remaining = (lease.until - lease.database_now).total_seconds() - (
-                self.storage.monotonic() - lease.received_at
-            )
+            remaining = lease.remaining(self.storage.monotonic)
             if remaining >= 1:
                 return math.floor(remaining)
         logger.warning("Hosted object storage write fenced: code=STORAGE_LEASE_LOST error=LeaseExpired")

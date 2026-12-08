@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.protocol import check_etag, etag
-from codemie.repository.hosted_applications.contract import build_writer_lease
+from codemie.core.lease import LeaseGrant
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationStorageAttempts as Attempt,
 )
@@ -98,7 +98,9 @@ class ReceivingServiceMixin:
             }
             lease_until, write_deadline, database_now = attempt.lease_until, attempt.write_deadline, tx.now
         # The monotonic stamp is taken as soon as the transaction result is in hand.
-        claim["lease"] = build_writer_lease(lease_until, write_deadline, database_now, self.monotonic())
+        claim["lease"] = LeaseGrant.build(
+            lease_until, write_deadline, db_now=database_now, received_at=self.monotonic()
+        )
         return claim
 
     async def _receive_heartbeat(self, identity, app_id, version_id, claim):
@@ -120,7 +122,7 @@ class ReceivingServiceMixin:
             attempt.lease_until = min(tx.now + timedelta(seconds=30), attempt.write_deadline)
             attempt.updated_at = tx.now
             lease_until, write_deadline, database_now = attempt.lease_until, attempt.write_deadline, tx.now
-        return build_writer_lease(lease_until, write_deadline, database_now, self.monotonic())
+        return LeaseGrant.build(lease_until, write_deadline, db_now=database_now, received_at=self.monotonic())
 
     async def _mark_writer_stopped(self, claim):
         # Trusted internal failure bookkeeping must work after a platform logout or policy outage.

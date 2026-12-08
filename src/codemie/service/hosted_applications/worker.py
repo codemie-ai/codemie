@@ -20,7 +20,6 @@ import asyncio
 import hashlib
 import time
 from contextlib import suppress
-from dataclasses import replace
 from typing import Any
 from datetime import timedelta
 from uuid import uuid4
@@ -33,7 +32,7 @@ from codemie.core.hosted_applications.errors import ARTIFACT_REJECTION_CODES, Ho
 from codemie.core.hosted_applications.manifest import build_manifest, parse_manifest
 from codemie.core.hosted_applications.policy import POLICY_DIGEST, POLICY_VERSION
 from codemie.core.hosted_applications.protocol import canonical_json
-from codemie.repository.hosted_applications.contract import build_writer_lease
+from codemie.core.lease import LeaseGrant
 from codemie.core.hosted_applications.validation import BundleCandidate
 from codemie.hosted_apps_validator.contract import LIMIT_REJECTION_CODES, NOT_ACCEPTED_CODES, validation_budget
 from codemie.core.hosted_applications.preview import PREVIEW_NAME
@@ -213,7 +212,7 @@ class ValidationWorker:
             else:
                 return None
         # The monotonic stamp is taken as soon as the claim transaction has returned.
-        work["lease"] = replace(work["lease"], received_at=self.monotonic())
+        work["lease"] = work["lease"].received(self.monotonic())
         return work
 
     def _eligible(self, app, version, job, output, source):
@@ -293,7 +292,7 @@ class ValidationWorker:
         version.revision += 1
         # Explicit JSON snapshots avoid expired SQLAlchemy objects crossing the transaction.
         return {
-            "lease": build_writer_lease(job.lease_until, job.deadline_at, now, 0.0),
+            "lease": LeaseGrant.build(job.lease_until, job.deadline_at, db_now=now, received_at=0.0),
             "job": job.model_dump(),
             "app": app.model_dump(),
             "version": version.model_dump(),
@@ -334,7 +333,7 @@ class ValidationWorker:
                     raise canceled()
                 output.lease_until, output.updated_at = job.lease_until, now
             lease_until, deadline_at = job.lease_until, job.deadline_at
-        return build_writer_lease(lease_until, deadline_at, now, self.monotonic())
+        return LeaseGrant.build(lease_until, deadline_at, db_now=now, received_at=self.monotonic())
 
     async def heartbeat(self, work, task):
         while True:

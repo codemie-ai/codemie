@@ -22,9 +22,10 @@ import pytest
 
 
 def _make_jira_tool():
+    from codemie_tools.core.project_management.jira.models import JiraConfig
     from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
 
-    return GenericJiraIssueTool.__new__(GenericJiraIssueTool)
+    return GenericJiraIssueTool(config=JiraConfig(url="https://jira.example.com", token="t"))
 
 
 def _make_confluence_tool():
@@ -82,15 +83,17 @@ def test_pattern_a_missing_method_is_unsafe(make_tool):
 
 
 def _make_gitlab_tool():
+    from codemie_tools.core.vcs.gitlab.models import GitlabConfig
     from codemie_tools.core.vcs.gitlab.tools import GitlabTool
 
-    return GitlabTool.__new__(GitlabTool)
+    return GitlabTool(config=GitlabConfig(url="https://gitlab.example.com", token="t"))
 
 
 def _make_github_tool():
+    from codemie_tools.core.vcs.github.models import GithubConfig
     from codemie_tools.core.vcs.github.tools import GithubTool
 
-    return GithubTool.__new__(GithubTool)
+    return GithubTool(config=GithubConfig(token="t"))
 
 
 def _make_aws_tool():

@@ -16,9 +16,10 @@ import copy
 import json
 import queue
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Protocol, Any
 
+from codemie.configs import logger
 from codemie.core.constants import UniqueThoughtParentIds
 
 
@@ -95,6 +96,11 @@ class ThreadedGenerator:
         # ThreadedGenerator is the one object already shared across all of them (see is_closed()),
         # so it is what a sibling sub-agent's pre_model_hook can actually observe.
         self.consumer_aborted = False
+        # Run once, outside the close lock, by the first close, with its reason: a stream whose work lives elsewhere
+        # (a remote A2A call) ends that work here. A close with no reason is a natural end.
+        self.close_hook: Callable[[str | None], None] | None = None
+        # The turn owner may abort this generation while its turn is still held (the start waits on a first frame).
+        self.abort_when_held = False
         self.request_uuid = request_uuid
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -106,8 +112,13 @@ class ThreadedGenerator:
         self.context = ThoughtContext(user_id=user_id, request_uuid=request_uuid)
         self._close_lock = threading.Lock()
         self._history_chunks: list[str] = []
-        self._subscribers: list[queue.Queue] = []
+        # Subscriber queue -> its optional notifier (called outside _sub_lock, never with chunk text).
+        self._subscribers: dict[queue.Queue, Callable[[], None] | None] = {}
         self._sub_lock = threading.Lock()
+        # Set by the turn sender: writes the frame id into a chunk, given the chunk and its history index.
+        self.stamper: Callable[[str, int], str] | None = None
+        self.history_key: str | None = None
+        self.hide_tool_output: bool | None = None
 
     def seed(self, thoughts: list[dict[str, Any]], replace_ids: Collection[str]) -> None:
         """Start the run from the steps of a consumed pause, in their post-consume state."""
@@ -139,20 +150,33 @@ class ThreadedGenerator:
             if self.is_closed():
                 return
             with self._sub_lock:
+                if self.stamper is not None and isinstance(data, str):
+                    data = self.stamper(data, len(self._history_chunks))
                 self._history_chunks.append(data)
                 for sub in self._subscribers:
                     sub.put(data)
+                notifiers = [notify for notify in self._subscribers.values() if notify is not None]
             try:
                 parsed = json.loads(data)
             except Exception:
                 self.queue.put(data)
+                self._notify_all(notifiers)
                 return
 
             thought = parsed.get('thought', {})
             self.queue.put(data)
 
+        self._notify_all(notifiers)
         if thought:
             self._process_thought(thought, self.thoughts, self.seeded_ids)
+
+    @staticmethod
+    def _notify_all(notifiers: list[Callable[[], None]]) -> None:
+        for notify in notifiers:
+            try:
+                notify()
+            except Exception as e:
+                logger.warning(f"ThreadedGenerator subscriber notifier failed: {type(e).__name__}")
 
     def _process_thought(self, thought, thoughts: list[dict[str, Any]], seeded_ids: set[str]):
         thought_id = thought.get('id', '')
@@ -226,12 +250,26 @@ class ThreadedGenerator:
                     if error is not None:
                         sub.put(error)
                     sub.put(StopIteration)
+                notifiers = [notify for notify in self._subscribers.values() if notify is not None]
             if error is not None:
                 self.queue.put(error)
             self.queue.put(StopIteration)
+        self._notify_all(notifiers)
+        self._run_close_hook(reason)
 
-    def subscribe(self) -> tuple[list[str], queue.Queue, bool]:
+    def _run_close_hook(self, reason: str | None) -> None:
+        hook = self.close_hook
+        if hook is None:
+            return
+        try:
+            hook(reason)
+        except Exception as e:
+            logger.warning(f"ThreadedGenerator close hook failed: {type(e).__name__}")
+
+    def subscribe(self, notify: Callable[[], None] | None = None) -> tuple[list[str], queue.Queue, bool]:
         """Register a subscriber queue for real-time chunk multi-casting.
+
+        ``notify`` is called after each chunk and once on close, outside the subscriber lock.
 
         Returns:
             (history_snapshot, sub_queue, is_closed)
@@ -241,14 +279,13 @@ class ThreadedGenerator:
             if self.closed:
                 return history_snapshot, queue.Queue(), True
             sub_queue = queue.Queue()
-            self._subscribers.append(sub_queue)
+            self._subscribers[sub_queue] = notify
             return history_snapshot, sub_queue, False
 
     def unsubscribe(self, sub: queue.Queue) -> None:
         """Unregister a subscriber queue."""
         with self._sub_lock:
-            if sub in self._subscribers:
-                self._subscribers.remove(sub)
+            self._subscribers.pop(sub, None)
 
     def is_closed(self):
         return self.closed

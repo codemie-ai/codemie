@@ -18,44 +18,13 @@ import os
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from codemie_tools.git.github.urls import _GITHUB_COM_HOSTS, github_api_base_url as _normalize_github_base_url  # noqa: F401
 from github.GithubObject import NotSet
 from langchain_community.utilities.github import GitHubAPIWrapper
 from langchain_core.utils import get_from_dict_or_env
 from pydantic import model_validator
 
 ISSUE_NUMBER_MUST_BE_SPECIFIED = "issue_number must be specified and must be an integer."
-
-_GITHUB_COM_HOSTS = frozenset({"github.com", "api.github.com"})
-
-
-def _normalize_github_base_url(value: Optional[str]) -> Optional[str]:
-    """Normalize a GHE hostname or URL to the PyGithub-compatible base URL.
-
-    Returns None only for missing/blank input. For github.com hosts returns
-    the canonical 'https://api.github.com'; for any other host returns
-    'https://{host}[:port]/api/v3' (GHE Server requires the /api/v3 suffix,
-    and a trailing slash would break every request path). The contract is
-    self-contained — callers do not need to know PyGithub's internal default.
-    """
-    if value is None:
-        return None
-    trimmed = value.strip()
-    if not trimmed:
-        return None
-    parsed = urlparse(trimmed if "://" in trimmed else f"https://{trimmed}")
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return None
-    if host in _GITHUB_COM_HOSTS:
-        return "https://api.github.com"
-    scheme = parsed.scheme or "https"
-    try:
-        port = parsed.port
-    except ValueError:
-        # Non-numeric port token (e.g. "https://ghe.corp.com:bad/") — drop it.
-        port = None
-    port_suffix = f":{port}" if port else ""
-    return f"{scheme}://{host}{port_suffix}/api/v3"
 
 
 class CustomGitHubAPIWrapper(GitHubAPIWrapper):

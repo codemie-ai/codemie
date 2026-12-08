@@ -18,7 +18,7 @@ from typing import Optional, List, Iterator
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, Field, model_validator
 
-from codemie.agents.tool_confirmation.models import ToolCallPendingEvent
+from codemie.core.tool_call_pending import ToolCallPendingEvent
 from codemie.configs import logger
 from codemie.core.models import ChatMessage
 from codemie.core.errors import AgentErrorDetails, ToolErrorDetails

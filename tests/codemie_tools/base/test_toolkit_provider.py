@@ -577,3 +577,27 @@ def test_integration_get_tool():
     # Test with raise_error=False - should return None
     non_existent_tool = get_tool('non_existent_tool_name_12345')
     assert non_existent_tool is None
+
+
+@pytest.mark.parametrize(
+    "public_path",
+    [
+        "codemie_tools.core.vcs.gitlab.models.GitlabConfig",
+        "codemie_tools.core.vcs.github.models.GithubConfig",
+        "codemie_tools.core.project_management.jira.models.JiraConfig",
+    ],
+)
+def test_moved_configs_keep_their_public_class_path(public_path):
+    """Configs moved into codemie_integrations are still reported under their codemie_tools path."""
+    import importlib
+
+    from codemie_tools.base.toolkit_provider import _process_config_class
+
+    module_name, class_name = public_path.rsplit(".", 1)
+    config_class = getattr(importlib.import_module(module_name), class_name)
+
+    info, ok = _process_config_class(config_class)
+
+    assert ok
+    assert info[class_name.lower()]["class"] == public_path
+    assert get_available_tools_configs().count(config_class) == 1

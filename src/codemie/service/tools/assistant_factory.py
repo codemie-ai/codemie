@@ -33,6 +33,7 @@ from codemie.service.assistant.assistant_engine_builder import (
 )
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
+from codemie.service.external_agent.kinds import ExternalAgentRefused
 from codemie.service.mcp.models import MCPToolLoadException
 
 
@@ -198,8 +199,8 @@ def prepare_assistants(
 
 
 def is_fatal_custom_failure(kind: str, error: BaseException) -> bool:
-    """Only a custom sub-assistant's MCP load failure aborts the build phase."""
-    return kind == "custom" and isinstance(error, MCPToolLoadException)
+    """Only a custom sub-assistant's MCP load failure or kind refusal aborts the build phase."""
+    return kind == "custom" and isinstance(error, MCPToolLoadException | ExternalAgentRefused)
 
 
 def custom_build_jobs(  # noqa: PLR0913 -- mirrors the sub-assistant build signature used throughout this module
@@ -231,7 +232,8 @@ def custom_build_jobs(  # noqa: PLR0913 -- mirrors the sub-assistant build signa
 def collect_custom_executors(
     assistants: list[Assistant], outcomes: list[tuple[Any, BaseException | None]]
 ) -> list[SubagentHandle]:
-    """Walk build outcomes in list order: skip regular failures, re-raise MCP load failures with context."""
+    """Walk build outcomes in list order: skip regular failures, re-raise MCP load failures with context
+    and refused sub-assistant kinds as they are."""
     handles: list[SubagentHandle] = []
     for assistant, (handle, error) in zip(assistants, outcomes, strict=False):
         if error is None:
@@ -242,6 +244,9 @@ def collect_custom_executors(
                 f"Failed to create executor for sub-assistant '{assistant.name}' (id={assistant.id}) "
                 f"due to MCP server '{error.server_name}': {str(error.original_error)}"
             )
+            raise error
+        elif isinstance(error, ExternalAgentRefused):
+            logger.error(f"Sub-assistant '{assistant.name}' (id={assistant.id}) was refused: {error.details['reason']}")
             raise error
         else:
             logger.error(f"Failed to create executor for assistant {assistant.id}: {describe_exception(error)}")

@@ -19,6 +19,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from codemie.core.text_redaction import has_token, has_userinfo
 from codemie.service.iac_export.credential_ref import env_ref
 from codemie.service.iac_export.document import ExportError
 
@@ -46,8 +47,6 @@ _KEY_WORD = re.compile(r"(?:^|[-_ ])key(?:$|[-_ ])", re.I)  # X-Key, SERVICE_KEY
 # offset of a long run with no real separator (`"apikey" * 10000` took ~20s before this; CR 1f3a8151).
 _SECRET_ARG = re.compile(rf"\b(?:{_SECRET_NAME.pattern})[\w-]*+[\"']?+(?:\s*+[=:]\s*+|\s++)\S++", re.I)
 _EXACT_SECRET_ASSIGNMENT = re.compile(r"(?:^|[\s?&;-])(key|sig|pass|passphrase)\s*=\s*\S+", re.I)
-# The first segment excludes ':' too, so the two quantifiers never compete for the same characters.
-_URL_USERINFO = re.compile(r"://[^/\s@:]*:[^/\s@]*@|://[^/\s@:]+@")
 # A long mixed letter-and-digit run is an opaque token even when no name or well-known prefix says so.
 # Hyphenated words (repository names) and UUIDs are not tokens, so only an unbroken run counts.
 _OPAQUE_RUN = re.compile(r"[A-Za-z0-9_=+]{24,}")
@@ -56,7 +55,7 @@ _HEX_RUN = re.compile(r"[0-9a-f]{32,}")
 # `{5,}+` are possessive: without it, three adjacent unbounded repetitions separated by a literal `.` backtrack
 # against each other on a long run with no (or misplaced) dots (CR 1f3a8151).
 _TOKEN_LITERAL = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|github_pat_\w{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|eyJ[\w-]{5,}+\.[\w-]{5,}+\.[\w-]{5,}+)"
 )
 _BARE_FLAG = re.compile(r"^-{1,2}[\w-]+$")
@@ -97,7 +96,7 @@ def url_has_credentials(url: str) -> bool:
         query = parse_qsl(parts.query, keep_blank_values=True)
     except ValueError:
         return True  # an unparsable url cannot be shown to be free of credentials: fail closed
-    if parts.username is not None or parts.password is not None:
+    if parts.username is not None or parts.password is not None or has_userinfo(url):
         return True
     if any(is_secret_name(k) or _is_opaque(v) for k, v in query):
         return True
@@ -110,7 +109,8 @@ def text_has_credentials(text: str) -> bool:
     return bool(
         _SECRET_ARG.search(_strip_benign(text, "x"))
         or _EXACT_SECRET_ASSIGNMENT.search(text)
-        or _URL_USERINFO.search(text)
+        or has_userinfo(text)
+        or has_token(text)
         or _TOKEN_LITERAL.search(text)
     )
 
@@ -121,10 +121,11 @@ def has_literal_credential(text: str) -> bool:
     No length cap here (review finding, auto_epmd-edp_vcs): system prompts and skill content are legitimately
     long, and the "large content exports inline" criterion means this check must not fail closed on size alone.
     Unlike `url_has_credentials` / `text_has_credentials` above, it is safe to run unbounded: `_TOKEN_LITERAL` and
-    `_URL_USERINFO` are its only patterns, and both are already linear (CR 1f3a8151 fixed the one that wasn't,
-    the `eyJ` branch of `_TOKEN_LITERAL`).
+    the shared `has_userinfo` are its only checks, and both are already linear (CR 1f3a8151 fixed the one that
+    wasn't, the `eyJ` branch of `_TOKEN_LITERAL`). The shared `has_token` is left out: its ``Bearer <word>`` and
+    unbounded ``glpat-`` shapes match prose ("a Bearer token") and placeholders that prompts legitimately carry.
     """
-    return bool(_TOKEN_LITERAL.search(text) or _URL_USERINFO.search(text))
+    return bool(_TOKEN_LITERAL.search(text) or has_userinfo(text))
 
 
 def redact_url(url: str | None, ident: str | None, key: str) -> str | None:

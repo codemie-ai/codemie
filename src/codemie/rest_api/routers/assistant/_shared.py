@@ -17,13 +17,31 @@ from typing import Any, Optional
 from fastapi import status
 
 from codemie.configs import logger
+from codemie.core.ability import Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.routers.utils import check_user_can_access_assistant
 from codemie.rest_api.security.user import User
 from codemie.service.aws_bedrock.bedrock_agent_service import BedrockAgentService
 from codemie.service.aws_bedrock.bedrock_agentcore_runtime_service import BedrockAgentCoreRuntimeService
+from codemie.service.external_agent.kinds import ensure_publishable
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.monitoring.metrics_constants import MetricsAttributes, MCP_SERVERS_ASSISTANT_METRIC
+
+
+def ensure_tree_publishable(assistant: Assistant, user: User) -> None:
+    """Refuse a publish of an assistant, or of any sub-assistant it carries, that may not be published.
+
+    A sub-assistant the user cannot write is denied first, as the publish flow does; a missing one is
+    left to the later sub-assistant validation.
+    """
+    ensure_publishable(assistant)
+    for sub_id in assistant.assistant_ids or []:
+        sub_assistant = Assistant.find_by_id(sub_id)
+        if sub_assistant is None:
+            continue
+        check_user_can_access_assistant(user, sub_assistant, "write", Action.WRITE)
+        ensure_publishable(sub_assistant)
 
 
 def _get_assistant_by_slug_or_raise(assistant_slug: str, project: Optional[str] = None) -> Assistant:

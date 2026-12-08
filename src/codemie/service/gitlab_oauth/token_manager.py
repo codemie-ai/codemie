@@ -16,11 +16,14 @@
 
 import httpx
 
+from codemie_integrations.values import ConsentRequired
+
 from codemie.configs import logger
 from codemie.core.exceptions import ExtendedHTTPException, GitLabAuthRequiredException
 from codemie.rest_api.models.settings import Settings
 from codemie.service.encryption.encryption_factory import EncryptionFactory
 from codemie.service.gitlab_oauth.constants import ensure_instance_allowed
+from codemie.service.integration_credentials.token_source import PortTokenSource
 from codemie.service.oauth.token_port import ToolOAuthTokenPort, map_tms_error_to_http
 from codemie.service.oauth.folded_credentials import OAUTH_PROVIDER_GITLAB, oauth_provider
 
@@ -41,14 +44,16 @@ class GitLabOAuthTokenManager:
                 f"Setting '{setting_id}' is not a GitLab OAuth credential (type: {setting.credential_type})",
             )
         try:
-            token_data = ToolOAuthTokenPort.get_oauth2_token_or_none(user_id=user_id, integration_id=setting_id)
+            token = PortTokenSource().access_token(
+                provider=OAUTH_PROVIDER_GITLAB, integration_id=setting_id, user_id=user_id
+            )
         except Exception as exc:
             raise map_tms_error_to_http("GitLab", exc)
-        if token_data is None or not token_data.access_token:
+        if isinstance(token, ConsentRequired):
             # Ride the shared auth-required propagation (like Jira/Confluence) so tool execution
             # surfaces a GitLab connect gate instead of a generic 400 client error.
             raise GitLabAuthRequiredException(setting_id)
-        return token_data.access_token
+        return token
 
     def _read_client_credentials(self, setting: Settings) -> tuple[str, str]:
         creds = {cred.key: cred.value for cred in setting.credential_values}

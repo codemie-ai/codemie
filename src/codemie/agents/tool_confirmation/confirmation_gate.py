@@ -50,6 +50,7 @@ from codemie.agents.tool_confirmation.call_identity import (
 )
 from codemie.agents.tool_confirmation.models import AppliedDecision, PendingCallLocation, ToolCallPendingEvent
 from codemie.core.models import ToolCallPolicy
+from codemie.core.tool_confirmation_policy import call_is_safe, needs_confirmation
 from codemie.core.tool_step_states import DENIED_MESSAGE, UNAVAILABLE_MESSAGE
 
 DECISIONS_CONFIG_KEY = "codemie_tool_decisions"
@@ -62,13 +63,18 @@ _Outcome = Literal["allow", "deny", "unavailable"] | None
 
 
 class GateCall(BaseModel):
-    """One call of the paused AI message. ``decision`` is ``"allow"`` for a call the policy auto-approves."""
+    """One call of the paused AI message. ``decision`` is ``"allow"`` for a call the policy auto-approves.
+
+    ``is_safe`` is the tool's own verdict on the call (``tool_call_is_safe``) when the gate paused; None in an
+    interrupt stored before it was recorded.
+    """
 
     tool_call_id: str
     location_key: str
     checkpoint_ns: str
     event: ToolCallPendingEvent
     decision: Decision | None = None
+    is_safe: bool | None = None
 
     @property
     def carrier_key(self) -> str:
@@ -100,19 +106,22 @@ def build_decision_carrier(applied: Iterable[AppliedDecision]) -> dict[str, dict
 def tool_call_is_safe(tools_by_name: Mapping[str, BaseTool], tool_call: Mapping[str, Any]) -> bool:
     """A call is safe only if its tool is known and says so; unknown tools are treated as mutating."""
     is_safe = getattr(tools_by_name.get(tool_call.get("name", "")), "is_safe", None)
-    return bool(is_safe(tool_call.get("args") or {})) if callable(is_safe) else False
+    return call_is_safe(is_safe, tool_call.get("args") or {})
+
+
+def _recorded_safety(tools_by_name: Mapping[str, BaseTool], tool_call: Mapping[str, Any]) -> bool:
+    """The safety a pause records for display (the decision card's ``access``); a predicate that raises counts as
+    mutating, so recording it never breaks the pause."""
+    try:
+        return tool_call_is_safe(tools_by_name, tool_call)
+    except Exception:
+        return False
 
 
 def call_needs_confirmation(
     policy: ToolCallPolicy, tools_by_name: Mapping[str, BaseTool], tool_call: Mapping[str, Any]
 ) -> bool:
-    match policy:
-        case ToolCallPolicy.ASK_FOR_APPROVAL:
-            return True
-        case ToolCallPolicy.APPROVE_FOR_ME:
-            return not tool_call_is_safe(tools_by_name, tool_call)
-        case _:
-            return False
+    return needs_confirmation(policy, lambda: tool_call_is_safe(tools_by_name, tool_call))
 
 
 def build_confirmation_hook(
@@ -164,8 +173,9 @@ def _gate_update(
         carrier = configurable.get(DECISIONS_CONFIG_KEY)
         decisions = _gate_decisions(policy, tools_by_name, calls, identities, carrier, checkpoint_ns, resumable)
         if any(decision is None for decision in decisions):
+            safety = [_recorded_safety(tools_by_name, call) for call in calls]
             gate_interrupt = _gate_interrupt(
-                calls, identities, decisions, messages, is_subagent, location_key, checkpoint_ns
+                calls, identities, decisions, safety, messages, is_subagent, location_key, checkpoint_ns
             )
             interrupt(gate_interrupt.model_dump(mode="json"))
         denials = _denials(calls, decisions)
@@ -256,10 +266,11 @@ def _carried_decisions(carrier: Any, identities: Sequence[CallIdentity], checkpo
     return decisions
 
 
-def _gate_interrupt(
+def _gate_interrupt(  # noqa: PLR0913 - explicit collaborators and keyword options, no natural parameter object
     calls: list[dict[str, Any]],
     identities: Sequence[CallIdentity],
     decisions: list[Decision | None],
+    safety: list[bool],
     messages: Sequence[BaseMessage],
     is_subagent: bool,
     location_key: str,
@@ -276,6 +287,7 @@ def _gate_interrupt(
                 location_key=location_key,
                 checkpoint_ns=checkpoint_ns,
                 decision=decision,
+                is_safe=is_safe,
                 event=ToolCallPendingEvent(
                     pending_tool_call_id=identity.wire_id,
                     tool_name=call["name"],
@@ -284,7 +296,7 @@ def _gate_interrupt(
                     location=pending_location,
                 ),
             )
-            for call, identity, decision in zip(calls, identities, decisions, strict=True)
+            for call, identity, decision, is_safe in zip(calls, identities, decisions, safety, strict=True)
         ],
     )
 

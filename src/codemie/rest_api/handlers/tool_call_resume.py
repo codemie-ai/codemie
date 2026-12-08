@@ -40,6 +40,7 @@ from codemie.agents.tool_confirmation.models import (
 )
 from codemie.configs import logger
 from codemie.core.ability import Ability, Action
+from codemie.core.constants import ChatRole
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core import tool_step_states
 from codemie.core.models import AssistantChatRequest, ToolCallAction, ToolCallPolicy
@@ -51,7 +52,7 @@ from codemie.service.assistant.assistant_engine_builder import (
     BuildChannel,
     SubagentBuildContext,
 )
-from codemie.service.conversation_checkpoint_service import ConversationCheckpointService
+from codemie.service.conversation_checkpoint_service import ConsumedPause, ConversationCheckpointService
 from codemie.service.request_summary_manager import request_summary_manager
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ OTHER_ROOT_ASSISTANT_MESSAGE = "This tool call is waiting for another assistant 
 DECISIONS_MISMATCH_MESSAGE = (
     "The decisions do not match the tool calls waiting for a decision. Please reload the conversation."
 )
+RECORDED_DECISIONS_INCOMPLETE_MESSAGE = "Not every tool call waiting for a decision has one recorded."
 UNSUPPORTED_RESUME_MESSAGE = "Tool call confirmation is not supported for this assistant."
 NOT_STREAMED_RESUME_MESSAGE = "A tool call resume is always streamed; stream=false is not supported."
 
@@ -72,6 +74,9 @@ class ToolCallResumeMixin:
     """The resume API of ``AssistantRequestHandler``; the host provides ``user``, ``assistant`` and the hook."""
 
     supports_tool_call_resume: ClassVar[bool] = False
+    #: The GET key every save of this turn keeps when it is not the turn's own request id: set by ``begin_resume`` to
+    #: the paused entry's key; None on every other turn (the entry is keyed by its request id).
+    history_key: str | None = None
 
     def handle_tool_call_resume(
         self,
@@ -89,7 +94,12 @@ class ToolCallResumeMixin:
 
     @final
     def resume_tool_call(
-        self, request: ToolCallResumeRequest, raw_request: Request
+        self,
+        request: ToolCallResumeRequest,
+        raw_request: Request,
+        *,
+        recorded: bool = False,
+        consumed: ConsumedPause | None = None,
     ) -> tuple[StreamingResponse, Assistant]:
         """Authorise, consume the pause and call the hook once (rules 4, 5.2, 5.3).
 
@@ -98,11 +108,20 @@ class ToolCallResumeMixin:
         (409, the row stays); no row: 404. Only then the request summary, so a refused resume leaves nothing in
         memory, and the hook. Returns the hook's response and the assistant the turn ran on (the pinned version once
         the resume branch set it).
+
+        ``recorded`` (internal, the conversation ``/decisions`` route): the decisions are the ones recorded on the
+        pause's decision rows, read inside the consume transaction; the body's ``decisions``/``action`` are ignored
+        and its shape is not checked. Otherwise (the public route) the body decides, and the consume settles the rows
+        with its actions, cancelling a recorded decision it disagrees with.
+
+        ``consumed`` (the caller's holder) is filled the moment the consume returns, so a caller whose startup fails
+        after it, in this method or later, can put the pause back with ``ConversationCheckpointService.restore``.
         """
         conversation = self._authorize_tool_call_resume(request)
-        shape_error = request.shape_error()
-        if shape_error is not None:
-            raise ExtendedHTTPException(code=422, message=shape_error)
+        if not recorded:
+            shape_error = request.shape_error()
+            if shape_error is not None:
+                raise ExtendedHTTPException(code=422, message=shape_error)
         if not self.supports_tool_call_resume:
             raise ExtendedHTTPException(code=422, message=UNSUPPORTED_RESUME_MESSAGE)
         if not request.stream:
@@ -112,12 +131,14 @@ class ToolCallResumeMixin:
         root_assistant_id = str(getattr(self.assistant, "id", "") or "")  # type: ignore[attr-defined]
         decisions: list[AppliedDecision] = []
 
-        def validate(record: StoredPendingToolCall) -> None:
+        def validate(record: StoredPendingToolCall) -> list[AppliedDecision]:
             if record.root_assistant_id != root_assistant_id:
                 raise _conflict(OTHER_ROOT_ASSISTANT_MESSAGE)
-            decisions[:] = _applied_or_raise(record, request)
+            decisions[:] = _recorded_or_raise(record) if recorded else _applied_or_raise(record, request)
+            return decisions
 
-        record = service.consume(conversation_id, validate)
+        taken = {} if consumed is None else {"taken": consumed}
+        record = service.consume(conversation_id, validate, **taken)
         if record is None:
             _cancel_stale_steps(conversation_id)
             raise ExtendedHTTPException(code=status.HTTP_404_NOT_FOUND, message=NO_PENDING_TOOL_CALL_MESSAGE)
@@ -126,7 +147,7 @@ class ToolCallResumeMixin:
             project_name=self.assistant.project,  # type: ignore[attr-defined]
             user=self.user.as_user_model(),  # type: ignore[attr-defined]
         )
-        pending = ConsumedPendingToolCall(record, decisions)
+        pending = ConsumedPendingToolCall(record, decisions, conversation)
         response = self.handle_tool_call_resume(request, conversation, pending, raw_request)
         return response, self.assistant  # type: ignore[attr-defined]
 
@@ -225,6 +246,9 @@ class ConsumedPendingToolCall:
 
     record: StoredPendingToolCall
     decisions: list[AppliedDecision]
+    #: The conversation the resume authorised against, loaded before the consume: the paused entry's key is read
+    #: from it with no further query. None: no key is read and the turn keeps its own.
+    conversation: Conversation | None = None
 
 
 @dataclass
@@ -247,8 +271,10 @@ def begin_resume(
 
     ``request`` is ``resumed_turn_request`` of the row: it already names the paused entry. In order: seed the
     generator from the row's snapshot (not streamed), restore the stored request fields onto ``request``, set
-    ``handler.assistant`` to the pinned version, save the ``in_progress`` placeholder over the seed. The seed comes
-    first because it cannot raise: any later raise lands in ``_handle_stream``'s except, which saves the seed, with
+    ``handler.assistant`` to the pinned version, save the ``in_progress`` placeholder over the seed. Before all of it,
+    the paused entry's GET key goes on the generator and, when it is not the turn id, on the handler, so the frames,
+    the placeholder, the final and the error save all keep it (AC7). The seed and the key come first because they
+    cannot raise: any later raise lands in ``_handle_stream``'s except, which saves the seed, with
     no waiting step, as the turn's error over the entry (rule 5.5, AC10).
 
     Raises:
@@ -256,6 +282,10 @@ def begin_resume(
         ExtendedHTTPException: the pinned version is gone (an ordinary turn error)
     """
     record = pending.record
+    history_key = _paused_entry_key(pending) or handler.request_uuid
+    generator.history_key = history_key
+    if history_key != handler.request_uuid:
+        handler.history_key = history_key
     payload = record.payload or {}
     carried_ids = set(payload.get("carried_ids") or [])
     allowed_ids = {decision.item.thought_id for decision in pending.decisions if decision.action == "allow"}
@@ -269,6 +299,22 @@ def begin_resume(
     handler._execution_model = RequestExecutionModel(handler.assistant)
     _save_placeholder(handler, request, generator, execution_start, user_message_received_at)
     return ResumeStart(decisions=pending.decisions, assistant=handler.assistant)
+
+
+def _paused_entry_key(pending: ConsumedPendingToolCall) -> str | None:
+    """The GET key of the paused entry: its latest assistant variant at the row's ``history_index``, keyed as
+    ``with_entry_keys`` keys it (``history_key``, else ``request_id``); None when there is no such answer or key."""
+    if pending.conversation is None:
+        return None
+    index = pending.record.history_index
+    answers = [
+        message
+        for message in pending.conversation.history or []
+        if message.role == ChatRole.ASSISTANT and message.history_index == index and message.history_ref is None
+    ]
+    if not answers:
+        return None
+    return answers[-1].history_key or answers[-1].request_id
 
 
 def build_resumed_agent(
@@ -345,6 +391,13 @@ def _restored_assistant(handler: StandardAssistantHandler, chat_request: Assista
     from codemie.rest_api.routers.assistant._ask import _prepare_assistant_for_execution
 
     return _prepare_assistant_for_execution(handler.assistant, chat_request, handler.user)
+
+
+def _recorded_or_raise(record: StoredPendingToolCall) -> list[AppliedDecision]:
+    """Every call's recorded action, read with the row inside the consume's lock; 409 while a shown call has none."""
+    if not record.decisions_complete():
+        raise _conflict(RECORDED_DECISIONS_INCOMPLETE_MESSAGE)
+    return record.recorded_applied()
 
 
 def _applied_or_raise(record: StoredPendingToolCall, request: ToolCallResumeRequest) -> list[AppliedDecision]:

@@ -34,6 +34,7 @@ from codemie.service.assistant.subagent_build import (  # noqa: F401 - re-export
     SubagentHandle,
     built_subagent_descriptions,
 )
+from codemie.service.external_agent.kinds import ExternalAgentRefused
 from codemie.service.mcp.models import MCPToolLoadException
 from codemie.service.skills.skill_contributions import SkillContributionsResolver
 from codemie.service.subagents.builtin_subagents_registry import BuiltinSubagentsRegistry
@@ -282,7 +283,7 @@ class LangGraphAssistantBuilder:
         builtin_outcomes = outcomes[len(custom_assistants) :]
         try:
             handles = collect_custom_executors(custom_assistants, outcomes[: len(custom_assistants)])
-        except MCPToolLoadException:
+        except (MCPToolLoadException, ExternalAgentRefused):
             # Custom and builtin jobs share one pool: a builtin submitted after the fatal custom job
             # can already have finished by the time the fatal outcome is detected above. There's no
             # teardown hook on a built SubagentHandle to release, so just surface what's being lost

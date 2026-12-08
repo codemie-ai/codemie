@@ -140,6 +140,16 @@ def get_assistant_by_id_or_raise(assistant_id: str) -> Assistant:
     return assistant
 
 
+def own_conversation_for_write(conversation_id: str, user: User) -> tuple[Conversation | None, bool]:
+    """The ownership rule of a turn in a conversation (``/send`` and the legacy routes' turn admission): the
+    conversation's owner reference (``find_owner_ref``, no history) when ``user`` owns it, else ``None`` (missing or
+    foreign); and whether ``user`` may WRITE it."""
+    conversation = Conversation.find_owner_ref(conversation_id)
+    if conversation is None or not conversation.is_owned_by(user):
+        return None, False
+    return conversation, Ability(user).can(Action.WRITE, conversation)
+
+
 def check_user_can_access_assistant(user: User, assistant: Assistant, action_name: str, action_type: Action) -> None:
     """
     Checks if a user has permission to perform an action on an assistant

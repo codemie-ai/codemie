@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Tables holding a conversation's tool confirmation pause: LangGraph checkpoints and the pending tool calls."""
+"""Tables holding a conversation's tool confirmation pause: LangGraph checkpoints and the pause's graph link."""
 
 from __future__ import annotations
 
@@ -44,16 +44,27 @@ class ConversationCheckpointRow(SQLModel, table=True):
 
 
 class ConversationPendingToolCallRow(SQLModel, table=True):
-    """The one pending pause of a conversation."""
+    """The one pending pause of a conversation: what its resume needs to run the graph again.
+
+    A new-form pause (``payload["pause_group"]`` equals ``group_id``) waits on the rows of ``conversation_decisions``
+    with its ``group_id``; the calls the policy decided on its own (never shown) ride in ``payload["auto_items"]``.
+    ``items`` holds every call in order, in the shape the previous release reads and writes; any other row is a
+    legacy pause, read from ``items`` alone.
+    """
 
     __tablename__ = "conversation_pending_tool_calls"
 
     conversation_id: str = Field(primary_key=True, foreign_key=CONVERSATION_ID_FOREIGN_KEY, ondelete="CASCADE")
+    group_id: str | None = Field(default=None)
     root_assistant_id: str | None = Field(default=None)
     history_index: int | None = Field(default=None)
     original_user_message: str | None = Field(
         default=None, sa_column=Column("original_user_message", Text, nullable=True)
     )
+    # TO-DO-DROP-ITEMS: ``items`` is dropped in a later release, once no pod of the previous release reads or writes
+    # it. That release ends the legacy rows still present as cancelled pauses (it deletes the row and cancels the
+    # waiting steps, as ``cancel_pause`` does) and removes the new-form predicate (``new_form_group``), the dual-write
+    # of ``items`` and the orphan cleanup in ``ConversationPauseRepository``.
     items: list[Any] | None = Field(default=None, sa_column=Column("items", JSONB, nullable=True))
     thoughts: list[Any] | None = Field(default=None, sa_column=Column("thoughts", JSONB, nullable=True))
     payload: dict[str, Any] | None = Field(default=None, sa_column=Column("payload", JSONB, nullable=True))

@@ -26,6 +26,7 @@ from codemie.core.models import AssistantChatRequest, EvaluationResponse
 from codemie.rest_api.handlers.assistant_handlers import get_request_handler
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
+from codemie.service.external_agent.kinds import RunPath
 
 
 class AssistantEvaluationService:
@@ -124,7 +125,7 @@ class AssistantEvaluationService:
         Args:
             Same as evaluate_assistant method
         """
-        handler = get_request_handler(assistant, user, request_uuid)
+        handler = get_request_handler(assistant, user, request_uuid, path=RunPath.evaluate)
 
         # Get LangFuse client (already validated in evaluate_assistant)
         langfuse = require_langfuse_client(raw_request)

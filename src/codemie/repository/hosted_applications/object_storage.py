@@ -41,7 +41,7 @@ from uuid import uuid4
 from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.hosted_apps_gateway.admission import ContentLimits
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.filesystem import (
     CONTENT_UNAVAILABLE_MESSAGE,
     STORAGE_UNAVAILABLE_MESSAGE,
@@ -394,7 +394,7 @@ class HostedObjectStorage:
 
     @asynccontextmanager
     async def writer(
-        self, prefix: str, *, byte_limit: int, object_limit: int, lease: WriterLease | None = None
+        self, prefix: str, *, byte_limit: int, object_limit: int, lease: LeaseGrant | None = None
     ) -> AsyncIterator[MultipartPrefixWriter | FencedPrefixWriter]:
         """A fenced writer on ``prefix``; its exit waits for its calls and removes what it left behind.
 
@@ -537,7 +537,7 @@ class _PrefixWriter:
         prefix: str,
         byte_limit: int,
         object_limit: int,
-        lease: WriterLease | None,
+        lease: LeaseGrant | None,
     ):
         self.storage, self.ops, self.prefix = storage, storage.ops, prefix
         self.byte_limit, self.object_limit = byte_limit, object_limit
@@ -548,7 +548,7 @@ class _PrefixWriter:
         self._idle = asyncio.Event()
         self._idle.set()
 
-    def renew(self, lease: WriterLease) -> None:
+    def renew(self, lease: LeaseGrant) -> None:
         """Keep the latest heartbeat result: the S3 writer signs from it, the GCS writer ignores it."""
         self.lease = lease
 

@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -55,7 +55,7 @@ from codemie.service.assistant.assistant_engine_builder import (
     BuildChannel,
 )
 from codemie.service.assistant_service import AssistantService
-from codemie.service.conversation_service import ConversationService
+from codemie.service.conversation_service import ConversationService, with_entry_keys
 from codemie.service.generation_manager import GenerationManager
 
 CONV_ID = "conv_1"
@@ -284,7 +284,15 @@ def _turn(master, conversation, tree, versioned=None):
     real_upsert = ConversationService.upsert_chat_history.__func__
 
     def upsert(cls, params=None, **kwargs):
-        saves.append({"assistant": params.assistant, "in_progress": params.in_progress, "status": params.status})
+        saves.append(
+            {
+                "assistant": params.assistant,
+                "in_progress": params.in_progress,
+                "status": params.status,
+                "request_id": params.request_id,
+                "history_key": params.history_key,
+            }
+        )
         return real_upsert(cls, params, **kwargs)
 
     completion = MagicMock()
@@ -654,3 +662,141 @@ def test_payload_is_exactly_the_restore_fields_and_the_interrupt_and_carried_ids
         "context_override": ["ds_1"],
         "carried_ids": [],
     }
+
+
+# --- the paused entry's GET key across the resume (AC7) ------------------------------------------------------
+
+
+def _keyed(row: StoredPendingToolCall, *keys: dict) -> Conversation:
+    """The paused conversation whose answers at the row's index carry ``keys`` in order (one answer per dict)."""
+    conversation = _paused_conversation(row)
+    [question, answer] = conversation.history
+    history = []
+    for key in keys:
+        history += [question.model_copy(), answer.model_copy(update=key)]
+    conversation.history = history
+    return conversation
+
+
+def _keyed_consumed(row: StoredPendingToolCall, conversation: Conversation) -> ConsumedPendingToolCall:
+    return ConsumedPendingToolCall(
+        record=row,
+        decisions=applied_decisions(row.items, {ALLOWED_ID: "allow", DENIED_ID: "deny"}),
+        conversation=conversation,
+    )
+
+
+def _answer_keys(conversation: Conversation) -> list[str | None]:
+    return [
+        entry.entry_key.ref if entry.entry_key else None
+        for entry in with_entry_keys(conversation.history)
+        if entry.role == ChatRole.ASSISTANT
+    ]
+
+
+@pytest.mark.parametrize(
+    "paused",
+    [{"request_id": "P"}, {"request_id": "earlier-turn", "history_key": "P"}],
+    ids=["paused_request_id", "paused_history_key"],
+)
+def test_a_resume_keeps_the_paused_entrys_key_while_saving_under_its_own_turn_id(master, paused):
+    row = _row()
+    conversation = _keyed(row, paused)
+    assert _answer_keys(conversation) == ["P"]
+    with _turn(master, conversation, _tree()) as turn:
+        response = _resume(turn, _keyed_consumed(row, conversation))
+        generator = turn.builds.calls[0]["thread_generator"]
+        assert generator.history_key == "P", "set before the body is first read"
+        assert _answer_keys(conversation) == ["P"], "the placeholder keeps the key"
+        _drain(response)
+
+    assert [(save["request_id"], save["history_key"]) for save in turn.saves] == [("uuid_1", "P"), ("uuid_1", "P")]
+    [entry] = _entry(conversation, 0)
+    assert (entry.request_id, entry.history_key) == ("uuid_1", "P")
+    assert entry.model_dump_for_storage()["history_key"] == "P"
+    assert _answer_keys(conversation) == ["P"]
+
+
+def test_the_latest_assistant_variant_at_the_index_gives_the_key(master):
+    row = _row()
+    conversation = _keyed(row, {"request_id": "old"}, {"request_id": "new"})
+    with _turn(master, conversation, _tree()) as turn:
+        _drain(_resume(turn, _keyed_consumed(row, conversation)))
+
+    assert turn.builds.calls[0]["thread_generator"].history_key == "new"
+    assert {save["history_key"] for save in turn.saves} == {"new"}
+
+
+def test_a_paused_entry_with_no_key_falls_back_to_the_turn_id_and_stores_none(master):
+    row = _row()
+    conversation = _keyed(row, {})
+    with _turn(master, conversation, _tree()) as turn:
+        _drain(_resume(turn, _keyed_consumed(row, conversation)))
+
+    assert turn.builds.calls[0]["thread_generator"].history_key == "uuid_1"
+    assert [save["history_key"] for save in turn.saves] == [None, None]
+    [entry] = _entry(conversation, 0)
+    assert (entry.request_id, entry.history_key) == ("uuid_1", None)
+    assert _answer_keys(conversation) == ["uuid_1"]
+
+
+def test_the_error_save_of_a_resume_keeps_the_paused_key(master):
+    row = _row(request_tool_call_policy="no_longer_a_policy")
+    conversation = _keyed(row, {"request_id": "P"})
+    with _turn(master, conversation, _tree()) as turn:
+        with pytest.raises(ValueError):
+            _resume(turn, _keyed_consumed(row, conversation))
+
+    _assert_turn_error(turn, conversation)
+    assert (turn.saves[-1]["request_id"], turn.saves[-1]["history_key"]) == ("uuid_1", "P")
+    assert _answer_keys(conversation) == ["P"]
+
+
+def test_the_resumed_turn_stays_fenced_and_settles_its_cost_by_its_own_request_id(master):
+    row = _row()
+    conversation = _keyed(row, {"request_id": "P"})
+    owned = {"uuid_1": object()}
+    with (
+        _turn(master, conversation, _tree()) as turn,
+        patch(
+            "codemie.service.conversation.history_write_guard.turns.owned",
+            side_effect=lambda turn_id: owned.get(turn_id),
+        ),
+        patch.object(Conversation, "expect_turn") as expect_turn,
+    ):
+        _drain(_resume(turn, _keyed_consumed(row, conversation)))
+
+    assert call("uuid_1") in expect_turn.call_args_list
+    assert call("P") not in expect_turn.call_args_list
+    [entry] = _entry(conversation, 0)
+    with patch("codemie.service.conversation_service.hydrate_request_cost", new_callable=AsyncMock) as hydrate:
+        asyncio.run(ConversationService._hydrate_turn(entry))
+    assert hydrate.call_args.kwargs["request_id"] == "uuid_1"
+
+
+def test_the_resume_route_reads_the_key_from_the_conversation_it_authorised(master):
+    from codemie.rest_api.handlers.tool_call_resume import ToolCallResumeMixin
+    from codemie.service.conversation_checkpoint_service import ConversationCheckpointService
+
+    row = _row()
+    conversation = _keyed(row, {"request_id": "P"})
+
+    def consume(conversation_id, validate):
+        validate(row)
+        return row
+
+    request = ToolCallResumeRequest(
+        conversation_id=CONV_ID,
+        decisions=[{"thought_id": ALLOWED_ID, "action": "allow"}, {"thought_id": DENIED_ID, "action": "deny"}],
+    )
+    with (
+        _turn(master, conversation, _tree()) as turn,
+        patch.object(ToolCallResumeMixin, "_authorize_tool_call_resume", return_value=conversation),
+        patch.object(ConversationCheckpointService, "consume", side_effect=consume),
+        patch("codemie.rest_api.handlers.tool_call_resume.request_summary_manager.create_request_summary"),
+    ):
+        response, _ = turn.handler.resume_tool_call(request, turn.raw_request)
+        assert turn.builds.calls[0]["thread_generator"].history_key == "P"
+        _drain(response)
+
+    assert [save["history_key"] for save in turn.saves] == ["P", "P"]

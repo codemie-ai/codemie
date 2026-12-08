@@ -14,6 +14,7 @@
 
 """Tests for A2UI envelope capture in the streaming drain loop and persistence."""
 
+import json
 from time import time
 from unittest.mock import MagicMock, Mock, patch
 
@@ -111,6 +112,30 @@ def test_serve_data_without_a2ui_chunks_saves_none(mock_assistant, mock_user):
     assert save_mock.call_args[0][0].a2ui_envelopes is None
 
 
+def test_serve_data_reads_and_accumulates_stamped_chunks(mock_assistant, mock_user):
+    """AC10: chunks the turn sender's stamper wrote a ``frame_id`` into are still read for the history (the latest
+    generated result) and their A2UI envelopes still accumulate, unchanged; the client gets the stamped lines."""
+    from codemie.service.conversation.assistant_turns import frame_stamper
+
+    handler = StandardAssistantHandler(assistant=mock_assistant, user=mock_user, request_uuid="test-uuid")
+    generator_queue = ThreadedGenerator()
+    generator_queue.stamper = frame_stamper("t-1")
+    envelopes = _surface_envelopes()
+    for envelope in envelopes:
+        generator_queue.send(StreamedGenerationResult(a2ui=envelope).model_dump_json())
+    generator_queue.send(StreamedGenerationResult(generated="final").model_dump_json())
+    generator_queue.close()
+
+    request = AssistantChatRequest(text="hi", stream=True)
+    with patch.object(handler, "save_chat_history") as save_mock:
+        chunks = _drain(handler, generator_queue, request)
+
+    assert [json.loads(chunk)["frame_id"] for chunk in chunks] == [f"assistant:t-1:{n}" for n in range(4)]
+    saved = save_mock.call_args[0][0]
+    assert saved.a2ui_envelopes == envelopes
+    assert saved.response == "final"
+
+
 def test_save_chat_history_forwards_a2ui_envelopes(mock_assistant, mock_user):
     handler = StandardAssistantHandler(assistant=mock_assistant, user=mock_user, request_uuid="test-uuid")
     envelopes = _surface_envelopes()
@@ -181,7 +206,7 @@ class TestA2uiActionValidationWiring:
 
         handler = StandardAssistantHandler(assistant=mock_assistant, user=mock_user, request_uuid="test-uuid")
         request = AssistantChatRequest(text="x", conversation_id="c-none", a2ui_action=_action_envelope())
-        with patch("codemie.rest_api.handlers.assistant_handlers.Conversation.find_by_id", return_value=None):
+        with patch("codemie.rest_api.handlers.assistant_handlers.Conversation.find_owner_ref", return_value=None):
             with pytest.raises(ExtendedHTTPException):
                 handler._validate_a2ui_action(request)
 

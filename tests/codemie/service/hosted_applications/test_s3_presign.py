@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
-from codemie.repository.hosted_applications.contract import WriterLease
+from codemie.core.lease import LeaseGrant
 from codemie.repository.hosted_applications.object_storage import (
     HostedObjectStorage,
     ObjectExists,
@@ -181,7 +181,7 @@ def clocked_storage():
 
 
 def lease_of(clock, seconds):
-    return WriterLease(until=clock() + timedelta(seconds=seconds), database_now=clock(), received_at=clock.monotonic())
+    return LeaseGrant(until=clock() + timedelta(seconds=seconds), db_now=clock(), received_at=clock.monotonic())
 
 
 def sent(fake, *operations):

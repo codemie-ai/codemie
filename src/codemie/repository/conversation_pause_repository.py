@@ -18,26 +18,45 @@
 checkpoint id. Each write is one ``INSERT ... ON CONFLICT DO UPDATE`` whose SET expression merges the writes inside
 the database, so concurrent connections never lose each other's writes and Python holds no read-modify-write.
 
+The calls a new-form pause waits on are rows of ``conversation_decisions`` (``ConversationDecisionRepository``) whose
+group is the pause's ``group_id``; writing, consuming and ending a pause write them in the same transaction. Whether a
+row is new-form is decided in one place, ``new_form_group``: a row the previous release wrote, or overwrote, is legacy,
+read from its ``items`` and never tied to a decision group. Every write that
+changes the pause's decision state (a pause written or replaced, the pause consumed or ended) marks
+``conversation:<id>`` (``service/feed_wake.py``) so the conversation feed wakes after commit.
+
 Sessions come from ``get_session``: inside a ``transactional_session`` the statements join the caller's transaction,
 otherwise each call commits its own.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import cast, collate, delete, exists, func, literal, literal_column, or_, select
+from sqlalchemy import cast, collate, delete, exists, func, literal, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from codemie.clients.postgres import get_session
+from codemie.configs.logger import logger
+from codemie.repository.conversation_decision_repository import (
+    PAUSE_GROUP_KEY,
+    ConversationDecisionRepository,
+    mark_changed,
+    orphan_sql,
+)
+from codemie.rest_api.models.conversation_decision import ConversationDecision, DecisionState, utcnow
 from codemie.rest_api.models.conversation_pause import ConversationCheckpointRow, ConversationPendingToolCallRow
+from codemie.service.feed_wake import conversation_key, mark
 
 _TABLE = ConversationCheckpointRow.__table__
 _PENDING_TABLE = ConversationPendingToolCallRow.__table__
 _PENDING_COLUMNS = (
+    "group_id",
     "root_assistant_id",
     "history_index",
     "original_user_message",
@@ -45,6 +64,10 @@ _PENDING_COLUMNS = (
     "thoughts",
     "payload",
 )
+_DECISIONS = ConversationDecisionRepository()
+# Who ended the unused decisions of a conversation: a newer pause of the same conversation, or a new message.
+_REPLACED_BY = "pause-replaced"
+_CANCELLED_BY = "pause-cancelled"
 _CHECKPOINT_KEY = ["conversation_id", "checkpoint_ns"]
 
 _C = _TABLE.c
@@ -70,6 +93,73 @@ _WRITES_OF_THIS_ID_OR_NEWER = func.coalesce(
     .scalar_subquery(),
     cast(literal("{}"), JSONB),
 )
+
+
+def new_form_group(row: Mapping[str, Any]) -> str | None:
+    """The row's ``group_id`` when the row is a new-form pause (``payload["pause_group"]`` equals it), else None.
+
+    The previous release writes ``items`` and ``payload`` without setting ``group_id``, so a row it wrote, or overwrote
+    after a new pod wrote it, carries no matching marker: it is legacy, and a stale ``group_id`` on it means nothing.
+    Its SQL form is ``conversation_decision_repository.new_form_sql`` (the orphan rule ``orphan_sql`` builds on it).
+    TO-DO-DROP-ITEMS: removed with ``items``.
+    """
+    group_id = row.get("group_id")
+    payload = row.get("payload")
+    if group_id and isinstance(payload, dict) and payload.get(PAUSE_GROUP_KEY) == str(group_id):
+        return str(group_id)
+    return None
+
+
+@dataclass(frozen=True)
+class PauseRead:
+    """A pending row as a dict of its columns, with the decision rows of its group (oldest first).
+
+    ``group`` is ``new_form_group`` of the row: None for a legacy row, which has no decision rows.
+    """
+
+    row: dict[str, Any]
+    decisions: list[ConversationDecision] = field(default_factory=list)
+    group: str | None = None
+    #: What ``consume`` stamped on the group rows it used (None: a read, or a pause without a group).
+    consumed_at: datetime | None = None
+
+
+def _read(session, pause: dict[str, Any]) -> PauseRead:
+    group = new_form_group(pause)
+    return PauseRead(pause, _DECISIONS.group(group, db=session) if group else [], group)
+
+
+def _end_orphans(session, conversation_id: str, decided_by: str) -> int:
+    """End every orphaned assistant decision of the conversation (``orphan_sql``: unused, and outside the group of the
+    conversation's current new-form pause), as ``ConversationDecisionRepository.cancel_group`` ends a group (a decided
+    row keeps who decided it). Returns how many it ended.
+
+    The group to keep is read from the pause row inside this statement, in ``session``'s transaction: a caller that
+    writes the pause writes it first, and a pause another transaction commits before this statement keeps its rows.
+    Rows are locked in id order, so two cleanups of one conversation take them in the same order.
+
+    This is the one cleanup of decisions a pause left behind, its own or an orphan a pod of the previous release left
+    when it deleted or overwrote a new-form row without touching its group.
+    TO-DO-DROP-ITEMS: with ``items`` gone no pod leaves orphans, and this goes back to cancelling one group.
+    """
+    statement = (
+        select(ConversationDecision)
+        .where(ConversationDecision.conversation_id == conversation_id, orphan_sql())
+        .order_by(ConversationDecision.id)
+        .with_for_update()
+    )
+    rows = list(session.scalars(statement).all())
+    if not rows:
+        return 0
+    now = utcnow()
+    for row in rows:
+        row.state = DecisionState.CANCELLED
+        row.decided_by = row.decided_by or decided_by
+        row.decided_at = row.decided_at or now
+        session.add(row)
+    session.flush()
+    mark_changed(session, rows)
+    return len(rows)
 
 
 def _pending_of(conversation_id: str):
@@ -162,55 +252,183 @@ class ConversationPauseRepository:
 
     # --- pending row ---------------------------------------------------------------------------------------
 
-    def write_pause(self, conversation_id: str, record: dict[str, Any]) -> None:
-        """Store the pause of a conversation in one upsert, replacing any row.
+    def write_pause(
+        self, conversation_id: str, record: dict[str, Any], decisions: Sequence[ConversationDecision] = ()
+    ) -> None:
+        """Store the pause of a conversation and its decision rows in one transaction, replacing any pause.
 
-        ``record`` carries ``root_assistant_id``, ``history_index``, ``original_user_message``, ``items``,
-        ``thoughts`` and ``payload`` (JSON values).
+        ``record`` carries ``group_id``, ``root_assistant_id``, ``history_index``, ``original_user_message``,
+        ``items``, ``thoughts`` and ``payload`` (JSON values); ``decisions`` are the rows of the new group, which only a
+        new-form record (``new_form_group``) may have. The row is written first; then, before the decision rows are
+        inserted, every unused assistant decision of the conversation outside the new group is cancelled: a replaced
+        pause's and any orphan.
+
+        Raises:
+            ValueError: the conversation row does not exist, or ``decisions`` come with a record that is not new-form
         """
-        values = {"conversation_id": conversation_id, **{column: record[column] for column in _PENDING_COLUMNS}}
+        group = new_form_group(record)
+        if decisions and (group is None or any(decision.group_id != group for decision in decisions)):
+            raise ValueError("Decision rows belong to a new-form pause of their own group.")
+        values = {"conversation_id": conversation_id, **{column: record.get(column) for column in _PENDING_COLUMNS}}
         statement = pg_insert(_PENDING_TABLE).values(**values)
         statement = statement.on_conflict_do_update(
             index_elements=["conversation_id"], set_={column: values[column] for column in _PENDING_COLUMNS}
         )
-        self._execute(statement, conversation_id)
+        try:
+            with get_session() as session:
+                session.execute(
+                    select(_P.conversation_id).where(_P.conversation_id == conversation_id).with_for_update()
+                )
+                session.execute(statement)
+                _end_orphans(session, conversation_id, _REPLACED_BY)  # the row just written is the pause to keep
+                if decisions:
+                    _DECISIONS.request(decisions, db=session)
+                mark(session, conversation_key(conversation_id))
+                session.commit()
+        except IntegrityError as error:  # the foreign key: the conversation row must exist
+            raise ValueError(f"Conversation not found: {conversation_id}") from error
 
-    def get_pending(self, conversation_id: str) -> dict[str, Any] | None:
-        """The pending row as a dict of its columns, or None when the conversation has none."""
+    def promote_legacy(
+        self,
+        conversation_id: str,
+        build: Callable[[dict[str, Any]], tuple[dict[str, Any], Sequence[ConversationDecision]] | None],
+    ) -> bool:
+        """Turn a legacy pause into a new-form one in one transaction; True when it did.
+
+        The pause row is locked ``FOR UPDATE`` and its form is checked again (``new_form_group``), so of two concurrent
+        calls exactly one writes: the other finds the group and does nothing. ``build`` gets the locked row and returns
+        the new-form row with the decision rows of its group, or None when the row cannot be promoted (nothing is
+        written). The write is ``write_pause``'s: the row is replaced, then unused assistant decisions outside the
+        new group are cancelled (a stale group of an overwritten pause included) and the decision rows are inserted.
+        TO-DO-DROP-ITEMS: goes with ``items``.
+        """
+        with get_session() as session:
+            row = session.execute(_pending_of(conversation_id).with_for_update()).mappings().first()
+            if row is None or new_form_group(row) is not None or not row.get("items"):
+                return False
+            built = build(dict(row))
+            if built is None:
+                return False
+            pause, decisions = built
+            group = new_form_group(pause)
+            if group is None or any(decision.group_id != group for decision in decisions):
+                raise ValueError("Decision rows belong to a new-form pause of their own group.")
+            session.execute(
+                update(_PENDING_TABLE)
+                .where(_P.conversation_id == conversation_id)
+                .values(**{column: pause.get(column) for column in _PENDING_COLUMNS})
+            )
+            _end_orphans(session, conversation_id, _REPLACED_BY)  # the row just written is the pause to keep
+            _DECISIONS.request(list(decisions), db=session)
+            mark(session, conversation_key(conversation_id))
+            session.commit()
+            return True
+
+    def end_orphans(self, conversation_id: str) -> int:
+        """Cancel the conversation's orphaned assistant decisions (``_end_orphans``) in one transaction; how many.
+
+        The owner's open read calls it when it saw orphans; with none left it writes nothing and wakes no feed.
+        """
+        with get_session() as session:
+            ended = _end_orphans(session, conversation_id, _CANCELLED_BY)
+            session.commit()
+            return ended
+
+    def get_pending(self, conversation_id: str) -> PauseRead | None:
+        """The pending row as a dict of its columns with the rows of its group, or None when the conversation has
+        none."""
         with get_session() as session:
             row = session.execute(_pending_of(conversation_id)).mappings().first()
-        return dict(row) if row is not None else None
+            if row is None:
+                return None
+            return _read(session, dict(row))
 
     # --- consume and take -------------------------------------------------------------------------------------
 
-    def consume(self, conversation_id: str, validate: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    def consume(
+        self, conversation_id: str, validate: Callable[[PauseRead], dict[str, str] | None], consumed_by: str
+    ) -> PauseRead | None:
         """Take the pause for a resume in one transaction.
 
-        It runs ``SELECT ... FOR UPDATE``, ``validate`` and ``DELETE ... RETURNING``.
-
-        ``validate`` gets the row as a dict and raises to refuse it; the refusal rolls back and leaves the row as it
-        was. Returns the deleted row, or None when there is none (of two concurrent calls exactly one gets the row).
-        The checkpoint rows stay: the resumed run reads them.
+        It runs ``SELECT ... FOR UPDATE``, ``validate``, ``DELETE ... RETURNING`` and settles the group of a new-form
+        pause (a legacy one has none, and stale rows under its ``group_id`` stay as they are): ``validate``
+        gets the row with its group and raises to refuse it (the refusal rolls back and leaves the row as it was), or
+        returns the state (``approved``/``denied``) of each still-pending call by its ``subject_key``, for a resume
+        whose body carries the decisions. Every row of the group is then marked used by ``consumed_by``. Returns the
+        deleted row with its group as written, or None when there is none (of two concurrent calls exactly one gets
+        it). The checkpoint rows stay: the resumed run reads them. The read carries the timestamp ``consumed_by`` used
+        for the group, which ``restore`` needs to tell these rows from ones used earlier.
         """
         with get_session() as session:
             row = session.execute(_pending_of(conversation_id).with_for_update()).mappings().first()
             if row is None:
                 return None
-            validate(dict(row))
+            read = _read(session, dict(row))
+            settle = validate(read)
             deleted = session.execute(_delete_pending_returning(conversation_id)).mappings().first()
+            if deleted is None:
+                session.commit()
+                return None
+            group: list[ConversationDecision] = []
+            consumed_at = utcnow() if read.group else None
+            if read.group:
+                group = ConversationDecisionRepository.consume_group(
+                    session, read.group, consumed_by, settle or {}, decided_by=consumed_by, now=consumed_at
+                )
+            mark(session, conversation_key(conversation_id))
             session.commit()
-            return dict(deleted) if deleted is not None else None
+            for decision in group:
+                session.refresh(decision)
+            return PauseRead(dict(deleted), group, read.group, consumed_at)
+
+    def restore(self, conversation_id: str, taken: PauseRead, consumed_by: str) -> bool:
+        """Put back a pause ``consume`` took, when the resume it served failed before it began; True when it did.
+
+        One transaction under a lock on the checkpoint rows (the resumed run reads them, so they have to be there
+        still). The row is inserted from ``taken`` with ``ON CONFLICT DO NOTHING``: a row already there is a newer pause
+        and nothing is written. Only then are the group rows ``consume`` used reopened (``release_group``), so a row
+        used before the consume, or by anyone else, stays used.
+        """
+        with get_session() as session:
+            kept = session.execute(
+                select(_C.checkpoint_ns).where(_C.conversation_id == conversation_id).with_for_update()
+            )
+            if kept.first() is None:
+                logger.warning(f"Pause of conversation {conversation_id} not restored: its checkpoint rows are gone")
+                session.rollback()
+                return False
+            values = {
+                "conversation_id": conversation_id,
+                **{column: taken.row.get(column) for column in _PENDING_COLUMNS},
+            }
+            written = session.execute(
+                pg_insert(_PENDING_TABLE)
+                .values(**values)
+                .on_conflict_do_nothing(index_elements=["conversation_id"])
+                .returning(_P.conversation_id)
+            ).first()
+            if written is None:
+                session.rollback()
+                return False
+            if taken.group and taken.consumed_at is not None:
+                ConversationDecisionRepository.release_group(session, taken.decisions, consumed_by, taken.consumed_at)
+            mark(session, conversation_key(conversation_id))
+            session.commit()
+            return True
 
     def take_pause(self, conversation_id: str) -> dict[str, Any] | None:
-        """End a pause that will never resume: ``DELETE ... RETURNING`` its row; only on a row, its checkpoint rows.
+        """End a pause that will never resume: ``DELETE ... RETURNING`` its row; on a row its checkpoint rows go too.
 
-        Without a row it is one statement: leftover checkpoint rows stay for the run-start and run-end deletes.
-        Returns the deleted row, or None.
+        Row or not, every unused assistant decision of the conversation is cancelled: the pause's own group and any
+        orphan a pod of the previous release left. Without a row leftover checkpoint rows stay for the run-start and
+        run-end deletes. Returns the deleted row, or None.
         """
         with get_session() as session:
             row = session.execute(_delete_pending_returning(conversation_id)).mappings().first()
             if row is not None:
                 session.execute(_delete_checkpoints(conversation_id))
+                mark(session, conversation_key(conversation_id))
+            _end_orphans(session, conversation_id, _CANCELLED_BY)
             session.commit()
             return dict(row) if row is not None else None
 

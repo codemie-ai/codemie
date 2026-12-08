@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+from functools import partial
 from typing import Optional
 
 
@@ -43,6 +44,7 @@ from codemie.rest_api.routers.assistant._ask import (
     _ask_assistant,
     _ask_virtual_assistant,
     _effective_hide_tool_outputs,
+    _record_hide_decision,
     _prepare_assistant_for_execution,
 )
 from codemie.rest_api.routers.assistant._shared import (
@@ -52,14 +54,19 @@ from codemie.rest_api.routers.assistant._model_selection import validate_model_s
 from codemie.rest_api.routers.utils import (
     check_user_can_access_assistant,
     get_assistant_by_id_or_raise,
+    own_conversation_for_write,
     raise_access_denied,
     run_in_assistant_chat_executor,
 )
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant_service import AssistantService
+from codemie.service.conversation_checkpoint_service import ConsumedPause, ConversationCheckpointService
+from codemie.service.conversation import assistant_turns
+from codemie.service.conversation.assistant_turns import StartGeneration
 from codemie.service.conversation_service import ConversationService
 from codemie.service.assistant.tool_output_visibility import strip_response
+from codemie.service.external_agent.kinds import RunPath, ensure_runs
 from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error
 from codemie.service.mcp.access_control import MCPAccessControlService
 from codemie.service.llm_service.llm_service import llm_service
@@ -200,6 +207,32 @@ async def ask_assistant_by_id(
       from the agent's generated text, preventing the LLM from "absorbing" them.
     - error_detail_level: Controls error verbosity (minimal/standard/full)
     """
+    # A request naming the caller's own conversation runs as that conversation's turn: 409 (details.reason
+    # turn_running) while another turn runs there. Kept out of the docstring, which is the OpenAPI description.
+    start = partial(
+        ask_assistant_by_id_admitted,
+        raw_request,
+        assistant_id,
+        background_tasks,
+        request,
+        user,
+        include_tool_errors,
+        error_detail_level,
+    )
+    return await _admitted(raw_request, request.conversation_id, user, start, background_tasks)
+
+
+async def ask_assistant_by_id_admitted(  # noqa: PLR0913 - the route's own parameters
+    raw_request: Request,
+    assistant_id: str,
+    background_tasks: BackgroundTasks,
+    request: AssistantChatRequest,
+    user: User,
+    include_tool_errors=False,
+    error_detail_level=ErrorDetailLevel.STANDARD,
+):
+    """The chat behind ``ask_assistant_by_id``, for a caller that admitted the turn itself (the conversation turn
+    sender, which has claimed it); not a route."""
     asyncio.create_task(raw_request.state.wait_for_disconnect())
 
     # Get master assistant record
@@ -241,6 +274,60 @@ async def resume_tool_call(
     - action="allow": executes the pending tool call and continues the response.
     - action="deny": skips the tool call and continues the response.
     """
+    return await resume_assistant_tool_call(raw_request, assistant_id, background_tasks, request, user)
+
+
+async def resume_assistant_tool_call(  # noqa: PLR0913 - explicit collaborators and keyword options, no natural parameter object
+    raw_request: Request,
+    assistant_id: str,
+    background_tasks: BackgroundTasks,
+    request: ToolCallResumeRequest,
+    user: User,
+    *,
+    recorded: bool = False,
+    admitted: bool = False,
+):
+    """The resume behind the public route and the conversation ``/decisions`` route (not a route itself).
+
+    ``recorded=True`` (``/decisions`` only) resumes with the decisions recorded on the pause's rows, read inside the
+    consume; ``request`` then needs only ``conversation_id`` (``stream`` stays True), and its body shape is not
+    checked. The authorisation, the pause's root-assistant check and the consume are the handler's (rules 4, 5).
+    ``admitted=True``: the caller claimed the conversation's turn itself (the ``/decisions`` continuation); otherwise
+    the resume in the caller's own conversation is admitted as its turn (409 ``turn_running`` while one runs).
+    """
+    start = partial(_resume_admitted, raw_request, assistant_id, background_tasks, request, user, recorded)
+    if admitted:
+        return await start()
+    return await _admitted(raw_request, request.conversation_id, user, start, background_tasks)
+
+
+async def _admitted(
+    raw_request: Request,
+    conversation_id: str | None,
+    user: User,
+    start: StartGeneration,
+    background_tasks: BackgroundTasks,
+):
+    """Run ``start`` as the turn of the caller's own conversation under the request uuid (``assistant_turns.admit``:
+    409 ``turn_running`` while a live turn runs there; a stream closed unread ends the turn, then runs
+    ``background_tasks``) when the request names a conversation the caller owns and may WRITE
+    (``own_conversation_for_write``, the ``/send`` rule); a missing or foreign one runs unclaimed, as before."""
+    if conversation_id:
+        conversation, writable = await asyncio.to_thread(own_conversation_for_write, conversation_id, user)
+        if conversation is not None and writable:
+            return await assistant_turns.admit(conversation_id, raw_request.state.uuid, start, background_tasks)
+    return await start()
+
+
+async def _resume_admitted(  # noqa: PLR0913 - explicit collaborators and keyword options, no natural parameter object
+    raw_request: Request,
+    assistant_id: str,
+    background_tasks: BackgroundTasks,
+    request: ToolCallResumeRequest,
+    user: User,
+    recorded: bool,
+):
+    """The resume once its turn is admitted."""
     asyncio.create_task(raw_request.state.wait_for_disconnect())
     assistant = get_assistant_by_id_or_raise(assistant_id)
     # Authorisation, the consume and the pinned version are the handler's (rules 4, 5).
@@ -251,15 +338,17 @@ async def resume_tool_call(
         request,
         user,
         background_tasks,
+        recorded,
     )
 
 
-def _ask_assistant_resume(
+def _ask_assistant_resume(  # noqa: PLR0913 - explicit collaborators and keyword options, no natural parameter object
     assistant: Assistant,
     raw_request: Request,
     request: ToolCallResumeRequest,
     user: User,
     background_tasks: BackgroundTasks,
+    recorded: bool = False,
 ):
     """
     Resume a paused turn as an ordinary streamed turn (rule 5). The handler authorises with the master, consumes the
@@ -268,13 +357,39 @@ def _ask_assistant_resume(
     """
     from codemie.rest_api.handlers.assistant_handlers import get_request_handler
 
-    # A resumed run builds its agent afresh on this thread, so the origin has to be published here
-    # exactly as on the first turn; the agent captures it and republishes it on the pool thread.
-    with spend_origin(TrafficOrigin.CONVERSATION):
-        handler = get_request_handler(assistant, user, raw_request.state.uuid)
-        handler.background_tasks = background_tasks
-        response, version = handler.resume_tool_call(request, raw_request)
-    return strip_response(response) if _effective_hide_tool_outputs(assistant, version) else response
+    # Only the conversation ``/decisions`` route (``recorded``) can retry: its decisions are rows, so a repeat of the
+    # same action resumes again. The public body-driven route keeps its consume as final.
+    consumed = ConsumedPause() if recorded else None
+    try:
+        # A resumed run builds its agent afresh on this thread, so the origin has to be published here
+        # exactly as on the first turn; the agent captures it and republishes it on the pool thread.
+        with spend_origin(TrafficOrigin.CONVERSATION):
+            handler = get_request_handler(assistant, user, raw_request.state.uuid, path=None)
+            handler.background_tasks = background_tasks
+            response, version = handler.resume_tool_call(request, raw_request, recorded=recorded, consumed=consumed)
+        hidden = _effective_hide_tool_outputs(assistant, version)
+        _record_hide_decision(request.conversation_id, raw_request.state.uuid, hidden)
+        return strip_response(response) if hidden else response
+    except Exception:
+        # Everything here runs before the first read of the stream: the hand-off to the response is that read, and a
+        # failure after it is the turn's own (``begin_resume`` ends it). A ``CancelledError`` is not an ``Exception``.
+        _restore_consumed_pause(consumed)
+        raise
+
+
+def _restore_consumed_pause(consumed: ConsumedPause | None) -> None:
+    """Put the pause a failed resume startup consumed back, so the same decision can start it again. A restore that
+    fails is logged and never hides the startup error the caller is about to re-raise."""
+    if consumed is None or consumed.read is None:
+        return
+    try:
+        restored = ConversationCheckpointService().restore(consumed)
+    except Exception:
+        logger.exception(
+            f"Pause of conversation {consumed.conversation_id} could not be restored after a failed resume"
+        )
+        return
+    logger.warning(f"Resume of conversation {consumed.conversation_id} failed to start; pause restored: {restored}")
 
 
 @router.post(
@@ -355,6 +470,7 @@ def evaluate_assistant(
     # Check if user can access the assistant
     check_user_can_access_assistant(user, assistant, "view", Action.READ)
     validate_model_selection(request.llm_model)
+    ensure_runs(assistant, RunPath.evaluate)
     # Use the dedicated evaluation service to process the evaluation asynchronously
     evaluation_response = AssistantEvaluationService.evaluate_assistant(
         assistant=assistant,

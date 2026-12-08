@@ -30,6 +30,7 @@ from codemie.service.tools.plugin_utils import cleanup_plugin_tool_name
 from codemie_tools.base.base_toolkit import BaseToolkit
 from codemie_tools.base.codemie_tool import CodeMieTool
 from codemie_tools.base.models import CredentialTypes, ToolMetadata, ToolSet
+from codemie.service.settings.config_builder import build_config
 
 from .config_extractor import ToolConfigExtractor
 from .metadata_finder import ToolMetadataFinder
@@ -332,7 +333,7 @@ class ToolDiscoveryService:
             if not tool_info.config_class or not tool_info.config_param_name:
                 return tool_info.toolkit_class()
 
-            config = tool_info.config_class(**config_values)
+            config = build_config(tool_info.config_class, config_values)
             return tool_info.toolkit_class(**{tool_info.config_param_name: config})
         except Exception as e:
             logger.error(f"Error creating toolkit instance: {e}", exc_info=True)

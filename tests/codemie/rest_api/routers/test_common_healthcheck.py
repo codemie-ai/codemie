@@ -137,3 +137,78 @@ async def test_model_healthcheck_reports_litellm_models_status(litellm_status):
         "missing": [],
         "litellm_models": litellm_status,
     }
+
+
+_NOW = 1000.0
+
+
+def _patch_listener(monkeypatch, *, postgres: bool, ever_connected: bool, down_since: float | None) -> None:
+    from codemie.rest_api.routers import common
+    from codemie.service.live_wake import runtime
+
+    monkeypatch.setattr(runtime, "listens_on_postgres", lambda: postgres)
+    monkeypatch.setattr(runtime, "ever_connected", lambda: ever_connected)
+    monkeypatch.setattr(runtime, "down_since", lambda: down_since)
+    monkeypatch.setattr(common.time, "monotonic", lambda: _NOW)
+
+
+async def _get(path: str):
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        return await client.get(path)
+
+
+@pytest.mark.asyncio
+async def test_ready_is_200_up_while_the_listener_is_connected(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=True, down_since=None)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 200
+    assert response.json()["live_wake"] == "up"
+
+
+@pytest.mark.asyncio
+async def test_ready_is_200_up_during_a_short_reconnect_window(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=True, down_since=_NOW - 30)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 200
+    assert response.json()["live_wake"] == "up"
+
+
+@pytest.mark.asyncio
+async def test_ready_is_503_down_when_the_listener_is_down_over_60s(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=True, down_since=_NOW - 61)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 503
+    assert response.json()["live_wake"] == "down"
+
+
+@pytest.mark.asyncio
+async def test_ready_is_503_down_when_the_listener_never_connected(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=False, down_since=_NOW - 1)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 503
+    assert response.json()["live_wake"] == "down"
+
+
+@pytest.mark.asyncio
+async def test_ready_is_503_down_when_postgres_runs_no_listener(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=False, down_since=None)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 503
+    assert response.json()["live_wake"] == "down"
+
+
+@pytest.mark.asyncio
+async def test_ready_is_200_not_expected_without_postgres(monkeypatch):
+    _patch_listener(monkeypatch, postgres=False, ever_connected=False, down_since=None)
+    response = await _get("/v1/healthcheck/ready")
+    assert response.status_code == 200
+    assert response.json()["live_wake"] == "not_expected"
+
+
+@pytest.mark.asyncio
+async def test_liveness_stays_200_in_every_listener_state(monkeypatch):
+    _patch_listener(monkeypatch, postgres=True, ever_connected=False, down_since=_NOW - 600)
+    response = await _get("/v1/healthcheck")
+    assert response.status_code == 200

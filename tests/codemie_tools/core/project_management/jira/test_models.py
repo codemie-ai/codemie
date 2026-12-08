@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import unittest
-from unittest.mock import MagicMock, patch, Mock
+from unittest.mock import patch
 
 from codemie_tools.core.project_management.jira.models import JiraConfig
 from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
@@ -55,34 +55,22 @@ class TestJiraConfig(unittest.TestCase):
     @patch('codemie_tools.core.project_management.jira.tools.Jira')
     @patch('codemie_tools.core.project_management.jira.tools.validate_jira_creds')
     def test_empty_config(self, mock_validate, mock_jira_class):
-        # Arrange - create config with empty/default values
+        """An empty token has no credential plan: the core refuses it, so no client is built and nothing is sent."""
+        from langchain_core.tools import ToolException
+
         config = JiraConfig(url="https://jira.example.com", token="", username=None)
 
-        # Mock the Jira client
-        mock_jira_instance = MagicMock()
-        mock_jira_class.return_value = mock_jira_instance
-
-        # Mock the request response
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.reason = "OK"
-        mock_response.text = '{"key": "TEST-123", "fields": {"summary": "Test Issue"}}'
-        mock_response.json.return_value = {"key": "TEST-123", "fields": {"summary": "Test Issue"}}
-        mock_jira_instance.request.return_value = mock_response
-        mock_jira_instance.raise_for_status = Mock()
-
-        # Act
         tool = GenericJiraIssueTool(config=config)
-        result = tool.execute(method="GET", relative_url="/rest/api/2/issue/TEST-123")
+        with self.assertRaises(ToolException):
+            tool.execute(method="GET", relative_url="/rest/api/2/issue/TEST-123")
 
-        # Assert
-        self.assertIn("HTTP: GET /rest/api/2/issue/TEST-123 -> 200", result)
-        mock_validate.assert_called_once()
-        mock_jira_class.assert_called_once()
+        mock_jira_class.assert_not_called()
 
 
 def test_jira_url_placeholder_default():
-    schema = JiraConfig.model_json_schema()
+    from codemie.service.settings.config_builder import schema_with_defaults
+
+    schema = schema_with_defaults(JiraConfig)
     assert (
         schema["properties"]["url"]["placeholder"]
         == "URL, e.g. https://jira.example.com/ or https://jira.example.com/jira/"
@@ -112,5 +100,7 @@ def test_url_default_wired_to_tool_default():
     from codemie_tools.core.project_management.jira.models import JiraConfig
     from codemie.configs.customer_config import customer_config
 
+    from codemie.service.settings.config_builder import build_config
+
     expected = customer_config.get_tool_default(JiraConfig.TOOL_NAME, "url") or ""
-    assert JiraConfig.model_fields["url"].default == expected
+    assert build_config(JiraConfig, {}).url == expected

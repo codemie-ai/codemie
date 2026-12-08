@@ -23,6 +23,7 @@ import base64
 import hashlib
 import hmac
 import json
+from enum import StrEnum
 from types import ModuleType
 
 TMS_MODULE_PATH = "codemie_enterprise.mcp_auth"
@@ -54,6 +55,13 @@ class TMSAuditError(Exception):
 
 class TokenRefreshError(Exception):
     pass
+
+
+class TMSFailureReason(StrEnum):
+    """The failure reasons tool OAuth and the gateway releaser match on (the TMS raises them as messages)."""
+
+    REFRESH_TIMEOUT = "refresh_timeout"
+    CONCURRENT_REFRESH_LOST = "concurrent_refresh_lost"
 
 
 class OAuth2TokenData:
@@ -180,6 +188,7 @@ def build_tms_stub_module() -> ModuleType:
         "TMSCryptoError",
         "TMSAuditError",
         "TokenRefreshError",
+        "TMSFailureReason",
         "OAuth2TokenData",
         "OAuth2RefreshMetadata",
         "RedisEncryption",

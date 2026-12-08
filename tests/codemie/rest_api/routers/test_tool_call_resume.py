@@ -72,7 +72,7 @@ class PauseStore:
         self.inside_lock = None  # runs while a consume holds the row (the race window)
         self._lock = threading.Lock()
 
-    def consume(self, conversation_id, validate):
+    def consume(self, conversation_id, validate, taken=None):  # noqa: ARG002 - the service's signature
         self.consume_calls += 1
         with self._lock:
             if self.row is None:
@@ -285,6 +285,7 @@ def _nothing_happened(env) -> bool:
 _MALFORMED_BODIES = {
     "both-shapes": {"action": "allow", "decisions": [{"thought_id": "thought_0", "action": "allow"}]},
     "neither": {},
+    "thought-id-alone": {"thought_id": "thought_0"},
     "thought-id-next-to-decisions": {
         "thought_id": "thought_0",
         "decisions": [{"thought_id": "thought_0", "action": "allow"}],
@@ -609,6 +610,7 @@ def test_a_new_message_cancels_the_waiting_pause_and_a_later_resume_gets_404(env
     handler = StandardAssistantHandler(assistant, user, "req-1")
 
     with (
+        patch(f"{_HANDLERS}.Conversation.find_owner_ref", return_value=env.conversation),
         patch(f"{_HANDLERS}.Conversation.find_by_id", return_value=env.conversation),
         patch.object(ConversationCheckpointService, "get_pending", side_effect=lambda _id: store.row),
     ):
@@ -617,3 +619,39 @@ def test_a_new_message_cancels_the_waiting_pause_and_a_later_resume_gets_404(env
     assert store.cancels == 1 and store.row is None
     response = _post("allow")
     assert response.status_code == 404 and _nothing_happened(env)
+
+
+# --- the internal recorded resume (the conversation /decisions route) ----------------------------------------------
+
+
+def test_the_public_route_exposes_no_recorded_parameter():
+    operation = app.openapi()["paths"]["/v1/assistants/{assistant_id}/model/tool-call/resume"]["post"]
+
+    assert [parameter["name"] for parameter in operation.get("parameters", [])] == ["assistant_id"]
+
+
+def test_the_recorded_resume_runs_the_recorded_decisions_with_a_bare_request(env, user):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from codemie.rest_api.routers.assistant.execution import resume_assistant_tool_call
+
+    record = _record(items=2)
+    record.decisions = {"thought_0": "deny", "thought_1": "allow"}
+    _pause(env, record)
+    raw_request = MagicMock()
+    raw_request.state.wait_for_disconnect = AsyncMock()
+    raw_request.state.uuid = "req-recorded"
+
+    async def run():
+        response = await resume_assistant_tool_call(
+            raw_request, ASSISTANT_ID, MagicMock(), ToolCallResumeRequest(conversation_id=CONV_ID), user, recorded=True
+        )
+        async for _ in response.body_iterator:
+            pass
+
+    with patch(f"{_RESUME}.request_summary_manager.create_request_summary"):
+        asyncio.run(run())
+
+    assert env.store.row is None
+    assert env.turn.runs == [[("thought_0", "deny"), ("thought_1", "allow")]]

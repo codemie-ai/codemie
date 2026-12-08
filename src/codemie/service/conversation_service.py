@@ -18,6 +18,7 @@ import contextvars
 import copy
 import html
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, BinaryIO, List, Mapping, TYPE_CHECKING, NoReturn
@@ -33,6 +34,7 @@ from codemie.chains.base import Thought
 from codemie.clients.postgres import get_session
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
+from codemie.core.constants import ChatRole
 from codemie.core.dependecies import get_current_project
 from codemie.core.event_loop import run_coroutine_blocking
 from codemie.core.exceptions import ExtendedHTTPException
@@ -51,7 +53,9 @@ from codemie.rest_api.models.conversation import (
     ConversationMetrics,
     ConversationFinishResponse,
     ConversationFinishResult,
+    ConversationHistoryEntry,
     GeneratedMessage,
+    HistoryRef,
     UserMark,
     UpsertHistoryRequest,
     ConversationListItem,
@@ -71,7 +75,8 @@ from codemie.rest_api.security.user import User
 from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
 from codemie.service.chat_naming_service import ChatNamingService
-from codemie.service.conversation.history_materializer import materialize_workflow_conversation
+from codemie.service.conversation.history_materializer import materialize
+from codemie.service.conversation.history_write_guard import update_unless_fenced
 from codemie.service.llm_service.llm_service import LLMService, llm_service
 from codemie.service.monitoring.conversation_monitoring_service import ConversationMonitoringService
 from codemie.service.monitoring.headroom_monitoring_service import HeadroomMonitoringService
@@ -88,6 +93,54 @@ if TYPE_CHECKING:
     from codemie.service.request_summary_manager import LLMRun
 else:
     Assistant = Any
+
+
+def with_entry_keys(history: Sequence[GeneratedMessage]) -> list[ConversationHistoryEntry]:
+    """``history`` (a page or the whole) as response entries, each with the key its live frames carry in
+    ``history_ref`` (contract 7.2), so a client matches frames to an entry by one rule for every kind.
+
+    - A reference entry (a CodeMinion's): its stored ``history_ref``.
+    - An assistant exchange: ``assistant_ref`` of its answer's ``history_key``, else its ``request_id``, the key the
+      turn's frames carry, on the answer and on its question. A resumed turn saves under its own request id and keeps
+      the paused entry's key in ``history_key``, so the entry keeps one key across the resume. The n-th question at
+      a ``history_index`` pairs with the n-th answer there (variants in order; a reversed page reverses both). An
+      answer saved without a request id (before it was recorded, or imported) has no key: no turn that streams frames
+      saves one, since every request has an id. A question whose answer is not on this page has no key.
+    """
+    answers = _answer_keys(history)
+    questions: dict[int | None, int] = {}
+    answered: dict[int | None, int] = {}
+    entries: list[ConversationHistoryEntry] = []
+    for message in history:
+        if message.history_ref is not None:
+            key = message.history_ref
+        else:
+            seen = questions if message.role == ChatRole.USER else answered
+            key = _nth_key(answers.get(message.history_index, []), seen, message.history_index)
+        entries.append(ConversationHistoryEntry.of(message, key))
+    return entries
+
+
+def _answer_keys(history: Sequence[GeneratedMessage]) -> dict[int | None, list[HistoryRef | None]]:
+    """The key of each assistant answer without a stored reference, in order, per ``history_index``."""
+    from codemie.service.conversation.feed_sources import assistant_ref  # noqa: PLC0415 - avoids an import cycle
+
+    answers: dict[int | None, list[HistoryRef | None]] = {}
+    for message in history:
+        if message.history_ref is None and message.role == ChatRole.ASSISTANT:
+            ref = message.history_key or message.request_id
+            key = HistoryRef(**assistant_ref(ref, "")) if ref else None
+            answers.setdefault(message.history_index, []).append(key)
+    return answers
+
+
+def _nth_key(
+    keys: list[HistoryRef | None], seen: dict[int | None, int], history_index: int | None
+) -> HistoryRef | None:
+    """The next unused key at ``history_index`` (counted in ``seen``), None when the answers ran out."""
+    nth = seen.get(history_index, 0)
+    seen[history_index] = nth + 1
+    return keys[nth] if nth < len(keys) else None
 
 
 def _guard_finished(conversation: Conversation) -> None:
@@ -276,6 +329,8 @@ class UpsertChatHistoryParams:
     user_message_received_at: datetime | None = None
     a2ui_envelopes: list[dict] | None = None
     request_id: str | None = None
+    #: The GET key of the entry when it is not `request_id` (a resumed turn's paused entry); see `GeneratedMessage`.
+    history_key: str | None = None
     background_tasks: BackgroundTasks | None = None
     llm_runs: List["LLMRun"] | None = None
     in_progress: bool = False
@@ -359,12 +414,7 @@ class ConversationService:
     def _resolve_history_index(request: AssistantChatRequest, conversation: Conversation) -> int:
         if request.history_index is not None:
             return request.history_index
-
-        max_index = -1
-        for message in conversation.history:
-            if message.history_index is not None and message.history_index > max_index:
-                max_index = message.history_index
-        return max_index + 1
+        return Conversation.next_history_index(conversation.history)
 
     @staticmethod
     def _apply_virtual_ide_model_retention(
@@ -502,45 +552,19 @@ class ConversationService:
         status: ConversationStatus,
         schedule_naming: bool,
     ) -> None:
-        # Rejected requests also reach completion through error-history persistence.
-        # Their usage records must not expose attributes from an unreadable conversation.
-        run_attributes = params.attributes
-        if Ability(params.user).can(Action.READ, conversation):
-            run_attributes = conversation.attributes
-
-        ConversationMonitoringService.send_conversation_metric(
-            params.user,
-            params.assistant,
-            params.tokens_usage,
-            params.time_elapsed,
-            conversation.conversation_id,
-            llm_model,
-            status,
+        cls.send_turn_end_metrics(
+            user=params.user,
+            assistant=params.assistant,
+            conversation=conversation,
+            tokens_usage=params.tokens_usage,
+            time_elapsed=params.time_elapsed,
+            llm_model=llm_model,
+            status=status,
             request_id=params.request_id,
             client_source=params.client_source,
-            run_attributes=run_attributes,
-        )
-        cls._emit_routing_metrics(
-            user=params.user,
-            assistant=params.assistant,
-            conversation=conversation,
-            tokens_usage=params.tokens_usage,
+            attributes=params.attributes,
             llm_runs=params.llm_runs,
-            request_id=params.request_id,
-        )
-        cls._emit_headroom_metric(
-            user=params.user,
-            assistant=params.assistant,
-            conversation=conversation,
-            tokens_usage=params.tokens_usage,
-            request_id=params.request_id,
-        )
-        cls._upsert_conversation_metrics(
             conversation_id=params.request.conversation_id,
-            user=params.user,
-            assistant_id=params.assistant.id,
-            conversation=conversation,
-            project=params.assistant.project,
         )
         if schedule_naming:
             cls._schedule_naming_background_task(
@@ -550,24 +574,96 @@ class ConversationService:
                 params.request_id,
             )
 
+    @classmethod
+    def send_turn_end_metrics(  # noqa: PLR0913 - keyword-only: what a completed turn reports
+        cls,
+        *,
+        user: User,
+        assistant: Assistant,
+        conversation: Conversation,
+        tokens_usage: TokensUsage,
+        time_elapsed: float | None,
+        llm_model: str,
+        status: ConversationStatus,
+        request_id: str | None,
+        client_source: Any = None,
+        attributes: Any = None,
+        llm_runs: Any = None,
+        conversation_id: str | None = None,
+    ) -> None:
+        """What a completed turn reports: the conversation, routing and Headroom metrics, then the upserted
+        `ConversationMetrics` row recomputed from `conversation` (`conversation_id` defaults to the conversation's).
+        A saved turn and a CodeMinion turn end both report through here."""
+        # Rejected requests also reach completion through error-history persistence.
+        # Their usage records must not expose attributes from an unreadable conversation.
+        run_attributes = attributes
+        if Ability(user).can(Action.READ, conversation):
+            run_attributes = conversation.attributes
+
+        ConversationMonitoringService.send_conversation_metric(
+            user,
+            assistant,
+            tokens_usage,
+            time_elapsed,
+            conversation.conversation_id,
+            llm_model,
+            status,
+            request_id=request_id,
+            client_source=client_source,
+            run_attributes=run_attributes,
+        )
+        cls._emit_routing_metrics(
+            user=user,
+            assistant=assistant,
+            conversation=conversation,
+            tokens_usage=tokens_usage,
+            llm_runs=llm_runs,
+            request_id=request_id,
+        )
+        cls._emit_headroom_metric(
+            user=user,
+            assistant=assistant,
+            conversation=conversation,
+            tokens_usage=tokens_usage,
+            request_id=request_id,
+        )
+        cls._upsert_conversation_metrics(
+            conversation_id=conversation_id or conversation.conversation_id,
+            user=user,
+            assistant_id=assistant.id,
+            conversation=conversation,
+            project=assistant.project,
+        )
+
     @staticmethod
-    def _turn_generated_file_names(
-        workspace_service: AgentWorkspaceService, params: UpsertChatHistoryParams
+    def turn_generated_file_names(
+        conversation_id: str | None,
+        user_id: str,
+        request_id: str | None,
+        workspace_service: AgentWorkspaceService | None = None,
     ) -> list[str]:
         """Files the turn's tools published into the workspace; a lookup failure must not lose the turn."""
-        conversation_id = params.request.conversation_id
-        if not (conversation_id and params.request_id):
+        if not (conversation_id and request_id):
             return []
         try:
-            return workspace_service.turn_artifact_tokens(conversation_id, params.user.id, params.request_id)
+            workspace_service = workspace_service or AgentWorkspaceService()
+            return workspace_service.turn_artifact_tokens(conversation_id, user_id, request_id)
         except Exception:
-            logger.exception(f"Could not list the files published in turn {params.request_id}")
+            logger.exception(f"Could not list the files published in turn {request_id}")
             return []
 
     @staticmethod
     def _latest_pair_is_empty_answer_failure(conversation: Conversation, history_index: int) -> bool:
         """A retry at the index of an empty-answer failure replaces that pair instead of appending (EPMCDME-17344)."""
         return history_index in conversation.empty_answer_failure_indexes()
+
+    @classmethod
+    def _turn_generated_file_names(
+        cls, workspace_service: AgentWorkspaceService, params: UpsertChatHistoryParams
+    ) -> list[str]:
+        return cls.turn_generated_file_names(
+            params.request.conversation_id, params.user.id, params.request_id, workspace_service
+        )
 
     @classmethod
     def upsert_chat_history(
@@ -624,6 +720,7 @@ class ConversationService:
                 money_spent_pending=params.tokens_usage.money_spent_pending or in_progress,
                 money_spent_unavailable=params.tokens_usage.money_spent_unavailable,
                 request_id=params.request_id,
+                history_key=params.history_key,
                 user_message_received_at=params.user_message_received_at,
                 a2ui_envelopes=params.a2ui_envelopes,
                 # getattr: the request-side A2UI intake fields arrive with the
@@ -642,8 +739,8 @@ class ConversationService:
 
         if should_create_conversation:
             conversation.save()
-        else:
-            conversation.update()
+        elif not update_unless_fenced(conversation, params.request_id, in_progress=in_progress):
+            return
 
         workspace_service.sync_uploaded_files(
             conversation_id=request.conversation_id,
@@ -1187,6 +1284,7 @@ class ConversationService:
         folder: str = None,
         mcp_server_single_usage: bool = False,
         is_workflow_conversation: bool = False,
+        name: str | None = None,
     ):
         conversation_id = str(uuid.uuid4())
         initial_image_settings = {"enable_image_generation": None, "image_generation_model": None}
@@ -1204,7 +1302,7 @@ class ConversationService:
         conversation = Conversation(
             id=conversation_id,
             conversation_id=conversation_id,
-            conversation_name='',
+            conversation_name=name or '',
             user_id=user.id,
             user_name=user.name,
             history=[],
@@ -1270,14 +1368,31 @@ class ConversationService:
         ]
 
     @classmethod
+    def user_conversation_ids(cls, user_id: str) -> list[str]:
+        """The ids of every conversation of ``user_id``, read before a delete of all of them."""
+        with get_session() as session:
+            return list(session.exec(select(Conversation.id).where(Conversation.user_id == user_id)).all())
+
+    @classmethod
     def delete_assistant_folder(
         cls,
         user: User,
         assistant_id: str,
         remove_conversations: bool,
     ) -> AssistantFolderDeleteResponse:
+        return cls.delete_assistant_folder_rows(user, assistant_id, remove_conversations)[0]
+
+    @classmethod
+    def delete_assistant_folder_rows(
+        cls,
+        user: User,
+        assistant_id: str,
+        remove_conversations: bool,
+    ) -> tuple[AssistantFolderDeleteResponse, list[str]]:
+        """``delete_assistant_folder`` plus the row ids (``Conversation.id``) of the deleted chats, which the
+        conversation delete hook takes; the response carries the business ids."""
         if not remove_conversations:
-            return AssistantFolderDeleteResponse(deleted_conversation_ids=[], folder_deleted=False)
+            return AssistantFolderDeleteResponse(deleted_conversation_ids=[], folder_deleted=False), []
 
         with get_session() as session:
             conversations_to_delete = list(
@@ -1316,10 +1431,11 @@ class ConversationService:
 
             session.commit()
 
-        return AssistantFolderDeleteResponse(
+        response = AssistantFolderDeleteResponse(
             deleted_conversation_ids=conversation_business_ids,
             folder_deleted=bool(conversation_ids),
         )
+        return response, conversation_ids
 
     @classmethod
     def build_new_conversation(
@@ -1412,7 +1528,8 @@ class ConversationService:
         )
 
     @classmethod
-    def delete_conversation_folder(cls, user: User, folder: str, remove_conversations: bool = False):
+    def delete_conversation_folder(cls, user: User, folder: str, remove_conversations: bool = False) -> list[str]:
+        """Delete the folder; return the row ids (``Conversation.id``) of the chats removed with it (for the hook)."""
         folder_conversations = (
             Conversation.get_all_by_fields(
                 {
@@ -1423,16 +1540,19 @@ class ConversationService:
             or []
         )
 
+        removed_row_ids: list[str] = []
         if remove_conversations:
             for conversation in folder_conversations:
                 Conversation.delete_by_id(conversation.id)
                 SharedConversation.delete_by_conversation(conversation.id)
+                removed_row_ids.append(conversation.id)
         else:
             for conversation in folder_conversations:
                 conversation.folder = ""
                 conversation.update(refresh=True)
 
         ConversationFolder.delete_by_folder(folder, user.id)
+        return removed_row_ids
 
     @classmethod
     def update_conversation_folder(cls, user: User, folder: str, new_folder: str):
@@ -1554,6 +1674,7 @@ class ConversationService:
 
     @classmethod
     def remove_conversation_history_index(cls, conversation: Conversation, history_index: int):
+        """Remove the exchange at `history_index` and renumber the later ones."""
         _guard_finished(conversation)
         conversation.history = [
             history_message
@@ -2019,7 +2140,7 @@ class ConversationService:
             return {}
 
     @classmethod
-    def _create_assistant_spending_breakdown(
+    def _create_assistant_spending_breakdown(  # noqa: PLR0913 - explicit collaborators and keyword options, no natural parameter object
         cls,
         assistant_id: str,
         assistant_name: str,
@@ -2288,9 +2409,6 @@ class ConversationService:
         raw_messages = [row[0] if hasattr(row, "__getitem__") else row for row in rows]
         messages = [GeneratedMessage.model_validate(m) for m in raw_messages]
 
-        initial_assistant_id = meta_row.initial_assistant_id
-        materialized = materialize_workflow_conversation(messages, initial_assistant_id)
-
         # Exclude synthetic aggregation columns before model instantiation.
         conv_kwargs = {
             k: v
@@ -2298,7 +2416,8 @@ class ConversationService:
             if k not in ('total_count', 'very_first_msg_at', 'very_last_msg_at')
         }
 
-        conversation = Conversation(**conv_kwargs, history=materialized.history)
+        conversation = Conversation(**conv_kwargs, history=messages)
+        conversation.history = materialize(messages, conversation)
 
         return (
             conversation,

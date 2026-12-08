@@ -55,9 +55,17 @@ class GitAuthType(str, Enum):
     OAUTH = "oauth"
 
 
+class GitProvider(str, Enum):
+    """Git products a git setting can explicitly declare."""
+
+    GITLAB = "gitlab"
+    GITHUB = "github"
+
+
 class Credentials(BaseModel):
     url: str
     auth_type: GitAuthType = GitAuthType.PAT
+    provider: GitProvider | None = None
 
     # PAT authentication fields
     token: Optional[str] = None

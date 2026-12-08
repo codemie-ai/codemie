@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import base64
 import mimetypes
 import os
 import re
 import shutil
 from typing import Any, Iterator
-from urllib.parse import urlunparse, urlparse, quote
+from urllib.parse import urlparse
 
 from codemie.core.utils import check_file_type
 from git import Blob, Repo, Submodule, cmd as git_cmd
@@ -36,6 +35,7 @@ from codemie.datasource.loader.file_extraction_utils import extract_documents_fr
 from codemie.datasource.loader.git_auth_utils import get_github_app_token
 from codemie_tools.git.utils import split_git_url
 from codemie.rest_api.models.settings import Credentials
+from codemie.service.git_http import basic_auth_extra_header, clone_url_with_credentials, git_username
 
 # List of specific MIME types to exclude
 excluded_mime_types = [
@@ -115,22 +115,14 @@ def _build_clone_url(creds, repo):
         except Exception:  # noqa: BLE001 — bad repo URL should not break auth; fall back to default endpoint
             pass
         token = get_github_app_token(creds.app_id, creds.private_key, creds.installation_id, **token_kwargs)
-        token_name = "x-access-token"
+        username = git_username(None, github_app=True)
     elif creds.token:
         token = creds.token
-        token_name = creds.token_name or "oauth2"
+        username = git_username(creds.token_name)
     else:
         return repo.link
 
-    parsed_url = urlparse(repo.link)
-    auth_part = f"{quote(token_name, safe='')}:{quote(token)}"
-
-    if "@" in parsed_url.netloc:
-        new_netloc = f"{auth_part}@{parsed_url.netloc.split('@')[1]}"
-    else:
-        new_netloc = f"{auth_part}@{parsed_url.netloc}"
-
-    return urlunparse(parsed_url._replace(netloc=new_netloc))
+    return clone_url_with_credentials(repo.link, username, token)
 
 
 def _build_auth_header(creds):
@@ -161,11 +153,8 @@ def _build_auth_header(creds):
     else:
         return None
 
-    # Encode ":token" in base64 for Basic auth (empty username, token as password)
-    auth_string = f":{token}"
-    b64_token = base64.b64encode(auth_string.encode()).decode()
-
-    return f"http.extraHeader=Authorization: Basic {b64_token}"
+    # Basic auth with an empty username and the token as password
+    return basic_auth_extra_header(token)
 
 
 def _sanitize_git_command(command: str | list) -> str:

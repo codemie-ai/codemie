@@ -191,6 +191,18 @@ def test_mixed_batch_under_approve_for_me_pauses_before_any_tool_and_runs_each_o
     assert resumed.get_state(_cfg(thread)).next == ()
 
 
+def test_each_gate_call_carries_its_tools_safety():
+    saver, thread = InMemorySaver(), str(uuid.uuid4())
+    graph = _root(
+        ToolCallPolicy.ASK_FOR_APPROVAL, [("read_tool", "r1"), ("write_tool", "w1"), ("gone_tool", "g1")], saver
+    )
+
+    _run(graph, {"messages": [HumanMessage("go")]}, _cfg(thread))
+
+    calls = _gate_calls(_pending(graph, thread))
+    assert [(c.tool_call_id, c.is_safe) for c in calls] == [("r1", True), ("w1", False), ("g1", False)]
+
+
 @pytest.mark.parametrize(
     "policy", [ToolCallPolicy.AUTO_APPROVE, ToolCallPolicy.APPROVE_FOR_ME, ToolCallPolicy.ASK_FOR_APPROVAL]
 )

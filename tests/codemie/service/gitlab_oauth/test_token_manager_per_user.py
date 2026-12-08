@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from codemie.core.exceptions import GitLabAuthRequiredException
+from codemie.core.exceptions import ExtendedHTTPException, GitLabAuthRequiredException
 from codemie.service.gitlab_oauth.token_manager import GitLabOAuthTokenManager
 from codemie_tools.base.models import CredentialTypes
 
@@ -83,3 +83,33 @@ def test_two_users_get_their_own_tokens(monkeypatch):
     mgr = GitLabOAuthTokenManager()
     assert mgr.get_valid_access_token("s1", "u1") == "A1"
     assert mgr.get_valid_access_token("s1", "u2") == "A2"
+
+
+def test_token_read_delegates_to_the_token_source_and_rereads_an_empty_read_once(monkeypatch):
+    monkeypatch.setattr(
+        "codemie.service.gitlab_oauth.token_manager.Settings.find_by_id",
+        staticmethod(lambda sid: _gitlab_setting()),
+    )
+    answers = [None, SimpleNamespace(access_token="A1"), SimpleNamespace(access_token="unused")]
+    monkeypatch.setattr(
+        "codemie.service.oauth.token_port.ToolOAuthTokenPort.get_oauth2_token_or_none",
+        staticmethod(lambda *, user_id, integration_id: answers.pop(0)),
+    )
+    assert GitLabOAuthTokenManager().get_valid_access_token("s1", "u1") == "A1"
+    assert len(answers) == 1
+
+
+def test_token_store_error_is_mapped_to_a_sanitized_http_error(monkeypatch):
+    def failing_read(*, user_id, integration_id):
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(
+        "codemie.service.gitlab_oauth.token_manager.Settings.find_by_id",
+        staticmethod(lambda sid: _gitlab_setting()),
+    )
+    monkeypatch.setattr(
+        "codemie.service.oauth.token_port.ToolOAuthTokenPort.get_oauth2_token_or_none", staticmethod(failing_read)
+    )
+    with pytest.raises(ExtendedHTTPException) as raised:
+        GitLabOAuthTokenManager().get_valid_access_token("s1", "u1")
+    assert "vault down" not in str(raised.value.message)

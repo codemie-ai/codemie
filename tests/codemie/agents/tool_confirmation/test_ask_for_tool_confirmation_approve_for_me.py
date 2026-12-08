@@ -365,3 +365,13 @@ def test_a_first_pause_carries_nothing(service):
     agent._agent_streaming([])
 
     assert service.record().payload["carried_ids"] == []
+
+
+def test_the_pause_records_the_access_of_each_call_from_its_tool_safety(service):
+    agent = _root_agent(ToolCallPolicy.ASK_FOR_APPROVAL, [("read_tool", "call_r"), ("write_tool", "call_w")])
+
+    agent._agent_streaming([])
+
+    record = service.record()
+    by_call = {item.tool_call_id: record.access.get(item.thought_id) for item in record.items}
+    assert by_call == {"call_r": "read", "call_w": "write"}

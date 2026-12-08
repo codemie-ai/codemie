@@ -7199,6 +7199,368 @@
         "title": "ConversationFolder",
         "type": "object"
       },
+      "ConversationHistoryEntry": {
+        "description": "A history entry as the conversation response shows it: the stored entry plus its read-only `entry_key`.",
+        "properties": {
+          "a2uiAction": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A2Uiaction"
+          },
+          "a2uiDataModel": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A2Uidatamodel"
+          },
+          "a2uiEnvelopes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A2Uienvelopes"
+          },
+          "assistantId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistantid"
+          },
+          "cacheCreationInputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cachecreationinputtokens"
+          },
+          "cacheReadInputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cachereadinputtokens"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "entryKey": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionid"
+          },
+          "executionStatus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionstatus"
+          },
+          "fileNames": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filenames"
+          },
+          "headroom": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeadroomSavings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "historyIndex": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historyindex"
+          },
+          "historyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historykey"
+          },
+          "historyRef": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inProgress": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inprogress"
+          },
+          "inputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputtokens"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Message"
+          },
+          "messageRaw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageraw"
+          },
+          "moneySpent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moneyspent"
+          },
+          "moneySpentPending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moneyspentpending"
+          },
+          "moneySpentUnavailable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moneyspentunavailable"
+          },
+          "operatorMark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserMark"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputtokens"
+          },
+          "requestId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestid"
+          },
+          "responseTime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responsetime"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ChatRole"
+          },
+          "routing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutingInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "thoughts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Thought-Output"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thoughts"
+          },
+          "userMark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserMark"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workflowExecutionRef": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflowexecutionref"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "ConversationHistoryEntry",
+        "type": "object"
+      },
       "ConversationHistoryPaginationData": {
         "description": "History pagination metadata with navigation helpers.",
         "properties": {
@@ -7432,6 +7794,388 @@
           "date"
         ],
         "title": "ConversationListItem",
+        "type": "object"
+      },
+      "ConversationMessageRequest": {
+        "description": "The assistant chat request, plus the assistant it addresses. ``conversation_id`` is the path's; the response\nalways streams.",
+        "properties": {
+          "a2uiAction": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A2UI client->server action wire envelope ({version, action: {name, surfaceId, sourceComponentId?, context?}}) answering an earlier surface emitted by the agent; carries no catalog identity \u2014 the server resolves the catalog from its own stored surface record",
+            "title": "A2Uiaction"
+          },
+          "a2uiDataModel": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full data model of the answered A2UI surface at submit time",
+            "title": "A2Uidatamodel"
+          },
+          "a2uiSupportedCatalogs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A2UI catalog ids the client can render; interactive UI is emitted only when the active catalog is declared (stale or non-A2UI clients fall back to plain text)",
+            "title": "A2Uisupportedcatalogs"
+          },
+          "assistantId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The assistant to send to; the conversation's own assistant when none",
+            "title": "Assistantid"
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Analytics labels for this run: an object of string keys and string values, for example {\"com.epam.gen_ai.service.work_item.id\": \"ABC-123\"}. At most 4 keys. A key is 2-64 lowercase letters, digits, '.', '_' or '-', starts and ends with a letter or digit, and must not start with codemie. or otel.. A value is 1-128 characters (UTF-16 code units) without control characters or unpaired surrogates. Invalid attributes return 422 and nothing runs. Attributes are fixed when the conversation starts: later messages of the conversation keep them and sending different ones returns 422. Ignored when save_history is false: such chats store no conversation and write no usage record. They are never passed to the assistant, its tools or the workflow (use metadata, prompt_variables or user_input for that; workflow tags only label Langfuse traces). They are stored with the run, written to usage metrics and application logs, and shown to every user who can see the run or its usage analytics, so they must not contain secrets or personal data. Analytics totals grouped or filtered by attributes rely on the values callers declare; they are not verified.",
+            "title": "Attributes"
+          },
+          "backgroundTask": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": false,
+            "title": "Backgroundtask"
+          },
+          "contentRaw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Contentraw"
+          },
+          "contextOverride": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional list of datasource IDs that replace the assistant's own datasources for this request. Any datasource the user can read is accepted, including those of other projects. Empty or absent means the assistant's own datasources are used.",
+            "title": "Contextoverride"
+          },
+          "conversationId": {
+            "title": "Conversationid",
+            "type": "string"
+          },
+          "disableCache": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": false,
+            "description": "Disable prompt caching for this request (applies to main agent LLM only)",
+            "title": "Disablecache"
+          },
+          "enableCodeInterpreter": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable code interpreter tools (Python REPL, Code Executor) for this request. Must be explicitly set to True to activate; None or False means disabled. Also requires the 'dynamicCodeInterpreter' feature to be enabled in customer config. Ignored if already enabled on assistant.",
+            "title": "Enablecodeinterpreter"
+          },
+          "enableImageGeneration": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable image generation for this request. If omitted, conversation-level or assistant-level configuration is used.",
+            "title": "Enableimagegeneration"
+          },
+          "enableWebSearch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable web search tools (Google Search, Tavily, Web Scraper) for this request. Must be explicitly set to True to activate; None or False means disabled. Also requires the 'webSearch' feature to be enabled in customer config. Ignored if already enabled on assistant.",
+            "title": "Enablewebsearch"
+          },
+          "fileNames": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filenames"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChatMessage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "History"
+          },
+          "historyIndex": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historyindex"
+          },
+          "imageGenerationModel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional image generation model override for this request. If omitted, conversation-level, assistant-level, or global configuration is used.",
+            "title": "Imagegenerationmodel"
+          },
+          "llmModel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llmmodel"
+          },
+          "mcpServerSingleUsage": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcpserversingleusage"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputschema"
+          },
+          "saveHistory": {
+            "default": true,
+            "description": "Whether to persist conversation history to the database. Set to False to skip saving this interaction.",
+            "title": "Savehistory",
+            "type": "boolean"
+          },
+          "skillIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional list of skill IDs to include for this request. These are merged with the assistant's existing skill_ids.",
+            "title": "Skillids"
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": false,
+            "title": "Stream"
+          },
+          "subAssistantsVersions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional mapping of sub-assistant IDs to their version numbers. Key: assistant_id, Value: version_number. Allows pinning specific versions of nested assistants.",
+            "title": "Subassistantsversions"
+          },
+          "systemPrompt": {
+            "default": "",
+            "title": "Systemprompt",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "toolCallPolicy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool-call policy override for this request. Ignored if the assistant disallows overrides."
+          },
+          "toolsConfig": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ToolConfig"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolsconfig"
+          },
+          "topK": {
+            "default": 10,
+            "title": "Topk",
+            "type": "integer"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional version number to use specific assistant configuration",
+            "title": "Version"
+          },
+          "workflowExecutionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Identifier for the workflow execution",
+            "title": "Workflowexecutionid"
+          }
+        },
+        "title": "ConversationMessageRequest",
         "type": "object"
       },
       "ConversationMetricsOut": {
@@ -7698,7 +8442,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/GeneratedMessage-Output"
+                  "$ref": "#/components/schemas/ConversationHistoryEntry"
                 },
                 "type": "array"
               },
@@ -7936,6 +8680,66 @@
           "items"
         ],
         "title": "ConversationSearchResponse",
+        "type": "object"
+      },
+      "ConversationState": {
+        "description": "The conversation's state for every kind: the sources' states merged (``merge_state``), and each one.",
+        "properties": {
+          "can_stop": {
+            "default": false,
+            "title": "Can Stop",
+            "type": "boolean"
+          },
+          "input": {
+            "default": "message",
+            "enum": [
+              "message",
+              "answer",
+              "continue",
+              "closed"
+            ],
+            "title": "Input",
+            "type": "string"
+          },
+          "reply": {
+            "default": "idle",
+            "enum": [
+              "running",
+              "waiting",
+              "idle"
+            ],
+            "title": "Reply",
+            "type": "string"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SourceState"
+            },
+            "default": {},
+            "title": "Sources",
+            "type": "object"
+          }
+        },
+        "title": "ConversationState",
+        "type": "object"
+      },
+      "ConversationStateItem": {
+        "description": "The conversation's state on the feed; sent first on a stream with no cursor and again on every change.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ConversationState"
+          },
+          "type": {
+            "const": "conversation_state",
+            "default": "conversation_state",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ConversationStateItem",
         "type": "object"
       },
       "CostCenterAssignedBudgetSummary": {
@@ -9843,6 +10647,35 @@
         "title": "DatasourceSearchInvokeRequest",
         "type": "object"
       },
+      "DecideRequest": {
+        "description": "One decision; ``scope`` is ``once`` only (a decision covers the one call).",
+        "properties": {
+          "action": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "scope": {
+            "const": "once",
+            "default": "once",
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "action"
+        ],
+        "title": "DecideRequest",
+        "type": "object"
+      },
       "DeploymentVersionItem": {
         "properties": {
           "deployedAt": {
@@ -11519,6 +12352,27 @@
             ],
             "title": "Historyindex"
           },
+          "historyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historykey"
+          },
+          "historyRef": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inProgress": {
             "anyOf": [
               {
@@ -11848,6 +12702,27 @@
               }
             ],
             "title": "Historyindex"
+          },
+          "historyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historykey"
+          },
+          "historyRef": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "inProgress": {
             "anyOf": [
@@ -12682,6 +13557,25 @@
           "name"
         ],
         "title": "HedgingToolDetails",
+        "type": "object"
+      },
+      "HistoryRef": {
+        "description": "Pointer a history entry holds instead of a stored copy; a materializer expands it on read.\n\n`kind` names the materializer that expands it (registered in `history_materializer`); `ref` is the kind's own\nopaque key of the referenced item. A new kind adds a materializer, never a field here.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "title": "HistoryRef",
         "type": "object"
       },
       "HostedErrorBody": {
@@ -29673,6 +30567,68 @@
         "title": "SortOrder",
         "type": "string"
       },
+      "SourceState": {
+        "description": "What one source says about the conversation now. ``reply``: a turn is generating (``running``), paused on a\nperson (``waiting``) or neither. ``can_stop``: a stop would stop something. ``input``: what the next message is\n(``answer`` to an open question, ``continue`` of a stopped run, ``closed`` when nothing can be sent), None for no\nopinion. ``status`` is the source's own word for its state (shown as a badge) and ``detail`` its extra fields\n(a failure, a continue deadline); both are display only.",
+        "properties": {
+          "can_stop": {
+            "default": false,
+            "title": "Can Stop",
+            "type": "boolean"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "enum": [
+                  "message",
+                  "answer",
+                  "continue",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
+          "reply": {
+            "default": "idle",
+            "enum": [
+              "running",
+              "waiting",
+              "idle"
+            ],
+            "title": "Reply",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "SourceState",
+        "type": "object"
+      },
       "SpendingWidgetColumn": {
         "properties": {
           "description": {
@@ -30668,8 +31624,15 @@
             ]
           },
           "input_tokens": {
-            "title": "Input Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
           },
           "money_spent": {
             "title": "Money Spent",
@@ -30686,8 +31649,15 @@
             "type": "boolean"
           },
           "output_tokens": {
-            "title": "Output Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
           },
           "routing": {
             "anyOf": [
@@ -68663,7 +69633,7 @@
     },
     "/v1/conversations/{conversation_id}/abort": {
       "post": {
-        "description": "Abort conversation generation by ID.",
+        "description": "Abort conversation generation by ID: the same stop as ``/stop`` (``stop_conversation_work``).",
         "operationId": "abort_conversation_generation_v1_conversations__conversation_id__abort_post",
         "parameters": [
           {
@@ -68707,6 +69677,163 @@
           }
         ],
         "summary": "Abort Conversation Generation",
+        "tags": [
+          "Conversation"
+        ]
+      }
+    },
+    "/v1/conversations/{conversation_id}/decisions": {
+      "post": {
+        "description": "Allow or deny one pending item of the conversation and stream the ack, then the turn it continues. 404 for a\nmissing or foreign conversation, an unknown item or one of another conversation; 403 without conversation WRITE\nor assistant READ; 409 ``turn_running`` while a live turn runs in the conversation; 409 when the item is no longer\npending, except a same-action repeat on a decision not yet used (which continues the turn again when its group is\ncomplete); 409 for an assistant item outside the conversation's current new-form pause group (no pause, a legacy\npause, which resumes only through the legacy resume route, or another group).",
+        "operationId": "decide_v1_conversations__conversation_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {}
+            },
+            "description": "The ack line (context.decision), then the resumed turn's lines, one JSON object each"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Decide",
+        "tags": [
+          "Conversation"
+        ]
+      }
+    },
+    "/v1/conversations/{conversation_id}/events": {
+      "get": {
+        "description": "The conversation's live items as Server-Sent Events, for its owner. Without a cursor the stream starts at the\nopen turn. 503 with ``Retry-After`` while the feed is not live, before any access check.",
+        "operationId": "stream_conversation_events_v1_conversations__conversation_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Resume after this event id; Last-Event-ID wins when both are set",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Resume after this event id; Last-Event-ID wins when both are set",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "The conversation's feed items as SSE events"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "events_unavailable",
+                  "retry_after": 2
+                }
+              }
+            },
+            "description": "The live feed is not available (its wake listener is down); retry after the delay",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Stream Conversation Events",
         "tags": [
           "Conversation"
         ]
@@ -69296,6 +70423,86 @@
         ]
       }
     },
+    "/v1/conversations/{conversation_id}/messages": {
+      "post": {
+        "description": "Send ``body.text`` to the conversation and stream the lines of the generation it starts.",
+        "operationId": "send_conversation_message_v1_conversations__conversation_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include tool error details in the response",
+            "in": "query",
+            "name": "include_tool_errors",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include tool error details in the response",
+              "title": "Include Tool Errors",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Error verbosity level",
+            "in": "query",
+            "name": "error_detail_level",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ErrorDetailLevel",
+              "default": "standard",
+              "description": "Error verbosity level"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {}
+            },
+            "description": "The generation's lines, one JSON object each"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Send Conversation Message",
+        "tags": [
+          "Conversation"
+        ]
+      }
+    },
     "/v1/conversations/{conversation_id}/messages/{history_index}/output": {
       "put": {
         "operationId": "update_conversation_message_output_v1_conversations__conversation_id__messages__history_index__output_put",
@@ -69360,6 +70567,108 @@
           }
         ],
         "summary": "Edit the output of the last interrupted workflow state in a conversation",
+        "tags": [
+          "Conversation"
+        ]
+      }
+    },
+    "/v1/conversations/{conversation_id}/state": {
+      "get": {
+        "description": "The ``conversation_state`` item ``/events`` sends, on demand for a client with no stream open: ``reply`` is\n``waiting`` while a decision is pending, ``running`` while a live turn runs, else ``idle``.",
+        "operationId": "get_conversation_state_v1_conversations__conversation_id__state_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationStateItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Conversation State",
+        "tags": [
+          "Conversation"
+        ]
+      }
+    },
+    "/v1/conversations/{conversation_id}/stop": {
+      "post": {
+        "description": "Stop whoever is answering in the conversation; nothing running is no error. The same stop as ``/abort``\n(``stop_conversation_work``): every sender is asked, then the rest is aborted (other generations, workflow\nexecutions, the in-progress entry marked interrupted); the first sender refusal is raised after all of it.",
+        "operationId": "stop_conversation_v1_conversations__conversation_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Stop Conversation",
         "tags": [
           "Conversation"
         ]

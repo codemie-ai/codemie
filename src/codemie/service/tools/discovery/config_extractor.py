@@ -24,6 +24,7 @@ import typing
 from typing import Any, Dict, Optional, Tuple, Type
 
 from codemie_tools.base.base_toolkit import BaseToolkit
+from codemie.service.settings.config_builder import DEFAULTS_DECLARATIONS
 
 
 class ToolConfigExtractor:
@@ -74,6 +75,8 @@ class ToolConfigExtractor:
         resolved = cls._resolved_type_hints(config_class)
         model_fields = getattr(config_class, 'model_fields', None) or {}
         for field_name, raw_type in config_class.__annotations__.items():
+            if field_name in DEFAULTS_DECLARATIONS:
+                continue
             field_type = resolved.get(field_name, raw_type)
             is_optional = cls._is_optional_type(field_type)
             actual_type = cls._get_actual_type(field_type) if is_optional else field_type

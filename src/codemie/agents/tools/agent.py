@@ -25,7 +25,8 @@ from codemie.chains import StreamedGenerationResult
 from codemie.configs import config
 from codemie.configs.logger import logger
 
-from codemie.core.error_constants import BUDGET_MESSAGE_KEY, CURRENT_COST_KEY, MAX_BUDGET_KEY, ErrorCategory, ErrorCode
+from codemie.core.error_constants import ErrorCategory, ErrorCode
+from codemie.core.budget_text import budget_error_text
 from codemie.core.errors import ErrorResponse, InternalError
 from codemie.core.thread import ThreadedGenerator
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
@@ -63,16 +64,9 @@ class AbstractAgent:
 
     @staticmethod
     def _budget_error_message(err, details: dict, exception: Exception, hide_raw: bool) -> str:
-        if CURRENT_COST_KEY in details and MAX_BUDGET_KEY in details:
-            context = (
-                f"Budget has been exceeded: Your current spending: {details[CURRENT_COST_KEY]}, "
-                f"available budget: {details[MAX_BUDGET_KEY]}"
-            )
-        elif details.get(BUDGET_MESSAGE_KEY):
-            context = details[BUDGET_MESSAGE_KEY]
-        else:
-            return err.message if hide_raw else str(exception)
-        return f"{err.message}\n{context}"
+        if (text := budget_error_text(err.message, details)) is not None:
+            return text
+        return err.message if hide_raw else str(exception)
 
     def send_error_response(
         self,

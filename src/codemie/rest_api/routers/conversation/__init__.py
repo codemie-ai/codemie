@@ -15,7 +15,18 @@
 from fastapi import APIRouter, Depends
 
 from codemie.rest_api.dependencies.core import require_core
-from codemie.rest_api.routers.conversation import crud, deletion, folders, history, messages, retrieval, streaming
+from codemie.rest_api.routers.conversation import (
+    crud,
+    decisions,
+    deletion,
+    events,
+    folders,
+    history,
+    messages,
+    retrieval,
+    send,
+    streaming,
+)
 from codemie.rest_api.routers.conversation.messages import _resolve_audio_filename
 from codemie.rest_api.security.authentication import authenticate
 
@@ -31,6 +42,9 @@ router.include_router(retrieval.router)
 router.include_router(streaming.router)
 router.include_router(deletion.router)
 router.include_router(history.router)
+router.include_router(events.router)
+router.include_router(send.router)
+router.include_router(decisions.router)
 router.include_router(crud.router)
 router.include_router(folders.router)
 router.include_router(messages.router)

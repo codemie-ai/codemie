@@ -31,6 +31,7 @@ from codemie.rest_api.models.base import BaseModelWithSQLSupport
 from codemie.rest_api.models.permission import Permission, ResourceType
 from codemie.rest_api.models.settings import Settings, SettingType
 from codemie.rest_api.security.user import User
+from codemie.service.external_agent.kinds import config_owners
 from codemie.service.permission import named_grant_service
 from codemie.service.permission.named_grant_types import descriptor_for
 
@@ -140,6 +141,9 @@ class AssistantShareService:
         ):
             if data is not None and getattr(data, field, None):
                 setting_ids.append(getattr(data, field))
+        # A registered kind keeps its settings in its reserved config field, read by field whatever the object's type
+        for kind in config_owners(assistant_like):
+            setting_ids.extend(kind.setting_ids(assistant_like))
         setting_ids = list(dict.fromkeys(setting_ids))
         if not setting_ids:
             return False

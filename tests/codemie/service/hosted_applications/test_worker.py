@@ -760,7 +760,7 @@ async def test_validation_writer_gets_claim_lease_and_renewals(processing, ident
     # The writer signs from these values: each must be the row's lease end, never a longer window.
     assert claims[0]["lease"].until == claim_rows[0]
     assert [lease.until for lease in beats] == beat_rows
-    assert all(lease.until - lease.database_now <= timedelta(seconds=30) for lease in [claims[0]["lease"], *beats])
+    assert all(lease.until - lease.db_now <= timedelta(seconds=30) for lease in [claims[0]["lease"], *beats])
 
 
 SOURCE_PREFIX = "attempt/" + "c" * 32

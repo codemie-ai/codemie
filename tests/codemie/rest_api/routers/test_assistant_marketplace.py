@@ -1193,3 +1193,132 @@ async def test_gate_check_overrides_assistant_fields_before_running_gates():
 
     assert captured_assistant["name"] == "New Name"
     assert captured_assistant["system_prompt"] == "New system prompt"
+
+
+# ---------------------------------------------------------------------------
+# EPMCDME-17754: an assistant whose kind refuses publishing, alone or as a sub-assistant, is never published
+# ---------------------------------------------------------------------------
+
+_UNPUBLISHABLE = "test_unpublishable"
+_REFUSAL = "test_not_publishable"
+
+
+@pytest.fixture
+def unpublishable_kind():
+    """A registered kind that refuses publishing; the kind registry is restored afterwards."""
+    from codemie.service.external_agent import kinds
+
+    with patch.dict(kinds._KINDS):
+        kinds.register(
+            kinds.ExternalAgentKind(name=_UNPUBLISHABLE, runs_on=frozenset(), reason="r", publish_refusal=_REFUSAL)
+        )
+        yield
+
+
+def _tree_assistant(assistant_id: str, *, unpublishable: bool = False, sub_ids: list[str] | None = None) -> MagicMock:
+    from codemie.rest_api.models.assistant import AssistantType
+
+    mock = _gate_check_assistant_mock(assistant_id)
+    mock.type = _UNPUBLISHABLE if unpublishable else AssistantType.CODEMIE
+    mock.assistant_ids = sub_ids or []
+    return mock
+
+
+_PUBLISH_ROUTES = [
+    ("publish/validate", {}),
+    (
+        "publish/gate-check",
+        {
+            "name": "My Assistant",
+            "categories": ["engineering"],
+            "system_prompt": "A long enough system prompt for the gate",
+            "description": "A long enough description",
+        },
+    ),
+    ("publish", {"categories": ["engineering"]}),
+]
+
+
+async def _post_publish_route(assistant_id: str, route: str, body: dict, assistants: dict, can):
+    side_effect = lambda aid: assistants.get(aid)  # noqa: E731
+    with (
+        patch("codemie.rest_api.models.assistant.Assistant.find_by_id", side_effect=side_effect),
+        patch("codemie.core.ability.Ability.can", side_effect=can),
+        patch(
+            "codemie.rest_api.routers.assistant._sub_assistants.category_service.validate_category_ids",
+            return_value=None,
+        ),
+        patch("codemie.rest_api.routers.assistant.marketplace.validate_assistant_inline_integrations") as inline,
+        patch("codemie.rest_api.routers.assistant.marketplace._enforce_publish_gates") as gates,
+        patch("codemie.rest_api.routers.assistant.marketplace._publish_gate_findings") as gate_findings,
+        patch("codemie.rest_api.routers.assistant.marketplace._llm_validate_on_marketplace_publish") as llm,
+        patch("codemie.rest_api.routers.assistant.marketplace._execute_publish") as execute,
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+            response = await ac.post(
+                f"/v1/assistants/{assistant_id}/marketplace/{route}",
+                json=body or None,
+                headers={"Authorization": "Bearer testtoken"},
+            )
+    return response, [inline, gates, gate_findings, llm, execute]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,body", _PUBLISH_ROUTES)
+async def test_publish_routes_refuse_an_unpublishable_kind(route, body, unpublishable_kind):
+    assistants = {"un-1": _tree_assistant("un-1", unpublishable=True)}
+
+    response, untouched = await _post_publish_route("un-1", route, body, assistants, lambda *_: True)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    error = response.json()["error"]
+    assert error["details"] == {"reason": _REFUSAL, "assistant_id": "un-1"}
+    for mock in untouched:
+        mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,body", _PUBLISH_ROUTES)
+async def test_publish_routes_refuse_a_parent_with_an_unpublishable_sub_assistant(route, body, unpublishable_kind):
+    assistants = {
+        "parent": _tree_assistant("parent", sub_ids=["plain", "un-sub"]),
+        "plain": _tree_assistant("plain"),
+        "un-sub": _tree_assistant("un-sub", unpublishable=True),
+    }
+
+    response, untouched = await _post_publish_route("parent", route, body, assistants, lambda *_: True)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert response.json()["error"]["details"] == {
+        "reason": _REFUSAL,
+        "assistant_id": "un-sub",
+    }
+    for mock in untouched:
+        mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,body", _PUBLISH_ROUTES)
+async def test_publish_routes_non_writer_is_denied_before_the_refusal(route, body, unpublishable_kind):
+    assistants = {"un-1": _tree_assistant("un-1", unpublishable=True)}
+
+    response, _ = await _post_publish_route("un-1", route, body, assistants, lambda *_: False)
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "Access denied" in response.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,body", _PUBLISH_ROUTES)
+async def test_publish_routes_inaccessible_sub_assistant_is_denied_before_the_refusal(route, body, unpublishable_kind):
+    assistants = {
+        "parent": _tree_assistant("parent", sub_ids=["un-sub"]),
+        "un-sub": _tree_assistant("un-sub", unpublishable=True),
+    }
+
+    response, _ = await _post_publish_route(
+        "parent", route, body, assistants, lambda action, assistant: assistant.id == "parent"
+    )
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert _REFUSAL not in response.text

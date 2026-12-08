@@ -2022,9 +2022,12 @@ def test_the_conversation_files_endpoint_lists_uploads_not_published_files():
         ],
     )
     with (
+        patch("codemie.rest_api.models.conversation.Conversation.find_owner_ref", return_value=conversation),
         patch("codemie.rest_api.models.conversation.Conversation.get_by_id", return_value=conversation),
+        patch("codemie.rest_api.routers.conversation._common.Ability") as common_ability,
         patch("codemie.rest_api.routers.conversation.retrieval.Ability") as ability,
     ):
+        common_ability.return_value.can.return_value = True
         ability.return_value.can.return_value = True
 
         assert set(get_conversation_files("c", MagicMock())) == {"upload"}
