@@ -1848,3 +1848,103 @@ class TestCatalogGlobalDefaultProjection:
         assert [m.base_name for m in reloaded.get_allowed_chat_models(user) if m.default] == ['configured']
         assert selected.default is False
         assert selected.default_for_categories == []
+
+
+class TestGetAllowedModelsPerUser:
+    """Regression for per-user LiteLLM model access (EPMCDME-14619).
+
+    get_allowed_models() must resolve each user's own LiteLLM integration
+    regardless of user_type: a user with a personal key is narrowed to that
+    key's models, while a user without one falls back to the account-level list.
+    """
+
+    @pytest.fixture
+    def llm_service(self):
+        llm_config = LLMConfig(
+            yaml_file=Path('tests/service/llm_test_config.yaml'),
+            llm_models=[
+                LLMModel(label='Account A', base_name='account-a', deployment_name='account-a', enabled=True),
+                LLMModel(label='Account B', base_name='account-b', deployment_name='account-b', enabled=True),
+            ],
+            embeddings_models=[],
+        )
+        return LLMService(llm_config)
+
+    @staticmethod
+    def _user(external: bool) -> Mock:
+        user = Mock()
+        user.id = 'user-1'
+        user.project_names = ['app1']
+        user.is_external_user = external
+        return user
+
+    @pytest.mark.parametrize('external', [False, True])
+    def test_personal_key_narrows_models_regardless_of_user_type(self, llm_service, external):
+        """A user with a personal LiteLLM key sees only their assigned models,
+        whether the External User flag is disabled or enabled."""
+        from codemie.configs.config import config
+        from codemie.configs.llm_config import LiteLLMModels
+
+        assigned = LiteLLMModels(
+            chat_models=[LLMModel(base_name='assigned-only', deployment_name='assigned-only', enabled=True)],
+            embedding_models=[],
+        )
+
+        with (
+            patch.object(config, 'LLM_PROXY_ENABLED', True),
+            patch('codemie.enterprise.litellm.get_user_allowed_models', return_value=assigned) as mock_get,
+        ):
+            result = llm_service.get_allowed_models(self._user(external))
+
+        assert [m.base_name for m in result.chat_models] == ['assigned-only']
+        mock_get.assert_called_once_with(user_id='user-1', user_applications=['app1'])
+
+    def test_no_personal_key_falls_back_to_account_models(self, llm_service):
+        """A user without a personal LiteLLM key keeps the account-level model list."""
+        from codemie.configs.config import config
+
+        with (
+            patch.object(config, 'LLM_PROXY_ENABLED', True),
+            patch('codemie.enterprise.litellm.get_user_allowed_models', return_value=None),
+        ):
+            result = llm_service.get_allowed_models(self._user(external=False))
+
+        assert {m.base_name for m in result.chat_models} == {'account-a', 'account-b'}
+
+    def test_empty_assignment_does_not_show_account_models(self, llm_service):
+        """A user with a personal key but zero assigned models sees nothing, not the account list."""
+        from codemie.configs.config import config
+        from codemie.configs.llm_config import LiteLLMModels
+
+        with (
+            patch.object(config, 'LLM_PROXY_ENABLED', True),
+            patch(
+                'codemie.enterprise.litellm.get_user_allowed_models',
+                return_value=LiteLLMModels(chat_models=[], embedding_models=[]),
+            ),
+        ):
+            result = llm_service.get_allowed_models(self._user(external=False))
+
+        assert result.chat_models == []
+        assert result.embedding_models == []
+
+    def test_project_scoped_chat_listing_passes_project_name_to_user_models_lookup(self, llm_service):
+        """get_allowed_chat_models(user, project=...) forwards project.name so non-global personal keys apply."""
+        from codemie.configs.config import config
+        from codemie.configs.llm_config import LiteLLMModels
+        from codemie.core.models import Application
+
+        assigned = LiteLLMModels(
+            chat_models=[LLMModel(base_name='assigned-only', deployment_name='assigned-only', enabled=True)],
+            embedding_models=[],
+        )
+        project = Application(id='proj-1', name='app1')
+
+        with (
+            patch.object(config, 'LLM_PROXY_ENABLED', True),
+            patch('codemie.enterprise.litellm.get_user_allowed_models', return_value=assigned) as mock_get,
+        ):
+            result = llm_service.get_allowed_chat_models(self._user(False), project=project)
+
+        assert [m.base_name for m in result] == ['assigned-only']
+        mock_get.assert_called_once_with(user_id='user-1', user_applications=['app1'], project_name='app1')

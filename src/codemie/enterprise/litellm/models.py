@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from .model_assignments import get_cached_litellm_models, get_user_model_assignments, is_model_assigned
+
 if TYPE_CHECKING:
-    from codemie.configs.llm_config import CostConfig, LLMModel, ModelType, SttConfig
+    from codemie.configs.llm_config import CostConfig, LiteLLMModels, LLMModel, ModelType, SttConfig
 
 
 class UserKeysSpending(BaseModel):
@@ -223,7 +225,8 @@ def map_litellm_to_llm_model(litellm_model: dict[str, Any]) -> "LLMModel":
     for raw_entry in switchyard_raw:
         try:
             switchyard.append(ModelSwitchyard(**raw_entry))
-        except Exception as exc:  # malformed data from the live proxy must not break the whole catalog fetch
+        except Exception as exc:
+            # malformed data from the live proxy must not break the whole catalog fetch
             from codemie.configs import logger
 
             logger.warning(f"Invalid switchyard entry for model {model_name}: {exc}")
@@ -234,7 +237,8 @@ def map_litellm_to_llm_model(litellm_model: dict[str, Any]) -> "LLMModel":
     if litellm_router_raw:
         try:
             litellm_router = LiteLLMRouterConfig(**litellm_router_raw)
-        except Exception as exc:  # malformed data from the live proxy must not break the whole catalog fetch
+        except Exception as exc:
+            # malformed data from the live proxy must not break the whole catalog fetch
             from codemie.configs import logger
 
             logger.warning(f"Invalid litellm_router entry for model {model_name}: {exc}")
@@ -296,24 +300,55 @@ def get_model_type(litellm_model: dict[str, Any]) -> ModelType | None:
         return ModelType.CHAT
 
 
-def get_user_allowed_models(user_id: str, user_applications: list[str]):
+def _process_model_for_user(
+    litellm_model: dict[str, Any], assignments: frozenset[str]
+) -> tuple[LLMModel | None, ModelType | None]:
     """
-    Get models allowed for external user based on their LiteLLM integration.
+    Process a single LiteLLM model and determine its type.
+
+    Returns:
+        Tuple of (mapped_model, model_type) where model_type is a ModelType, or None if filtered or unsupported
+    """
+    from codemie.configs import logger
+
+    # CRITICAL FILTER: Only include models the user's key is assigned to
+    model_name = litellm_model.get("model_name")
+    if not is_model_assigned(model_name, assignments):
+        logger.debug(f"Filtering out unassigned model: {model_name}")
+        return None, None
+
+    llm_model = map_litellm_to_llm_model(litellm_model)
+    if not llm_model.enabled:
+        return None, None
+
+    return llm_model, get_model_type(litellm_model)
+
+
+def get_user_allowed_models(
+    user_id: str, user_applications: list[str], project_name: str | None = None
+) -> LiteLLMModels | None:
+    """
+    Get models allowed for a user based on their personal LiteLLM integration.
 
     This function combines:
-    - get_litellm_credentials_for_user (depends on core SettingsService)
+    - get_personal_litellm_credentials (depends on core SettingsService)
     - Enterprise service for fetching models
     - Core mapping for LLMModel conversion
 
-    Checks user-level LiteLLM credentials across all user applications.
+    Uses the user's personal LiteLLM credentials only (the same rules as runtime resolution);
+    project-scoped keys are never used here.
     Fetches models from LiteLLM and maps them to LLMModel objects.
 
     Args:
         user_id: User ID
-        user_applications: List of applications the user has access to
+        user_applications: Projects the user belongs to, checked when `project_name` is None
+        project_name: Optional project being listed; when set, only this project (and global) is checked
 
     Returns:
-        LiteLLMModels containing chat and embedding models, or None if no integration found
+        None when the user has no LiteLLM integration (callers apply their defaults).
+        Otherwise LiteLLMModels with the models the user's key may use. It is empty, never None,
+        when the lookup failed or nothing is assigned, so a user is not shown the
+        full catalog by mistake.
 
     Usage:
         from codemie.enterprise.litellm import get_user_allowed_models
@@ -327,33 +362,32 @@ def get_user_allowed_models(user_id: str, user_applications: list[str]):
     from codemie.configs.llm_config import LiteLLMModels, ModelType
 
     # Import from same module to avoid circular imports
-    from .credentials import get_litellm_credentials_for_user
-    from .dependencies import get_litellm_service_or_none
+    from .credentials import get_personal_litellm_credentials
 
     # Get LiteLLM credentials for user (core-dependent)
-    litellm_credentials = get_litellm_credentials_for_user(user_id, user_applications)
+    litellm_credentials = get_personal_litellm_credentials(
+        user_id, user_applications=user_applications, project_name=project_name
+    )
 
     if not litellm_credentials:
         logger.info(f"No LiteLLM integration for user {user_id}")
         return None
 
-    # Get enterprise service
-    litellm = get_litellm_service_or_none()
-    if litellm is None:
-        logger.warning("LiteLLM enterprise service not available")
-        return None
+    empty_result = LiteLLMModels(chat_models=[], embedding_models=[])
 
-    # Fetch raw models using user-specific credentials (from enterprise)
-    raw_models = litellm.get_available_models(
-        user_id=user_id,
-        api_key=litellm_credentials.api_key,
-    )
+    raw_models = get_cached_litellm_models(user_id=user_id, api_key=litellm_credentials.api_key)
+    if raw_models is None:
+        logger.warning(f"Could not fetch LiteLLM models for user {user_id}; returning no models")
+        return empty_result
 
-    if not raw_models:
-        logger.info(f"No models available for user {user_id}")
-        return None
+    assignments = get_user_model_assignments(user_id=user_id, api_key=litellm_credentials.api_key)
+    if assignments is None:
+        logger.warning(f"Could not fetch LiteLLM model assignments for user {user_id}; returning no models")
+        return empty_result
 
-    # Map to LLMModel objects and deduplicate (core-dependent)
+    logger.debug(f"User {user_id} key restricted to {len(assignments)} model entries (0 = unrestricted)")
+
+    # Map to LLMModel objects and deduplicate
     chat_models = {}
     embedding_models = {}
     audio_transcription_models = {}
@@ -364,16 +398,18 @@ def get_user_allowed_models(user_id: str, user_applications: list[str]):
     }
 
     for litellm_model in raw_models:
+        if not isinstance(litellm_model, dict):
+            logger.warning(f"Skipping malformed LiteLLM model entry of type {type(litellm_model).__name__}")
+            continue
         try:
-            llm_model = map_litellm_to_llm_model(litellm_model)
-            if not llm_model.enabled:
+            llm_model, model_type = _process_model_for_user(litellm_model, assignments)
+            if llm_model is None:
                 continue
 
-            model_type = get_model_type(litellm_model)
             if model_type is not None:
                 buckets[model_type][llm_model.base_name] = llm_model
 
-        except Exception as e:
+        except Exception as e:  # malformed data from the live proxy must not break the whole catalog fetch
             logger.error(f"Error mapping model {litellm_model.get('model_name')}: {e}")
             continue
 
@@ -382,10 +418,6 @@ def get_user_allowed_models(user_id: str, user_applications: list[str]):
         embedding_models=list(embedding_models.values()),
         audio_transcription_models=list(audio_transcription_models.values()),
     )
-
-    if not litellm_models.chat_models and not litellm_models.audio_transcription_models:
-        logger.info(f"No chat or audio transcription models available for user {user_id}")
-        return None
 
     logger.info(
         f"Fetched {len(litellm_models.chat_models)} chat models, "

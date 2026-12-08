@@ -814,3 +814,133 @@ class TestResolveIntegrationCredentials:
             pytest.raises(SQLAlchemyError),
         ):
             resolve_integration_credentials(INTEGRATION_ID, user_id="user-1", project_name="project-a")
+
+
+class TestClearLiteLLMUserCredentialsCache:
+    """Test clear_litellm_user_credentials_cache() function."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_caches(self):
+        from codemie.enterprise.litellm.credentials import _user_credentials_cache
+        from codemie.enterprise.litellm.model_assignments import clear_user_model_caches
+
+        clear_user_model_caches()
+        _user_credentials_cache.clear()
+        yield
+        clear_user_model_caches()
+        _user_credentials_cache.clear()
+
+    @staticmethod
+    def _populate_model_caches(user_ids):
+        from codemie.enterprise.litellm.model_assignments import get_cached_litellm_models, get_user_model_assignments
+
+        service = MagicMock()
+        service.get_available_models.return_value = [{"model_name": "azure/gpt-4"}]
+        service.get_key_spending_info.return_value = {"models": ["azure/gpt-4"]}
+        with patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=service):
+            for user_id in user_ids:
+                get_cached_litellm_models(user_id, f"sk-{user_id}")
+                get_user_model_assignments(user_id, f"sk-{user_id}")
+
+    def test_clears_models_and_assignments_for_specific_user_only(self):
+        from codemie.enterprise.litellm import model_assignments
+        from codemie.enterprise.litellm.credentials import clear_litellm_user_credentials_cache
+
+        self._populate_model_caches(["user-123", "user-456"])
+
+        clear_litellm_user_credentials_cache("user-123")
+
+        assert [key[0] for key in model_assignments._models_cache] == ["user-456"]
+        assert [key[0] for key in model_assignments._assignments_cache] == ["user-456"]
+
+    def test_clears_all_caches_when_no_user_specified(self):
+        from codemie.enterprise.litellm import model_assignments
+        from codemie.enterprise.litellm.credentials import _user_credentials_cache, clear_litellm_user_credentials_cache
+
+        self._populate_model_caches(["user-1", "user-2"])
+        _user_credentials_cache[("user-1", "", "", "")] = object()
+
+        clear_litellm_user_credentials_cache(None)
+
+        assert len(model_assignments._models_cache) == 0
+        assert len(model_assignments._assignments_cache) == 0
+        assert len(_user_credentials_cache) == 0
+
+    def test_clears_credentials_cache_for_specific_user(self):
+        from codemie.enterprise.litellm.credentials import _user_credentials_cache, clear_litellm_user_credentials_cache
+
+        _user_credentials_cache[("user-123", "", "", "")] = object()
+        _user_credentials_cache[("user-456", "", "", "")] = object()
+
+        clear_litellm_user_credentials_cache("user-123")
+
+        assert ("user-123", "", "", "") not in _user_credentials_cache
+        assert ("user-456", "", "", "") in _user_credentials_cache
+
+
+class TestGetPersonalLiteLLMCredentials:
+    """get_personal_litellm_credentials() shares runtime resolution and ignores project keys."""
+
+    def test_returns_credentials_when_personal(self):
+        from unittest.mock import MagicMock, patch
+
+        from codemie.enterprise.litellm.credentials import get_personal_litellm_credentials
+
+        resolved = MagicMock(is_personal=True)
+        with patch(
+            "codemie.enterprise.litellm.credentials.resolve_litellm_user_credentials", return_value=resolved
+        ) as resolve:
+            assert get_personal_litellm_credentials("u1") is resolved.credentials
+        assert resolve.call_args.kwargs["project_name"] is None
+
+    def test_returns_none_when_unresolved_or_not_personal(self):
+        from unittest.mock import MagicMock, patch
+
+        from codemie.enterprise.litellm.credentials import get_personal_litellm_credentials
+
+        for resolved in (None, MagicMock(is_personal=False)):
+            with patch(
+                "codemie.enterprise.litellm.credentials.resolve_litellm_user_credentials", return_value=resolved
+            ):
+                assert get_personal_litellm_credentials("u1") is None
+
+    def test_resolves_non_global_personal_key_for_requested_project(self):
+        from unittest.mock import MagicMock, patch
+
+        from codemie.enterprise.litellm.credentials import get_personal_litellm_credentials
+
+        resolved = MagicMock(is_personal=True)
+        with patch(
+            "codemie.enterprise.litellm.credentials.resolve_litellm_user_credentials",
+            side_effect=lambda *, project_name=None, **_kw: resolved if project_name == "p1" else None,
+        ) as resolve:
+            assert (
+                get_personal_litellm_credentials("u1", user_applications=["p2"], project_name="p1")
+                is resolved.credentials
+            )
+        resolve.assert_called_once_with(user_id="u1", username="u1", project_name="p1")
+
+    def test_falls_back_to_user_applications_when_no_project_specified(self):
+        from unittest.mock import MagicMock, patch
+
+        from codemie.enterprise.litellm.credentials import get_personal_litellm_credentials
+
+        resolved = MagicMock(is_personal=True)
+        with patch(
+            "codemie.enterprise.litellm.credentials.resolve_litellm_user_credentials",
+            side_effect=lambda *, project_name=None, **_kw: resolved if project_name == "p1" else None,
+        ) as resolve:
+            assert get_personal_litellm_credentials("u1", user_applications=["p1"]) is resolved.credentials
+        assert [c.kwargs["project_name"] for c in resolve.call_args_list] == [None, "p1"]
+
+    def test_does_not_leak_other_project_key_when_project_specified(self):
+        from unittest.mock import MagicMock, patch
+
+        from codemie.enterprise.litellm.credentials import get_personal_litellm_credentials
+
+        resolved = MagicMock(is_personal=True)
+        with patch(
+            "codemie.enterprise.litellm.credentials.resolve_litellm_user_credentials",
+            side_effect=lambda *, project_name=None, **_kw: resolved if project_name == "p2" else None,
+        ):
+            assert get_personal_litellm_credentials("u1", user_applications=["p2"], project_name="p1") is None

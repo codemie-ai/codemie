@@ -37,6 +37,36 @@ _COVERAGE_ENV_VARS = frozenset(
     }
 )
 
+#: ``build_guarded_python_script``'s default ``max_threads``, which the guard applies to
+#: RLIMIT_NPROC.
+_GUARD_THREAD_CAP = 64
+
+
+def _user_process_count() -> int | None:
+    """Processes owned by this user, or None where the platform cannot report it.
+
+    RLIMIT_NPROC caps the processes of the *real UID*, not the threads of one process, so the
+    guard's thread cap is only reachable on a host already running fewer processes than the cap.
+    """
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+        return soft
+    except Exception:
+        return None
+
+
+_USER_PROCESS_COUNT = _user_process_count()
+
+_needs_thread_headroom = pytest.mark.skipif(
+    _USER_PROCESS_COUNT is not None and _USER_PROCESS_COUNT >= _GUARD_THREAD_CAP,
+    reason=(
+        f"this user runs {_USER_PROCESS_COUNT} processes, at or above the guard's RLIMIT_NPROC "
+        f"cap of {_GUARD_THREAD_CAP}, so numpy cannot start a thread inside the sandbox"
+    ),
+)
+
 
 #: ``build_guarded_python_script``'s default ``max_threads``, which the guard applies to
 #: RLIMIT_NPROC.

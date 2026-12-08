@@ -19,6 +19,16 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _clear_litellm_caches():
+    """Clear the per-user LiteLLM caches around each test to avoid cross-test contamination."""
+    from codemie.enterprise.litellm.model_assignments import clear_user_model_caches
+
+    clear_user_model_caches()
+    yield
+    clear_user_model_caches()
+
+
 class TestMapLiteLLMToLLMModel:
     """Test map_litellm_to_llm_model() function."""
 
@@ -674,39 +684,42 @@ class TestGetUserAllowedModels:
 
     def test_returns_none_when_no_credentials(self):
         """Test returns None when user has no LiteLLM credentials."""
-        with patch("codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=None):
+        with patch("codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=None):
             from codemie.enterprise.litellm.models import get_user_allowed_models
 
             result = get_user_allowed_models(user_id="test-user", user_applications=["app1"])
 
             assert result is None
 
-    def test_returns_none_when_service_unavailable(self):
-        """Test returns None when LiteLLM service not available."""
+    def test_returns_empty_models_when_service_unavailable(self):
+        """Test returns empty models (not None) when LiteLLM service is not available."""
         from codemie.rest_api.models.settings import LiteLLMCredentials
 
         mock_credentials = LiteLLMCredentials(api_key="sk-test", url="http://localhost:4000")
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=None):
                 from codemie.enterprise.litellm.models import get_user_allowed_models
 
                 result = get_user_allowed_models(user_id="test-user", user_applications=["app1"])
 
-                assert result is None
+                assert result is not None
+                assert result.chat_models == []
+                assert result.embedding_models == []
 
-    def test_returns_none_when_no_models_available(self):
-        """Test returns None when service returns empty model list."""
+    def test_returns_empty_models_when_no_models_available(self):
+        """Test returns empty models (not None) when the proxy lists no models for the key."""
         from codemie.rest_api.models.settings import LiteLLMCredentials
 
         mock_credentials = LiteLLMCredentials(api_key="sk-test", url="http://localhost:4000")
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = []
+        mock_service.get_key_spending_info.return_value = {"models": []}
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -715,7 +728,8 @@ class TestGetUserAllowedModels:
 
                 result = get_user_allowed_models(user_id="test-user", user_applications=["app1"])
 
-                assert result is None
+                assert result is not None
+                assert result.chat_models == []
 
     def test_maps_and_separates_chat_and_embedding_models(self):
         """Test maps models and separates into chat and embedding lists."""
@@ -753,9 +767,13 @@ class TestGetUserAllowedModels:
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        # Mock assignments to include all models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4", "azure/text-embedding-ada-002", "bedrock/claude-3-5-sonnet-20241022"],
+        }
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -803,9 +821,13 @@ class TestGetUserAllowedModels:
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        # Mock assignments to include both models (test will skip disabled anyway)
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4", "azure/gpt-3.5"],
+        }
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -845,9 +867,12 @@ class TestGetUserAllowedModels:
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4"],
+        }
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -878,9 +903,12 @@ class TestGetUserAllowedModels:
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/test-model"],
+        }
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -914,16 +942,20 @@ class TestGetUserAllowedModels:
                 },
             },
             {
-                "model_name": None,  # Will cause error during mapping
-                "model_info": {},
+                "model_name": "azure/bad-model",
+                "model_info": {"default_for_categories": 5},  # not iterable: raises during mapping
             },
+            "not-a-dict",  # malformed entry is skipped without aborting the listing
         ]
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/good-model", "azure/bad-model"],
+        }
 
         with patch(
-            "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
         ):
             with patch(
                 "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
@@ -967,10 +999,13 @@ class TestGetUserAllowedModels:
 
         mock_service = MagicMock()
         mock_service.get_available_models.return_value = raw_models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4", "azure/text-embedding-ada-002"],
+        }
 
         with (
             patch(
-                "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+                "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
             ),
             patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service),
             patch("codemie.configs.logger") as mock_logger,
@@ -999,10 +1034,13 @@ class TestGetUserAllowedModels:
                 },
             }
         ]
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4"],
+        }
 
         with (
             patch(
-                "codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=mock_credentials
+                "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
             ),
             patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service),
         ):
@@ -1015,3 +1053,139 @@ class TestGetUserAllowedModels:
                 user_id="test-user",
                 api_key="sk-user-specific",
             )
+
+
+class TestGetUserAllowedModelsWithFiltering:
+    """Test get_user_allowed_models() with application-level filtering."""
+
+    def test_filters_models_by_assignments(self):
+        """Test filters proxy response to only assigned models."""
+        from codemie.rest_api.models.settings import LiteLLMCredentials
+
+        mock_credentials = LiteLLMCredentials(api_key="sk-user-key", url="http://localhost:4000")
+
+        # Proxy returns all account models (unfiltered)
+        raw_models = [
+            {
+                "model_name": "azure/gpt-4",
+                "model_info": {"mode": "chat", "enabled": True},
+            },
+            {
+                "model_name": "azure/gpt-3.5-turbo",
+                "model_info": {"mode": "chat", "enabled": True},
+            },
+            {
+                "model_name": "bedrock/claude-3-5-sonnet",
+                "model_info": {"mode": "chat", "enabled": True},
+            },
+        ]
+
+        mock_service = MagicMock()
+        mock_service.get_available_models.return_value = raw_models
+        # User only assigned to 2 models
+        mock_service.get_key_spending_info.return_value = {
+            "models": ["azure/gpt-4", "bedrock/claude-3-5-sonnet"],
+        }
+
+        with patch(
+            "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=mock_credentials
+        ):
+            with patch(
+                "codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service
+            ):
+                from codemie.enterprise.litellm.models import get_user_allowed_models
+
+                result = get_user_allowed_models(user_id="test-user", user_applications=["app1"])
+
+                # Should only have 2 assigned models (gpt-3.5-turbo filtered out)
+                assert len(result.chat_models) == 2
+                model_names = {m.base_name for m in result.chat_models}
+                assert "azure/gpt-4" in model_names
+                assert "bedrock/claude-3-5-sonnet" in model_names
+                assert "azure/gpt-3.5-turbo" not in model_names
+
+    @staticmethod
+    def _allowed_models(raw_models, key_info, *, available_error=None):
+        from codemie.rest_api.models.settings import LiteLLMCredentials
+
+        mock_credentials = LiteLLMCredentials(api_key="sk-user-key", url="http://localhost:4000")
+        mock_service = MagicMock()
+        if available_error is not None:
+            mock_service.get_available_models.side_effect = available_error
+        else:
+            mock_service.get_available_models.return_value = raw_models
+        mock_service.get_key_spending_info.return_value = key_info
+
+        with (
+            patch(
+                "codemie.enterprise.litellm.credentials.get_personal_litellm_credentials",
+                return_value=mock_credentials,
+            ),
+            patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=mock_service),
+        ):
+            from codemie.enterprise.litellm.models import get_user_allowed_models
+
+            return get_user_allowed_models(user_id="test-user", user_applications=["app1"]), mock_service
+
+    RAW = [
+        {"model_name": "azure/gpt-4", "model_info": {"mode": "chat", "enabled": True}},
+        {"model_name": "bedrock/claude", "model_info": {"mode": "chat", "enabled": True}},
+        {"model_name": "azure/embed", "model_info": {"mode": "embedding", "enabled": True}},
+    ]
+
+    def test_unrestricted_key_returns_everything_the_proxy_lists(self):
+        result, _ = self._allowed_models(self.RAW, {"models": []})
+
+        assert {m.base_name for m in result.chat_models} == {"azure/gpt-4", "bedrock/claude"}
+        assert {m.base_name for m in result.embedding_models} == {"azure/embed"}
+
+    def test_all_proxy_models_key_is_unrestricted(self):
+        result, _ = self._allowed_models(self.RAW, {"models": ["all-proxy-models"]})
+
+        assert len(result.chat_models) == 2
+
+    def test_wildcard_assignment_matches_model_names(self):
+        result, _ = self._allowed_models(self.RAW, {"models": ["azure/*"]})
+
+        assert {m.base_name for m in result.chat_models} == {"azure/gpt-4"}
+        assert {m.base_name for m in result.embedding_models} == {"azure/embed"}
+
+    def test_nothing_assigned_among_listed_models_returns_empty_not_none(self):
+        result, _ = self._allowed_models(self.RAW, {"models": ["gemini/pro"]})
+
+        assert result is not None
+        assert result.chat_models == []
+        assert result.embedding_models == []
+
+    def test_models_fetch_failure_returns_empty_not_none(self):
+        result, _ = self._allowed_models(None, {"models": ["azure/gpt-4"]}, available_error=RuntimeError("boom"))
+
+        assert result is not None
+        assert result.chat_models == []
+
+    def test_key_info_lookup_failure_returns_empty_not_none(self):
+        result, _ = self._allowed_models(self.RAW, None)
+
+        assert result is not None
+        assert result.chat_models == []
+
+    def test_proxy_already_filtered_list_is_kept_as_is(self):
+        raw = [self.RAW[0]]
+        result, _ = self._allowed_models(raw, {"models": ["azure/gpt-4", "bedrock/claude"]})
+
+        assert [m.base_name for m in result.chat_models] == ["azure/gpt-4"]
+
+    def test_no_credentials_returns_none_so_callers_apply_defaults(self):
+        with patch("codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=None):
+            from codemie.enterprise.litellm.models import get_user_allowed_models
+
+            assert get_user_allowed_models(user_id="test-user", user_applications=["app1"]) is None
+
+    def test_second_call_is_served_from_cache(self):
+        result1, first_service = self._allowed_models(self.RAW, {"models": ["azure/gpt-4"]})
+        result2, second_service = self._allowed_models(self.RAW, {"models": ["azure/gpt-4"]})
+
+        assert [m.base_name for m in result1.chat_models] == [m.base_name for m in result2.chat_models]
+        first_service.get_available_models.assert_called_once()
+        second_service.get_available_models.assert_not_called()
+        second_service.get_key_spending_info.assert_not_called()
