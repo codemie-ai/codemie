@@ -1,0 +1,86 @@
+{
+  "decision": "request-changes",
+  "rationale": "Acceptance did not run (no spec) and no blind/verification-gap lens ran under the balanced profile, so confidence is low; four edge-case findings (CR-002..CR-005) could not be confirmed live and are capped at major. Two standards violations (CR-001, CR-006) are blocking. 1 deferred (pointer-form iter_key missing path / null value still raises KeyError/ValueError, pre-existing; see code-review-deferred.md), 0 dismissed.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    { "kind": "commit-format", "status": "pass", "notes": "4 subjects in diff_base..HEAD all match the documented EPMCDME-####: Description format" },
+    { "kind": "code-quality", "status": "partial", "notes": "Module Cohesion: ~75 lines of new chain-resolution logic appended to 1392-line workflow.py; Types: _safe_resolve_post_chain_target leaves `transition` unannotated. License header and typing otherwise OK." },
+    { "kind": "security", "status": "pass", "notes": "No auth, secret, logging-of-credential or untrusted-input parsing concerns in the changed files; new logs contain only state ids and iter_key" }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 732,
+      "title": "Extract post-chain resolution into own module",
+      "problem": "code-quality.md Module Cohesion: a new nameable concern (resolving the post-iteration-chain target, a pure function over workflow_config states) with its own helper methods was added to a file of about 1400 lines instead of its own module imported by workflow.py.",
+      "impact": "The guide lists appending a new concern to an existing 500+ line module as an Avoid pattern, and the file keeps growing.",
+      "recommendation": "Extract _resolve_post_chain_target (and its empty-iteration routing helper) into a dedicated module next to workflow.py and import it from WorkflowExecutor."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 758,
+      "title": "Nested iterator chain routes to per-item state",
+      "problem": "When the last state of the chain carries a different iter_key (nested iterator), _resolve_post_chain_target returns that state's next.state_id, which is the inner per-item state, rather than a post-chain target.",
+      "impact": "An empty outer list routes to a per-item state that then runs without a Send payload or TASK_KEY. Reachability of nested iter_key configs from live workflows was not confirmed, so severity is capped at major.",
+      "recommendation": "Return None (producing the explicit EmptyIteratorError) when next_config.iter_key is set and differs from iter_key: `if next_config.iter_key and next_config.iter_key != iter_key: return None`."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 789,
+      "title": "Continue path leaves aggregate output key undefined",
+      "problem": "on_empty=continue routes straight to the post-chain state and skips the whole iteration chain, so nothing writes the per-item output/context_store aggregate key the downstream state may read.",
+      "impact": "A downstream template referencing the iteration's aggregate key sees an undefined value and fails or renders blank. Whether downstream states in real workflows read such a key was not confirmed (reachability unconfirmed, capped at major). The ambiguity (seed an empty aggregate vs document the limitation) is stated here because no spec exists.",
+      "recommendation": "Return a context update seeding the aggregate key with an empty list alongside the routing target, or explicitly document in 04_state_transitions.md that downstream states must not rely on the aggregate when the list is empty."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 819,
+      "title": "Empty parallel-branch iterator jumps early",
+      "problem": "An inner iterator inside a parallel branch (iter_number > 0) that resolves empty now calls _handle_empty_iteration and routes that single branch to the post-chain state, while sibling branches are non-empty. Previously it returned [] and the branch ended.",
+      "impact": "The empty branch can reach the post-chain state ahead of siblings, so downstream runs early or once per branch. Whether nested iteration is live in shipped workflows was not confirmed (capped at major).",
+      "recommendation": "Guard by iteration depth: `if not items_to_process: return [] if is_in_iteration else self._handle_empty_iteration(workflow_state)` (compute is_in_iteration before the branch), or define and test the intended nested semantics."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 819,
+      "title": "Terminal finish_iteration branch reroutes on empty",
+      "problem": "A state with finish_iteration=True reads ITER_SOURCE mid-chain; when the iter_key resolves empty it now goes through _handle_empty_iteration instead of returning an empty Send list.",
+      "impact": "Terminal iteration branches that previously ended quietly now reroute or raise EmptyIteratorError, a behavior change for existing workflows. Reachability unconfirmed (capped at major).",
+      "recommendation": "Exclude finish_iteration states from the empty handling: `if not items_to_process and not workflow_state.finish_iteration: return self._handle_empty_iteration(workflow_state)`, or add a regression test that fixes the intended behavior."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 878,
+      "title": "Annotate transition parameter type",
+      "problem": "code-quality.md Types And Imports: new method _safe_resolve_post_chain_target has an unannotated duck-typed parameter (transition) where the guide requires explicit parameter types in new code.",
+      "impact": "Documented code-quality standard for new code is not met.",
+      "recommendation": "Annotate the parameter as WorkflowState (matching _resolve_post_chain_target)."
+    }
+  ]
+}

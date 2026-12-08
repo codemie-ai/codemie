@@ -19,6 +19,7 @@ state. Calling the reducer directly cannot reproduce that, so these tests run re
 """
 
 import json
+from types import SimpleNamespace
 from typing import Annotated, Any
 from unittest.mock import Mock
 
@@ -94,6 +95,7 @@ def _run_graph(states: list[WorkflowState], entry: str, plain_nodes: dict[str, A
     """
     plain_nodes = plain_nodes or {}
     executor = WorkflowExecutor.__new__(WorkflowExecutor)
+    executor.workflow_config = SimpleNamespace(states=states)
     graph = StateGraph(_Schema)
     for state in states:
         graph.add_node(state.id, plain_nodes.get(state.id) or _node(state))

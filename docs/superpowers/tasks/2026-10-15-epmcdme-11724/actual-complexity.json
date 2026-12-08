@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-10-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the WorkflowNextState model, the execution config YAML schema, a new iteration_routing module (post-chain target resolution), a new EmptyIteratorError, and the workflow.py executor that wires the routing in. Reuses shared helpers (get_final_state, WorkflowState), all inside the workflow subsystem." },
+    { "dimension": "file_change_estimate", "reason": "9 files per diffstat (595 insertions, 6 deletions): 5 source/schema files, 1 doc, 1 OpenAPI baseline and 2 test files, across 5 directories. Scores L on the diffstat mapping (7-10 files)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

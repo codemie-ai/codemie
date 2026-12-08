@@ -325,6 +325,48 @@ The previous state can output various formats, and `iter_key` adapts accordingly
 - Two formats: dictionary key (`"items"`) or JSON Pointer (`"/data/items"`)
 - The extracted value must be a list or will be wrapped as single-item list
 
+**on_empty** (string, `continue` | `fail`, default `continue`):
+- Controls what happens when `iter_key` resolves to an empty list. Has no effect without `iter_key`.
+- An iterator counts as empty when the resolved list is `[]` or the source is `{"items": []}`. A missing key is not an empty list and is not handled by `on_empty`
+- `continue`: the run goes to the **first state after the iteration chain**, so downstream states (and the result finalizer, when `enable_summarization_node` is on) still run and the run ends `SUCCEEDED`
+- `fail`: the run ends `FAILED` with an explicit error naming the state and the `iter_key`; it never ends `SUCCEEDED`
+
+The post-chain target is found as follows: start at the state in `next.state_id`; while that state has the same `iter_key`, follow its `next.state_id`. The state where the walk stops is the last stage of the chain, and its `next.state_id` is the target. With several stages sharing the `iter_key`, the target is therefore the state after the **last** stage, not the second stage. If that target is `end`, the run goes to the result finalizer when `enable_summarization_node` is on, otherwise it ends.
+
+If the last stage of the chain has no plain `next.state_id` (it uses `condition`, `switch` or `state_ids`), or a state in the chain is missing, there is no static target. `on_empty: continue` then raises the same explicit error as `fail`, with a message saying why, instead of silently ending the run. Give the last stage a plain `next.state_id` to avoid it.
+
+Special cases:
+- **Nested iterator at the end of the chain**: if the last stage of the chain starts another iterator (a different `iter_key`), its `next.state_id` is a per-item state, not a post-chain target, so the same explicit error is raised.
+- **Inner iterator inside a parallel branch**: an iterator state that is the `next.state_id` of another iterator runs once per item of that iterator, in parallel branches. With `continue`, an inner iterator that resolves empty waits as long as the other branches take to process their items, and the state after the inner chain then runs **once**, after all branches have finished. This holds when only some inner lists are empty, and when every one is (the state after the chain and the result finalizer still run). With `fail`, an empty inner list in any branch fails the run. If the chain has no static target (see above), `continue` raises the same explicit error. A top-level iterator that runs after an earlier iteration has finished is not an inner iterator: with `continue` it goes to the state after its own chain.
+- **Aggregated output of an empty iteration**: when the list is empty, `continue` skips the whole iteration chain, so no per-item state runs and nothing is written to the `context_store` by the chain (for example an `append_to_context` key). The workflow does not seed an empty aggregate: downstream states must not rely on such a key being present when the list can be empty (guard templates, e.g. `{{ context_store.results | default([]) }}`).
+- **Terminal branches (`finish_iteration: true`)**: an empty result ends that branch quietly, as before; `on_empty` does not apply.
+
+```yaml
+# Default: an empty list skips the processing stage and continues to "summarize"
+- id: fetch-items
+  assistant_id: fetcher
+  task: Produce the list
+  next:
+    state_id: process-item
+    iter_key: items
+    on_empty: continue   # default, may be omitted
+
+- id: process-item
+  assistant_id: worker
+  task: "Process {{task}}"
+  next:
+    state_id: summarize
+
+# Strict: an empty list fails the run
+- id: fetch-required-items
+  assistant_id: fetcher
+  task: Produce the list
+  next:
+    state_id: process-item
+    iter_key: items
+    on_empty: fail
+```
+
 #### Multi-Stage Iteration:
 
 For multi-stage iteration (when you have multiple sequential states processing each item), the **same `iter_key` must be present in every state** included in the iteration chain.
@@ -572,6 +614,7 @@ states:
 - **Multi-stage iteration requirement**: The same `iter_key` must be present in every state within the iteration chain except the last one in the chain
 - The state result is automatically parsed as JSON if possible
 - If `iter_key` evaluates to a non-list value, it's wrapped as a single-item list
+- If `iter_key` evaluates to an empty list, `next.on_empty` decides: `continue` (default) routes to the first state after the iteration chain, `fail` fails the run with an explicit error
 - JSON Pointer expressions must start with `/` to be recognized
 - Each item in the extracted list becomes a separate parallel execution
 - All parallel executions must complete before transitioning to the next state

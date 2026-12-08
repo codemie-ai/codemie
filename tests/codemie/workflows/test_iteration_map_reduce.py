@@ -848,11 +848,12 @@ def test_tc_imr_015_outer_total_preserved_in_inner_sends(
 
 
 @patch('codemie.workflows.workflow.WorkflowExecutionService')
-def test_tc_imr_016_empty_inner_collection_returns_empty_list(
+def test_tc_imr_016_empty_inner_collection_is_routed_on_instead_of_ending_the_branch(
     mock_wf_exec_service, mock_user, mock_thought_queue, basic_workflow_config
 ):
     """
-    TC_IMR_016: An empty inner list produces an empty Send list without error.
+    TC_IMR_016: An empty inner list produces no Send actions and does not end the branch: it is routed to a node, so
+    the state after the inner chain still runs (the compiled-graph runs are in test_iterator_on_empty.py).
     """
     workflow_state = WorkflowState(
         id="empty_inner",
@@ -860,6 +861,14 @@ def test_tc_imr_016_empty_inner_collection_returns_empty_list(
         next=WorkflowNextState(state_id="w", iter_key="items"),
         assistant_id="a1",
     )
+    outer_state = WorkflowState(
+        id="outer",
+        task="Outer",
+        next=WorkflowNextState(state_id="empty_inner", iter_key="outer_items"),
+        assistant_id="a1",
+    )
+    per_item_state = WorkflowState(id="w", task="W", next=WorkflowNextState(state_id="end"), assistant_id="a1")
+    basic_workflow_config.states = [outer_state, workflow_state, per_item_state]
     state_schema = {
         CONTEXT_STORE_VARIABLE: {},
         MESSAGES_VARIABLE: [],
@@ -875,9 +884,9 @@ def test_tc_imr_016_empty_inner_collection_returns_empty_list(
         execution_id="exec_empty_inner",
     )
 
-    send_actions = executor.continue_iteration(state_schema, workflow_state)
+    routed = executor.continue_iteration(state_schema, workflow_state)
 
-    assert send_actions == []
+    assert isinstance(routed, str)
 
 
 @patch('codemie.workflows.workflow.WorkflowExecutionService')

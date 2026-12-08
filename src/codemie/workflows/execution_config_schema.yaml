@@ -200,6 +200,7 @@ $defs:
           state_id: {type: string}
           state_ids: {type: array, items: {type: string}}
           iter_key: {type: string}
+          on_empty: {type: string, enum: [fail, continue], default: continue}
           output_key: {type: string}
           keep_history:
             type: boolean

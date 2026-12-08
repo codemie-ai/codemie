@@ -89,6 +89,7 @@ NEXT_FIELD_IMPACTS: dict[str, FieldImpact] = {
     "include_in_llm_history": FieldImpact.HISTORY,
     "iter_key": FieldImpact.CONTEXT,
     "keep_history": FieldImpact.HISTORY,
+    "on_empty": FieldImpact.ROUTING,
     "output_key": FieldImpact.CONTEXT,
     # Decides what the iteration item carries to the next node of the chain (`base_node.py:576`).
     "override_task": FieldImpact.CONTEXT,

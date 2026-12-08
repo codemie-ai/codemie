@@ -39651,6 +39651,15 @@
             "title": "Keep History",
             "type": "boolean"
           },
+          "on_empty": {
+            "default": "continue",
+            "enum": [
+              "fail",
+              "continue"
+            ],
+            "title": "On Empty",
+            "type": "string"
+          },
           "output_key": {
             "anyOf": [
               {

@@ -29,7 +29,7 @@ from codemie_tools.base.errors import InvalidCredentialsError, TruncatedOutputEr
 
 from codemie.configs.llm_effort import EffortLevel
 from codemie.core.exceptions import TaskException
-from codemie.workflows.exceptions import IteratorInputNotFoundError
+from codemie.workflows.exceptions import EmptyIteratorError, IteratorInputNotFoundError
 from codemie.rest_api.models.assistant import MCPServerDetails
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem
 from codemie.service.default_tool_names import DEFAULT_CONTEXT_TOOL_NAMES
@@ -207,6 +207,18 @@ class WorkflowNextState(BaseModel):
     state_id: str | None = None
     state_ids: list | None = None
     iter_key: str | None = None
+    on_empty: Literal["fail", "continue"] = "continue"
+    """
+    Behavior when the iterator (iter_key) resolves an empty list.
+    Default: "continue"
+
+    - "continue": route to the first state after the iteration chain (the state following the last
+      stage that shares this iter_key), so downstream states and the result finalizer still run.
+    - "fail": fail the workflow execution with an explicit error.
+
+    Has no effect without iter_key.
+    """
+
     keep_history: bool = True  # Deprecated: Use include_in_llm_history instead
     override_task: bool = False
     condition: WorkflowStateCondition | None = None
@@ -369,7 +381,14 @@ class WorkflowRetryPolicy(BaseModel):
         if getattr(exc, "RETRYABLE", True) is False:
             return False
         if isinstance(
-            exc, (InvalidCredentialsError, TruncatedOutputError, IteratorInputNotFoundError, LiteLLMBadRequestError)
+            exc,
+            (
+                InvalidCredentialsError,
+                TruncatedOutputError,
+                IteratorInputNotFoundError,
+                EmptyIteratorError,
+                LiteLLMBadRequestError,
+            ),
         ):
             return False
         if isinstance(exc, httpx.HTTPStatusError):

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-11724_empty-iterator-list",
+  "head": "f63a0059f14a6640e14e3f4c37a46fc6ffd3df80",
+  "runner": "poetry",
+  "started_at": "2026-10-16T11:40:50Z",
+  "completed_at": "2026-10-16T11:44:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "make ruff", "exit_code": 0, "notes": "ruff format: 2892 files left unchanged; ruff check --fix and ruff check: All checks passed. Working tree unchanged."},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "make build", "exit_code": 0, "notes": "Built codemie-0.8.0 sdist and wheel"},
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "make license-check", "exit_code": 0, "notes": "Checked 2596 files, 0 missing license headers"},
+    {"id": "gitleaks", "source": "guide", "status": "PASS", "duration_ms": 6000, "command": "make gitleaks", "exit_code": 0, "notes": "Docker available; 'no leaks found' (53.74 MB scanned)"},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 83000, "command": "make test", "exit_code": 0, "notes": "20777 passed, 175 skipped, 0 failed, 0 errors, 261 warnings in 80.30s"},
+    {"id": "sonar", "source": "guide", "status": "SKIPPED", "duration_ms": 0, "command": "make sonar-local", "exit_code": 0, "notes": "'[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Set SONAR_TOKEN to run locally; only CI/server-side can settle this check."},
+    {"id": "coverage", "source": "guide", "status": "N/A", "command": "make coverage", "notes": "Not requested"},
+    {"id": "verify", "source": "guide", "status": "N/A", "command": "make verify", "notes": "Components run individually"},
+    {"id": "test-harness", "source": "guide", "status": "N/A", "command": "make test-harness", "notes": "Requires docker stack, fixtures and MR context; not opening an MR in this run"},
+    {"id": "pre-commit-hook", "source": "hook", "status": "N/A", "command": "scripts/git-hooks/pre_commit.sh", "notes": "Covered by lint + license-check guide gates"},
+    {"id": "codemie-gitleaks-hook", "source": "hook", "status": "N/A", "command": "scripts/git-hooks/validate_secrets.sh", "notes": "Staged-only scan; full tree covered by make gitleaks"},
+    {"id": "pre-push-hook", "source": "hook", "status": "N/A", "command": "scripts/git-hooks/pre_push.sh", "notes": "Opt-in (CODEMIE_PREPUSH_ENABLED); covered by unit + sonar gates (sonar skipped, no SONAR_TOKEN)"}
+  ],
+  "failures": {}
+}

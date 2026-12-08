@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Workflow-scoped exceptions for the sub-workflow node feature."""
+"""Workflow-scoped exceptions."""
 
 MAX_FINDINGS_PER_EXECUTION = 100
 
@@ -45,6 +45,14 @@ class SubWorkflowExecutionError(Exception):
         self.execution_id = execution_id
         self.message = message
         super().__init__(f"Sub-workflow {execution_id}: {message}")
+
+
+class EmptyIteratorError(Exception):
+    """Raised when an iterator (next.iter_key) resolves an empty list and the run cannot or must not continue."""
+
+    def __init__(self, message: str = "Iterator resolved an empty list"):
+        self.message = message
+        super().__init__(message)
 
 
 class SubWorkflowContractViolationError(SubWorkflowExecutionError):

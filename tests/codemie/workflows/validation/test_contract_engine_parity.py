@@ -399,6 +399,7 @@ def test_real_branch_convergence_retains_the_fields_the_simulator_guarantees(fin
         graph.add_node(state.id, run, defer=state.id == "join")
     graph.add_edge(START, "source")
     executor = _executor()
+    executor.workflow_config.states = states
     executor._process_transition(graph, source, False)
     graph.add_edge("branch", "join")
     graph.add_edge("join", END)

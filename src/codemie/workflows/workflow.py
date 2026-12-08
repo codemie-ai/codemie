@@ -45,6 +45,13 @@ from codemie.configs.customer_config import customer_config
 from codemie.enterprise.observability import get_observability_provider
 from codemie.core.exceptions import InterruptedException
 from codemie.workflows.exceptions import CONTRACT_FAILURE_TYPES, FeatureDisabledError, IteratorInputNotFoundError
+from codemie.workflows.iteration_routing import (
+    hide_empty_iteration_hops,
+    is_per_item_state,
+    resolve_empty_hops,
+    route_empty_iteration,
+    safe_resolve_post_chain_target,
+)
 from codemie.workflows.runtime_contracts import RuntimeContractChecker
 from codemie.core.otel_tracing import get_otel_context_for_thread, propagated_span, record_exception_on_span
 from codemie.core.thought_queue import ThoughtQueue
@@ -386,6 +393,7 @@ class WorkflowExecutor:
 
         try:
             graph = workflow.get_graph()
+            hide_empty_iteration_hops(graph)
             # Remove edges pointing to themselves,
             # they are for technical purposes and should not be in the graph diagram
             graph.edges = [edge for edge in graph.edges if edge.source != edge.target]
@@ -825,7 +833,19 @@ class WorkflowExecutor:
             context_store, workflow_state.next.include_in_iterator_context, nested=is_in_iteration
         )
 
-    def continue_iteration(self, state_schema: dict[str, Any], workflow_state: WorkflowState) -> Send:
+    def _route_empty_items(self, workflow_state: WorkflowState) -> list[Send] | str:
+        """Route an iterator whose list resolved empty: end the branch quietly, continue, or fail."""
+        if workflow_state.finish_iteration:
+            # Terminal per-item branch: an empty result ends the branch quietly, as before next.on_empty.
+            return []
+        return route_empty_iteration(
+            self.workflow_config.states,
+            workflow_state,
+            self.workflow_config.enable_summarization_node,
+            inner_iterator=is_per_item_state(self.workflow_config.states, workflow_state.id),
+        )
+
+    def continue_iteration(self, state_schema: dict[str, Any], workflow_state: WorkflowState) -> list[Send] | str:
         messages = get_messages_from_state_schema(state_schema=state_schema)
         context_store = get_context_store_from_state_schema(state_schema=state_schema)
         iter_key = workflow_state.next.iter_key
@@ -855,14 +875,17 @@ class WorkflowExecutor:
         if not isinstance(items_to_process, list):
             raise ValueError(f"Expected list of items to process in {iter_key}. Got: {items_to_process}")
 
+        # Detect nested iteration: if ITERATION_NODE_NUMBER_KEY exists, we're already in a parallel branch
+        is_in_iteration = iter_number is not None and iter_number > 0
+
+        if not items_to_process:
+            return self._route_empty_items(workflow_state)
+
         logger.debug(
             f"Continue iteration. SendToNode: {send_to_node}. "
             f"IterKey: {iter_key}. "
             f"{iter_number} of {total_iterations}. "
         )
-
-        # Detect nested iteration: if ITERATION_NODE_NUMBER_KEY exists, we're already in a parallel branch
-        is_in_iteration = iter_number is not None and iter_number > 0
 
         # Preserve outer counters so inner branches can reference both depth levels
         outer_iter_number = iter_number if is_in_iteration else None
@@ -917,6 +940,13 @@ class WorkflowExecutor:
         target = get_final_state(transition.next.state_id, enable_summarization_node)
         transition_nodes = {target: target, source: source}
         if transition.next.iter_key:
+            empty_target = safe_resolve_post_chain_target(
+                self.workflow_config.states, transition, enable_summarization_node
+            )
+            if empty_target:
+                transition_nodes[empty_target] = empty_target
+            if is_per_item_state(self.workflow_config.states, transition.id):
+                transition_nodes.update(self._add_empty_iteration_hops(workflow, transition, enable_summarization_node))
             workflow.add_conditional_edges(
                 source,
                 lambda state, _self=self, _transition=transition: _self.continue_iteration(state, _transition),
@@ -930,6 +960,23 @@ class WorkflowExecutor:
                 ),
                 transition_nodes,
             )
+
+    def _add_empty_iteration_hops(
+        self, workflow: StateGraph, transition: WorkflowState, enable_summarization_node: bool
+    ) -> dict[str, str]:
+        """Add the pass-through nodes an empty inner list follows to the state after the iteration chain.
+
+        Returns the entry node as a conditional-edge target, or nothing when the chain has no static target
+        (the empty list then raises at run time).
+        """
+        resolved = resolve_empty_hops(self.workflow_config.states, transition, enable_summarization_node)
+        if resolved is None:
+            return {}
+        hops, target = resolved
+        for hop, following in zip(hops, [*hops[1:], target], strict=True):
+            workflow.add_node(hop, lambda _state: {})
+            workflow.add_edge(hop, following)
+        return {hops[0]: hops[0]}
 
     def _handle_multiple_states(self, workflow: StateGraph, transition, enable_summarization_node: bool):
         targets = [get_final_state(next_state, enable_summarization_node) for next_state in transition.next.state_ids]
