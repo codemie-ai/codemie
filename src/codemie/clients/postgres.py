@@ -28,6 +28,7 @@ from sqlmodel import Session, create_engine
 from urllib.parse import quote_plus
 
 from codemie.configs import config
+from codemie.configs.logger import logger
 
 
 def _get_gcp_iam_token() -> str:
@@ -254,6 +255,19 @@ class PostgresClient:
         engine = cls._ledger_async_engines.pop(pid, None)
         if engine is not None:
             engine.sync_engine.dispose()
+
+    @classmethod
+    async def dispose_async_engines(cls) -> None:
+        pid = os.getpid()
+        cls._ledger_stream_slots.pop(pid, None)
+        for engines in (cls._async_engines, cls._ledger_async_engines):
+            engine = engines.pop(pid, None)
+            if engine is None:
+                continue
+            try:
+                await engine.dispose()
+            except Exception as error:
+                logger.warning(f"Async engine dispose failed: {type(error).__name__}")
 
     @classmethod
     def _create_async_engine(

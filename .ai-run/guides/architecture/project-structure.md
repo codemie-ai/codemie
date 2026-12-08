@@ -2,7 +2,7 @@
 
 ## Main Packages
 
-`codemie` contains backend application logic; `codemie_tools` contains reusable tool integrations.
+`codemie` contains backend application logic; `codemie_tools` contains reusable tool integrations; `codemie_acs` contains the access control system (ACS), tested on a real PostgreSQL 17 with `make test-acs`.
 
 | Area | Use |
 |---|---|
@@ -13,7 +13,14 @@
 | `src/codemie/workflows/` | LangGraph workflow execution |
 | `src/codemie_tools/` | Agent-facing tools and external adapters |
 
-Evidence: Poetry includes both packages from `src` at `pyproject.toml:16`.
+Evidence: Poetry includes the three packages from `src` at `pyproject.toml:16`.
+
+### `codemie_acs` import rules
+
+- `codemie` imports only `codemie_acs/api.py` and `codemie_acs/bootstrap.py`. Tests may also import `codemie_acs/testing.py`.
+- Only `codemie_acs/legacy` imports feature modules of `codemie` (for example `Ability`, and the models and repositories of assistants, integrations and conversations).
+- Other `codemie_acs` modules import only the configuration, `clients/postgres.py`, the exceptions, the `User` model and the logger.
+- `codemie_acs/legacy` does not import `codemie_acs/models.py`.
 
 ## Where New Code Belongs
 

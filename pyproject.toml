@@ -13,7 +13,7 @@ authors = [
 ]
 readme = "README.md"
 include = ["llm-templates/**/*", "src/codemie/templates/email/**/*"]
-packages = [{ include = "codemie", from = "src" }, { include = "codemie_tools", from = "src" }, { include = "codemie_integrations", from = "src" }]
+packages = [{ include = "codemie", from = "src" }, { include = "codemie_tools", from = "src" }, { include = "codemie_integrations", from = "src" }, { include = "codemie_acs", from = "src" }]
 
 [tool.poetry.dependencies]
 python = ">=3.12,<3.14" # upper limit is required because of youtube-transcript-api from markitdown
@@ -261,7 +261,7 @@ ignore = [
 unfixable = ["B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["codemie", "codemie_tools"]
+known-first-party = ["codemie", "codemie_tools", "codemie_acs"]
 
 [tool.ruff.lint.mccabe]
 # Flag errors (`C901`) whenever the complexity level exceeds the value below.
@@ -269,6 +269,7 @@ max-complexity = 16
 
 [tool.ruff.lint.per-file-ignores]
 "plugin_toolkit.py" = ["SIM108"]
+"tests/codemie_acs/conftest.py" = ["E402"]
 "*plugin/generated/*" = ["ALL"]
 "src/external/*" = ["ALL"]
 "src/codemie/clients/provider/client/*" = ["ALL"]

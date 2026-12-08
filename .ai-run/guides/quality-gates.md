@@ -80,6 +80,22 @@ Tests of an Alembic migration or of PostgreSQL-only SQL skip themselves unless `
 
 **Required when**: A change adds or edits an Alembic migration, or SQL whose behaviour differs between sqlite and PostgreSQL. A skipped PostgreSQL test is unverified, not passed.
 
+### ACS Tests
+
+**Run**: `make test-acs`
+
+**Pass**: `alembic upgrade head` runs once on a template database of a PostgreSQL 17 server, each test in `tests/codemie_acs` runs on its own clone of it, and pytest exits successfully. Coverage goes to `coverage-acs.xml`; no `acs_t_*` database is left.
+
+**Server order**: 1. `ACS_TEST_PG_URL`, when set (a PostgreSQL 17 server and a role that can create databases). 2. The developer's PostgreSQL, found by `tests/codemie_acs/dev_server.py`, when it answers within 2 s, is 17 or later and the role can create databases. 3. A `postgres-test` container (`docker-compose.yml`, profile `test`). The target prints one line saying which server it uses and why.
+
+**Options**: `make test-acs ACS_PG=container` skips step 2 and always uses `postgres-test`; `ACS_TEST_PG_URL` overrides both. `make test-acs-db-stop` stops the container. `up -d --wait` needs Compose 2.1 or later; the `COMPOSE` variable falls back to the standalone `docker-compose` when the `docker compose` plugin is missing.
+
+**Fail**: A test fails, the server is older than 17, or any ACS test is skipped (a skipped test makes the run exit non-zero; xfail does not). With `CI=true` an unreachable server stops the run with an error; locally the tests skip and the run still exits non-zero.
+
+**Skip if**: The change touches nothing under `src/codemie_acs`, `tests/codemie_acs` or the migrations, and the task policy says tests are explicit-only.
+
+`make test` does not collect `tests/codemie_acs`, and `ACS_TEST_PG_URL` does not change it.
+
 ### Coverage
 
 **Run**: `make coverage`

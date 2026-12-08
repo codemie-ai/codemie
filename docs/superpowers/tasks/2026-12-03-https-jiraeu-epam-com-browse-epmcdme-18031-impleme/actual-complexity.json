@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 18,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Six components: a session-scoped pytest harness (template database plus per-test clones, stale cleanup, CI-aware skip/fail), a dev-PostgreSQL discovery script, a postgres-test compose service, Makefile and pytest-acs.ini wiring, coverage and Sonar config, and a public async dispose on PostgresClient. These are self-contained and follow existing patterns, but the harness is a new abstraction." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 18 files (729 insertions, 9 deletions). That maps to XXL on file count alone, though most changes are small config or doc edits and about 480 lines are new test-harness code, so the real effort is lower than the score suggests." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

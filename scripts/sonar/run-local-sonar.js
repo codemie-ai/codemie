@@ -378,14 +378,21 @@ async function main() {
     }
 
     if (process.env.SONAR_SKIP_TESTS?.trim()) {
-        log('Skipping test run (SONAR_SKIP_TESTS is set). Using existing coverage.xml.');
+        log('Skipping test run (SONAR_SKIP_TESTS is set). Using existing coverage.xml and coverage-acs.xml.');
     } else {
-        log('Generating coverage.xml...');
+        log('Generating coverage.xml and coverage-acs.xml...');
         await runCommand(
             'poetry',
             ['run', 'pytest', 'tests/', '-W', 'ignore::DeprecationWarning', '--cov', '--cov-report=xml:coverage.xml'],
             { description: 'coverage generation' },
         );
+        try {
+            await runCommand('make', ['test-acs'], { description: 'ACS coverage generation' });
+        } catch (error) {
+            throw new Error(
+                `${error.message}. Fix the failing ACS tests, or start Docker or set ACS_TEST_PG_URL if no PostgreSQL 17 was reachable; set SONAR_SKIP_TESTS to reuse the existing coverage.xml and coverage-acs.xml instead.`,
+            );
+        }
     }
 
     const scannerCommand = resolveScannerCommand();

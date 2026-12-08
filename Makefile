@@ -38,6 +38,31 @@ test-pg:
 	@test -n "$$HOSTED_TEST_DATABASE_URL" || { echo "test-pg: set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database"; exit 1; }
 	poetry run pytest -n 0 $(PG_TESTS)
 
+COMPOSE ?= $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo docker-compose)
+ACS_COMPOSE = $(COMPOSE) --profile test
+ACS_PG ?= auto
+
+test-acs:
+	@url="$$ACS_TEST_PG_URL"; \
+	if [ -z "$$url" ] && [ "$(ACS_PG)" != "container" ]; then \
+	  url="$$(poetry run python tests/codemie_acs/dev_server.py)"; \
+	fi; \
+	if [ -z "$$url" ]; then \
+	  if [ "$(COMPOSE)" = "docker-compose" ]; then \
+	    compose_version="$$(docker-compose version --short 2>/dev/null | sed 's/^v//')"; \
+	    if [ -z "$$compose_version" ] || [ "$$(printf '%s\n2.1.0\n' "$$compose_version" | sort -V | head -n1)" != "2.1.0" ]; then \
+	      echo "make test-acs needs the docker compose plugin or docker-compose 2.1+ (found: $${compose_version:-none}); install one or set ACS_TEST_PG_URL" >&2; \
+	      exit 1; \
+	    fi; \
+	  fi; \
+	  $(ACS_COMPOSE) up -d --wait postgres-test >/dev/null || exit 1; \
+	  url="postgresql://postgres:postgres@$$($(ACS_COMPOSE) port postgres-test 5432)/postgres"; \
+	fi; \
+	ACS_TEST_PG_URL="$$url" poetry run pytest -c pytest-acs.ini --cov --cov-report=xml:coverage-acs.xml
+
+test-acs-db-stop:
+	@$(ACS_COMPOSE) stop postgres-test
+
 # Fails when the Alembic migration history has more than one head (also against what origin/main brings in).
 check-alembic:
 	python scripts/check_alembic_heads.py --merge-with origin/main

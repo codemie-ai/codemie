@@ -4,6 +4,7 @@
 #   litellm:        litellm
 #   observability:  jaeger, kibana, prometheus, grafana, pyroscope
 #   full:           everything above
+#   test:           postgres-test (throwaway PostgreSQL for `make test-acs`, started by the Makefile)
 # Examples: COMPOSE_PROFILES=app | app,litellm | app,observability | full
 services:
   mermaid-server:
@@ -119,6 +120,22 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  postgres-test:
+    image: ${ACS_TEST_PG_IMAGE:-pgvector/pgvector:pg17}
+    profiles: [test]
+    environment:
+      - POSTGRES_PASSWORD=postgres
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
+    ports:
+      - "127.0.0.1:${ACS_TEST_PG_PORT:-}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
 
   elasticsearch:
     image: "docker.elastic.co/elasticsearch/elasticsearch:8.18.4"

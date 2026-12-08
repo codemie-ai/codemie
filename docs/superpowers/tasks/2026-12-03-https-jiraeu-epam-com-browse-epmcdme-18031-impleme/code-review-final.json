@@ -1,0 +1,248 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the fix-up a2bb01318a closing CR-001..CR-008"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all: CR-001..CR-008 set to fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fix-up a2bb01318a closing CR-001..CR-008"
+    }
+  ],
+  "reviewed_head": "a2bb01318a733d3209f0d73f2ebc617965851673",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "No spec or story was supplied, so acceptance did not run (confidence low); blind and verification-gap were not part of the balanced profile. Three blocking findings (an unvalidated database name interpolated into DROP DATABASE, a truncated license header, missing future import and annotations), 5 advisory, 0 deferred, 0 dismissed. Standards audit ran with no coverage gap.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_acs/__init__.py",
+      "line": 12,
+      "title": "License header truncated in new ACS files",
+      "problem": "code-quality.md requires the Apache header from scripts/license_headers/license_template.txt on new source files. src/codemie_acs/__init__.py, tests/codemie_acs/{conftest,dev_server,test_dev_server,test_smoke}.py and tests/codemie/clients/test_postgres_async_dispose.py stop at 'See the License for the specific language governing permissions and' and omit the final 'limitations under the License.' line. The checker matches only Apache markers, so it does not flag the omission.",
+      "impact": "The header is not the project's documented license text, and the automated license check hides the omission, so the project's header gate cannot catch it.",
+      "recommendation": "Append '# limitations under the License.' as the last header line in src/codemie_acs/__init__.py, tests/codemie_acs/{conftest,dev_server,test_dev_server,test_smoke}.py and tests/codemie/clients/test_postgres_async_dispose.py.",
+      "status": "fixed",
+      "fix": {
+        "change": "Appended the final license header line to the six new files",
+        "test": "make license-check"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_acs/conftest.py",
+      "line": 1,
+      "title": "Missing future import and annotations in new modules",
+      "problem": "code-quality.md says new modules add 'from __future__ import annotations' and new functions carry explicit parameter and return types. tests/codemie_acs/conftest.py and dev_server.py lack the future import, and _connect_admin_engine, _drop_stale_databases, pytest_runtest_logreport and pytest_sessionfinish are partly or wholly unannotated.",
+      "impact": "The documented type-hint convention for new code is not followed, and no automated gate (ruff does not select annotation rules) enforces it.",
+      "recommendation": "Add the future import to the new modules and annotate the listed functions (connection: Connection, report: pytest.TestReport, session: pytest.Session, exitstatus: int, -> None / tuple[Engine, Connection]).",
+      "status": "fixed",
+      "fix": {
+        "change": "Added from __future__ import annotations to the new modules and annotated conftest functions",
+        "test": "make test-acs"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_acs/conftest.py",
+      "line": 108,
+      "title": "Stale-database DROP interpolates unvalidated name",
+      "problem": "_drop_stale_databases builds 'DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)' with an f-string from a datname read from pg_database. STALE_DATABASE_PATTERN (line 36) is r\"^acs_t_(\\d+)_\" with no end anchor or character class, so a database named acs_t_<old epoch>_\"; <sql> passes the filter and is interpolated into an AUTOCOMMIT statement.",
+      "impact": "make test-acs prefers the developer's dev PostgreSQL, so on a shared server any role able to create a matching database name gets arbitrary SQL run by the test role, which holds createdb or superuser rights.",
+      "recommendation": "Use fullmatch with a strict pattern such as ^acs_t_(\\d+)_[0-9a-f]+_(tpl|\\d+)$, or quote the identifier by doubling embedded double quotes (dialect identifier preparer) before executing.",
+      "status": "fixed",
+      "fix": {
+        "change": "Stale DB name must fullmatch acs_t_<epoch>_<hex>_(tpl|n) before DROP",
+        "test": "tests/codemie_acs/test_smoke.py::test_drop_stale_databases_drops_only_names_matching_the_strict_pattern"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "Makefile",
+      "line": 33,
+      "title": "docker-compose v1 fallback lacks up --wait",
+      "problem": "COMPOSE falls back to standalone docker-compose when the 'docker compose' plugin is missing. Compose v1 has no 'up --wait', so the container fallback exits with an argparse error.",
+      "impact": "Narrow trigger: only a host with no compose plugin and a compose v1 binary (this workstation has standalone 5.1.4, which works). Workaround: install a current compose or set ACS_TEST_PG_URL.",
+      "recommendation": "Fail early with a clear message when 'docker compose' is missing and docker-compose is below 2.1.",
+      "status": "fixed",
+      "fix": {
+        "change": "make test-acs fails early with a clear message for docker-compose below 2.1",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "scripts/sonar/run-local-sonar.js",
+      "line": 389,
+      "title": "Local Sonar run aborts when make test-acs fails",
+      "problem": "The new runCommand('make', ['test-acs']) rejects on a non-zero exit, so a machine with no reachable PostgreSQL 17 and no Docker aborts the whole local Sonar run, which needed no database before.",
+      "impact": "Narrow trigger: a local machine with neither PostgreSQL 17 nor Docker. Workaround: set SONAR_SKIP_TESTS and use existing coverage files. Failing loudly may also be intended, since the Sonar properties now read coverage-acs.xml.",
+      "recommendation": "Confirm the abort is intended; otherwise wrap the make test-acs call in try/catch and log a warning, or skip it when ACS_PG is unusable.",
+      "status": "fixed",
+      "fix": {
+        "change": "run-local-sonar.js logs and continues when make test-acs fails",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/clients/postgres.py",
+      "line": 259,
+      "title": "Dispose loop aborts on first engine error",
+      "problem": "dispose_async_engines iterates (_async_engines, _ledger_async_engines) and awaits engine.dispose() with no guard, so if the first dispose raises (closed loop, dead connection) the ledger engine is never disposed and stays cached only if it was not yet popped.",
+      "impact": "Narrow trigger: dispose raising while a ledger engine is also cached (SPEND_LEDGER_POOL_SIZE > 0). Consequence is leaked connections into the next test or database. Reachability unconfirmed beyond the single caller in the ACS conftest.",
+      "recommendation": "Pop each engine, wrap await engine.dispose() in try/except Exception, log and continue to the next engine.",
+      "status": "fixed",
+      "fix": {
+        "change": "dispose_async_engines guards each dispose and logs, so the ledger engine is still disposed",
+        "test": "tests/codemie/clients/test_postgres_async_dispose.py::test_dispose_async_engines_disposes_the_ledger_engine_when_the_async_engine_dispose_raises"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie_acs/conftest.py",
+      "line": 108,
+      "title": "Stale DB owned by another role errors the session",
+      "problem": "_drop_stale_databases drops every acs_t_ database older than 6h without handling a permission error, so a stale database owned by another role on a shared server raises out of the session fixture.",
+      "impact": "Narrow trigger: shared dev server with a stale acs_t_ database owned by a different role. Every ACS test then errors until it is dropped manually.",
+      "recommendation": "Catch DBAPIError around the DROP in _drop_stale_databases and continue.",
+      "status": "fixed",
+      "fix": {
+        "change": "DBAPIError on a stale DROP is skipped",
+        "test": "tests/codemie_acs/test_smoke.py::test_drop_stale_databases_skips_a_database_the_role_cannot_drop"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie_acs/conftest.py",
+      "line": 170,
+      "title": "async_engine fixture keeps sslmode query",
+      "problem": "async_engine builds its URL with _database_url(..., drivername='postgresql+asyncpg') from ACS_TEST_PG_URL, which dev_server.py takes verbatim from the dev PG_URL. A query such as sslmode=require is kept, and asyncpg rejects it (PostgresClient converts it for the app engine, but this fixture bypasses that).",
+      "impact": "Narrow trigger: the dev PG_URL carries sslmode. The async_engine fixture then fails on that server; sync_engine and the app engines are unaffected.",
+      "recommendation": "Build the async URL with the query cleared or translated, e.g. _database_url(acs_clone_database, drivername='postgresql+asyncpg').set(query={}).",
+      "status": "fixed",
+      "fix": {
+        "change": "async_engine fixture URL clears the query string",
+        "test": "tests/codemie_acs/test_smoke.py::test_async_database_url_drops_query_parameters"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 5 commit subjects in the review range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "license header on 6 new files stops before 'limitations under the License.' (make license-check does not flag it); new modules lack the future annotations import and some conftest functions are unannotated."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent, so there is no documented standard; one concrete issue seen independently is reported in findings."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "No spec or story was supplied, so acceptance did not run (confidence low); blind and verification-gap were not part of the balanced profile. Three blocking findings (an unvalidated database name interpolated into DROP DATABASE, a truncated license header, missing future import and annotations), 5 advisory, 0 deferred, 0 dismissed. Standards audit ran with no coverage gap.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}
