@@ -17,13 +17,13 @@
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 
-from fastapi.responses import JSONResponse, Response
-from pydantic import Field
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
@@ -52,6 +52,8 @@ from codemie.rest_api.models.hosted_application_requests import (
     ShareUsersRequest,
 )
 from codemie.rest_api.security.user import User
+from codemie.core.content_disposition import safe_disposition
+from codemie.service.hosted_applications.downloads import CONTENT_TYPES, OriginalDownload
 from codemie.service.hosted_applications.runtime import HostedApplicationsRuntime
 
 
@@ -72,6 +74,72 @@ router = APIRouter(prefix="/v1", tags=["Hosted applications"], route_class=Hoste
 
 
 runtime = hosted_runtime
+
+
+class HostedErrorDetails(BaseModel):
+    code: str = Field(description="Stable error code; see docs/hosted-applications/architecture.md for each code.")
+
+
+class HostedErrorBody(BaseModel):
+    message: str
+    details: HostedErrorDetails
+
+
+class HostedErrorResponse(BaseModel):
+    error: HostedErrorBody
+
+
+_RETRY_AFTER = {
+    "description": "Seconds to wait before retrying. Present only when a retry can succeed.",
+    "schema": {"type": "integer"},
+}
+# The route streams a file, so the default JSON 200 is replaced by the two file types and their headers.
+DOWNLOAD_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "The original upload, as an attachment.",
+        "content": {
+            "text/html": {"schema": {"type": "string", "format": "binary"}},
+            "application/zip": {"schema": {"type": "string", "format": "binary"}},
+        },
+        "headers": {
+            "Content-Disposition": {
+                "description": "attachment with the uploaded file name.",
+                "schema": {"type": "string"},
+            },
+            "Content-Length": {"description": "Size of the original in bytes.", "schema": {"type": "integer"}},
+        },
+    },
+    404: {
+        "model": HostedErrorResponse,
+        "description": (
+            "NOT_FOUND (also what a user who is not a manager gets), NO_LIVE_VERSION or VERSION_NOT_DOWNLOADABLE. "
+            "Never retryable."
+        ),
+    },
+    503: {
+        "model": HostedErrorResponse,
+        "description": (
+            "Retry-After is set (retry) for DOWNLOADS_BUSY and CONTENT_UNAVAILABLE on a storage failure; absent "
+            "(do not retry) for STORAGE_UNAVAILABLE, ORIGINAL_MISSING and CONTENT_UNAVAILABLE on a size mismatch."
+        ),
+        "headers": {"Retry-After": _RETRY_AFTER},
+    },
+}
+
+
+def download_response(download: OriginalDownload) -> StreamingResponse:
+    """The original upload as an attachment; the type comes from the artifact kind, never the file name."""
+    return StreamingResponse(
+        download.body,
+        media_type=CONTENT_TYPES[download.kind],
+        headers={
+            "Content-Disposition": safe_disposition(download.filename),
+            "Content-Length": str(download.size),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+        },
+    )
 
 
 # Raw cover bodies; the service checks that each file's signature matches the declared type.
@@ -368,6 +436,31 @@ async def thumbnail(
     if cover.body is None or etag_matches(if_none_match, cover.etag):
         return Response(status_code=304, headers=headers)
     return Response(cover.body, media_type=cover.mime, headers=headers)
+
+
+@router.get("/hosted-applications/{app_id}/original", response_class=StreamingResponse, responses=DOWNLOAD_RESPONSES)
+async def download_live_original(
+    app_id: UUID,
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(runtime)],
+) -> StreamingResponse:
+    """The original upload of the live version."""
+    return download_response(await value.catalog.open_original(identity, app_id, None))
+
+
+@router.get(
+    "/hosted-applications/{app_id}/versions/{version_id}/original",
+    response_class=StreamingResponse,
+    responses=DOWNLOAD_RESPONSES,
+)
+async def download_version_original(
+    app_id: UUID,
+    version_id: UUID,
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(runtime)],
+) -> StreamingResponse:
+    """The original upload of a named version."""
+    return download_response(await value.catalog.open_original(identity, app_id, version_id))
 
 
 @router.patch("/hosted-applications/{app_id}")

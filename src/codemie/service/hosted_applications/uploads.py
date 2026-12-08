@@ -32,6 +32,7 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplicationStorageAttempts as Attempt,
     HostedApplications as App,
 )
+from codemie.service.hosted_applications.downloads import download_eligible, storage_holds
 from codemie.service.hosted_applications.projections import timestamp
 
 REPORT_HEADROOM = 6 * 1024 * 1024
@@ -109,7 +110,7 @@ class UploadServiceMixin:
         result = (await tx.session.execute(query)).scalar_one_or_none()
         if result is None:
             raise HostedApplicationError("UPLOAD_UNAVAILABLE", "The upload is unavailable", 503)
-        if result.provider != self.storage.provider or not self.storage.owns_namespace(result.namespace):
+        if not storage_holds(result, self.storage):
             raise HostedApplicationError(
                 "STORAGE_UNAVAILABLE", "This version belongs to another private storage volume", 503
             )
@@ -292,6 +293,7 @@ class UploadServiceMixin:
             "validation_state": version.validation_state,
             "security_state": version.security_state,
             "can_preview": eligible,
+            "can_download": download_eligible(version, attempt, self.storage),
             "can_activate": can_activate,
             "revision": version.revision,
             "etag": etag("version", version.id, version.revision),

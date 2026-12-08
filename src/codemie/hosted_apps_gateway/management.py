@@ -27,8 +27,10 @@ from starlette.responses import JSONResponse
 
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.core.hosted_applications.errors import HostedApplicationError
+from codemie.core.hosted_applications.errors import RETRY_DEFAULT, HostedApplicationError
 
+# 503 refusals that signal ordinary load, not a fault.
+_EXPECTED_BUSY_CODES = frozenset({"DOWNLOADS_BUSY"})
 _BOUNDED_PATHS = frozenset({"/v1/hosted-applications"})
 _BOUNDED_PREFIXES = ("/v1/hosted-applications/", "/v1/admin/hosted-applications/")
 _STREAMED_ARTIFACT = re.compile(r"/v1/hosted-applications/[0-9a-fA-F-]{36}/versions/[0-9a-fA-F-]{36}/artifact")
@@ -80,14 +82,13 @@ _FIXED_MESSAGES = {
 _VALIDATOR_MESSAGES = frozenset({"value_error", "assertion_error"})
 
 
-def failure(code: str, message: str, status: int, **details) -> JSONResponse:
+def failure(code: str, message: str, status: int, *, retry_after=RETRY_DEFAULT, **details) -> JSONResponse:
+    if retry_after is RETRY_DEFAULT:
+        retry_after = 5 if status in (429, 503) or code == "AUTHENTICATION_FRESHNESS_REQUIRED" else None
     return JSONResponse(
         {"error": {"message": message, "details": {"code": code, **details}}},
         status_code=status,
-        headers={
-            "Cache-Control": "no-store",
-            **({"Retry-After": "5"} if status in (429, 503) or code == "AUTHENTICATION_FRESHNESS_REQUIRED" else {}),
-        },
+        headers={"Cache-Control": "no-store", **({"Retry-After": str(retry_after)} if retry_after is not None else {})},
     )
 
 
@@ -137,14 +138,18 @@ def invalid_request(exc: RequestValidationError) -> JSONResponse:
 def hosted_error_response(request, exc: HostedApplicationError) -> JSONResponse:
     """Global HostedApplicationError handler body: bounded public error, server failures logged with context."""
     if exc.status < 500:
-        return failure(exc.code, exc.message, exc.status)
+        return failure(exc.code, exc.message, exc.status, retry_after=exc.retry_after)
     error_id = uuid4().hex
-    logger.error(
-        f"Hosted request unavailable: error_id={error_id}, code={exc.code}, status={exc.status}, "
-        f"method={request.method}, route={_route_label(request)}",
-        exc_info=exc,
+    context = (
+        f"error_id={error_id}, code={exc.code}, status={exc.status}, "
+        f"method={request.method}, route={_route_label(request)}"
     )
-    return failure(exc.code, exc.message, exc.status, error_id=error_id)
+    if exc.code in _EXPECTED_BUSY_CODES:
+        # A burst of downloads is normal load: no traceback, and no error alert.
+        logger.warning(f"Hosted request refused as busy: {context}")
+    else:
+        logger.error(f"Hosted request unavailable: {context}", exc_info=exc)
+    return failure(exc.code, exc.message, exc.status, retry_after=exc.retry_after, error_id=error_id)
 
 
 class HostedAPIRoute(APIRoute):

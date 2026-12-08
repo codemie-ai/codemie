@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17888_hosted-app-version-download",
+  "head": "a64627086a43e000ce60bfdbf346c389cef1aba5",
+  "runner": "poetry",
+  "started_at": "2026-11-27T17:40:00Z",
+  "completed_at": "2026-11-27T19:18:23.333386Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6701,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 27873,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5579,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 82434,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 658480,
+      "command": "docker exec codemie-dev-codemie-1 pytest -o addopts= tests/codemie/service/hosted_applications tests/codemie/rest_api/routers tests/codemie/rest_api/router_guards (HOSTED_TEST_DATABASE_URL set, PYTHONPATH=/tmp/dev)",
+      "exit_code": 1,
+      "notes": "5937 passed, 43 skipped, 5 xfailed, 7 failed. All 7 failures verified identical on base bcdf280fe (pre-existing, not introduced by this branch): tests/codemie/service/hosted_applications/test_purge.py::test_a_locked_managed_app_moved_to_purging_after_the_unlocked_read_answers_not_found; test_runtime_isolation.py::test_failed_link_insert_leaves_the_token_out_of_logs_and_exception_text; test_share_links_pg.py::test_a_project_admin_may_delete_a_single_grant_and_a_member_may_not; test_worker.py::test_validation_writer_gets_claim_lease_and_renewals (tests insert purging row with deleted_at NULL, rejected by CHECK in migration e3b7c1a95d42); routers/test_assistant.py::TestAskAssistantWithGuardrails::test_ask_assistant_mcp_auth_reraises_when_save_error_fails; ...::test_ask_assistant_broker_auth_reraises_when_save_error_fails; routers/test_marketplace_management_security.py::test_5xx_body_has_no_traceback (pytest logging handler TypeError)"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 3513,
+      "command": "make ruff-changed",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1348,
+      "command": "make check-alembic",
+      "exit_code": 0
+    },
+    {
+      "id": "poetry-lock",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1844,
+      "command": "make check-deps",
+      "exit_code": 0
+    }
+  ],
+  "failures": {}
+}

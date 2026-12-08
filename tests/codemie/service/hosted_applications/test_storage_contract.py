@@ -369,11 +369,17 @@ async def test_object_missing_or_short_objects_are_content_unavailable(object_st
         object_storage.read_small(key + "-missing", maximum=20),
         read_all(object_storage, key + "-missing", 0, 3),
         read_all(object_storage, key, 5, 10),
-        object_storage.fingerprint(key + "-missing"),
     ):
         with pytest.raises(HostedApplicationError) as error:
             await read
         assert error.value.code == "CONTENT_UNAVAILABLE" and error.value.status == 503
+
+
+@pytest.mark.asyncio
+async def test_object_fingerprint_of_a_missing_object_is_file_not_found(object_storage, seed):
+    key = seed("original", b"0123456789")
+    with pytest.raises(FileNotFoundError):
+        await object_storage.fingerprint(key + "-missing")
 
 
 @pytest.mark.asyncio
@@ -510,7 +516,11 @@ async def test_object_ops_run_on_the_bounded_object_executor(fake_s3):
     await storage.read_small(PREFIX + "/original", maximum=20)
     await read_all(storage, PREFIX + "/original", 0, 3)
     assert names and all(name.startswith("hosted-object-storage") for name in names)
-    assert OBJECT_EXECUTOR._max_workers == OBJECT_THREADS == ContentLimits().total_concurrency + 16
+    assert (
+        OBJECT_EXECUTOR._max_workers
+        == OBJECT_THREADS
+        == (ContentLimits().total_concurrency + ContentLimits().download_concurrency + 16)
+    )
 
 
 def test_fake_s3_multipart_follows_s3_rules():

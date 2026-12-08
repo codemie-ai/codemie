@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Add a manager-only streaming endpoint returning the original uploaded file of a hosted-app version (live by default or named), plus a server-side per-version downloadable flag in the version list.",
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New router route, a catalog service method, a shared download-eligibility rule reused by the version projection flag, and a storage streaming read via HostedObjectStorage.read_range; live-vs-named version resolution adds a fourth component." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the thumbnail route, which is small, non-streamed and inline; it does not cover streaming, attachment disposition or RFC 5987 encoding of a user-supplied filename, so that gap raises risk. Authorization is security-sensitive (manager-only, 404 for readers). Mid-stream failures are outside the HostedAPIRoute error wrapper, and a concurrent retention delete can truncate a body. The ACs list negative cases (blocked, failed, canceled, reader roles) and the access matrix test may only partly cover them." },
+    { "dimension": "file_change_estimate", "reason": "About 8 modified files (router, uploads/versions service, projection, openapi.json and route_precedence.json baselines, router and service tests, access matrix) and 1-2 new test files, across router, service, and tests directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: no existing streaming or attachment-disposition precedent; security-sensitive authorization and header encoding of a user-controlled filename",
+    "Technical Risk: enumerated negative-case ACs with no existing streaming test template"
+  ],
+  "split_recommendation": null
+}

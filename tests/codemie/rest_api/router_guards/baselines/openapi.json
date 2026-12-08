@@ -12684,6 +12684,49 @@
         "title": "HedgingToolDetails",
         "type": "object"
       },
+      "HostedErrorBody": {
+        "properties": {
+          "details": {
+            "$ref": "#/components/schemas/HostedErrorDetails"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "details"
+        ],
+        "title": "HostedErrorBody",
+        "type": "object"
+      },
+      "HostedErrorDetails": {
+        "properties": {
+          "code": {
+            "description": "Stable error code; see docs/hosted-applications/architecture.md for each code.",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "HostedErrorDetails",
+        "type": "object"
+      },
+      "HostedErrorResponse": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/HostedErrorBody"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "HostedErrorResponse",
+        "type": "object"
+      },
       "HostedUsageAppResponse": {
         "description": "Response for /analytics/hosted-applications/{app_id}/usage (the application's Usage tab).",
         "properties": {
@@ -72413,6 +72456,107 @@
         ]
       }
     },
+    "/v1/hosted-applications/{app_id}/original": {
+      "get": {
+        "description": "The original upload of the live version.",
+        "operationId": "download_live_original_v1_hosted_applications__app_id__original_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The original upload, as an attachment.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment with the uploaded file name.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the original in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedErrorResponse"
+                }
+              }
+            },
+            "description": "NOT_FOUND (also what a user who is not a manager gets), NO_LIVE_VERSION or VERSION_NOT_DOWNLOADABLE. Never retryable."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedErrorResponse"
+                }
+              }
+            },
+            "description": "Retry-After is set (retry) for DOWNLOADS_BUSY and CONTENT_UNAVAILABLE on a storage failure; absent (do not retry) for STORAGE_UNAVAILABLE, ORIGINAL_MISSING and CONTENT_UNAVAILABLE on a size mismatch.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying. Present only when a retry can succeed.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Download Live Original",
+        "tags": [
+          "Hosted applications"
+        ]
+      }
+    },
     "/v1/hosted-applications/{app_id}/select-version": {
       "post": {
         "operationId": "select_version_v1_hosted_applications__app_id__select_version_post",
@@ -73519,6 +73663,117 @@
           }
         ],
         "summary": "Configure",
+        "tags": [
+          "Hosted applications"
+        ]
+      }
+    },
+    "/v1/hosted-applications/{app_id}/versions/{version_id}/original": {
+      "get": {
+        "description": "The original upload of a named version.",
+        "operationId": "download_version_original_v1_hosted_applications__app_id__versions__version_id__original_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "App Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The original upload, as an attachment.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment with the uploaded file name.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the original in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedErrorResponse"
+                }
+              }
+            },
+            "description": "NOT_FOUND (also what a user who is not a manager gets), NO_LIVE_VERSION or VERSION_NOT_DOWNLOADABLE. Never retryable."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedErrorResponse"
+                }
+              }
+            },
+            "description": "Retry-After is set (retry) for DOWNLOADS_BUSY and CONTENT_UNAVAILABLE on a storage failure; absent (do not retry) for STORAGE_UNAVAILABLE, ORIGINAL_MISSING and CONTENT_UNAVAILABLE on a size mismatch.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying. Present only when a retry can succeed.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Download Version Original",
         "tags": [
           "Hosted applications"
         ]

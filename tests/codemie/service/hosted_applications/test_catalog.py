@@ -47,6 +47,7 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplicationJobs as Job,
     HostedApplicationStorageAttempts as Attempt,
     HostedApplicationUserInteractions as Interactions,
+    HostedApplicationVersions as Version,
     HostedApplications as App,
 )
 from codemie.rest_api.models.hosted_application_requests import AppCreate, AppPatch
@@ -164,7 +165,14 @@ async def engine():
 
     # Jobs, attempts and share links, which delete reads and writes, without their PostgreSQL CHECK constraints.
     metadata = sa.MetaData()
-    for table in (Job.__table__, Attempt.__table__, Permission.__table__, ShareLink.__table__, ActivityEvent.__table__):
+    for table in (
+        Job.__table__,
+        Attempt.__table__,
+        Version.__table__,
+        Permission.__table__,
+        ShareLink.__table__,
+        ActivityEvent.__table__,
+    ):
         sa.Table(table.name, metadata, *[column._copy() for column in table.columns])
     sa.Table(
         Application.__tablename__,

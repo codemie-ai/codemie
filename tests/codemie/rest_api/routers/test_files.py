@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.main import extended_http_exception_handler
 from codemie.rest_api.middleware.security_headers import SecurityHeadersMiddleware
+from codemie.core.content_disposition import safe_disposition
 from codemie.rest_api.routers import files
 from codemie.rest_api.security.user import User
 from codemie.rest_api.routers.files import router
@@ -656,23 +657,23 @@ def test_create_mermaid_diagram_raw_png(mocker, auth_headers):
 
 
 def test_safe_disposition_strips_crlf():
-    disp = files._safe_disposition("evil\r\nX-Injected: header")
+    disp = safe_disposition("evil\r\nX-Injected: header")
     assert "\r" not in disp
     assert "\n" not in disp
     assert "attachment" in disp
 
 
 def test_safe_disposition_escapes_quotes():
-    disp = files._safe_disposition('trick"name.svg')
+    disp = safe_disposition('trick"name.svg')
     assert disp == ('attachment; filename="trick\\"name.svg"; filename*=UTF-8\'\'trick%22name.svg')
 
 
 def test_safe_disposition_empty_filename():
-    assert files._safe_disposition("") == "attachment"
+    assert safe_disposition("") == "attachment"
 
 
 def test_safe_disposition_empty_filename_honours_disposition_type():
-    assert files._safe_disposition("", "inline") == "inline"
+    assert safe_disposition("", "inline") == "inline"
 
 
 @pytest.mark.parametrize("name", [".env.local", ".eslintrc.json"])
@@ -681,7 +682,7 @@ def test_safe_disposition_dotfile_with_extension_keeps_leading_dot(name):
     ASCII fallback — rpartition leaves the dot inside `base`, so the fallback
     strips spaces only, never dots.
     """
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     assert f'filename="{name}"' in disp
     encoded_part = disp.split("filename*=UTF-8''", 1)[1]
@@ -694,14 +695,14 @@ def test_safe_disposition_dotfile_without_extension_uses_download_placeholder():
     fallback is a suggestion only, and filename* still carries the exact name.
     Do not "fix" this by special-casing leading dots.
     """
-    disp = files._safe_disposition(".bashrc")
+    disp = safe_disposition(".bashrc")
 
     assert 'filename="download.bashrc"' in disp
     assert "filename*=UTF-8''.bashrc" in disp
 
 
 def test_safe_disposition_strips_surrounding_spaces():
-    disp = files._safe_disposition("  spaced  .txt")
+    disp = safe_disposition("  spaced  .txt")
 
     assert 'filename="spaced.txt"' in disp
 
@@ -709,7 +710,7 @@ def test_safe_disposition_strips_surrounding_spaces():
 def test_safe_disposition_unicode_filename_round_trips():
     """Non-ASCII filenames must not crash header encoding and must round-trip via filename*."""
     name = "звіт.xlsx"
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     # Starlette encodes headers as latin-1 (response.py: v.encode("latin-1")) —
     # the header must survive that regardless of the original filename's script.
@@ -729,7 +730,7 @@ def test_safe_disposition_cyrillic_fallback_uses_download_placeholder():
     the (ASCII) original extension — the full name still round-trips via filename*.
     """
     name = "звіт.xlsx"
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     assert 'filename="download.xlsx"' in disp
     encoded_part = disp.split("filename*=UTF-8''", 1)[1]
@@ -738,7 +739,7 @@ def test_safe_disposition_cyrillic_fallback_uses_download_placeholder():
 
 def test_safe_disposition_non_ascii_no_extension_fallback_is_bare_download():
     name = "отчет"
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     assert 'filename="download"' in disp
     encoded_part = disp.split("filename*=UTF-8''", 1)[1]
@@ -751,7 +752,7 @@ def test_safe_disposition_semicolon_round_trips_and_fallback_is_sanitised():
     name (with the real semicolon) is still preserved losslessly in filename*.
     """
     name = "weird;name.txt"
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     encoded_part = disp.split("filename*=UTF-8''", 1)[1]
     assert unquote(encoded_part) == name
@@ -764,7 +765,7 @@ def test_safe_disposition_semicolon_round_trips_and_fallback_is_sanitised():
 
 def test_safe_disposition_quote_and_backslash_cannot_break_quoted_string():
     name = 'evil\\".txt'  # literal backslash followed by a quote
-    disp = files._safe_disposition(name)
+    disp = safe_disposition(name)
 
     # A quoted-string parser must be able to consume the whole fallback value
     # without hitting an unescaped quote before the real closing quote.

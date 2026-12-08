@@ -40,6 +40,7 @@ def app_projection(  # noqa: PLR0913 - categories and usage join a signature tha
     has_cover=False,
     category_names=None,
     unique_users_count=None,
+    can_download_live=False,
 ):
     """The app as ``user`` (a ``platform_user`` copy) sees it; clients derive capabilities from ``user_abilities``.
 
@@ -87,6 +88,8 @@ def app_projection(  # noqa: PLR0913 - categories and usage join a signature tha
                 "revision": app.revision,
                 "etag": etag("app", app.id, app.revision),
                 "created_at": timestamp(app.created_at),
+                # The live version's original is stored and servable: the one answer for the Download menu action.
+                "can_download_live": can_download_live,
             }
         )
     return result

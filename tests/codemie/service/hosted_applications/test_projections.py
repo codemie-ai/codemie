@@ -103,6 +103,13 @@ def test_has_active_version_follows_the_active_version():
     assert project(make_app(), user, active=uuid4())["has_active_version"] is True
 
 
+def test_can_download_live_is_a_manager_field_that_follows_the_caller_supplied_flag():
+    app = make_app(shared=True)
+    assert project(app, make_user("creator"), active=uuid4())["can_download_live"] is False
+    assert project(app, make_user("creator"), active=uuid4(), can_download_live=True)["can_download_live"] is True
+    assert "can_download_live" not in project(make_app(shared=True), make_user("member"), can_download_live=True)
+
+
 def test_managers_see_manager_fields_and_viewers_do_not():
     version = uuid4()
     for persona in ("creator", "project_admin", "platform_admin", "maintainer"):

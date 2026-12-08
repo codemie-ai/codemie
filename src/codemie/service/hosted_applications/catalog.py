@@ -49,6 +49,7 @@ from codemie.service.hosted_applications.covers import CoverServiceMixin
 from codemie.service.hosted_applications.receiving import ReceivingServiceMixin
 from codemie.service.hosted_applications.versions import VersionServiceMixin
 from codemie.service.hosted_applications.publication import PublicationServiceMixin
+from codemie.service.hosted_applications.downloads import DownloadServiceMixin
 from codemie.service.hosted_applications.uploads import UploadServiceMixin
 from codemie.service.hosted_applications.categories import (
     INVALID_CATEGORIES,
@@ -279,6 +280,7 @@ def _cursor_value(app, sort):
 
 class HostedApplicationCatalog(
     UploadServiceMixin,
+    DownloadServiceMixin,
     ReceivingServiceMixin,
     PublicationServiceMixin,
     VersionServiceMixin,
@@ -291,6 +293,7 @@ class HostedApplicationCatalog(
 
     async def _eligible_versions(self, tx, targets, *, activation=False, keyed_by_version=False):
         # ``activation`` is accepted for existing callers: one code policy permits preview and activation alike.
+        # Downloading the original uses the narrower ``downloads.download_eligible`` (no validation output, no policy).
         targets = {
             (app.id, version_id): (app, version_id)
             for app, version_id in targets
@@ -405,6 +408,12 @@ class HostedApplicationCatalog(
         )
         if unique_users is None:
             unique_users = await self._unique_users(tx, [app])
+        manageable_apps = [app] if can_manage(app, user, grants) else []
+        live_downloadable = (
+            tx.live_downloadable
+            if hasattr(tx, "live_downloadable")
+            else await self._live_downloadable(tx, manageable_apps)
+        )
         created_by = app.created_by
         return app_projection(
             app,
@@ -415,6 +424,7 @@ class HostedApplicationCatalog(
             has_cover=app.id in covered,
             category_names=category_names,
             unique_users_count=unique_users.get(app.id),
+            can_download_live=app.id in live_downloadable,
         )
 
     async def _unique_users(self, tx, apps):
@@ -625,6 +635,7 @@ class HostedApplicationCatalog(
             [(app, app.selected_version_id if app.id in managed else app.active_version_id) for app in apps],
         )
         tx.covered = await self._covered(tx, apps)
+        tx.live_downloadable = await self._live_downloadable(tx, [app for app in apps if app.id in managed])
         tx.category_names = await categories_by_id(tx.session, [i for app in apps for i in app.categories])
         unique_users = await self._unique_users(tx, apps)
         return [await self._project(tx, app, user, unique_users) for app in apps]

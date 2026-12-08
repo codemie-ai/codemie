@@ -18,7 +18,6 @@ import mimetypes
 import re
 from pathlib import PurePosixPath
 
-from urllib.parse import quote
 
 from fastapi import APIRouter, Response, UploadFile, Depends, Request, File, Query
 from typing import Any, List, NoReturn
@@ -27,6 +26,7 @@ from starlette import status
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie_tools.base.file_object import FileObject, normalise_mime
+from codemie.core.content_disposition import safe_disposition
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import AssistantChatRequest
 from codemie.core.constants import MermaidContentType, MermaidResponseType, MermaidMimeType
@@ -63,42 +63,6 @@ router = APIRouter(
 _OCTET_STREAM = "application/octet-stream"
 
 
-def _safe_disposition(filename: str, disposition: str = "attachment") -> str:
-    """
-    Build a Content-Disposition header with both an ASCII `filename` fallback
-    (RFC 6266) and a `filename*` UTF-8 parameter (RFC 5987), since Starlette
-    encodes headers as latin-1 and any non-ASCII filename would otherwise raise
-    UnicodeEncodeError inside Response(). Backslash and forward slash are
-    removed as path separators, quotes are escaped as quoted-pairs, and
-    semicolons are replaced with underscores in the ASCII fallback only — the
-    exact original name is preserved losslessly in filename*.
-
-    `disposition` selects the disposition type ("attachment" by default,
-    "inline" for content that must keep rendering in place).
-    """
-    if not filename:
-        return disposition
-
-    cleaned = "".join(ch for ch in filename if ch.isprintable() and ch not in ("/", "\\"))
-    if not cleaned:
-        return disposition
-
-    if "." in cleaned:
-        base, _, ext = cleaned.rpartition(".")
-    else:
-        base, ext = cleaned, ""
-
-    ascii_base = base.encode("ascii", "ignore").decode("ascii").strip(" ")
-    ascii_ext = ext if ext.isascii() else ""
-
-    name_part = ascii_base if any(ch.isalnum() for ch in ascii_base) else "download"
-    ascii_fallback = f"{name_part}.{ascii_ext}" if ascii_ext else name_part
-    ascii_fallback = ascii_fallback.replace('"', '\\"').replace(";", "_")
-
-    encoded = quote(cleaned, safe="")
-    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
-
-
 _UUID_PREFIX_RE = re.compile(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_',
     re.IGNORECASE,
@@ -113,7 +77,7 @@ def get_attachment_response(content, filename: str = "") -> Response:
     return Response(
         content=content,
         media_type=_OCTET_STREAM,
-        headers={"Content-Disposition": _safe_disposition(filename)},
+        headers={"Content-Disposition": safe_disposition(filename)},
     )
 
 
@@ -126,14 +90,14 @@ def get_safe_svg_response(content, filename: str = "") -> Response:
         content=content,
         media_type="image/svg+xml",
         headers={
-            "Content-Disposition": _safe_disposition(filename),
+            "Content-Disposition": safe_disposition(filename),
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )
 
 
 def get_sanitized_html_response(content, filename: str = "") -> Response:
-    disposition = _safe_disposition(filename)
+    disposition = safe_disposition(filename)
     if isinstance(content, bytes):
         content = content.decode("utf-8", errors="backslashreplace")
 
@@ -151,7 +115,7 @@ def get_plain_text_response(content, filename: str = "") -> Response:
     return Response(
         content=content,
         media_type="text/plain",
-        headers={"Content-Disposition": _safe_disposition(filename)},
+        headers={"Content-Disposition": safe_disposition(filename)},
     )
 
 
@@ -283,7 +247,7 @@ def read_file(
             response = Response(
                 content=file_object.content,
                 media_type=normalised,
-                headers={"Content-Disposition": _safe_disposition(display_name, "inline")},
+                headers={"Content-Disposition": safe_disposition(display_name, "inline")},
             )
         else:
             response = get_attachment_response(file_object.content, display_name)

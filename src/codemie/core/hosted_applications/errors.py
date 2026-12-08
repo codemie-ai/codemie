@@ -15,14 +15,22 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+
+# ``retry_after`` default: ``failure`` emits ``Retry-After: 5`` on 429 and 503. ``None`` marks a refusal that
+# retrying cannot fix, so no header is sent.
+RETRY_DEFAULT: Any = object()
+
 
 class HostedApplicationError(Exception):
     """Public, bounded error; messages must never contain credentials or content."""
 
-    def __init__(self, code: str, message: str, status: int = 422):
+    def __init__(self, code: str, message: str, status: int = 422, *, retry_after: int | None = RETRY_DEFAULT):
         self.code = code
         self.message = message
         self.status = status
+        self.retry_after = retry_after
         super().__init__(message)
 
 

@@ -30,12 +30,20 @@ from codemie.core.hosted_applications.errors import HostedApplicationError
 
 @dataclass(frozen=True)
 class ContentLimits:
-    """Per-process content capacity: total slots, one viewer's share, queueing and request deadline."""
+    """Per-process content capacity: total slots, one viewer's share, queueing and request deadline.
+
+    The ``download_*`` fields do the same for original-upload downloads.
+    """
 
     viewer_concurrency: int = 16
     total_concurrency: int = 64
     queue_seconds: float = 5.0
     request_seconds: float = 120.0
+    # Original-upload downloads hold a storage reader for the whole stream, so they have their own, smaller share.
+    download_concurrency: int = 8
+    download_per_user: int = 2
+    download_queue_seconds: float = 5.0
+    download_seconds: float = 300.0
 
 
 class ContentCapacity:

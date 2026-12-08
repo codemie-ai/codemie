@@ -1,0 +1,206 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001..003 verified resolved by check round; CR-004 fixed after the check round (slot taken before headers, 10s timeout, 503 DOWNLOADS_BUSY), covered by passing tests, not re-reviewed (no third round)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001..CR-004 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001..003 verified resolved by check round; CR-004 fixed after the check round (slot taken before headers, 10s timeout, 503 DOWNLOADS_BUSY), covered by passing tests, not re-reviewed (no third round)"
+    }
+  ],
+  "reviewed_head": "902a34371e924d15423b6ac1665a3003b8acd3f1",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 3 blocking findings are resolved from current source: download_eligible now takes storage and backs both can_download and open_original, new public functions are annotated, and _stored_size has unit and object-adapter tests. Advisory CR-004 is unchanged. The new object-storage test does not call open_original, so the CONTENT_UNAVAILABLE branch is still unasserted, which is why confidence is medium.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "public-api",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/downloads.py",
+      "line": 52,
+      "title": "Annotate new public function parameters",
+      "problem": "download_eligible(version, attempt), open_original(self, identity, app_id, ...) and download_response(download) in routers/hosted_applications.py:81 leave parameters unannotated, violating code-quality.md Types And Imports.",
+      "impact": "Documented code-quality rule only partially met; blocks the workflow per standards review.",
+      "recommendation": "Annotate parameters, e.g. HostedApplicationVersion and Attempt for download_eligible, OriginalDownload for download_response, and identity/app_id types for open_original.",
+      "status": "resolved",
+      "check_notes": "download_eligible, open_original and download_response now annotated (downloads.py:82,96; router diff).",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/downloads.py",
+      "line": 52,
+      "title": "can_download ignores storage ownership check",
+      "problem": "download_eligible (shared with uploads.py:296 for can_download) omits the provider/namespace-belongs-to-current-storage condition that open_original checks separately at lines 99-102. AC7 requires can_download to equal what the route permits.",
+      "impact": "Version lists can report can_download=true for a version whose download returns 503 STORAGE_UNAVAILABLE; the UI offers a button that fails. Required criterion only partially met.",
+      "recommendation": "Fold the provider/namespace check into the shared predicate (pass storage into it), or confirm with the spec owner that can_download intentionally excludes it and document that; keep route and flag on the same function.",
+      "status": "resolved",
+      "check_notes": "download_eligible(version, attempt, storage) at downloads.py:82 is used by open_original:116 and uploads.py:296; test added.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/downloads.py",
+      "line": 73,
+      "title": "Object-storage size decoding is untested",
+      "problem": "_stored_size picks the size by fingerprint tuple length (3 for objects, else index 2); all open_original tests use the filesystem backend (5-tuple), so the object-storage branch is never exercised.",
+      "impact": "If the branch is wrong, every object-storage download returns 503 CONTENT_UNAVAILABLE or a resized object passes the size check; filesystem tests would still pass.",
+      "recommendation": "Add unit tests asserting _stored_size(('k', 10, datetime.now())) == 10 and _stored_size((1, 2, 10, 0, 0)) == 10, plus an object-storage open_original test (success and resized object -> CONTENT_UNAVAILABLE).",
+      "status": "resolved",
+      "check_notes": "_stored_size tested for both tuple shapes plus object adapter fingerprint; open_original itself not called on object storage.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/downloads.py",
+      "line": 116,
+      "title": "Semaphore wait happens after headers are sent",
+      "problem": "_stream acquires _slots only on first iteration, after the response has started and Content-Length is committed; the wait has no timeout.",
+      "impact": "Trigger needs 8 concurrent stalled clients; then further downloads hang until a slot frees. Narrow trigger, workaround is client retry.",
+      "recommendation": "Acquire the slot (with a timeout, 503 on failure) in open_original before returning the response, and release it in the generator's finally.",
+      "status": "unresolved",
+      "check_notes": "_stream still acquires _slots inside the generator (downloads.py:133).",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: owner/manager gets original of eligible version",
+      "status": "pass",
+      "notes": "open_original + download_response"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: /original returns live version original",
+      "status": "pass",
+      "notes": "active_version_id, else 404"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: non-manager gets 404, no file headers",
+      "status": "pass",
+      "notes": "managed_app gate"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: blocked/failed/rejected/canceled get 404",
+      "status": "pass",
+      "notes": "download_eligible"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: feature off 403; missing app/version hosted error",
+      "status": "pass",
+      "notes": "directory.require first"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: manager can download from suspended app",
+      "status": "pass",
+      "notes": "no suspension gate"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: can_download equals what route permits, one shared function",
+      "status": "partial",
+      "notes": "storage provider/namespace check only in open_original; can_download can be true where route returns 503"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: streaming, JSON 503 before headers, safe Content-Disposition",
+      "status": "pass",
+      "notes": "read_range, fingerprint pre-flight"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: openapi/route_precedence baselines",
+      "status": "pass",
+      "notes": "openapi gains both routes"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md asks for explicit parameter and return types on new public functions; several new functions have unannotated parameters."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security-practices guide exists; no concrete security issue seen."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "3 blocking findings: can_download omits the storage-ownership check that open_original applies (AC7 partial), unannotated new public functions, and no object-storage test for _stored_size. 1 advisory (semaphore wait after headers); 1 dismissed (suspended-app download is intended per AC6); 0 deferred. Reachability of remaining lens claims was graded from downloads.py only.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api",
+      "security"
+    ]
+  }
+}

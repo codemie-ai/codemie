@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17888_hosted-app-version-download",
+  "head": "1407b8d922f98fcda72f353fa0f8650c93670332",
+  "runner": "poetry",
+  "started_at": "2026-12-07T15:40:00Z",
+  "completed_at": "2026-12-07T18:30:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9552,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "First run failed on Git Bash path mangling; rerun with MSYS_NO_PATHCONV=1 scanned and found 1 leak: .claude/settings.local.json:12 (curl-auth-header), a local untracked-style settings file, not in the branch diff."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test",
+      "notes": "Full suite (40666 tests, xdist 3 workers) aborted as impractical: ~3% after 35+ min, with E errors already seen. Not a pass. Background process may still be running."
+    },
+    {
+      "id": "test-hosted-applications-subset",
+      "source": "runner",
+      "status": "FAIL",
+      "command": "PYTHONPATH=<fcntl stub> poetry run pytest tests/codemie/service/hosted_applications -n 0",
+      "exit_code": 1,
+      "notes": "8 failed, 627 passed, 341 skipped, 20 errors. Host-driven causes: os.O_DIRECTORY missing on Windows (26 occurrences), env var >32767 chars (2). fcntl stubbed outside repo. Failures in test_expiration, test_runtime_isolation, test_storage_contract, test_worker."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: coverage not requested."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "Skip if: Sonar credentials/network unavailable."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "notes": "Aggregates gates already run individually."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "needs the running app",
+      "deferred_to": "feature-verification"
+    }
+  ],
+  "failures": {
+    "gitleaks": "Finding in /workspace/.claude/settings.local.json line 12, RuleID curl-auth-header; leaks found: 1",
+    "test-hosted-applications-subset": "8 failed, 627 passed, 341 skipped, 20 errors; AttributeError: module 'os' has no attribute 'O_DIRECTORY' (26); ValueError env var longer than 32767 chars (2)"
+  }
+}

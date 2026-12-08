@@ -686,6 +686,37 @@ the application with `has_cover`; removing a missing cover is a no-op. `GET .../
 uploaded cover before any bundled raster and the automatic cover, to managers while the application is active and to viewers
 under the same visibility rule as bundled rasters.
 
+### Original download
+
+A manager can download the file that was uploaded, not the processed output:
+
+- `GET /v1/hosted-applications/{id}/original` serves the live version.
+- `GET /v1/hosted-applications/{id}/versions/{version_id}/original` serves a named version.
+
+Only the application's managers may call them; anyone else gets the usual bare `404 NOT_FOUND`. A 200 is
+`text/html` or `application/zip` (taken from the version's `artifact_kind`, never from the file name) with an
+`attachment` `Content-Disposition`. The first storage window is read before the response starts, so a storage
+failure on the first read is a JSON 503 and not a short 200.
+
+The application response carries two flags so clients need not repeat the rule: `can_download` on a version and
+`can_download_live` on the application. Both come from the same predicate the routes use: a validated, clear,
+completed upload whose stored source matches the recorded digest and size, held by the current storage volume.
+
+Every refusal has a `details.code`. `Retry-After: 5` is sent only where retrying can help.
+
+| Status | `details.code` | Meaning | Retry |
+|---|---|---|---|
+| 404 | `NO_LIVE_VERSION` | The application has no live version | No |
+| 404 | `VERSION_NOT_DOWNLOADABLE` | The version has no stored original (not accepted, not clear, not completed, or no matching upload) | No |
+| 503 | `STORAGE_UNAVAILABLE` | The version belongs to another private storage volume | No |
+| 503 | `CONTENT_UNAVAILABLE` | The stored original's size differs from the record, or storage failed | Size mismatch: no. Read failure: yes |
+| 503 | `ORIGINAL_MISSING` | The original object is missing from storage | No |
+| 503 | `DOWNLOADS_BUSY` | Download capacity is full | Yes, after `Retry-After` |
+
+Downloads use their own `ContentCapacity` (`ContentLimits.download_*`: 8 in total per process, 2 per user, 5 s queue)
+and each stream has a 300 s deadline. The readers are counted in the object-storage executor size. A refusal for
+`DOWNLOADS_BUSY` is logged at WARNING without a traceback.
+
 ## Lifecycle
 
 ```mermaid

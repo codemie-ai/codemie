@@ -58,8 +58,8 @@ if TYPE_CHECKING:
 # What a cleanup drain lists and removes: object keys, or (key, upload id) pairs of open S3 uploads.
 CleanupItem = str | tuple[str, str]
 
-# One thread per gateway content stream plus headroom for writers, cleanup and the marker.
-OBJECT_THREADS = ContentLimits().total_concurrency + 16
+# One thread per gateway content stream and per original download, plus headroom for writers, cleanup and the marker.
+OBJECT_THREADS = ContentLimits().total_concurrency + ContentLimits().download_concurrency + 16
 OBJECT_EXECUTOR = ThreadPoolExecutor(max_workers=OBJECT_THREADS, thread_name_prefix="hosted-object-storage")
 # Large ranges are read as consecutive GETs of at most this many bytes each.
 WINDOW_BYTES = 8 * 1024 * 1024
@@ -363,7 +363,7 @@ class HostedObjectStorage:
             raise _unavailable("CONTENT_UNAVAILABLE", CONTENT_UNAVAILABLE_MESSAGE, exc) from exc
         # Listings are sorted, so the exact key precedes every longer key that shares it as a prefix.
         if not page or page[0].key != key:
-            raise HostedApplicationError("CONTENT_UNAVAILABLE", CONTENT_UNAVAILABLE_MESSAGE, 503)
+            raise FileNotFoundError(key)
         return page[0].key, page[0].size, page[0].modified
 
     async def read_small(self, key: str, *, maximum: int) -> bytes:
