@@ -1,0 +1,622 @@
+diff --git a/src/codemie/repository/application_repository.py b/src/codemie/repository/application_repository.py
+index 24c0cfe06..d03bbedde 100644
+--- a/src/codemie/repository/application_repository.py
++++ b/src/codemie/repository/application_repository.py
+@@ -912,6 +912,7 @@ class ApplicationRepository:
+             .join(CostCenter, CostCenter.id == Application.cost_center_id)
+             .where(CostCenter.name == cost_center_name)
+             .where(Application.deleted_at.is_(None))
++            .order_by(Application.name)
+         )
+         result = await session.execute(statement)
+         return list(result.scalars().all())
+diff --git a/src/codemie/rest_api/routers/cost_centers.py b/src/codemie/rest_api/routers/cost_centers.py
+index f84bfb44d..be254f520 100644
+--- a/src/codemie/rest_api/routers/cost_centers.py
++++ b/src/codemie/rest_api/routers/cost_centers.py
+@@ -14,6 +14,7 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Literal
+ from uuid import UUID
+ 
+ from fastapi import APIRouter, Depends, Path, Query
+@@ -37,10 +38,16 @@ from codemie.rest_api.security.user import User
+ from codemie.service.budget.cost_center_budget_summary import (
+     CostCenterBudgetSummary,
+     get_cost_center_budget_summary,
++    get_project_budget_summaries,
+ )
+ from codemie.service.cost_center_service import cost_center_service
+ 
+ 
++class LinkedProjectBudgetSummary(CostCenterBudgetSummary):
++    project_name: str
++    budget_state: Literal["assigned", "unassigned"]
++
++
+ router = APIRouter(
+     tags=["Cost Centers"],
+     prefix="/v1/admin/cost-centers",
+@@ -166,6 +173,35 @@ async def get_cost_center_budget_rollup(
+         return await get_cost_center_budget_summary(async_session, project_names)
+ 
+ 
++@router.get("/{costCenterId}/project-budgets", response_model=list[LinkedProjectBudgetSummary])
++async def get_cost_center_project_budgets(
++    cost_center_id: UUID = Path(alias="costCenterId"),
++    user: User = Depends(authenticate),
++    _: None = Depends(admin_access_only),
++):
++    _ensure_user_management_enabled()
++
++    def _resolve_cost_center_name() -> str:
++        with get_session() as session:
++            return cost_center_service.get_or_404(session, user=user, cost_center_id=cost_center_id).name
++
++    cost_center_name = await run_in_threadpool(_resolve_cost_center_name)
++
++    async with get_async_session() as async_session:
++        project_names = await application_repository.aget_project_names_by_cost_center_name(
++            async_session, cost_center_name
++        )
++        summaries = await get_project_budget_summaries(async_session, project_names)
++    return [
++        LinkedProjectBudgetSummary(
++            project_name=name,
++            budget_state="assigned" if assigned else "unassigned",
++            **summary.model_dump(),
++        )
++        for name, (assigned, summary) in summaries.items()
++    ]
++
++
+ @router.patch("/{costCenterId}", response_model=CostCenterResponse)
+ def update_cost_center(
+     payload: CostCenterUpdateRequest,
+diff --git a/src/codemie/service/budget/cost_center_budget_summary.py b/src/codemie/service/budget/cost_center_budget_summary.py
+index cf281bb95..afd652a20 100644
+--- a/src/codemie/service/budget/cost_center_budget_summary.py
++++ b/src/codemie/service/budget/cost_center_budget_summary.py
+@@ -121,6 +121,7 @@ class _RowAggregation:
+         self.excluded_counts: dict[BudgetCategory, int] = {}
+         self.unsynced_counts: dict[BudgetCategory, int] = {}
+         self.accepted_budget_ids: dict[BudgetCategory, set[str]] = {}
++        self.accepted_member_counts: dict[BudgetCategory, int] = {}
+ 
+     def add_category(self, category: BudgetCategory, rows: list[ProjectAssignedBudgetSummaryRow]) -> None:
+         """Split one category's rows into unsynced / excluded / accepted and fold them in."""
+@@ -159,10 +160,23 @@ class _RowAggregation:
+             bucket["allocated"] += float(row.allocated_member_budget_total)
+             bucket["spend"] += float(row.current_spending or 0.0)
+             self.accepted_budget_ids.setdefault(category, set()).add(row.budget_id)
++            self.accepted_member_counts[category] = self.accepted_member_counts.get(category, 0) + row.member_count
+ 
+     def flat_accepted_budget_ids(self) -> list[str]:
+         return [budget_id for ids in self.accepted_budget_ids.values() for budget_id in ids]
+ 
++    def single_project_member_counts(self) -> dict[str, int]:
++        """Member counts straight from each accepted row, valid only for a single-project aggregation.
++
++        ``ProjectBudgetAssignment`` allows at most one active assignment per (project_name,
++        budget_category), so a single-project aggregation never sums more than one row's
++        member_count per category here — unlike the cross-project rollup, which must query
++        distinct members instead to avoid double-counting a member shared across projects
++        (see get_distinct_member_counts_by_category). Summing this across more than one
++        project's rows would double-count a shared member; callers must not reuse it there.
++        """
++        return {category.value: count for category, count in self.accepted_member_counts.items()}
++
+     def touched_categories(self) -> set[BudgetCategory]:
+         return set(self.totals) | set(self.excluded_counts) | set(self.unsynced_counts)
+ 
+@@ -174,13 +188,12 @@ def _aggregate_rows(rows_by_project: dict[str, list[ProjectAssignedBudgetSummary
+     return aggregation
+ 
+ 
+-async def _fetch_key_spend_total(async_session: AsyncSession, project_names: list[str]) -> float:
+-    """Sum the latest key-based spend row per project, for parity with the project page."""
++async def _fetch_key_spend_by_project(async_session: AsyncSession, project_names: list[str]) -> dict[str, float]:
++    """Latest key-based spend per project, for parity with the project page."""
+     if not project_names:
+-        return 0.0
++        return {}
+     key_rows = await spend_repo.get_latest_spending_by_project(async_session, project_names, spend_subject_type="key")
+-    latest_key_by_project = latest_key_rows_by_project(key_rows)
+-    return sum(float(row.budget_period_spend) for row in latest_key_by_project.values())
++    return {name: float(row.budget_period_spend) for name, row in latest_key_rows_by_project(key_rows).items()}
+ 
+ 
+ def _build_category_summaries(
+@@ -227,6 +240,21 @@ def _compute_grand_totals(
+     return budget_limit, current_spending, total_percent
+ 
+ 
++def _build_summary(
++    aggregation: _RowAggregation,
++    member_counts_by_category: dict[str, int],
++    key_spend_total: float,
++) -> CostCenterBudgetSummary:
++    budgets = _build_category_summaries(aggregation, member_counts_by_category)
++    budget_limit, current_spending, total_percent = _compute_grand_totals(budgets, key_spend_total)
++    return CostCenterBudgetSummary(
++        current_spending=current_spending,
++        budget_limit=budget_limit,
++        total_percent=total_percent,
++        budgets=budgets,
++    )
++
++
+ async def get_cost_center_budget_summary(
+     async_session: AsyncSession,
+     project_names: list[str],
+@@ -246,7 +274,7 @@ async def get_cost_center_budget_summary(
+         rows_by_project = await project_budget_assignment_repository.get_assigned_budget_summaries_for_projects(
+             async_session, project_names
+         )
+-    key_spend_total = await _fetch_key_spend_total(async_session, project_names)
++    key_spend_total = sum((await _fetch_key_spend_by_project(async_session, project_names)).values())
+ 
+     aggregation = _aggregate_rows(rows_by_project)
+ 
+@@ -255,13 +283,38 @@ async def get_cost_center_budget_summary(
+         member_counts_by_category = await project_budget_assignment_repository.get_distinct_member_counts_by_category(
+             async_session, project_names, budget_ids=aggregation.flat_accepted_budget_ids()
+         )
++    return _build_summary(aggregation, member_counts_by_category, key_spend_total)
+ 
+-    budgets = _build_category_summaries(aggregation, member_counts_by_category)
+-    budget_limit, current_spending, total_percent = _compute_grand_totals(budgets, key_spend_total)
+ 
+-    return CostCenterBudgetSummary(
+-        current_spending=current_spending,
+-        budget_limit=budget_limit,
+-        total_percent=total_percent,
+-        budgets=budgets,
++async def get_project_budget_summaries(
++    async_session: AsyncSession,
++    project_names: list[str],
++) -> dict[str, tuple[bool, CostCenterBudgetSummary]]:
++    """Per-project counterpart of ``get_cost_center_budget_summary`` in a fixed number of queries.
++
++    Returns ``{project_name: (has_assigned_budget, summary)}`` for every given project.
++
++    Unlike the rollup, member counts come straight off each project's own accepted rows
++    (see ``_RowAggregation.single_project_member_counts``) rather than a second query keyed
++    by budget_ids — there is no cross-project double-counting to guard against here, and
++    skipping that round trip also removes the gap between fetching the accepted rows and
++    counting their members, where a concurrent change could make the two disagree.
++    """
++    if not project_names:
++        return {}
++    rows_by_project = await project_budget_assignment_repository.get_assigned_budget_summaries_for_projects(
++        async_session, project_names
+     )
++    key_spend = await _fetch_key_spend_by_project(async_session, project_names)
++    aggregations = {name: _aggregate_rows({name: rows_by_project[name]}) for name in rows_by_project}
++    return {
++        name: (
++            name in aggregations,
++            _build_summary(
++                aggregations.get(name) or _RowAggregation(),
++                aggregations[name].single_project_member_counts() if name in aggregations else {},
++                key_spend.get(name, 0.0),
++            ),
++        )
++        for name in project_names
++    }
+diff --git a/tests/codemie/rest_api/router_guards/baselines/openapi.json b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+index e65530862..58098b1b4 100644
+--- a/tests/codemie/rest_api/router_guards/baselines/openapi.json
++++ b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+@@ -14729,6 +14729,57 @@
+         "title": "LegacyChatDetails",
+         "type": "object"
+       },
++      "LinkedProjectBudgetSummary": {
++        "properties": {
++          "budget_limit": {
++            "anyOf": [
++              {
++                "type": "number"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "title": "Budget Limit"
++          },
++          "budget_state": {
++            "enum": [
++              "assigned",
++              "unassigned"
++            ],
++            "title": "Budget State",
++            "type": "string"
++          },
++          "budgets": {
++            "items": {
++              "$ref": "#/components/schemas/CostCenterAssignedBudgetSummary"
++            },
++            "title": "Budgets",
++            "type": "array"
++          },
++          "current_spending": {
++            "title": "Current Spending",
++            "type": "number"
++          },
++          "project_name": {
++            "title": "Project Name",
++            "type": "string"
++          },
++          "total_percent": {
++            "title": "Total Percent",
++            "type": "number"
++          }
++        },
++        "required": [
++          "current_spending",
++          "total_percent",
++          "budgets",
++          "project_name",
++          "budget_state"
++        ],
++        "title": "LinkedProjectBudgetSummary",
++        "type": "object"
++      },
+       "LinkedProjectResponse": {
+         "properties": {
+           "admin_count": {
+@@ -38029,6 +38080,61 @@
+         ]
+       }
+     },
++    "/v1/admin/cost-centers/{costCenterId}/project-budgets": {
++      "get": {
++        "operationId": "get_cost_center_project_budgets_v1_admin_cost_centers__costCenterId__project_budgets_get",
++        "parameters": [
++          {
++            "in": "path",
++            "name": "costCenterId",
++            "required": true,
++            "schema": {
++              "format": "uuid",
++              "title": "Costcenterid",
++              "type": "string"
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "items": {
++                    "$ref": "#/components/schemas/LinkedProjectBudgetSummary"
++                  },
++                  "title": "Response Get Cost Center Project Budgets V1 Admin Cost Centers  Costcenterid  Project Budgets Get",
++                  "type": "array"
++                }
++              }
++            },
++            "description": "Successful Response"
++          },
++          "422": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/HTTPValidationError"
++                }
++              }
++            },
++            "description": "Validation Error"
++          }
++        },
++        "security": [
++          {
++            "user-id": []
++          },
++          {
++            "X-Bind-Key": []
++          }
++        ],
++        "summary": "Get Cost Center Project Budgets",
++        "tags": [
++          "Cost Centers"
++        ]
++      }
++    },
+     "/v1/admin/llm/reload": {
+       "get": {
+         "description": "Reload LLM models from LiteLLM proxy without restarting the container.\n\nThis endpoint is admin-only and allows reloading of LLM models from the LiteLLM proxy.\nIt clears the models cache and reinitializes models from the proxy, making new models\nor configuration changes available without requiring a container restart.\n\nThis is useful when:\n- New models are added to the LiteLLM proxy\n- Model configurations are updated\n- Model availability changes\n\nReturns:\n    BaseResponse with success message and model counts",
+diff --git a/tests/codemie/rest_api/routers/test_cost_centers_router.py b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+index fab859d7b..6842e6ad2 100644
+--- a/tests/codemie/rest_api/routers/test_cost_centers_router.py
++++ b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+@@ -18,13 +18,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
+ from uuid import uuid4
+ 
+ from codemie.rest_api.models.cost_center import CostCenterCreateRequest
++import pytest
++
++from codemie.repository.project_budget_repository import (
++    ProjectAssignedBudgetSummaryRow,
++    project_budget_assignment_repository,
++)
+ from codemie.rest_api.routers.cost_centers import (
+     create_cost_center,
+     get_cost_center_detail,
+     list_cost_centers,
+ )
+ from codemie.rest_api.security.user import User
+-from codemie.service.budget.budget_enums import BudgetCategory
++from codemie.service.budget.budget_enums import BudgetCategory, SyncStatus
+ from codemie.service.budget.cost_center_budget_summary import (
+     CostCenterAssignedBudgetSummary,
+     CostCenterBudgetSummary,
+@@ -234,3 +240,230 @@ class TestCostCenterBudgetRollup:
+ 
+         assert response.budgets == []
+         assert response.budget_limit is None
++
++
++class TestCostCenterProjectBudgets:
++    @patch("codemie.rest_api.routers.cost_centers.config")
++    @patch("codemie.rest_api.routers.cost_centers.get_async_session")
++    @patch("codemie.rest_api.routers.cost_centers.application_repository")
++    @patch("codemie.rest_api.routers.cost_centers.get_session")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    def test_each_project_gets_its_own_budget_figures(
++        self,
++        mock_cost_center_service,
++        mock_get_session,
++        mock_application_repository,
++        mock_get_async_session,
++        mock_config,
++    ):
++        import asyncio
++        import json
++
++        from codemie.rest_api.routers.cost_centers import get_cost_center_project_budgets
++
++        def row(project_name, max_budget, duration, spend, member_count=1, category=BudgetCategory.PLATFORM.value):
++            return ProjectAssignedBudgetSummaryRow(
++                project_name=project_name,
++                budget_id=f"budget-{project_name}-{category}",
++                name=f"{category} budget",
++                budget_category=category,
++                soft_budget=max_budget / 2,
++                max_budget=max_budget,
++                budget_duration=duration,
++                budget_reset_at=None,
++                provider_sync_status=SyncStatus.OK.value,
++                member_count=member_count,
++                allocated_member_budget_total=max_budget / 2,
++                current_spending=spend,
++            )
++
++        # Different reset durations: the old rollup-for-everyone logic dropped one project's rows.
++        assigned = {
++            "alpha": [
++                row("alpha", 600.0, "30d", 412.5, member_count=4),
++                row("alpha", 250.0, "30d", 96.2, member_count=2, category=BudgetCategory.CLI.value),
++            ],
++            "beta": [row("beta", 300.0, "7d", 87.4, member_count=1)],
++        }
++
++        mock_config.ENABLE_USER_MANAGEMENT = True
++        cost_center_id = uuid4()
++        mock_get_session.return_value.__enter__.return_value = MagicMock()
++        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
++        mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
++        mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(
++            return_value=["alpha", "beta", "gamma"]
++        )
++
++        with (
++            patch(
++                "codemie.service.budget.cost_center_budget_summary._fetch_key_spend_by_project",
++                new=AsyncMock(return_value={}),
++            ),
++            patch.object(
++                project_budget_assignment_repository,
++                "get_assigned_budget_summaries_for_projects",
++                new=AsyncMock(return_value=assigned),
++            ),
++        ):
++            response = asyncio.run(
++                get_cost_center_project_budgets(cost_center_id=cost_center_id, user=_super_admin(), _=None)
++            )
++
++        assert [entry.project_name for entry in response] == ["alpha", "beta", "gamma"]
++        alpha, beta, gamma = response
++        assert (alpha.budget_state, beta.budget_state, gamma.budget_state) == ("assigned", "assigned", "unassigned")
++        assert alpha.budget_limit == 850.0
++        assert alpha.current_spending == 508.7
++        # Member counts come straight from each project's own rows — no second query.
++        assert {b.budget_category.value: b.member_count for b in alpha.budgets} == {"platform": 4, "cli": 2}
++        assert beta.budget_limit == 300.0
++        assert beta.current_spending == 87.4
++        assert [b.member_count for b in beta.budgets] == [1]
++        assert gamma.budget_limit is None
++        assert gamma.budgets == []
++        dumped = json.dumps([entry.model_dump(mode="json") for entry in response])
++        for forbidden in ("budget_reset_at", "next_reset_at"):
++            assert forbidden not in dumped
++
++    @patch("codemie.rest_api.routers.cost_centers.config")
++    @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")
++    @patch("codemie.rest_api.routers.cost_centers.get_async_session")
++    @patch("codemie.rest_api.routers.cost_centers.application_repository")
++    @patch("codemie.rest_api.routers.cost_centers.get_session")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    def test_returns_empty_list_for_cost_center_without_projects(
++        self,
++        mock_cost_center_service,
++        mock_get_session,
++        mock_application_repository,
++        mock_get_async_session,
++        mock_get_cost_center_budget_summary,
++        mock_config,
++    ):
++        import asyncio
++
++        from codemie.rest_api.routers.cost_centers import get_cost_center_project_budgets
++
++        mock_config.ENABLE_USER_MANAGEMENT = True
++        cost_center_id = uuid4()
++        mock_get_session.return_value.__enter__.return_value = MagicMock()
++        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
++        mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
++        mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(return_value=[])
++        mock_get_cost_center_budget_summary.side_effect = AssertionError("helper must not run")
++
++        response = asyncio.run(
++            get_cost_center_project_budgets(cost_center_id=cost_center_id, user=_super_admin(), _=None)
++        )
++
++        assert response == []
++        mock_get_cost_center_budget_summary.assert_not_called()
++
++    @patch("codemie.rest_api.routers.cost_centers.config")
++    @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")
++    @patch("codemie.rest_api.routers.cost_centers.application_repository")
++    @patch("codemie.rest_api.routers.cost_centers.get_session")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    def test_access_check_runs_before_project_lookup(
++        self,
++        mock_cost_center_service,
++        mock_get_session,
++        mock_application_repository,
++        mock_get_cost_center_budget_summary,
++        mock_config,
++    ):
++        import asyncio
++
++        from codemie.core.exceptions import ExtendedHTTPException
++        from codemie.rest_api.routers.cost_centers import get_cost_center_project_budgets
++
++        mock_config.ENABLE_USER_MANAGEMENT = True
++        mock_get_session.return_value.__enter__.return_value = MagicMock()
++        mock_cost_center_service.get_or_404.side_effect = ExtendedHTTPException(code=404, message="not found")
++        mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(return_value=["alpha"])
++
++        with pytest.raises(ExtendedHTTPException):
++            asyncio.run(get_cost_center_project_budgets(cost_center_id=uuid4(), user=_super_admin(), _=None))
++
++        mock_application_repository.aget_project_names_by_cost_center_name.assert_not_awaited()
++        mock_get_cost_center_budget_summary.assert_not_called()
++
++
++class TestCostCenterProjectBudgetsWithRealHelper:
++    @patch("codemie.rest_api.routers.cost_centers.config")
++    @patch("codemie.rest_api.routers.cost_centers.get_async_session")
++    @patch("codemie.rest_api.routers.cost_centers.application_repository")
++    @patch("codemie.rest_api.routers.cost_centers.get_session")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    def test_assigned_filtered_and_unassigned_projects_are_reported_correctly(
++        self,
++        mock_cost_center_service,
++        mock_get_session,
++        mock_application_repository,
++        mock_get_async_session,
++        mock_config,
++    ):
++        import asyncio
++
++        from codemie.rest_api.routers.cost_centers import get_cost_center_project_budgets
++
++        def assignment_row(project_name: str, sync_status: str) -> ProjectAssignedBudgetSummaryRow:
++            return ProjectAssignedBudgetSummaryRow(
++                project_name=project_name,
++                budget_id=f"budget-{project_name}",
++                name="platform budget",
++                budget_category=BudgetCategory.PLATFORM.value,
++                soft_budget=25.0,
++                max_budget=50.0,
++                budget_duration="monthly",
++                budget_reset_at=None,
++                provider_sync_status=sync_status,
++                member_count=3,
++                allocated_member_budget_total=25.0,
++                current_spending=15.0,
++            )
++
++        assignments = {
++            "assigned-ok": [assignment_row("assigned-ok", SyncStatus.OK.value)],
++            "filtered-only": [assignment_row("filtered-only", SyncStatus.PENDING.value)],
++        }
++
++        async def fake_assigned_rows(_session, names):
++            return {name: assignments[name] for name in names if name in assignments}
++
++        mock_config.ENABLE_USER_MANAGEMENT = True
++        cost_center_id = uuid4()
++        mock_get_session.return_value.__enter__.return_value = MagicMock()
++        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
++        mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
++        mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(
++            return_value=["assigned-ok", "filtered-only", "unassigned"]
++        )
++
++        with (
++            patch(
++                "codemie.service.budget.cost_center_budget_summary._fetch_key_spend_by_project",
++                new=AsyncMock(return_value={}),
++            ),
++            patch.object(
++                project_budget_assignment_repository,
++                "get_assigned_budget_summaries_for_projects",
++                new=fake_assigned_rows,
++            ),
++        ):
++            response = asyncio.run(
++                get_cost_center_project_budgets(cost_center_id=cost_center_id, user=_super_admin(), _=None)
++            )
++
++        assert [entry.project_name for entry in response] == ["assigned-ok", "filtered-only", "unassigned"]
++        assert [entry.budget_state for entry in response] == ["assigned", "assigned", "unassigned"]
++        assert response[0].budget_limit == 50.0
++        assert len(response[0].budgets) == 1
++        assert [(b.unsynced_count, b.max_budget) for b in response[1].budgets] == [(1, 0.0)]
++        assert response[1].budget_limit == 0.0
++        assert response[2].budgets == []
++        assert response[2].total_percent == 0.0
+diff --git a/tests/codemie/service/budget/test_cost_center_budget_summary.py b/tests/codemie/service/budget/test_cost_center_budget_summary.py
+index 844ae883f..8498c95eb 100644
+--- a/tests/codemie/service/budget/test_cost_center_budget_summary.py
++++ b/tests/codemie/service/budget/test_cost_center_budget_summary.py
+@@ -23,6 +23,7 @@ from codemie.service.budget.cost_center_budget_summary import (
+     CostCenterAssignedBudgetSummary,
+     CostCenterBudgetSummary,
+     get_cost_center_budget_summary,
++    get_project_budget_summaries,
+ )
+ 
+ 
+@@ -332,3 +333,21 @@ async def test_member_count_scoped_to_accepted_budget_ids():
+ 
+     call_args = mock_repo.get_distinct_member_counts_by_category.call_args
+     assert call_args.kwargs["budget_ids"] == ["b1"]  # b2 excluded (unsynced), not passed through
++
++
++@pytest.mark.asyncio
++async def test_project_budget_summaries_are_computed_per_project():
++    # member_count is read straight off each row (3, 1) — no second member-count query is issued.
++    alpha = [_Row("alpha", "b1", "Platform", "platform", 500.0, 1000.0, "30d", None, None, 3, 500.0, 656.7)]
++    beta = [_Row("beta", "b2", "Platform", "platform", 300.0, 600.0, "7d", None, None, 1, 300.0, 87.4)]
++    patcher, _ = _patch_repo({"alpha": alpha, "beta": beta}, key_rows=[])
++    try:
++        result = await get_project_budget_summaries(AsyncMock(), ["alpha", "beta", "gamma"])
++    finally:
++        patcher.stop()
++
++    (a_assigned, a), (b_assigned, b), (g_assigned, g) = result["alpha"], result["beta"], result["gamma"]
++    assert (a_assigned, b_assigned, g_assigned) == (True, True, False)
++    assert (a.budget_limit, a.current_spending, a.budgets[0].member_count) == (1000.0, 656.7, 3)
++    assert (b.budget_limit, b.current_spending, b.budgets[0].member_count) == (600.0, 87.4, 1)
++    assert g.budgets == [] and g.budget_limit is None

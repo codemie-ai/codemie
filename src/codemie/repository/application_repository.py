@@ -1035,6 +1035,7 @@ class ApplicationRepository:
             .join(CostCenter, CostCenter.id == Application.cost_center_id)
             .where(CostCenter.name == cost_center_name)
             .where(Application.deleted_at.is_(None))
+            .order_by(Application.name)
         )
         result = await session.execute(statement)
         return list(result.scalars().all())

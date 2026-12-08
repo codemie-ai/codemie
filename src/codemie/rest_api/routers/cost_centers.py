@@ -14,10 +14,12 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
 
 from codemie.clients.postgres import get_async_session, get_session
 from codemie.repository.application_repository import application_repository
@@ -39,8 +41,40 @@ from codemie.rest_api.security.user import User
 from codemie.service.budget.cost_center_budget_summary import (
     CostCenterBudgetSummary,
     get_cost_center_budget_summary,
+    get_project_budget_summaries,
 )
+from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.cost_center_service import cost_center_service
+
+
+class LinkedProjectBudgetItem(BaseModel):
+    """One budget category of a project. The reset period is exposed per project (each project has exactly one);
+    it is never aggregated across projects, and no reset date is returned."""
+
+    budget_category: BudgetCategory
+    budget_duration: str | None = None
+    soft_budget: float
+    max_budget: float
+    member_count: int
+    allocated_member_budget_total: float
+    current_spending: float | None = None
+    spend_unavailable: bool = False
+    spend_partial: bool = False
+    spend_missing_amount: float | None = None
+    excluded_count: int = 0
+    unsynced_count: int = 0
+
+
+class LinkedProjectBudgetSummary(BaseModel):
+    project_name: str
+    budget_state: Literal["assigned", "unassigned"]
+    current_spending: float | None = None
+    budget_limit: float | None = None
+    total_percent: float | None = None
+    spend_unavailable: bool = False
+    spend_partial: bool = False
+    spend_missing_amount: float | None = None
+    budgets: list[LinkedProjectBudgetItem]
 
 
 router = APIRouter(
@@ -156,6 +190,33 @@ async def get_cost_center_budget_rollup(
             async_session, cost_center_name
         )
     return await get_cost_center_budget_summary(project_names)
+
+
+@router.get("/{costCenterId}/project-budgets", response_model=list[LinkedProjectBudgetSummary])
+async def get_cost_center_project_budgets(
+    cost_center_id: Annotated[UUID, Path(alias="costCenterId")],
+    user: Annotated[User, Depends(authenticate)],
+    _: Annotated[None, Depends(admin_or_maintainer_or_auditor_access)],
+) -> list[LinkedProjectBudgetSummary]:
+    def _resolve_cost_center_name() -> str:
+        with get_session() as session:
+            return cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id).name
+
+    cost_center_name = await run_in_threadpool(_resolve_cost_center_name)
+
+    async with get_async_session() as async_session:
+        project_names = await application_repository.aget_project_names_by_cost_center_name(
+            async_session, cost_center_name
+        )
+    summaries = await get_project_budget_summaries(project_names)
+    return [
+        LinkedProjectBudgetSummary(
+            project_name=name,
+            budget_state="assigned" if assigned else "unassigned",
+            **summary.model_dump(),
+        )
+        for name, (assigned, summary) in summaries.items()
+    ]
 
 
 @router.patch("/{costCenterId}", response_model=CostCenterResponse)

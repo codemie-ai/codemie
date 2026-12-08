@@ -134,6 +134,7 @@ class _RowAggregation:
         self.excluded_counts: dict[BudgetCategory, int] = {}
         self.unsynced_counts: dict[BudgetCategory, int] = {}
         self.accepted_budget_ids: dict[BudgetCategory, set[str]] = {}
+        self.accepted_member_counts: dict[BudgetCategory, int] = {}
 
     def add_category(self, category: BudgetCategory, pairs: list[_BudgetSpend]) -> None:
         """Split one category's rows into unsynced / excluded / accepted and fold them in."""
@@ -170,6 +171,7 @@ class _RowAggregation:
             bucket["allocated"] += float(row.allocated_member_budget_total)
             self.spend.setdefault(category, []).append(render_budget_spend(result))
             self.accepted_budget_ids.setdefault(category, set()).add(row.budget_id)
+            self.accepted_member_counts[category] = self.accepted_member_counts.get(category, 0) + row.member_count
 
     def category_spend(self, category: BudgetCategory) -> RenderedSpend | None:
         """The category's combined figure, or None when no budget of it was accepted."""
@@ -178,6 +180,18 @@ class _RowAggregation:
 
     def flat_accepted_budget_ids(self) -> list[str]:
         return [budget_id for ids in self.accepted_budget_ids.values() for budget_id in ids]
+
+    def single_project_member_counts(self) -> dict[str, int]:
+        """Member counts straight from each accepted row, valid only for a single-project aggregation.
+
+        ``ProjectBudgetAssignment`` allows at most one active assignment per (project_name,
+        budget_category), so a single-project aggregation never sums more than one row's
+        member_count per category here — unlike the cross-project rollup, which must query
+        distinct members instead to avoid double-counting a member shared across projects
+        (see get_distinct_member_counts_by_category). Summing this across more than one
+        project's rows would double-count a shared member; callers must not reuse it there.
+        """
+        return {category.value: count for category, count in self.accepted_member_counts.items()}
 
     def touched_categories(self) -> set[BudgetCategory]:
         return set(self.totals) | set(self.excluded_counts) | set(self.unsynced_counts)
@@ -250,6 +264,26 @@ def _total_percent(current_spending: float | None, budget_limit: float | None) -
     return min(round(current_spending / budget_limit * 100, 2), 100.0)
 
 
+def _build_summary(
+    aggregation: _RowAggregation,
+    removed_by_project: dict[str, list[_BudgetSpend]],
+    member_counts_by_category: dict[str, int],
+) -> CostCenterBudgetSummary:
+    budgets = _build_category_summaries(aggregation, member_counts_by_category)
+    total = _grand_total(aggregation, removed_by_project)
+    budget_limit = _budget_limit(budgets)
+
+    return CostCenterBudgetSummary(
+        current_spending=total.figure,
+        budget_limit=budget_limit,
+        total_percent=_total_percent(total.figure, budget_limit),
+        spend_unavailable=total.unavailable,
+        spend_partial=total.partial,
+        spend_missing_amount=total.missing_amount,
+        budgets=budgets,
+    )
+
+
 async def get_cost_center_budget_summary(project_names: list[str]) -> CostCenterBudgetSummary:
     """Sum platform/cli/premium_models budget rows across the given projects.
 
@@ -273,16 +307,34 @@ async def get_cost_center_budget_summary(project_names: list[str]) -> CostCenter
             async_session, project_names, budget_ids=aggregation.flat_accepted_budget_ids()
         )
 
-    budgets = _build_category_summaries(aggregation, member_counts_by_category)
-    total = _grand_total(aggregation, removed_by_project)
-    budget_limit = _budget_limit(budgets)
+    return _build_summary(aggregation, removed_by_project, member_counts_by_category)
 
-    return CostCenterBudgetSummary(
-        current_spending=total.figure,
-        budget_limit=budget_limit,
-        total_percent=_total_percent(total.figure, budget_limit),
-        spend_unavailable=total.unavailable,
-        spend_partial=total.partial,
-        spend_missing_amount=total.missing_amount,
-        budgets=budgets,
-    )
+
+async def get_project_budget_summaries(project_names: list[str]) -> dict[str, tuple[bool, CostCenterBudgetSummary]]:
+    """Per-project counterpart of ``get_cost_center_budget_summary`` in a fixed number of queries.
+
+    Returns ``{project_name: (has_assigned_budget, summary)}`` for every given project.
+    ``has_assigned_budget`` is true whenever an active assignment exists, even if none of its rows synced or
+    was accepted, so unavailable budget data is never reported as the absence of a budget.
+
+    Unlike the rollup, member counts come straight off each project's own accepted rows
+    (see ``_RowAggregation.single_project_member_counts``) rather than a second query keyed
+    by budget_ids — there is no cross-project double-counting to guard against here, and
+    skipping that round trip also removes the gap between fetching the accepted rows and
+    counting their members, where a concurrent change could make the two disagree.
+    """
+    ensure_budget_management_enabled()
+
+    if not project_names:
+        return {}
+    spend_by_project, removed_by_project = await project_budget_spend(project_names)
+    summaries = {}
+    for name in project_names:
+        aggregation = _aggregate({name: spend_by_project.get(name, [])})
+        summaries[name] = (
+            bool(spend_by_project.get(name)),  # assigned = an active assignment exists, synced or not
+            _build_summary(
+                aggregation, {name: removed_by_project.get(name, [])}, aggregation.single_project_member_counts()
+            ),
+        )
+    return summaries

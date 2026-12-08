@@ -1,0 +1,95 @@
+diff --git a/src/codemie/rest_api/routers/cost_centers.py b/src/codemie/rest_api/routers/cost_centers.py
+index 9e28fb8ae6..ea583be674 100644
+--- a/src/codemie/rest_api/routers/cost_centers.py
++++ b/src/codemie/rest_api/routers/cost_centers.py
+@@ -208,13 +208,13 @@ async def get_cost_center_budget_rollup(
+ async def get_cost_center_project_budgets(
+     cost_center_id: UUID = Path(alias="costCenterId"),
+     user: User = Depends(authenticate),
+-    _: None = Depends(admin_access_only),
++    _: None = Depends(admin_or_maintainer_or_auditor_access),
+ ) -> list[LinkedProjectBudgetSummary]:
+     _ensure_user_management_enabled()
+ 
+     def _resolve_cost_center_name() -> str:
+         with get_session() as session:
+-            return cost_center_service.get_or_404(session, user=user, cost_center_id=cost_center_id).name
++            return cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id).name
+ 
+     cost_center_name = await run_in_threadpool(_resolve_cost_center_name)
+ 
+diff --git a/tests/codemie/rest_api/routers/test_cost_centers_router.py b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+index 6c93467e08..f9f577387b 100644
+--- a/tests/codemie/rest_api/routers/test_cost_centers_router.py
++++ b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+@@ -299,6 +299,7 @@ def test_cost_center_read_routes_admit_auditor():
+         ("/v1/admin/cost-centers", "GET"),
+         ("/v1/admin/cost-centers/{costCenterId}", "GET"),
+         ("/v1/admin/cost-centers/{costCenterId}/budget-rollup", "GET"),
++        ("/v1/admin/cost-centers/{costCenterId}/project-budgets", "GET"),
+     ]
+ 
+     for route_key in read_routes:
+@@ -368,7 +369,7 @@ class TestCostCenterProjectBudgets:
+         mock_config.ENABLE_USER_MANAGEMENT = True
+         cost_center_id = uuid4()
+         mock_get_session.return_value.__enter__.return_value = MagicMock()
+-        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
+         mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+         mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
+         mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(
+@@ -408,7 +409,7 @@ class TestCostCenterProjectBudgets:
+     @patch("codemie.rest_api.routers.cost_centers.get_async_session")
+     @patch("codemie.rest_api.routers.cost_centers.application_repository")
+     @patch("codemie.rest_api.routers.cost_centers.get_session")
+-    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service", autospec=True)
+     def test_returns_empty_list_for_cost_center_without_projects(
+         self,
+         mock_cost_center_service,
+@@ -425,7 +426,7 @@ class TestCostCenterProjectBudgets:
+         mock_config.ENABLE_USER_MANAGEMENT = True
+         cost_center_id = uuid4()
+         mock_get_session.return_value.__enter__.return_value = MagicMock()
+-        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
+         mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+         mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
+         mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(return_value=[])
+@@ -442,7 +443,7 @@ class TestCostCenterProjectBudgets:
+     @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")
+     @patch("codemie.rest_api.routers.cost_centers.application_repository")
+     @patch("codemie.rest_api.routers.cost_centers.get_session")
+-    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service", autospec=True)
+     def test_access_check_runs_before_project_lookup(
+         self,
+         mock_cost_center_service,
+@@ -458,7 +459,7 @@ class TestCostCenterProjectBudgets:
+ 
+         mock_config.ENABLE_USER_MANAGEMENT = True
+         mock_get_session.return_value.__enter__.return_value = MagicMock()
+-        mock_cost_center_service.get_or_404.side_effect = ExtendedHTTPException(code=404, message="not found")
++        mock_cost_center_service.get_for_read_or_404.side_effect = ExtendedHTTPException(code=404, message="not found")
+         mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(return_value=["alpha"])
+ 
+         with pytest.raises(ExtendedHTTPException):
+@@ -473,7 +474,7 @@ class TestCostCenterProjectBudgetsWithRealHelper:
+     @patch("codemie.rest_api.routers.cost_centers.get_async_session")
+     @patch("codemie.rest_api.routers.cost_centers.application_repository")
+     @patch("codemie.rest_api.routers.cost_centers.get_session")
+-    @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
++    @patch("codemie.rest_api.routers.cost_centers.cost_center_service", autospec=True)
+     def test_assigned_filtered_and_unassigned_projects_are_reported_correctly(
+         self,
+         mock_cost_center_service,
+@@ -509,7 +510,7 @@ class TestCostCenterProjectBudgetsWithRealHelper:
+         mock_config.ENABLE_USER_MANAGEMENT = True
+         cost_center_id = uuid4()
+         mock_get_session.return_value.__enter__.return_value = MagicMock()
+-        mock_cost_center_service.get_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
++        mock_cost_center_service.get_for_read_or_404.return_value = SimpleNamespace(id=cost_center_id, name="epm-cdme")
+         mock_get_async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+         mock_get_async_session.return_value.__aexit__ = AsyncMock(return_value=False)
+         mock_application_repository.aget_project_names_by_cost_center_name = AsyncMock(

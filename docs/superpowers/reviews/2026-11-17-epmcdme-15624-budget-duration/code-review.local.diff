@@ -1,0 +1,83 @@
+diff --git a/src/codemie/rest_api/routers/cost_centers.py b/src/codemie/rest_api/routers/cost_centers.py
+index 0225ef2f7f..872a6f388d 100644
+--- a/src/codemie/rest_api/routers/cost_centers.py
++++ b/src/codemie/rest_api/routers/cost_centers.py
+@@ -46,9 +46,11 @@ from codemie.service.cost_center_service import cost_center_service
+ 
+ 
+ class LinkedProjectBudgetItem(BaseModel):
+-    """One budget category of a project, without reset fields: projects reset independently."""
++    """One budget category of a project. The reset period is exposed per project (each project has exactly one);
++    it is never aggregated across projects, and no reset date is returned."""
+ 
+     budget_category: BudgetCategory
++    budget_duration: str | None = None
+     soft_budget: float
+     max_budget: float
+     member_count: int
+@@ -221,7 +223,7 @@ async def get_cost_center_project_budgets(
+         LinkedProjectBudgetSummary(
+             project_name=name,
+             budget_state="assigned" if assigned else "unassigned",
+-            **summary.model_dump(exclude={"budgets": {"__all__": {"budget_duration"}}}),
++            **summary.model_dump(),
+         )
+         for name, (assigned, summary) in summaries.items()
+     ]
+diff --git a/tests/codemie/rest_api/router_guards/baselines/openapi.json b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+index af49f683fe..8066e56043 100644
+--- a/tests/codemie/rest_api/router_guards/baselines/openapi.json
++++ b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+@@ -15648,7 +15648,7 @@
+         "type": "object"
+       },
+       "LinkedProjectBudgetItem": {
+-        "description": "One budget category of a project, without reset fields: projects reset independently.",
++        "description": "One budget category of a project. The reset period is exposed per project (each project has exactly one);\nit is never aggregated across projects, and no reset date is returned.",
+         "properties": {
+           "allocated_member_budget_total": {
+             "title": "Allocated Member Budget Total",
+@@ -15657,6 +15657,17 @@
+           "budget_category": {
+             "$ref": "#/components/schemas/BudgetCategory"
+           },
++          "budget_duration": {
++            "anyOf": [
++              {
++                "type": "string"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "title": "Budget Duration"
++          },
+           "current_spending": {
+             "anyOf": [
+               {
+diff --git a/tests/codemie/rest_api/routers/test_cost_centers_router.py b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+index 0233174ed8..c6efb5f34d 100644
+--- a/tests/codemie/rest_api/routers/test_cost_centers_router.py
++++ b/tests/codemie/rest_api/routers/test_cost_centers_router.py
+@@ -288,7 +288,7 @@ class TestCostCenterProjectBudgets:
+     @patch("codemie.rest_api.routers.cost_centers.application_repository")
+     @patch("codemie.rest_api.routers.cost_centers.get_session")
+     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
+-    def test_each_project_gets_its_own_budget_figures(
++    def test_each_project_gets_its_own_budget_figures_and_reset_period(
+         self,
+         mock_cost_center_service,
+         mock_get_session,
+@@ -358,8 +358,10 @@ class TestCostCenterProjectBudgets:
+         dumped = json.dumps([entry.model_dump(mode="json") for entry in response])
+         for forbidden in ("budget_reset_at", "next_reset_at"):
+             assert forbidden not in dumped
+-        # Projects reset independently: no duration key on an entry or on any nested budget.
+-        assert "budget_duration" not in dumped
++        # Each project's own reset period is exposed per budget; unassigned projects carry none.
++        assert [b.budget_duration for b in alpha.budgets] == ["30d", "30d"]
++        assert [b.budget_duration for b in beta.budgets] == ["7d"]
++        assert "budget_duration" not in gamma.model_dump()
+ 
+     @patch("codemie.rest_api.routers.cost_centers.config")
+     @patch("codemie.rest_api.routers.cost_centers.get_cost_center_budget_summary")

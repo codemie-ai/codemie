@@ -27,6 +27,7 @@ from codemie.service.budget.cost_center_budget_summary import (
     CostCenterAssignedBudgetSummary,
     CostCenterBudgetSummary,
     get_cost_center_budget_summary,
+    get_project_budget_summaries,
 )
 from codemie.service.spend.coverage import SpendResult, TimeRange
 
@@ -355,3 +356,23 @@ async def test_member_count_scoped_to_accepted_budget_ids():
 
     call_args = repo.get_distinct_member_counts_by_category.call_args
     assert call_args.kwargs["budget_ids"] == ["b1"]  # b2 excluded (unsynced), not passed through
+
+
+@pytest.mark.asyncio
+async def test_project_budget_summaries_are_computed_per_project():
+    # member_count is read straight off each row (3, 1) — no second member-count query is issued.
+    alpha = [_Row("alpha", "b1", "Platform", "platform", 500.0, 1000.0, "30d", None, None, 3, 500.0)]
+    beta = [_Row("beta", "b2", "Platform", "platform", 300.0, 600.0, "7d", None, None, 1, 300.0)]
+    spend_by_project = {
+        "alpha": [(row, _spent("656.7")) for row in alpha],
+        "beta": [(row, _spent("87.4")) for row in beta],
+    }
+    with _patched(spend_by_project) as (_, repo):
+        result = await get_project_budget_summaries(["alpha", "beta", "gamma"])
+    repo.get_distinct_member_counts_by_category.assert_not_called()
+
+    (a_assigned, a), (b_assigned, b), (g_assigned, g) = result["alpha"], result["beta"], result["gamma"]
+    assert (a_assigned, b_assigned, g_assigned) == (True, True, False)
+    assert (a.budget_limit, a.current_spending, a.budgets[0].member_count) == (1000.0, 656.7, 3)
+    assert (b.budget_limit, b.current_spending, b.budgets[0].member_count) == (600.0, 87.4, 1)
+    assert g.budgets == [] and g.budget_limit is None

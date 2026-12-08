@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15624_cost-center-per-project-spend",
+  "head": "e1b4b67dcb315664adbf3c0c2e3a32268044f791",
+  "runner": "poetry",
+  "started_at": "2026-10-26T16:18:37+05:00",
+  "completed_at": "2026-10-26T16:31:00+05:00",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4691,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 14369,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1973,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 54345,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets-staged",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1021,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: nothing staged in the working tree, so gitleaks scanned 0 bytes (\"0 commits scanned\", \"scanned ~0 bytes (0) in 88.5ms\"). `git add` the changed files to exercise this check for real locally."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 400266,
+      "command": "make test",
+      "exit_code": 1,
+      "notes": "4 failed, 22729 passed, 321 skipped. None of the 4 failing tests are in files touched by this branch's diff. 3 are in tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py (test_guard_matplotlib_writes_single_and_multipage_pdf, test_guard_allows_matplotlib_png_generation, test_guard_allows_openpyxl_to_save_workbook) failing with a guarded subprocess returncode of -2 (KeyboardInterrupt raised inside its audit_hook) when re-run in isolation too -- looks like a local sandboxing/audit-hook environment issue, not flaky. The 4th, tests/codemie/rest_api/security/jwks/test_integration.py::TestEndToEndJwksValidation::test_warm_cache_validation_latency_under_budget, passed when re-run alone -- consistent with timing flakiness under full-suite parallel load, not a real regression. Caller should confirm whether these also fail on main before treating this as a blocking regression from this branch."
+    },
+    {
+      "id": "cli-analytics-live",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-cli-analytics-live",
+      "notes": "Skip if: diff does not touch src/codemie/repository/cli_analytics/postgres/ (changed files are application_repository.py, cost_centers.py router, cost_center_budget_summary.py and their tests)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: coverage was not requested by the caller for this run."
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 285,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" No SONAR_TOKEN is exported in this environment. Set SONAR_TOKEN (and the host from .sonarlint/connectedMode.json) to run this gate for real locally. This is owed to CI, not settled here."
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skip if: task scope does not call for the composite target. Its components (ruff, license, gitleaks, test) already ran individually above as lint/license-check/secrets-ci/unit; running `make verify` on top would just re-run the same work (and re-fail on the same 4 unit failures)."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-harness",
+      "notes": "Needs a live environment this subagent cannot stand up: `docker compose ps` shows 0 services running (stack not up), and ~/.codemie/test-harness.json contains placeholder values (gitlab.example.com, token \"test\"), not real credentials. Also matches the guide's own \"Skip if: not opening an MR\" for this local gate pass. Required before an MR per quality-gates.md -- owed separately, not settled here."
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 31,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-commit] No staged Python files - skipping Ruff format/fix check.\" Nothing is staged right now. Stage the changed .py files to exercise this byte-for-byte staged-content check locally; `make ruff` (lint gate above) already validated the working-tree content directly."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file>",
+      "notes": "Validates the subject line of a commit message being authored. No commit is being created in this gate run, so there is no message to check."
+    },
+    {
+      "id": "pre-push",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "notes": "Opt-in only: disabled by default (CODEMIE_PREPUSH_ENABLED is unset), so the hook itself would self-skip on a real `git push` here. Its two chained commands (full pytest with coverage, then `make sonar-local`) are already covered above by the unit and static-analysis gates respectively -- no uncovered check to add."
+    },
+    {
+      "id": "ci-wait-ci-init",
+      "source": "ci",
+      "status": "N/A",
+      "command": "gitlab-ci wait-ci-init (external MR pipeline guard)",
+      "notes": ".gitlab-ci.yml only defines a pre-ci-guard stage that waits on external CI statuses (ci-pipeline, compliance-report) posted by other systems, via a template from epm-cdme/codemie-gitlab-templates; it only runs when the MR targets main and does not itself execute any quality check. Not a locally runnable gate. Matches AGENTS.md's note that this repo has no pipeline config running the real gates -- the /sanity regression and the auto_epm-cdme_vcs bot's MR-description checks are the only post-merge coverage."
+    }
+  ],
+  "failures": {
+    "unit": "FAILED tests/codemie/rest_api/security/jwks/test_integration.py::TestEndToEndJwksValidation::test_warm_cache_validation_latency_under_budget\nFAILED tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py::test_guard_matplotlib_writes_single_and_multipage_pdf\nFAILED tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py::test_guard_allows_matplotlib_png_generation\nFAILED tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py::test_guard_allows_openpyxl_to_save_workbook\n==== 4 failed, 22729 passed, 321 skipped, 316 warnings in 391.48s (0:06:31) ====\nmake: *** [Makefile:31: test] Error 1\n\nIsolated re-run of just the 4 failing tests (poetry run pytest <4 nodeids> -W ignore::DeprecationWarning):\ntest_warm_cache_validation_latency_under_budget: PASSED in isolation (full-suite-only timing flakiness)\ntest_guard_matplotlib_writes_single_and_multipage_pdf: FAILED again -- assert -2 == 0, CompletedProcess returncode -2, KeyboardInterrupt raised inside the guarded subprocess's audit_hook (tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py:798)\ntest_guard_allows_matplotlib_png_generation: FAILED again -- same returncode -2 / audit_hook KeyboardInterrupt pattern (line 894)\ntest_guard_allows_openpyxl_to_save_workbook: FAILED again -- same returncode -2 / audit_hook KeyboardInterrupt pattern (line 918)\n=================== 3 failed, 1 passed, 3 warnings in 16.44s ===================\nNone of these 4 test files are touched by this branch's diff (src/codemie/repository/application_repository.py, src/codemie/rest_api/routers/cost_centers.py, src/codemie/service/budget/cost_center_budget_summary.py and their tests)."
+  }
+}

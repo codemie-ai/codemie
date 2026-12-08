@@ -1,0 +1,83 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-15624_cost-center-per-project-spend",
+ "head": "08cd20fe3122fcf6adde6365d1d32d70c68fdd1e",
+ "runner": "poetry",
+ "started_at": "2026-11-16T00:00:00Z",
+ "completed_at": "2026-11-16T00:15:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2305,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 11138,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1589,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 52720,
+   "command": "make gitleaks",
+   "exit_code": 0
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 534710,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "1 failed, 35537 passed; failing test is in marketplace_management, outside branch diff"
+  },
+  {
+   "id": "alembic",
+   "source": "hook",
+   "status": "PASS",
+   "duration_ms": 300,
+   "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+   "exit_code": 0,
+   "notes": "make check-alembic needs `python`, absent on PATH; ran with python3"
+  },
+  {
+   "id": "sonar",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make sonar-local",
+   "exit_code": null,
+   "notes": "Not run: needs Sonar credentials/server; CI-only owed"
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "N/A",
+   "duration_ms": 0,
+   "command": "make test-harness",
+   "exit_code": null,
+   "notes": "Needs docker stack and superadmin fixtures; MR-only"
+  }
+ ],
+ "failures": {
+  "unit": "    \n        for name in (\"gpt-4.1\", \"claude-4-5-haiku\"):\n>           details = llm_service.get_model_details(name)\n                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ntests/codemie/service/marketplace_management/test_llm_assessment_service.py:335: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \nsrc/codemie/service/llm_service/llm_service.py:622: in get_model_details\n    return self._resolve_model_not_found(model_name, active_llm_models, project, fallback_to_default)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <codemie.service.llm_service.llm_service.LLMService object at 0x77d9f4e01f10>\nmodel_name = 'claude-4-5-haiku'\nactive_llm_models = [LLMModel(base_name='gpt-4.1', deployment_name='gpt-4.1-2025-04-14', label='GPT-4.1 2025-04-14', multimodal=True, reac...idden_for_web=False, api_version=None, is_premium=None, stt\nproject = None, fallback_to_default = False\n\n    def _resolve_model_not_found(\n        self, model_name: str, active_llm_models: list, project: Application | None, fallback_to_default: bool\n    ) -> LLMModel:\n        \"\"\"Handle the not-found case for get_model_details: fall back to default or raise.\"\"\"\n        from codemie.core.exceptions import ModelNotAllowedException\n    \n        logger.error(f\"Model '{model_name}' not found in active models\")\n        if fallback_to_default:\n            allowed = self._filter_models_by_project(active_llm_models, project)\n            default = self._select_default_model(allowed, project)\n            if default:\n                logger.warning(f\"Model '{model_name}' not found; using default '{default.base_name}'\")\n                return default\n>       raise ModelNotAllowedException(\n            model_name=model_name,\n            project_id=project.id if project else None,\n            details=f\"Model '{model_name}' does not exist in the system.\",\n        )\nE       codemie.core.exceptions.ModelNotAllowedException\n\nsrc/codemie/service/llm_service/llm_service.py:541: ModelNotAllowedException\n----------------------------- Captured stderr call -----------------------------\nTimestamp: 2026-11-16 20:27:59 | Level: ERROR | UUID: req-uuid \nUser ID: user-1 | Conversation ID: a287dbda-4f10-4f17-aa85-d5802f3810fa\n"
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-10-12T00:00:00Z",
+  "dimensions": {
+    "component_scope": { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk": { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies": { "score": 1, "label": "XS" },
+    "affected_layers": { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 4,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Feature commits bc61fa06e + 858aedea0 touch the cost_centers router (new project-budgets endpoint and budget-rollup wiring), application_repository (aget_project_names_by_cost_center_id), and the cost_center_budget_summary service/response models; spans API, Service and DB-persistence components." },
+    { "dimension": "technical_risk", "reason": "Per-project fan-out of budget summaries across async sessions (one get_cost_center_budget_summary call per assigned project) is performance-sensitive on financial spend data; the 858aedea0 fix-up for query fan-out confirms this is the live risk. Admin-only auth reuses the existing admin_access_only dependency, and the budget-rollup pattern mirrors projects.py, so no new auth surface." },
+    { "dimension": "requirements_clarity", "reason": "Endpoint shapes and budget_state values (assigned/unassigned) are defined in code; the 858aedea0 fix-up for per-project budget state indicates some semantic gaps were resolved after the first commit." },
+    { "dimension": "file_change_estimate", "reason": "4 modified files, 0 new, across the api, service and repository directories, per the Step 3 mapping (4-6 = M). The full-branch diffstat (64 files) includes earlier EPMCDME-15623 work and was excluded from scope." },
+    { "dimension": "affected_layers", "reason": "API (router), Service (cost_center_budget_summary, cost_center_service) and DB-Persistence (application_repository, project_budget_repository reads); no schema migration, no external integration." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
