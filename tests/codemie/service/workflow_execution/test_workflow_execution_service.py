@@ -1235,3 +1235,20 @@ class TestHeadroomMetricOnTerminalPaths:
 
         headroom.send_compaction_metric.assert_called_once()
         assert headroom.send_compaction_metric.call_args.kwargs["savings"].tokens_saved == 600
+
+
+def test_final_history_message_carries_workflow_cache_counts(service):
+    from codemie.core.models import TokensUsage
+    from codemie.rest_api.models.conversation import GeneratedMessage
+
+    assistant_message = GeneratedMessage(role="Assistant", message="")
+    service.workflow_execution.history = [GeneratedMessage(role="User", message="Say ok."), assistant_message]
+    service.workflow_execution.tokens_usage = TokensUsage(
+        input_tokens=5141, output_tokens=6, cached_tokens=5131, cache_creation_tokens=8, money_spent=0.0
+    )
+
+    with patch.object(service, "_get_thoughts_from_states", return_value=[]):
+        service._update_assistant_response_in_history("ok")
+
+    assert assistant_message.cache_read_input_tokens == 5131
+    assert assistant_message.cache_creation_input_tokens == 8

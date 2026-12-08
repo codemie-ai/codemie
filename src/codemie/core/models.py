@@ -999,6 +999,7 @@ class TokensUsage(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     cached_tokens: int = 0
+    cache_creation_tokens: int = 0
     # AD-28 rule 3: a truthful settled subtotal, never a fabricated total - money_spent stays
     # a required float, but no longer implies "this is the whole cost" on its own; check the
     # two flags below first. Both default False and are additive so existing callers that never

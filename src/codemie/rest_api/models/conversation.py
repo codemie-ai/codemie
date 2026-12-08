@@ -77,6 +77,8 @@ class ChatTurnData:
     #: them keeps meaning "settled", unchanged.
     money_spent_pending: bool = False
     money_spent_unavailable: bool = False
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
     #: The request this turn ran under - the key a pending `money_spent` is settled by later
     #: (AD-28 rule 7), and the same uuid the LLM calls carried to the ledger as `codemie_request_id`.
     request_id: Optional[str] = None
@@ -703,6 +705,8 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
             file_names=turn.generated_file_names,
             input_tokens=turn.input_tokens,
             output_tokens=turn.output_tokens,
+            cache_read_input_tokens=turn.cache_read_input_tokens,
+            cache_creation_input_tokens=turn.cache_creation_input_tokens,
             money_spent=turn.money_spent,
             # A settled subtotal without its flags is indistinguishable from a final cost, and on
             # the LiteLLM path a streamed turn with no cost header is the normal case - dropping

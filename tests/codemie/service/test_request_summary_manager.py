@@ -441,3 +441,42 @@ def test_headroom_merge_drops_strategy_when_it_differs():
 
     assert merged.strategy is None
     assert merged.tokens_saved == 100
+
+
+def test_calculate_sums_cache_read_and_write_across_runs():
+    summary = RequestSummary(
+        request_id="cache-counts",
+        llm_runs=[
+            LLMRun(
+                run_id="run-1",
+                input_tokens=5141,
+                output_tokens=6,
+                cached_tokens=5131,
+                cache_creation_tokens=8,
+                money_spent=0.001,
+                llm_model="claude-sonnet-5",
+            ),
+            LLMRun(
+                run_id="run-2",
+                input_tokens=400,
+                output_tokens=6,
+                cached_tokens=100,
+                cache_creation_tokens=300,
+                money_spent=0.001,
+                llm_model="claude-sonnet-5",
+            ),
+        ],
+    )
+
+    summary.calculate()
+
+    assert summary.tokens_usage.cached_tokens == 5231
+    assert summary.tokens_usage.cache_creation_tokens == 308
+
+
+def test_tokens_usage_without_cache_creation_field_loads_as_zero():
+    from codemie.core.models import TokensUsage
+
+    stored = TokensUsage.model_validate({"input_tokens": 1, "output_tokens": 1, "money_spent": 0.0})
+
+    assert stored.cache_creation_tokens == 0

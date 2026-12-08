@@ -31,6 +31,7 @@ class LLMRun(BaseModel):
     input_tokens: int
     output_tokens: int
     cached_tokens: int = 0
+    cache_creation_tokens: int = 0
     # AD-28 rule 1: `None` means *not settled* - not specifically pending. Which unsettled
     # state that is gets decided once, from ledger readiness, at presentation (`calculate`
     # below) - a second boolean here would be a second place to derive the same state.
@@ -54,6 +55,7 @@ class RequestSummary(BaseModel):
         total_input_tokens = sum(run.input_tokens for run in self.llm_runs)
         total_output_tokens = sum(run.output_tokens for run in self.llm_runs)
         total_cached_tokens = sum(run.cached_tokens for run in self.llm_runs)
+        total_cache_creation_tokens = sum(run.cache_creation_tokens for run in self.llm_runs)
 
         # AD-28 rule 2: a run costs `None` while unsettled, so summing every run
         # unconditionally raises TypeError on the first one. Sum only the settled runs -
@@ -77,6 +79,7 @@ class RequestSummary(BaseModel):
             input_tokens=total_input_tokens,
             output_tokens=total_output_tokens,
             cached_tokens=total_cached_tokens,
+            cache_creation_tokens=total_cache_creation_tokens,
             money_spent=total_money_spent,
             cached_tokens_money_spent=total_cached_tokens_money_spent,
             cached_tokens_creation_money_spent=total_cached_tokens_creation_money_spent,

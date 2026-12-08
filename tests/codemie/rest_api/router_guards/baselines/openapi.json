@@ -31609,6 +31609,11 @@
       },
       "TokensUsage": {
         "properties": {
+          "cache_creation_tokens": {
+            "default": 0,
+            "title": "Cache Creation Tokens",
+            "type": "integer"
+          },
           "cached_tokens": {
             "default": 0,
             "title": "Cached Tokens",

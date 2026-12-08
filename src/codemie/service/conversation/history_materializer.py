@@ -163,6 +163,8 @@ def _materialize_execution_reference(message: GeneratedMessage, workflow_id: str
         response_time=message.response_time,
         input_tokens=execution.tokens_usage.input_tokens if execution.tokens_usage else None,
         output_tokens=execution.tokens_usage.output_tokens if execution.tokens_usage else None,
+        cache_read_input_tokens=execution.tokens_usage.cached_tokens if execution.tokens_usage else None,
+        cache_creation_input_tokens=execution.tokens_usage.cache_creation_tokens if execution.tokens_usage else None,
         money_spent=execution.tokens_usage.money_spent if execution.tokens_usage else None,
         # **The flags travel with the figure.** This is a read path: it lifts the stored figure onto
         # the message being returned, and carrying the number without them hands a caller a settled

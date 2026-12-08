@@ -429,6 +429,7 @@ class TokensCalculationCallback(AsyncCallbackHandler):
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cached_tokens=cached_tokens,
+                cache_creation_tokens=cache_creation_tokens,
                 money_spent=money_spent,
                 cached_tokens_money_spent=cached_tokens_money_spent,
                 cached_tokens_creation_cost=cached_tokens_creation_cost,
@@ -468,6 +469,7 @@ class TokensCalculationCallback(AsyncCallbackHandler):
             input_tokens = 0
             output_tokens = 0
             cached_tokens = 0
+            cache_creation_tokens = 0
             for gen_result in self._iter_gen_results(response):
                 if gen_result.generation_info and is_litellm_proxy_cache_hit(gen_result.generation_info):
                     logger.debug(
@@ -479,7 +481,9 @@ class TokensCalculationCallback(AsyncCallbackHandler):
                     usage_metadata: UsageMetadata = gen_result.message.usage_metadata
                     input_tokens += usage_metadata.get("input_tokens", 0)
                     output_tokens += usage_metadata.get("output_tokens", 0)
-                    cached_tokens += usage_metadata.get("input_token_details", {}).get("cache_read", 0)
+                    input_token_details = usage_metadata.get("input_token_details", {})
+                    cached_tokens += input_token_details.get("cache_read", 0)
+                    cache_creation_tokens += input_token_details.get("cache_creation", 0)
 
             if not (input_tokens or output_tokens):
                 return
@@ -514,6 +518,7 @@ class TokensCalculationCallback(AsyncCallbackHandler):
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cached_tokens=cached_tokens,
+                cache_creation_tokens=cache_creation_tokens,
                 money_spent=money_spent,
                 llm_model=self.llm_model,
             )

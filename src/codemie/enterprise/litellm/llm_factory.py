@@ -281,6 +281,7 @@ class LiteLLMChatOpenAI(AzureChatOpenAI):
         if gen_chunk is None:
             return None
         token_usage = chunk.get("usage") if isinstance(chunk, dict) else None
+        self._with_cache_creation(gen_chunk.message, token_usage)
         if token_usage and (cost := token_usage.get("cost")) is not None:
             from langchain_core.outputs import ChatGenerationChunk
 
@@ -288,6 +289,35 @@ class LiteLLMChatOpenAI(AzureChatOpenAI):
             info["litellm_cost"] = cost
             return ChatGenerationChunk(message=gen_chunk.message, generation_info=info)
         return gen_chunk
+
+    def _create_chat_result(self, response: Any, generation_info: dict | None = None):
+        result = super()._create_chat_result(response, generation_info)
+        response_dict = response if isinstance(response, dict) else response.model_dump()
+        for generation in result.generations:
+            self._with_cache_creation(generation.message, response_dict.get("usage"))
+        return result
+
+    @staticmethod
+    def _cache_write_tokens(token_usage: dict | None) -> int | None:
+        """Cache-write token count LiteLLM reports, which langchain-openai drops before 1.3.5.
+
+        Read from the key langchain-openai 1.3.5+ maps itself; drop this mapping after upgrading.
+        """
+        details = (token_usage or {}).get("prompt_tokens_details")
+        write = details.get("cache_write_tokens") if isinstance(details, dict) else None
+        return write if isinstance(write, int) and not isinstance(write, bool) else None
+
+    @classmethod
+    def _with_cache_creation(cls, message: Any, token_usage: dict | None) -> None:
+        usage_metadata = getattr(message, "usage_metadata", None)
+        write = cls._cache_write_tokens(token_usage)
+        if not usage_metadata or write is None:
+            return
+        input_details = dict(usage_metadata.get("input_token_details") or {})
+        if "cache_creation" in input_details:
+            return
+        input_details["cache_creation"] = write
+        message.usage_metadata = {**usage_metadata, "input_token_details": input_details}
 
 
 def create_litellm_chat_model(  # noqa: PLR0913 - effort joins a signature that was already over the limit

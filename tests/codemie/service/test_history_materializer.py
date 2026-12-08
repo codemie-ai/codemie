@@ -654,3 +654,27 @@ class TestMaterializerRegistry:
         chat = conversation.to_chat_history()
 
         assert [(m.role, m.message) for m in chat] == [(ChatRole.USER, "hi"), (ChatRole.ASSISTANT, "")]
+
+
+class TestMaterializedReferenceCacheTokens:
+    def test_carries_the_execution_cache_counts(self, mock_workflow_service, mock_get_thoughts):
+        from codemie.core.models import TokensUsage
+
+        execution = _mock_execution()
+        execution.tokens_usage = TokensUsage(
+            input_tokens=5141, output_tokens=6, cached_tokens=5131, cache_creation_tokens=8, money_spent=0.0
+        )
+        mock_workflow_service.find_workflow_execution_by_id.return_value = execution
+
+        message = materialize([_execution_ref("exec-1")], _conversation())[0]
+
+        assert message.cache_read_input_tokens == 5131
+        assert message.cache_creation_input_tokens == 8
+
+    def test_has_no_cache_counts_without_stored_usage(self, mock_workflow_service, mock_get_thoughts):
+        mock_workflow_service.find_workflow_execution_by_id.return_value = _mock_execution()
+
+        message = materialize([_execution_ref("exec-1")], _conversation())[0]
+
+        assert message.cache_read_input_tokens is None
+        assert message.cache_creation_input_tokens is None

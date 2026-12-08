@@ -709,6 +709,8 @@ class WorkflowExecutionService:
         if self.workflow_execution.tokens_usage:
             assistant_message.input_tokens = self.workflow_execution.tokens_usage.input_tokens
             assistant_message.output_tokens = self.workflow_execution.tokens_usage.output_tokens
+            assistant_message.cache_read_input_tokens = self.workflow_execution.tokens_usage.cached_tokens
+            assistant_message.cache_creation_input_tokens = self.workflow_execution.tokens_usage.cache_creation_tokens
             assistant_message.money_spent = self.workflow_execution.tokens_usage.money_spent
 
         # Update response time

@@ -1266,3 +1266,36 @@ class TestOnChatModelStartPublishesTheRunInFlight:
         )
 
         assert current_run_id("req-88") is None
+
+
+def _cache_usage_result() -> LLMResult:
+    message = AIMessage(
+        content="ok",
+        usage_metadata={
+            "input_tokens": 5141,
+            "output_tokens": 6,
+            "total_tokens": 5147,
+            "input_token_details": {"cache_read": 5131, "cache_creation": 8},
+        },
+    )
+    return LLMResult(generations=[[ChatGeneration(message=message)]])
+
+
+@patch('codemie.agents.callbacks.tokens_callback.uses_litellm', return_value=True)
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+def test_on_llm_end_records_cache_creation_tokens(mock_update_llm_run, _mock_uses_litellm, callback):
+    asyncio.run(callback.on_llm_end(response=_cache_usage_result(), run_id=uuid4()))
+
+    llm_run = mock_update_llm_run.call_args[1]['llm_run']
+    assert llm_run.cached_tokens == 5131
+    assert llm_run.cache_creation_tokens == 8
+
+
+@patch('codemie.agents.callbacks.tokens_callback.uses_litellm', return_value=True)
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+def test_on_llm_error_records_cache_creation_tokens(mock_update_llm_run, _mock_uses_litellm, callback):
+    callback.on_llm_error(error=RuntimeError("stream interrupted"), run_id=uuid4(), response=_cache_usage_result())
+
+    llm_run = mock_update_llm_run.call_args[1]['llm_run']
+    assert llm_run.cached_tokens == 5131
+    assert llm_run.cache_creation_tokens == 8

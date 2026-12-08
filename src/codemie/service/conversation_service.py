@@ -712,6 +712,8 @@ class ConversationService:
                 time_elapsed=params.time_elapsed,
                 input_tokens=params.tokens_usage.input_tokens,
                 output_tokens=params.tokens_usage.output_tokens,
+                cache_read_input_tokens=params.tokens_usage.cached_tokens,
+                cache_creation_input_tokens=params.tokens_usage.cache_creation_tokens,
                 money_spent=params.tokens_usage.money_spent,
                 # The same object already carries the qualification that
                 # `send_conversation_metric` below consults; the persisted turn must not be the

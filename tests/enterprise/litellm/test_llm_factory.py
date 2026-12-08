@@ -2311,3 +2311,133 @@ class TestMixedCasePersonalProject:
             )
 
         assert premium.call_args.kwargs["has_project_context"] is False
+
+
+# Usage exactly as LiteLLM returned it for Claude Sonnet 5 on Bedrock.
+_CACHE_WRITE_USAGE = {
+    "completion_tokens": 6,
+    "prompt_tokens": 5140,
+    "total_tokens": 5146,
+    "prompt_tokens_details": {
+        "cached_tokens": 0,
+        "text_tokens": 2,
+        "cache_write_tokens": 5138,
+        "cache_creation_tokens": 5138,
+    },
+    "cache_creation_input_tokens": 5138,
+    "cache_read_input_tokens": 0,
+}
+_CACHE_READ_USAGE = {
+    "completion_tokens": 6,
+    "prompt_tokens": 5141,
+    "total_tokens": 5147,
+    "prompt_tokens_details": {
+        "cached_tokens": 5131,
+        "text_tokens": 2,
+        "cache_write_tokens": 8,
+        "cache_creation_tokens": 8,
+    },
+    "cache_creation_input_tokens": 8,
+    "cache_read_input_tokens": 5131,
+}
+_NO_DETAILS_USAGE = {"completion_tokens": 1, "prompt_tokens": 8, "total_tokens": 9}
+
+
+class TestCacheWriteTokens:
+    """LiteLLM's cache-write count reaches usage_metadata, which langchain-openai 1.2.1 drops."""
+
+    @staticmethod
+    def _model(usage: dict, *, streaming: bool):
+        import json
+
+        import httpx
+
+        from codemie.enterprise.litellm.llm_factory import LiteLLMChatOpenAI
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            base = {"id": "chatcmpl-1", "created": 1, "model": "claude-sonnet-5", "object": "chat.completion"}
+            if not streaming:
+                choice = {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                return httpx.Response(200, json={**base, "choices": [choice], "usage": usage})
+            content = {"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+            chunks = [
+                {**base, "object": "chat.completion.chunk", "choices": [content]},
+                {**base, "object": "chat.completion.chunk", "choices": [], "usage": usage},
+            ]
+            body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+        return LiteLLMChatOpenAI(
+            llm_model_details=MagicMock(),
+            azure_endpoint="https://litellm.invalid",
+            openai_api_key="test-key",
+            openai_api_version="2024-10-21",
+            deployment_name="claude-sonnet-5",
+            model_name="claude-sonnet-5",
+            streaming=streaming,
+            stream_usage=streaming,
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        )
+
+    @classmethod
+    def _input_details(cls, usage: dict, *, streaming: bool) -> dict:
+        return cls._model(usage, streaming=streaming).invoke("hi").usage_metadata["input_token_details"]
+
+    @pytest.mark.parametrize("streaming", [False, True], ids=["non_streamed", "streamed"])
+    def test_cache_write_reaches_usage_metadata(self, streaming):
+        assert self._input_details(_CACHE_WRITE_USAGE, streaming=streaming) == {
+            "cache_read": 0,
+            "cache_creation": 5138,
+        }
+
+    @pytest.mark.parametrize("streaming", [False, True], ids=["non_streamed", "streamed"])
+    def test_cache_read_and_write_both_reach_usage_metadata(self, streaming):
+        assert self._input_details(_CACHE_READ_USAGE, streaming=streaming) == {
+            "cache_read": 5131,
+            "cache_creation": 8,
+        }
+
+    @pytest.mark.parametrize("streaming", [False, True], ids=["non_streamed", "streamed"])
+    def test_usage_without_prompt_details_gets_no_cache_creation(self, streaming):
+        assert self._input_details(_NO_DETAILS_USAGE, streaming=streaming) == {}
+
+    def test_zero_cache_write_is_kept(self):
+        usage = {**_CACHE_WRITE_USAGE, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}
+
+        assert self._input_details(usage, streaming=False)["cache_creation"] == 0
+
+    @pytest.mark.parametrize("value", [None, "5138", True], ids=["null", "string", "bool"])
+    def test_non_integer_cache_write_is_ignored(self, value):
+        usage = {**_CACHE_WRITE_USAGE, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": value}}
+
+        assert "cache_creation" not in self._input_details(usage, streaming=False)
+
+    def test_streamed_cost_is_still_carried(self):
+        from langchain_core.messages import HumanMessage
+
+        model = self._model({**_CACHE_WRITE_USAGE, "cost": 0.0144}, streaming=True)
+
+        generation = model.generate([[HumanMessage(content="hi")]]).generations[0][0]
+
+        assert generation.generation_info["litellm_cost"] == 0.0144
+        assert generation.message.usage_metadata["input_token_details"]["cache_creation"] == 5138
+
+    def test_existing_cache_creation_is_not_overwritten(self):
+        from langchain_core.messages import AIMessage
+
+        from codemie.enterprise.litellm.llm_factory import LiteLLMChatOpenAI
+
+        message = AIMessage(
+            content="ok",
+            usage_metadata={
+                "input_tokens": 5140,
+                "output_tokens": 6,
+                "total_tokens": 5146,
+                "input_token_details": {"cache_read": 0, "cache_creation": 7},
+            },
+        )
+
+        LiteLLMChatOpenAI._with_cache_creation(message, _CACHE_WRITE_USAGE)
+
+        assert message.usage_metadata["input_token_details"]["cache_creation"] == 7

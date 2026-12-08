@@ -2326,3 +2326,47 @@ def test_upsert_chat_history_persists_headroom_savings_on_the_assistant_turn(
     mock_update_chat_history.assert_called_once()
     turn = mock_update_chat_history.call_args.args[0]
     assert turn.headroom == savings
+
+
+@patch(
+    "codemie.service.monitoring.conversation_monitoring_service.ConversationMonitoringService.send_conversation_metric"
+)
+@patch("codemie.rest_api.models.conversation.ConversationMetrics.calculate_metrics")
+@patch("codemie.rest_api.models.conversation.ConversationMetrics.update")
+@patch("codemie.rest_api.models.conversation.ConversationMetrics.save")
+@patch("codemie.rest_api.models.conversation.Conversation.update")
+@patch("codemie.rest_api.models.conversation.Conversation.find_by_id")
+@patch("codemie.rest_api.models.conversation.ConversationMetrics.get_by_conversation_id")
+@patch("codemie.rest_api.models.conversation.Conversation.update_chat_history")
+def test_upsert_chat_history_hands_the_cache_counts_to_the_turn(
+    mock_update_chat_history,
+    mock_metrics_get,
+    mock_conv_find,
+    mock_conv_update,
+    mock_metrics_save,
+    mock_metrics_update,
+    mock_calculate_metrics,
+    _mock_metrics,
+    mock_assistant,
+    mock_admin_user,
+):
+    mock_conv_find.return_value = Conversation(id="test-id", conversation_id="test-id", history=[])
+    mock_metrics_get.return_value = ConversationMetrics(conversation_id="test-id")
+    mock_conv_update.return_value = True
+    mock_metrics_update.return_value = True
+
+    ConversationService.upsert_chat_history(
+        assistant_response="ok",
+        user=mock_admin_user,
+        thoughts=[],
+        time_elapsed=0,
+        tokens_usage=TokensUsage(
+            input_tokens=5141, output_tokens=6, cached_tokens=5131, cache_creation_tokens=8, money_spent=0.0
+        ),
+        assistant=mock_assistant,
+        request=AssistantChatRequest(conversation_id="test-id", text="Say ok again.", history=[]),
+    )
+
+    turn = mock_update_chat_history.call_args.args[0]
+    assert turn.cache_read_input_tokens == 5131
+    assert turn.cache_creation_input_tokens == 8
