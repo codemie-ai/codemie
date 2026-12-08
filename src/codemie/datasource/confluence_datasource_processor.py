@@ -145,6 +145,13 @@ class ConfluenceDatasourceProcessor(BaseDatasourceProcessor):
         joined_content = "\n".join(parts).strip()
         base_metadata = window_docs[0].metadata.copy() if hasattr(window_docs[0], 'metadata') else {}
         filtered_metadata = {k: v for k, v in base_metadata.items() if "Header" not in k}
+        # `header` holds every distinct non-empty heading of the window, in order, joined by a space, so a page is
+        # found by any of its headings (intro text before the first heading has an empty header and adds nothing).
+        # `reference` and `instructions` still come from the window's first section (base_metadata above), so
+        # `header` can name later sections than the one they describe. Git FAQ has its own copy of this method and
+        # keeps the first section's `header`.
+        headings = dict.fromkeys(h for doc in window_docs if (h := doc.metadata.get("header")))
+        filtered_metadata["header"] = " ".join(headings)
         return Document(page_content=joined_content, metadata=filtered_metadata)
 
     @classmethod

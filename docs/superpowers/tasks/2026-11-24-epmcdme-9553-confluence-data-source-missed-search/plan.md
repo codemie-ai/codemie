@@ -25,21 +25,22 @@
 ## Task 3: Confluence search subclass and type-to-class map
 
 **Files:** new `src/codemie/service/search_and_rerank/confluence.py`; `src/codemie/agents/tools/kb/search_kb.py:182-185`; tests `tests/codemie/service/search_and_rerank/test_confluence.py`, `tests/codemie/agents/tools/kb/test_search_kb.py`.
-**Test-first:** yes — the built Confluence query contains `match` clauses (`operator: and`) on `metadata.title` (boost 1.0), `metadata.tags` (1.0), `metadata.header` (0.5) and the body `match_phrase` on `text` keeps its current boost (AC4); `search_kb` picks the Confluence class for `knowledge_base_confluence`, Marketplace for the platform assistant type, and `SearchAndRerankKB` for others (AC6).
+**Test-first:** yes — the built Confluence query contains `match` clauses (a strict `operator: and` clause plus a lenient `operator: or` clause at 0.25 of the boost) on `metadata.title` (boost 0.6), `metadata.tags` (0.6), `metadata.header` (0.3) and the body `match_phrase` on `text` keeps its current boost (AC4); `search_kb` picks the Confluence class for `knowledge_base_confluence`, Marketplace for the platform assistant type, and `SearchAndRerankKB` for others (AC6).
 
 - [ ] New symbol, `SearchAndRerankConfluence(SearchAndRerankKB)`, with boost `ClassVar` constants and the override:
 
 ```python
 def _extra_text_clauses(self) -> list[dict]:
-    return [
-        {"match": {f"metadata.{f}": {"query": self.query, "operator": "and", "boost": b}}}
-        for f, b in (("title", self.TITLE_BOOST), ("tags", self.TAGS_BOOST), ("header", self.HEADER_BOOST))
-    ]
+    clauses = []
+    for f, b in (("title", self.TITLE_BOOST), ("tags", self.TAGS_BOOST), ("header", self.HEADER_BOOST)):
+        for operator, factor in (("and", 1.0), ("or", self.LENIENT_FACTOR)):
+            clauses.append({"match": {f"metadata.{f}": {"query": self.query, "operator": operator, "boost": b * factor}}})
+    return clauses
 ```
 
 - [ ] In `search_kb.py` replace the if/else at l.182-185 with a module-level map `{PLATFORM_ASSISTANT: SearchAndRerankMarketplace, "knowledge_base_confluence": SearchAndRerankConfluence}` and `SearchAndRerankKB` as the `.get` default. Keep the 20-chunk constant untouched.
 - [ ] Add a routing test: a Confluence source (<= 20 chunks) with `metadata.summary` renders `<summary>` in `_format_hit` output (AC5); a >20-chunk source stays excluded.
-- [ ] Add a test for AC3 at query level: for a title query "quarterly budget plan" and for a query equal to a label, the clause set targets title/tags with `operator: and`, so a chunk of a >20-chunk page matches on metadata alone.
+- [ ] Add a test for AC3 at query level: for a title query "quarterly budget plan" and for a query equal to a label, the clause set targets title/tags with an `operator: and` clause plus a lenient `operator: or` clause, so a chunk of a >20-chunk page matches on metadata alone.
 
 ## Task 4: Real-index mapping and ranking check (read-only)
 

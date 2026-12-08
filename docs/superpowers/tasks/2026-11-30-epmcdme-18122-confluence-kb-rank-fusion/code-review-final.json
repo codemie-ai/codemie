@@ -1,0 +1,305 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001/002/004/005 resolved; CR-003 accepted by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix set CR-001, CR-002, CR-004, CR-005 (Fix all); CR-003 accepted"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001/002/004/005 resolved; CR-003 accepted by user"
+    }
+  ],
+  "reviewed_head": "74eb366958cc8602c1b3ddbad3a93287576eb706",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both blocking findings are resolved on current source: CR-001 by new execute()-level tests that reach the Confluence _fuse override, CR-002 by ScoredEntry/parameterized annotations across LegRRF. Fix-set advisories CR-004 and CR-005 are resolved; CR-003 was accepted by the user and is outside the fix set. Live ES comparison for GUARD_MIN_RATIO remains an assignee step.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/search_and_rerank/kb.py",
+      "line": 147,
+      "title": "Confluence execute() to _fuse wiring is untested",
+      "problem": "SearchAndRerankKB.execute now routes both legs through self._fuse(...). Every Confluence test calls kb._fuse(...) directly; execute() is exercised only for SearchAndRerankKB and SearchAndRerankMarketplace (test_kb_fuse.py), and test_search_kb.py mocks SearchAndRerankConfluence. Nothing pins that Confluence execute() reaches the override.",
+      "impact": "If execute() reverted to extend + _rrf_fusion (or called the base fusion), Confluence searches would silently return to raw-score seeding and the EPMCDME-18122 bug would return while all tests still pass. Reachability confirmed: kb.py:147 and search_kb.py map knowledge_base_confluence to this class.",
+      "recommendation": "Add a test that stubs _knn_vector_search, _text_search and _get_llm_sources on SearchAndRerankConfluence, calls execute(), and asserts a text-leg-only long-page target is in the returned docs (or patch SearchAndRerankConfluence._fuse and assert execute() calls it once with (knn, text, doc_paths) as separate lists).",
+      "status": "resolved",
+      "check_notes": "tests added: execute() with patched SearchAndRerankConfluence._fuse asserts one call with separate legs; unpatched execute() finds the text-leg-only long page. kb.py:147 still calls self._fuse.",
+      "fix": {
+        "change": "Added Confluence execute() tests: _fuse called once with separate legs, and long-page target found through execute()",
+        "test": "tests/codemie/service/search_and_rerank/test_confluence_fusion.py::test_execute_reaches_the_confluence_fusion_with_separate_legs"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/search_and_rerank/rrf.py",
+      "line": 159,
+      "title": "LegRRF uses bare generics and unannotated params",
+      "problem": "code-quality.md (Types And Imports) says to avoid bare list/dict annotations and unannotated parameters in new code. LegRRF annotates knn: list, text: list, text_sorted: list, text_collapsed: list, returns bare list/dict, and leaves entry unannotated in _is_routed and _chunk_key (rrf.py:159-160, 201, 204, 219, 225, 247, 264).",
+      "impact": "A documented project code-quality rule is only partially met by new code; the standards review treats partial as blocking. The tuple shape (Document, score, id) is only described in the docstring.",
+      "recommendation": "Annotate the legs as list[tuple[Document, Any, Any]] (as confluence.py and kb.py already do), type entry accordingly, and parameterize the dict/list return types.",
+      "status": "resolved",
+      "check_notes": "rrf.py defines ScoredEntry = tuple[Document, Any, Any]; LegRRF init, _is_routed, _split_routed, _chunk_key, _collapse, _fuse_legs, _guard_entries and locals are parameterized/annotated.",
+      "fix": {
+        "change": "Added ScoredEntry alias and parameterized generics/annotated entry params across LegRRF",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/search_and_rerank/confluence.py",
+      "line": 46,
+      "title": "GUARD_MIN_RATIO 0.1 is provisional and drops lenient-only targets",
+      "problem": "GUARD_MIN_RATIO ships as a provisional 0.1. test_mixed_query_body_phrase_hit_versus_lenient_only_target records that 0.1 drops a lenient-only target (ratio ~0.057) when a body-phrase hit sets the best score while 0.05 keeps it. The task states the assignee sets the final value from the live ES comparison after review (AC5, AC7, mr-body TBD).",
+      "impact": "Until set, mixed queries with a strong body-phrase hit can lose a lenient-only target from top_k. Known and intended to be resolved in the assignee's live step; nothing enforces it before merge.",
+      "recommendation": "Confirm the live comparison is done and GUARD_MIN_RATIO (consider 0.05 or a ratio derived from the lenient-clause ceiling) and mr-body.md N are recorded before merge.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/search_and_rerank/confluence.py",
+      "line": 94,
+      "title": "Guard arguments not pinned at Confluence level",
+      "problem": "_leg_rrf_fusion passes guard_pages and guard_min_ratio to LegRRF, whose defaults (0, 0.0) disable the guard. The Confluence tests assert only constant values, and the fixtures checked pass without the guard; test_leg_rrf.py sets guard params itself.",
+      "impact": "Dropping or misnaming the kwargs would silently disable the guard with no test failing. Trigger is a future edit to the call; no current behavior defect.",
+      "recommendation": "Add a Confluence-level case where the target survives only via the guard, or patch LegRRF in confluence.py and assert guard_pages == 3 and guard_min_ratio == GUARD_MIN_RATIO.",
+      "status": "resolved",
+      "check_notes": "test_confluence_passes_the_guard_settings_to_leg_rrf asserts guard_pages==3 and guard_min_ratio; guard-only survival test added (top_k=3, target outscored by three both-leg pages).",
+      "fix": {
+        "change": "Added tests pinning guard_pages/guard_min_ratio passed to LegRRF and a guard-only survival case",
+        "test": "tests/codemie/service/search_and_rerank/test_confluence_fusion.py::test_confluence_passes_the_guard_settings_to_leg_rrf"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/search_and_rerank/test_confluence_fusion.py",
+      "line": 101,
+      "title": "Unused kind parameter in short-page test",
+      "problem": "test_short_page_found_by_plain_title_and_plain_label is parametrized over kind (title, label) but kind is never used, so both cases are identical.",
+      "impact": "The test claims title and label coverage it does not provide; no behavior consequence today (the mode parametrization still runs both fusion paths).",
+      "recommendation": "Drive the fixture from kind (title vs tags metadata/score) or drop the parameter.",
+      "status": "resolved",
+      "check_notes": "fixture now branches on kind: title case is a vector+text hit, label case is text-only with lower scores.",
+      "fix": {
+        "change": "Short-page test now drives title vs label fixtures from the kind parameter",
+        "test": "tests/codemie/service/search_and_rerank/test_confluence_fusion.py::test_short_page_found_by_plain_title_and_plain_label"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/search_and_rerank/kb.py",
+      "line": 352,
+      "title": "Routed-page hits can fill the 100-hit text window",
+      "problem": "Several routed pages (up to 20 chunks each) can fill the size=100 text search window, truncating non-routed text hits before fusion.",
+      "preexisting": "Text query and DEFAULT_SEARCH_SIZE window are unchanged by this change."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: title-token query with extra words on a long page returns the page in top_k",
+      "status": "pass",
+      "notes": "test_target_found_with_extra_query_words[AC1] and default-vs-confluence comparison"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: same for a label (tags) query",
+      "status": "pass",
+      "notes": "parametrized case AC2-label"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: heading-token query on a short page returns the page in top_k",
+      "status": "pass",
+      "notes": "case AC3-heading-short-page"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: short pages still found by plain title and plain label query in both fusion modes",
+      "status": "pass",
+      "notes": "test_short_page_found_by_plain_title_and_plain_label (kind param unused, see CR-005)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: search after a full reindex still works",
+      "status": "partial",
+      "notes": "no indexing change; live post-reindex label query not yet recorded (mr-body live measurements TBD, assignee step)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: weights decision recorded; 9553 spec and plan aligned",
+      "status": "pass",
+      "notes": "checked in working tree; 0.6/0.6/0.3 and lenient 0.25 aligned"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: bounded number of new pages in top 10 for lenient-only text leg",
+      "status": "partial",
+      "notes": "N not measured; live comparison TBD; GUARD_MIN_RATIO provisional (assignee step after review)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: default _fuse output identical to today's",
+      "status": "pass",
+      "notes": "test_kb_fuse.py pins default path for base KB and Marketplace"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: routed pages first; 20-chunk and 21-chunk pages both work",
+      "status": "pass",
+      "notes": "LegRRF._split_routed; routed-first and 20/21 tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: top_k, routing, boosts, 20-chunk cap, indexing, API unchanged",
+      "status": "pass",
+      "notes": "diff touches only fusion code, hook and tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: supported bound holds on unit fixtures for 1 and 2 other pages",
+      "status": "pass",
+      "notes": "test_crowding_target_stays_in_top_k_with_one_and_two_filler_pages"
+    },
+    {
+      "kind": "spec",
+      "item": "Pipeline: split routed, collapse text leg, per-leg rank, sum of 1/(60+rank)",
+      "status": "pass",
+      "notes": "LegRRF._split_routed, _collapse, _fuse_legs"
+    },
+    {
+      "kind": "spec",
+      "item": "Text-leg guard: G=min(3, top_k//3), floor from non-routed text leg",
+      "status": "pass",
+      "notes": "LegRRF._guard_entries with tests"
+    },
+    {
+      "kind": "spec",
+      "item": "GUARD_MIN_RATIO measured live and recorded",
+      "status": "partial",
+      "notes": "provisional 0.1; chosen value TBD, set by assignee after review"
+    },
+    {
+      "kind": "spec",
+      "item": "Structure: LegRRF standalone; routed sort and dedup extracted; RRF delegates",
+      "status": "pass",
+      "notes": "filter_duplicates and sort_routed_docs module-level; test_rrf.py unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Hook: protected _fuse, only Confluence overrides; one rrf_fusion span per path",
+      "status": "pass",
+      "notes": "kb.py _fuse, confluence.py _fuse and _leg_rrf_fusion"
+    },
+    {
+      "kind": "spec",
+      "item": "Lenient clause kept, comments added, pin test",
+      "status": "pass",
+      "notes": "confluence.py comments; lenient pin test"
+    },
+    {
+      "kind": "spec",
+      "item": "Unit test requirements and non-goals",
+      "status": "pass",
+      "notes": "tests present; no settings, migration, API or SDK changes"
+    },
+    {
+      "kind": "spec",
+      "item": "MR notes (required)",
+      "status": "pass",
+      "notes": "all six notes present in mr-body.md"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 commit subjects in the review range match the documented EPMCDME-####: Description format (EPMCDME-18122: ...)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "license headers present on all 4 new test files and module cohesion holds. But code-quality.md Types And Imports prefers parameterized generics and explicit parameter types; new LegRRF code in rrf.py uses bare list/dict and unannotated entry params."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security-patterns.md read; internal rank fusion over retrieved results, no auth, secret, logging, query-construction or input-parsing changes"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All lenses and standards ran; 2 blocking findings (untested Confluence execute()->_fuse wiring, LegRRF type annotations per code-quality.md) plus 3 advisory (provisional GUARD_MIN_RATIO question, unpinned guard args, unused test parameter). AC5 and AC7 are partial pending the live ES comparison the task leaves to the assignee. 1 deferred (text window truncation, code-review-deferred.local.md), 10 dismissed as noise.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

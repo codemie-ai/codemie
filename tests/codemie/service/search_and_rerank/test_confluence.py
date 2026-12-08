@@ -54,7 +54,7 @@ def test_confluence_query_has_metadata_clauses_and_keeps_body_phrase(mocker, kb_
     kb = _make(kb_index_mock, "quarterly budget plan")
     should = _should(mocker, kb)
     assert {"match_phrase": {"text": "quarterly budget plan"}} in should
-    for field, boost in (("title", 0.6), ("tags", 0.6), ("header", 0.3)):
+    for field, boost in (("title", 0.6), ("tags", 0.6), ("header", 0.15)):
         strict = _match(should, f"metadata.{field}", "and")
         lenient = _match(should, f"metadata.{field}", "or")
         assert strict == {"query": "quarterly budget plan", "operator": "and", "boost": boost}

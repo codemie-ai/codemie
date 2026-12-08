@@ -141,11 +141,25 @@ class SearchAndRerankKB(SearchAndRerankBase):
         # Get document paths from LLM source routing
         doc_paths = self._get_llm_sources(routing_field_name)
 
-        # Add text search results
-        search_results.extend(self._text_search(doc_paths))
+        text_results = self._text_search(doc_paths)
 
         # Use reciprocal rank fusion to rerank results
-        return self._rrf_fusion(search_results, doc_paths), doc_paths
+        return self._fuse(search_results, text_results, doc_paths), doc_paths
+
+    def _fuse(
+        self,
+        knn_results: list[tuple[Document, Any, Any]],
+        text_results: list[tuple[Document, Any, Any]],
+        doc_paths: list[str],
+    ) -> list[Document]:
+        """
+        Hook that fuses the vector and text legs into the final ranking.
+
+        The default merges both legs into one list and seeds each chunk with its raw Elasticsearch score.
+        Subclasses override it to fuse the two legs differently.
+        """
+        knn_results.extend(text_results)
+        return self._rrf_fusion(knn_results, doc_paths)
 
     @observe(name="rrf_fusion")
     def _rrf_fusion(self, search_results: list[tuple[Document, Any, Any]], doc_paths: list[str]) -> list[Document]:

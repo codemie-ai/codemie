@@ -85,3 +85,14 @@ def test_label_query_with_extra_words_finds_the_page_when_index_has_tags(es):
         pytest.skip("index has no metadata.tags yet (indexed before the label change)")
     titles = _top_titles(es, "find the page labelled qx7-vermilion")
     assert titles and titles[0] == "Platypus Architecture Overview", f"observed order: {titles}"
+
+
+def test_second_heading_of_a_page_is_found_with_extra_query_words(es):
+    """Needs an index reindexed with the all-headings `header`; set ES_CONFLUENCE_HEADING_QUERY to a token that
+    occurs only in a later heading of a window and ES_CONFLUENCE_HEADING_PAGE to that page's title."""
+    token = os.environ.get("ES_CONFLUENCE_HEADING_QUERY")
+    page = os.environ.get("ES_CONFLUENCE_HEADING_PAGE")
+    if not (token and page):
+        pytest.skip("ES_CONFLUENCE_HEADING_QUERY / ES_CONFLUENCE_HEADING_PAGE not set")
+    titles = _top_titles(es, f"find {token} quarterly plan document")
+    assert page in titles, f"observed order: {titles}"

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 13,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across two subsystems: search time (LegRRF and extracted sort_routed_docs/filter_duplicates in rrf.py, the protected _fuse hook in kb.py, the override in confluence.py) and index time (join_docs_window in confluence_datasource_processor.py). The shared default-path RRF utility is touched. The processor edit is small (+4 src lines), so the move from L to XL comes from the subsystem count, not from the size of the edit." },
+    { "dimension": "technical_risk", "reason": "Part 1 is a new per-leg rank fusion with no exact precedent, a shared RRF refactor that needed pin tests, enumerated edge-case AC and a provisional GUARD_MIN_RATIO coupled to the boosts (L). Part 2 changes what is written to the index: metadata.header semantics change, so existing Confluence data sources need a full reindex for the heading case. That is a data-contract and indexing change, and the new behavior only appears after a reindex, so rollout is staged. The Git FAQ processor keeps its own copy and could drift. Raised from L to XL." },
+    { "dimension": "file_change_estimate", "reason": "13 files per diffstat (about 1,100 insertions in src and tests): 4 src files, 5 test files, 4 docs (CHANGELOG, 9553 plan and spec, mr-body.md). That maps to XL by the diffstat rule (11-15). Part 1 had 10 files (L). Part 2 itself adds only the processor file and its test, so the rise from 10 to 13 also reflects CHANGELOG and 9553 doc files counted in the combined diff." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: now spans the search-time RRF subsystem and the index-time datasource processor",
+    "Technical Risk bumped from L to XL: stored chunk metadata changes and existing Confluence data sources need a full reindex (data migration and data-contract flag)",
+    "Affected Layers raised from XS to M: service layer plus indexed-data persistence (Elasticsearch chunk metadata), no API or UI"
+  ],
+  "split_recommendation": null
+}
