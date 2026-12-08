@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "EPMCDME-10541: make Langfuse LLM generations show prompt-cache usage (cache read/write tokens) and LiteLLM actual cost when Anthropic prompt caching is enabled, plus a docs update; backend only.",
+  "generated": "2026-11-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches LiteLLMChatOpenAI (usage/cost mapping, the non-streaming path has no cost today), a new or extended Langfuse-facing callback alongside LangfuseLiteLLMErrorOutputCallback, the callback assembly in both the agent run config and the workflow graph config, and possibly the observability provider for Phoenix parity. That is 3-4 components across 2-3 layers, and the shared callback list is involved." },
+    { "dimension": "requirements_clarity", "reason": "The ticket names `cache_disabled`, but the real field is `disable_cache`, and that flag only affects Claude. Provider prompt caching and the LiteLLM response cache can be confused. The 'filtering/breakdown' acceptance criterion depends on the Langfuse UI and on server-side model price definitions outside the repo. The design is still open: where cost and cache tokens get injected (LLMResult/usage_metadata before on_llm_end, or wrapping the handler that lives in the external codemie_enterprise package), and whether the cache split is token-based or uses LiteLLM's single total cost." },
+    { "dimension": "technical_risk", "reason": "There is no exact precedent for adding cost_details to a generation whose lifecycle the third-party langfuse CallbackHandler owns. The closest pattern, LangfuseLiteLLMErrorOutputCallback, only writes on on_llm_error, and update_current_generation is documented for non-LangChain calls. Callback order and OTEL-context targeting are unverified. Adding cache_creation to usage_metadata would change CodeMie spend accounting (calculate_token_cost is sensitive to token magnitudes) and how Langfuse subtracts from `input`. Streaming and non-streaming paths behave differently. No test runs the real Langfuse usage parsing." },
+    { "dimension": "file_change_estimate", "reason": "About 5-7 modified files (llm_factory.py, agents/utils.py, workflows/workflow.py, possibly tokens_callback.py and the observability providers, plus existing test files) and 2-3 new files (callback module and tests), across 3+ directories (enterprise/litellm, agents, workflows, enterprise/observability, tests). The docs page lives in the separate codemie-docs repo. Scored L, matching the bundled L example (5 modified + 3 new over 3 directories); the strict M row (2 directories) would understate the spread." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

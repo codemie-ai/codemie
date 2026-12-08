@@ -1,0 +1,72 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-10541_langfuse-cache-cost",
+ "head": "3c7268713edb00daffe31b4f1101995cc7e432ca",
+ "runner": "poetry",
+ "started_at": "2026-11-11T00:00:00Z",
+ "completed_at": "2026-11-11T00:01:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 4000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 25000,
+   "command": "make gitleaks",
+   "exit_code": 0
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make test",
+   "exit_code": null,
+   "notes": "user runs tests"
+  },
+  {
+   "id": "cli-analytics-live",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make test-cli-analytics-live",
+   "exit_code": null,
+   "notes": "user runs tests"
+  },
+  {
+   "id": "coverage",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "coverage",
+   "exit_code": null,
+   "notes": "user runs tests"
+  }
+ ],
+ "failures": {}
+}

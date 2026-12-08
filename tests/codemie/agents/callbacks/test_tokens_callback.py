@@ -306,6 +306,90 @@ def test_on_llm_end_with_cache_creation_and_read(
     assert call_args['llm_run'].cached_tokens_creation_cost == 0.00375
 
 
+def _gen_with_details(details: dict) -> ChatGeneration:
+    message = AIMessage(
+        content="x",
+        usage_metadata={
+            "input_tokens": 10050,
+            "output_tokens": 20,
+            "total_tokens": 10070,
+            "input_token_details": details,
+        },
+    )
+    return ChatGeneration(message=message)
+
+
+@pytest.mark.parametrize(
+    ("details", "expected_creation"),
+    [
+        # ChatAnthropic: writes only under the ephemeral keys, cache_creation zeroed by langchain_anthropic
+        (
+            {
+                "cache_read": 9000,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": 1000,
+                "ephemeral_1h_input_tokens": 0,
+            },
+            1000,
+        ),
+        (
+            {
+                "cache_read": 9000,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": 600,
+                "ephemeral_1h_input_tokens": 400,
+            },
+            1000,
+        ),
+        # Bedrock / Vertex: plain cache_creation, unchanged
+        ({"cache_read": 9000, "cache_creation": 1000}, 1000),
+        # Both present: cache_creation wins, no double counting
+        ({"cache_read": 9000, "cache_creation": 1000, "ephemeral_5m_input_tokens": 1000}, 1000),
+        # ephemeral values may be None
+        (
+            {
+                "cache_read": 9000,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": None,
+                "ephemeral_1h_input_tokens": None,
+            },
+            0,
+        ),
+        ({"cache_read": 9000}, 0),
+    ],
+    ids=["ephemeral_5m", "ephemeral_5m_and_1h", "plain", "plain_wins", "ephemeral_none", "no_write"],
+)
+def test_usage_from_message_cache_creation(details, expected_creation):
+    _, _, cache_read, cache_creation = TokensCalculationCallback._usage_from_message(_gen_with_details(details))
+    assert cache_read == 9000
+    assert cache_creation == expected_creation
+
+
+@patch('codemie.agents.callbacks.tokens_callback.llm_service.get_model_cost')
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+def test_on_llm_end_prices_anthropic_ephemeral_writes(mock_update_llm_run, mock_get_model_cost, callback):
+    """ChatAnthropic ephemeral writes are priced as writes, not as plain input."""
+    mock_get_model_cost.return_value = CostConfig(
+        input=0.000003,
+        output=0.000015,
+        cache_read_input_token_cost=0.0000003,
+        cache_creation_input_token_cost=0.00000375,
+    )
+    details = {
+        "cache_read": 9000,
+        "cache_creation": 0,
+        "ephemeral_5m_input_tokens": 1000,
+        "ephemeral_1h_input_tokens": 0,
+    }
+
+    asyncio.run(callback.on_llm_end(response=LLMResult(generations=[[_gen_with_details(details)]]), run_id=uuid4()))
+
+    llm_run = mock_update_llm_run.call_args[1]['llm_run']
+    # 50 input * 3e-6 + 9000 read * 3e-7 + 1000 write * 3.75e-6 + 20 output * 1.5e-5
+    assert llm_run.money_spent == pytest.approx(0.00015 + 0.0027 + 0.00375 + 0.0003)
+    assert llm_run.cached_tokens_creation_cost == pytest.approx(0.00375)
+
+
 @patch('codemie.agents.callbacks.tokens_callback.llm_service.get_model_cost')
 @patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
 @patch('codemie.agents.callbacks.tokens_callback.calculate_token_cost')
@@ -401,6 +485,89 @@ def test_on_llm_error_off_the_litellm_path_keeps_the_local_estimate(
 
     mock_calculate_token_cost.assert_called_once()
     assert mock_update_llm_run.call_args[1]['llm_run'].money_spent == 0.0001
+
+
+@patch('codemie.agents.callbacks.tokens_callback.uses_litellm', return_value=False)
+@patch('codemie.agents.callbacks.tokens_callback.llm_service.get_model_cost')
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+@patch('codemie.agents.callbacks.tokens_callback.calculate_token_cost')
+def test_on_llm_error_counts_anthropic_ephemeral_cache_writes(
+    mock_calculate_token_cost, mock_update_llm_run, mock_get_model_cost, _mock_uses_litellm, callback, mock_model_costs
+):
+    """A failed direct Anthropic stream prices its cache writes as writes, like the success path."""
+    mock_get_model_cost.return_value = mock_model_costs
+    mock_calculate_token_cost.return_value = (0.0001, 0.0, 0.0)
+    details = {
+        "cache_read": 9000,
+        "cache_creation": 0,
+        "ephemeral_5m_input_tokens": 1000,
+        "ephemeral_1h_input_tokens": 0,
+    }
+
+    callback.on_llm_error(
+        error=RuntimeError("stream interrupted"),
+        run_id=UUID('12345678-1234-5678-1234-567812345678'),
+        response=LLMResult(generations=[[_gen_with_details(details)]]),
+    )
+
+    kwargs = mock_calculate_token_cost.call_args.kwargs
+    assert kwargs["cached_tokens"] == 9000
+    assert kwargs["cache_creation_tokens"] == 1000
+
+
+@patch('codemie.agents.callbacks.tokens_callback.uses_litellm', return_value=False)
+@patch('codemie.agents.callbacks.tokens_callback.llm_service.get_model_cost')
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+@patch('codemie.agents.callbacks.tokens_callback.calculate_token_cost')
+def test_on_llm_error_keeps_the_cache_cost_breakdown(
+    mock_calculate_token_cost, mock_update_llm_run, mock_get_model_cost, _mock_uses_litellm, callback, mock_model_costs
+):
+    """A failed call's cache read and write costs reach the request summary, as on the success path."""
+    mock_get_model_cost.return_value = mock_model_costs
+    mock_calculate_token_cost.return_value = (0.0101, 0.0009, 0.00125)
+
+    callback.on_llm_error(
+        error=RuntimeError("stream interrupted"),
+        run_id=UUID('12345678-1234-5678-1234-567812345678'),
+        response=_partial_error_response(),
+    )
+
+    llm_run = mock_update_llm_run.call_args[1]['llm_run']
+    assert llm_run.money_spent == 0.0101
+    assert llm_run.cached_tokens_money_spent == 0.0009
+    assert llm_run.cached_tokens_creation_cost == 0.00125
+
+
+@patch('codemie.agents.callbacks.tokens_callback.uses_litellm', return_value=False)
+@patch('codemie.agents.callbacks.tokens_callback.llm_service.get_model_cost')
+@patch('codemie.agents.callbacks.tokens_callback.request_summary_manager.update_llm_run')
+@patch('codemie.agents.callbacks.tokens_callback.calculate_token_cost')
+def test_on_llm_error_records_cache_only_usage(
+    mock_calculate_token_cost, mock_update_llm_run, mock_get_model_cost, _mock_uses_litellm, callback, mock_model_costs
+):
+    """An Anthropic-native failed call can report only cache buckets; that cache cost is still booked."""
+    mock_get_model_cost.return_value = mock_model_costs
+    mock_calculate_token_cost.return_value = (0.002, 0.0009, 0.00125)
+    message = AIMessage(
+        content="",
+        usage_metadata={
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "input_token_details": {"cache_read": 9000, "cache_creation": 1000},
+        },
+    )
+
+    callback.on_llm_error(
+        error=RuntimeError("stream interrupted"),
+        run_id=UUID('12345678-1234-5678-1234-567812345678'),
+        response=LLMResult(generations=[[ChatGeneration(message=message)]]),
+    )
+
+    kwargs = mock_calculate_token_cost.call_args.kwargs
+    assert kwargs["cached_tokens"] == 9000
+    assert kwargs["cache_creation_tokens"] == 1000
+    assert mock_update_llm_run.call_args[1]['llm_run'].money_spent == 0.002
 
 
 def test_on_llm_error_skips_update_when_no_response(callback):

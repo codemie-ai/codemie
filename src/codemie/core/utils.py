@@ -36,6 +36,7 @@ from codemie_tools.base.file_object import FileObject
 
 from codemie.configs import logger, config
 from codemie.configs.llm_config import CostConfig
+from codemie.core.token_cost import uncached_input_tokens
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.spend.routing import LLMCallClass, uses_litellm
 
@@ -437,8 +438,8 @@ def calculate_token_cost(
     This function calculates the total cost of tokens used in an LLM operation, supporting
     both LangChain format (input_tokens = total) and Claude native format (separate tokens).
 
-    Cache creation cost is only calculated if cache_creation_input_token_cost is configured
-    in the model's CostConfig. If not configured, cache_creation_cost will be 0.
+    Cache creation tokens are priced at cache_creation_input_token_cost when the model's CostConfig
+    sets it, else at the input price, so cache writes are never free.
 
     Args:
         llm_model: LLM Model name
@@ -455,7 +456,7 @@ def calculate_token_cost(
         tuple[float, float, float]: (total_cost, cached_tokens_cost, cache_creation_cost)
             - total_cost: Total cost in USD (prompt + cache_creation + cache_read + output)
             - cached_tokens_cost: Cache read cost only in USD (0 if not configured)
-            - cache_creation_cost: Cache creation cost only in USD (0 if not configured)
+            - cache_creation_cost: Cache creation cost only in USD (at the input price if not configured)
 
     Example:
         >>> from codemie.configs.llm_config import CostConfig
@@ -466,20 +467,8 @@ def calculate_token_cost(
         >>> config_claude = CostConfig(input=0.000003, output=0.000015, cache_creation_input_token_cost=0.00000375)
         >>> total, cached, creation = calculate_token_cost("claude", config_claude, 7, 17, 18504, 37202)
     """
-    # Anthropic-native responses (/v1/messages) report ``input_tokens`` as the
-    # real prompt only, with ``cached_tokens`` and ``cache_creation_tokens``
-    # tracked as separate buckets. OpenAI-compatible responses (/chat/completions,
-    # /responses) instead report ``input_tokens`` as a superset that already
-    # includes both cache buckets, so charging the input rate on the raw value
-    # double-counts the cache-read tokens at the full prompt rate.
-    # Detect the superset case by comparing magnitudes: when ``input_tokens``
-    # is at least ``cached_tokens + cache_creation_tokens`` the extra is the
-    # real prompt (possibly zero when everything was served from cache);
-    # otherwise the value is already pure prompt.
-    if input_tokens >= cached_tokens + cache_creation_tokens:
-        prompt_tokens = input_tokens - cached_tokens - cache_creation_tokens
-    else:
-        prompt_tokens = input_tokens
+    # Charging the input rate on a superset input_tokens would double-count the cache buckets.
+    prompt_tokens = uncached_input_tokens(input_tokens, cached_tokens, cache_creation_tokens)
 
     # Calculate pure prompt tokens cost
     prompt_tokens_cost = prompt_tokens * cost_config.input
@@ -487,14 +476,12 @@ def calculate_token_cost(
     # Calculate output tokens cost
     output_cost = output_tokens * cost_config.output
 
-    # Calculate cache creation tokens (applicable only for Anthropic models)
-    cache_creation_cost = 0.0
-    if (
-        cache_creation_tokens > 0
-        and hasattr(cost_config, 'cache_creation_input_token_cost')
-        and cost_config.cache_creation_input_token_cost is not None
-    ):
-        cache_creation_cost = cache_creation_tokens * cost_config.cache_creation_input_token_cost
+    # Cache writes: the configured write price, else the input price (the tokens were taken out of
+    # prompt_tokens above, so without a price they would cost nothing).
+    cache_creation_rate = getattr(cost_config, 'cache_creation_input_token_cost', None)
+    if cache_creation_rate is None:
+        cache_creation_rate = cost_config.input
+    cache_creation_cost = cache_creation_tokens * cache_creation_rate if cache_creation_tokens > 0 else 0.0
 
     # Calculate cached tokens cost if available and cached tokens are present
     cached_tokens_cost = 0.0
@@ -512,7 +499,6 @@ def calculate_token_cost(
     # Calculate total cost
     total_cost = prompt_tokens_cost + output_cost + cached_tokens_cost + cache_creation_cost
 
-    cache_creation_rate = getattr(cost_config, 'cache_creation_input_token_cost', 0.0) or 0.0
     logger.debug(
         f"Token cost [{llm_model}]: "
         f"Prompt({prompt_tokens}*${cost_config.input:.6f}=${prompt_tokens_cost:.6f}) + "

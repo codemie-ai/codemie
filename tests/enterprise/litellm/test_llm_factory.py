@@ -1017,6 +1017,67 @@ class TestLiteLLMChatOpenAI:
         assert result.generation_info is not None
         assert result.generation_info.get("litellm_cost") == 0.0042
 
+    @pytest.mark.parametrize(
+        "usage_extra, expected_write",
+        [
+            ({"cache_creation_input_tokens": 1000}, 1000),
+            ({"prompt_tokens_details": {"cached_tokens": 9000, "cache_write_tokens": 700}}, 700),
+            ({"cache_creation_input_tokens": 1000, "prompt_tokens_details": {"cache_write_tokens": 700}}, 1000),
+        ],
+    )
+    def test_convert_chunk_stashes_cache_write_tokens(self, usage_extra, expected_write):
+        """The final usage chunk's cache-write count is stashed next to litellm_cost."""
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+        from codemie.enterprise.litellm.llm_factory import LiteLLMChatOpenAI
+
+        instance = self._make_instance()
+        chunk = {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 50,
+                "total_tokens": 150,
+                "cost": 0.0042,
+                **usage_extra,
+            },
+        }
+        with patch.object(LiteLLMChatOpenAI.__bases__[0], "_convert_chunk_to_generation_chunk") as mock_super:
+            mock_super.return_value = ChatGenerationChunk(message=AIMessageChunk(content=""), generation_info=None)
+            result = instance._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {})
+
+        assert result.generation_info["litellm_cost"] == 0.0042
+        assert result.generation_info["litellm_cache_write_tokens"] == expected_write
+
+    def test_convert_chunk_stashes_cache_write_without_cost(self):
+        """A usage chunk with a write count but no cost still carries the count."""
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+        from codemie.enterprise.litellm.llm_factory import LiteLLMChatOpenAI
+
+        instance = self._make_instance()
+        chunk = {"choices": [], "usage": {"prompt_tokens": 100, "cache_creation_input_tokens": 40}}
+        with patch.object(LiteLLMChatOpenAI.__bases__[0], "_convert_chunk_to_generation_chunk") as mock_super:
+            mock_super.return_value = ChatGenerationChunk(message=AIMessageChunk(content=""), generation_info=None)
+            result = instance._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {})
+
+        assert "litellm_cost" not in result.generation_info
+        assert result.generation_info["litellm_cache_write_tokens"] == 40
+
+    def test_convert_chunk_no_cache_write_leaves_info_unchanged(self):
+        """No write count in usage: no litellm_cache_write_tokens key."""
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+        from codemie.enterprise.litellm.llm_factory import LiteLLMChatOpenAI
+
+        instance = self._make_instance()
+        chunk = {"choices": [], "usage": {"prompt_tokens": 100, "cost": 0.5, "prompt_tokens_details": None}}
+        with patch.object(LiteLLMChatOpenAI.__bases__[0], "_convert_chunk_to_generation_chunk") as mock_super:
+            mock_super.return_value = ChatGenerationChunk(message=AIMessageChunk(content=""), generation_info=None)
+            result = instance._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {})
+
+        assert "litellm_cache_write_tokens" not in result.generation_info
+
     def test_convert_chunk_skips_inject_when_no_cost(self):
         """_convert_chunk_to_generation_chunk does not add litellm_cost when usage has no cost."""
         from langchain_core.messages import AIMessageChunk

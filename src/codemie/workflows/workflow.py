@@ -42,6 +42,7 @@ from codemie.chains.base import (
 from codemie.core.dependecies import scoped_llm_context
 from codemie.configs import logger, config
 from codemie.configs.customer_config import customer_config
+from codemie.enterprise.langfuse.dependencies import with_langfuse_cost_callback
 from codemie.enterprise.observability import get_observability_provider
 from codemie.core.exceptions import InterruptedException
 from codemie.workflows.exceptions import CONTRACT_FAILURE_TYPES, FeatureDisabledError, IteratorInputNotFoundError
@@ -1232,10 +1233,10 @@ class WorkflowExecutor:
         provider = get_observability_provider()
 
         if handler := provider.get_callback_handler():
-            if isinstance(handler, list):
-                graph_config["callbacks"].extend(handler)
-            else:
-                graph_config["callbacks"].append(handler)
+            handlers = list(handler) if isinstance(handler, list) else [handler]
+            # The graph config is shared by all nodes; the callback prices each node's own model
+            # captured at on_chat_model_start, so no single llm_model is passed here.
+            graph_config["callbacks"].extend(with_langfuse_cost_callback(handlers, None))
 
         if provider.is_enabled():
             # Create trace context for workflow trace unification

@@ -281,14 +281,32 @@ class LiteLLMChatOpenAI(AzureChatOpenAI):
         if gen_chunk is None:
             return None
         token_usage = chunk.get("usage") if isinstance(chunk, dict) else None
+        # Main's usage_metadata cache_creation feeds spend and message counts; the generation_info
+        # stash below feeds the Langfuse LiteLLM path, which reads only that and never usage_metadata.
         self._with_cache_creation(gen_chunk.message, token_usage)
-        if token_usage and (cost := token_usage.get("cost")) is not None:
-            from langchain_core.outputs import ChatGenerationChunk
+        if not token_usage:
+            return gen_chunk
+        cost = token_usage.get("cost")
+        cache_write = self._stream_cache_write_tokens(token_usage)
+        if cost is None and cache_write is None:
+            return gen_chunk
+        from langchain_core.outputs import ChatGenerationChunk
 
-            info = dict(gen_chunk.generation_info or {})
+        info = dict(gen_chunk.generation_info or {})
+        if cost is not None:
             info["litellm_cost"] = cost
-            return ChatGenerationChunk(message=gen_chunk.message, generation_info=info)
-        return gen_chunk
+        if cache_write is not None:
+            info["litellm_cache_write_tokens"] = cache_write
+        return ChatGenerationChunk(message=gen_chunk.message, generation_info=info)
+
+    @staticmethod
+    def _stream_cache_write_tokens(token_usage: dict) -> int | None:
+        """Cache-write token count of a final streaming usage chunk; langchain_openai drops it."""
+        write = token_usage.get("cache_creation_input_tokens")
+        if write is None:
+            details = token_usage.get("prompt_tokens_details")
+            write = details.get("cache_write_tokens") if isinstance(details, dict) else None
+        return write if isinstance(write, int) and not isinstance(write, bool) else None
 
     def _create_chat_result(self, response: Any, generation_info: dict | None = None):
         result = super()._create_chat_result(response, generation_info)

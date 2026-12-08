@@ -29,6 +29,7 @@ from codemie.core.llm_cache import is_litellm_proxy_cache_hit, is_llm_cache_hit
 from codemie.core.router import CallContext
 from codemie.core.router_chat_model import _iter_header_maps
 from codemie.core.routing_costs import compute_original_cost, is_top_tier, with_counterfactual_costs
+from codemie.core.token_cost import cache_write_tokens
 from codemie.core.utils import calculate_token_cost
 from codemie.service.request_summary_manager import request_summary_manager, LLMRun
 from codemie.service.spend.routing import LLMCallClass, uses_litellm
@@ -154,7 +155,7 @@ class TokensCalculationCallback(AsyncCallbackHandler):
             usage_metadata.get("input_tokens", 0),
             usage_metadata.get("output_tokens", 0),
             details.get("cache_read", 0),
-            details.get("cache_creation", 0),
+            cache_write_tokens(details),
         )
 
     @staticmethod
@@ -477,15 +478,13 @@ class TokensCalculationCallback(AsyncCallbackHandler):
                         f" (x-litellm-cache-key): request_id={self.request_id} model={self.llm_model}"
                     )
                     continue
-                if gen_result.message and gen_result.message.usage_metadata:
-                    usage_metadata: UsageMetadata = gen_result.message.usage_metadata
-                    input_tokens += usage_metadata.get("input_tokens", 0)
-                    output_tokens += usage_metadata.get("output_tokens", 0)
-                    input_token_details = usage_metadata.get("input_token_details", {})
-                    cached_tokens += input_token_details.get("cache_read", 0)
-                    cache_creation_tokens += input_token_details.get("cache_creation", 0)
+                in_t, out_t, read, creation = self._usage_from_message(gen_result)
+                input_tokens += in_t
+                output_tokens += out_t
+                cached_tokens += read
+                cache_creation_tokens += creation
 
-            if not (input_tokens or output_tokens):
+            if not (input_tokens or output_tokens or cached_tokens or cache_creation_tokens):
                 return
 
             # **On the LiteLLM path** a failed call carries a real, measured **zero** (AD-20:
@@ -502,16 +501,16 @@ class TokensCalculationCallback(AsyncCallbackHandler):
             # *is* the authority. These tokens were processed before the call failed and the
             # provider may well have billed them, so zeroing them here would silently drop real
             # cost from every non-LiteLLM deployment.
-            money_spent = 0.0
+            money_spent = cached_tokens_money_spent = cached_tokens_creation_cost = 0.0
             if not uses_litellm(LLMCallClass.CHAT):
                 model_costs = llm_service.get_model_cost(self.llm_model)
-                money_spent, _, _ = calculate_token_cost(
+                money_spent, cached_tokens_money_spent, cached_tokens_creation_cost = calculate_token_cost(
                     llm_model=self.llm_model,
                     cost_config=model_costs,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     cached_tokens=cached_tokens,
-                    cache_creation_tokens=0,
+                    cache_creation_tokens=cache_creation_tokens,
                 )
             llm_run = LLMRun(
                 run_id=str(run_id),
@@ -520,6 +519,8 @@ class TokensCalculationCallback(AsyncCallbackHandler):
                 cached_tokens=cached_tokens,
                 cache_creation_tokens=cache_creation_tokens,
                 money_spent=money_spent,
+                cached_tokens_money_spent=cached_tokens_money_spent,
+                cached_tokens_creation_cost=cached_tokens_creation_cost,
                 llm_model=self.llm_model,
             )
             request_summary_manager.update_llm_run(request_id=self.request_id, llm_run=llm_run)

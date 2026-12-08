@@ -722,3 +722,26 @@ class TestGetRunConfigLangfuseCallbacks:
         assert len(cfg["callbacks"]) == 2
         assert cfg["run_name"] == "TestAgent"
         assert cfg["metadata"] == {"k": "v"}
+
+
+class TestGetRunConfigLangfuseCostCallback:
+    @patch("codemie.agents.utils.get_observability_provider")
+    def test_cost_callback_sits_before_langfuse_handler(self, mock_get_provider):
+        from langfuse.langchain import CallbackHandler
+
+        from codemie.enterprise.langfuse.cost_callback import LangfuseCostCallback
+
+        handler = MagicMock(spec=CallbackHandler)
+        mock_provider = MagicMock()
+        mock_provider.should_trace_request.return_value = True
+        mock_provider.get_callback_handler.return_value = handler
+        mock_provider.is_enabled.return_value = True
+        mock_provider.build_agent_metadata.return_value = {}
+        mock_get_provider.return_value = mock_provider
+        cfg = get_run_config(request=None, llm_model="gpt-test", agent_name="A", conversation_id="c")
+        callbacks = cfg["callbacks"]
+        assert isinstance(callbacks[0], LangfuseCostCallback)
+        assert callbacks[0].llm_model == "gpt-test"
+        assert callbacks[1] is handler
+        assert isinstance(callbacks[2], LangfuseLiteLLMErrorOutputCallback)
+        assert len(callbacks) == 3

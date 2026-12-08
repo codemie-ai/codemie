@@ -26,7 +26,7 @@ All functions gracefully handle cases where LangFuse enterprise package is not a
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import Request
 
@@ -211,6 +211,27 @@ def get_langfuse_callback_handler():
         return None
 
     return service.get_callback_handler()
+
+
+def with_langfuse_cost_callback(handlers: list[Any], llm_model: str | None) -> list[Any]:
+    """Insert LangfuseCostCallback immediately before the Langfuse LangChain CallbackHandler.
+
+    Returns the list untouched when no ``langfuse.langchain.CallbackHandler`` instance is present
+    (no enterprise, Phoenix, noop, Langfuse off) or langfuse is not importable.
+    """
+    try:
+        from langfuse.langchain import CallbackHandler
+    except ImportError:
+        return handlers
+
+    index = next((i for i, h in enumerate(handlers) if isinstance(h, CallbackHandler)), None)
+    if index is None:
+        return handlers
+
+    from codemie.enterprise.langfuse.cost_callback import LangfuseCostCallback
+
+    cost_callback = LangfuseCostCallback(handlers[index], llm_model)
+    return [*handlers[:index], cost_callback, *handlers[index:]]
 
 
 def get_langfuse_trace_context(

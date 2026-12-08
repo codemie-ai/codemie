@@ -1,0 +1,177 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 resolved per check round; stale AC6/AC13 partial notes carried over from the final round."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001: capture model from on_chat_model_start invocation_params per run_id as fallback before llm_model; add workflow-node parity test."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 resolved per check round; stale AC6/AC13 partial notes carried over from the final round."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "reviewer",
+      "rationale": "Commit e3b83a7395 (stream cache-write from final chunk): 0 findings, CR-001 still resolved; stash keeps litellm_cost, final-chunk-only int is not summed by merge_dicts, bool/non-int rejected, callback prefers llm_output and falls back to the stashed count."
+    }
+  ],
+  "reviewed_head": "e3b83a739594b36292d2d6b23487fdace17a17ff",
+  "rounds": [
+    "final",
+    "check",
+    "check-stream-cache-write"
+  ],
+  "rationale": "CR-001 resolved: LangfuseCostCallback now captures each node's model from invocation_params at on_chat_model_start and bills routed, response, started, then configured model, so workflow direct-path calls no longer fall to the default model; parity tests added. No new findings discovered on this round. Follow-up check on the stream cache-write commit: approve, 0 findings.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "billing"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1090,
+      "title": "Workflow cost callback built without a model",
+      "problem": "with_langfuse_cost_callback(handlers, None) gives LangfuseCostCallback no llm_model. For direct-path (non-LiteLLM) workflow generations whose response carries no model and no router resolves one, billed_model is None and get_model_cost(None) prices the default model, while spend uses the configured model. The spec requires the callback to use the same llm_model the builders pass to TokensCalculationCallback.",
+      "impact": "Langfuse cost total can differ from money_spent for workflow runs (AC6 and AC13 partial). Reachability for the no-response-model case was not confirmed, so severity is capped at major.",
+      "recommendation": "Pass the workflow's billed model (same source spend uses) to the cost callback, or resolve the model per node; add a parity test covering the workflow construction.",
+      "status": "resolved",
+      "check_notes": "cost_callback.py:289-293,365 records started model per run_id, billed_model falls back to it before llm_model; cleared on end/error; tests added",
+      "fix": {
+        "change": "cost callback captures model from on_chat_model_start invocation_params per run_id and uses it before llm_model",
+        "test": "tests/enterprise/langfuse/test_cost_callback_parity.py::test_ac6_workflow_node_prices_model_captured_at_chat_model_start"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: LiteLLM non-streaming headers map to cost_details",
+      "status": "pass",
+      "notes": "litellm_header_cost_details; real-handler tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: total equals x-litellm-response-cost; no adjustment keys",
+      "status": "pass",
+      "notes": "_extract_proxy_cost; direct total equals calculate_token_cost"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: streaming split from litellm_cost",
+      "status": "pass",
+      "notes": "litellm_stream_cost_details; missing price gives total only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Anthropic/Vertex cache usage and cost",
+      "status": "pass",
+      "notes": "build_direct_usage folds ephemeral writes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Bedrock input kept with cache keys",
+      "status": "pass",
+      "notes": "input_tokens < read+creation keeps input"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: direct path prices routed/response/configured model",
+      "status": "partial",
+      "notes": "workflow.py:1090 passes llm_model=None; configured model never used for workflows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: usage_metadata and spend unchanged by callback",
+      "status": "pass",
+      "notes": "only generation_info written"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: callback run_inline before Langfuse handler in builders",
+      "status": "pass",
+      "notes": "with_langfuse_cost_callback; registration tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: handler internals drift degrades with warning",
+      "status": "pass",
+      "notes": "_attach_cost never raises"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: no cache tokens leaves Langfuse usage untouched",
+      "status": "pass",
+      "notes": "builders return None"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: LiteLLM without cost gives usage only plus warning",
+      "status": "pass",
+      "notes": "litellm_no_cost branch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: LiteLLM cache-write split from input",
+      "status": "pass",
+      "notes": "build_litellm_usage floors at 0"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: parity with spend",
+      "status": "partial",
+      "notes": "workflow path constructs callback with llm_model=None while spend gets configured model"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new concern placed in new module cost_callback.py with license header, from __future__ annotations, modern union/generic hints; only small wiring edits to large existing files (utils.py +3, workflow.py, dependencies.py); no guide violation found"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credentials logged (warnings log model name and exception only), no hardcoded secrets, no untrusted-input lossy parsing or injection surface seen in the callback"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance AC6 and AC13 are partial: the workflow builder registers the Langfuse cost callback with llm_model=None, so direct-path workflow calls with no response model are priced as the default model (reachability of that path unconfirmed, capped major). 17 candidates dismissed as noise or below the floor; nothing deferred; no lens failed, none truncated.",
+    "confidence": "medium",
+    "risk_flags": [
+      "billing"
+    ]
+  }
+}
