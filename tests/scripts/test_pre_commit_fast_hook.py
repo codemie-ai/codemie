@@ -24,7 +24,7 @@ HOOK = REPO_ROOT / "scripts" / "git-hooks" / "pre_commit.sh"
 PASS_STUB = "#!/usr/bin/env bash\nexit 0\n"
 
 
-def _run_fast_path(tmp_path: Path):
+def _run_fast_path(tmp_path: Path, ruff_changed: str = PASS_STUB):
     repo = tmp_path / "scratch"
     repo.mkdir()
     subprocess.run(["git", "init", "--quiet", "--initial-branch=main"], cwd=repo, check=True)
@@ -42,6 +42,9 @@ def _run_fast_path(tmp_path: Path):
     env = os.environ.copy()
     env["RUFF_CMD"] = f"bash {stub}"
     env["LICENSE_CMD"] = f"bash {stub}"
+    changed = repo / "ruff_changed.sh"
+    changed.write_text(ruff_changed)
+    env["RUFF_CHANGED_CMD"] = f"bash {changed}"
     return subprocess.run(
         ["bash", str(HOOK)],
         cwd=repo,
@@ -70,3 +73,20 @@ def test_source_has_no_pytest_or_sonar_invocation():
             continue
         assert "make sonar-local" not in stripped, f"Found sonar invocation: {line}"
         assert "pytest" not in stripped, f"Found pytest invocation: {line}"
+
+
+def test_new_strict_ruff_issues_fail_the_commit(tmp_path):
+    """EPMCDME-18442: the strict check of the review pipeline runs before the commit, with the same output."""
+    result = _run_fast_path(tmp_path, "#!/usr/bin/env bash\necho 'strict ruff: 1 new issue'\nexit 1\n")
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1, combined
+    assert "strict ruff: 1 new issue" in combined
+    assert "make ruff-changed" in combined
+
+
+def test_a_strict_ruff_check_that_cannot_run_only_warns(tmp_path):
+    result = _run_fast_path(tmp_path, "#!/usr/bin/env bash\necho 'cannot run the check: no origin/main' >&2\nexit 2\n")
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    assert "cannot run the check" in combined
+    assert "skipped" in combined

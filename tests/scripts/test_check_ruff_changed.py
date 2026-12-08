@@ -165,3 +165,50 @@ def test_the_failure_says_why_old_issues_do_not_count(repo, capsys):
     out = capsys.readouterr().out
     assert "1 issue(s) these files already had at the merge base are not counted" in out
     assert "a line this MR edits" in out
+
+
+# RET504 is in the strict set; main had it, then a later main commit rewrote the function (EPMCDME-18442)
+BEFORE = "def total(items):\n    result = sum(items)\n    return result\n"
+AFTER = "def total(items, factor=1):\n    return sum(items) * factor\n"
+
+
+def _main_rewrites_then_branch(repo: Path, branch: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _write(repo, "src/total.py", BEFORE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "total")
+    _write(repo, "src/total.py", AFTER)
+    _git(repo, "commit", "-qam", "rewrite total")
+    _git(repo, "checkout", "-q", "-b", branch)
+
+
+def test_a_gitlab_revert_does_not_count_the_issues_it_restores(repo, capsys):
+    """codemie !5088 (2026-12-07): a GitLab revert ("Revert "<title>"", "This reverts merge request !4528", no commit
+    sha; main squashes) put back `tools_info = ...; return tools_info` and RET504 failed the MR. The reverted commit is
+    found by its title on the target branch; the file before it is a baseline too."""
+    _main_rewrites_then_branch(repo, "revert")
+    _write(repo, "src/total.py", BEFORE)
+    _git(repo, "commit", "-qam", 'Revert "rewrite total"\n\nThis reverts merge request !4528')
+    assert _check(repo) == 0
+    out = capsys.readouterr().out
+    assert "this branch reverts" in out and "(rewrite total)" in out
+
+
+def test_a_git_revert_edited_further_keeps_restored_issues_old_and_new_ones_new(repo, capsys):
+    _main_rewrites_then_branch(repo, "revert-and-edit")
+    _git(repo, "revert", "--no-edit", "main")
+    _write(repo, "src/total.py", BEFORE + "\n\ndef run(cmd):\n    return eval(cmd)\n")
+    _git(repo, "commit", "-qam", "add run")
+    assert _check(repo) == 1
+    out = capsys.readouterr().out
+    assert "S307" in out
+    assert "RET504" not in out
+
+
+def test_an_older_version_that_is_not_the_reverted_one_does_not_count(repo, capsys):
+    """Only the code just before the reverted commit is a baseline, not any version the file ever had."""
+    _main_rewrites_then_branch(repo, "old-version")
+    _write(repo, "src/total.py", BEFORE)
+    _git(repo, "commit", "-qam", "back to the old total")
+    assert _check(repo) == 1
+    assert "src/total.py:3:12: RET504" in capsys.readouterr().out

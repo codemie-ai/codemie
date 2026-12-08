@@ -28,6 +28,9 @@ for what a merge request changes, so old code does not have to be cleaned up fir
 - Rules: `ruff check --select STRICT_SELECT` with the rest of the repository ruff config (per-file-ignores, exclude,
   mccabe and pylint limits). The merge base is linted with its own config, exported from git into a temporary
   directory.
+- Reverts: when the branch reverts a target-branch commit (`git revert`'s "This reverts commit <sha>", or GitLab's
+  `Revert "<title>"` matched by subject), the changed files as they were just before that commit are a second
+  baseline: an issue the restored code had is not new, even when the file is edited further (EPMCDME-18442).
 - New issue: an issue at the head beyond the number of issues with the same rule and message the same file (or the
   file it was renamed from) had at the merge base. Line numbers are not compared, they shift with every edit.
 The ruff executable comes from RUFF_BIN or PATH (`poetry run` puts the locked one on PATH); a version other than the
@@ -52,6 +55,9 @@ from typing import Any
 STRICT_SELECT = "C901,B,SIM,PL,RET,ARG,PTH,UP,S"
 STRICT_SKIP = ("tests/", "test/")
 CONFIG_FILES = ("pyproject.toml", "ruff.toml", ".ruff.toml")
+REVERT_SEARCH_DEPTH = 500
+_REVERT_SHA = re.compile(r"^This reverts commit ([0-9a-f]{7,40})", re.MULTILINE)
+_REVERT_TITLE = re.compile(r'^Revert "(.+)"\s*$')
 _LOCK_RUFF = re.compile(r'^name = "ruff"\s*\nversion = "([0-9][0-9A-Za-z.+-]*)"', re.MULTILINE)
 _VERSION = re.compile(r"(\d+\.\d+\.\d+)")
 
@@ -101,6 +107,39 @@ def changed_python_files(root: Path, merge_base: str) -> list[tuple[str, str]]:
     return pairs
 
 
+def reverted_commits(root: Path, merge_base: str) -> list[tuple[str, str]]:
+    """(sha, subject) of the target-branch commits the branch's own commits revert.
+
+    `git revert` writes "This reverts commit <sha>." A GitLab revert writes `Revert "<title>"` and "This reverts merge
+    request !N" with no sha, and main squashes, so its commit is the latest one on the target branch with that subject
+    (codemie !5088)."""
+    shas, titles = [], []
+    for raw in git(root, "log", "--format=%B%x00", f"{merge_base}..HEAD").split("\0"):
+        body = raw.strip()
+        if not body:
+            continue
+        by_sha = _REVERT_SHA.findall(body)
+        shas += by_sha
+        title = _REVERT_TITLE.match(body.splitlines()[0])
+        if title and not by_sha:
+            titles.append(title.group(1))
+    if titles:
+        for line in git(root, "log", "--format=%H%x00%s", f"-n{REVERT_SEARCH_DEPTH}", merge_base).splitlines():
+            sha, _, subject = line.partition("\0")
+            if subject in titles:
+                shas.append(sha)
+                titles.remove(subject)
+    found = []
+    for sha in dict.fromkeys(shas):
+        try:
+            full = git(root, "rev-parse", "--verify", f"{sha}^{{commit}}").strip()
+            git(root, "rev-parse", "--verify", f"{full}^")
+        except RuntimeError:
+            continue
+        found.append((full, git(root, "log", "-1", "--format=%s", full).strip()))
+    return found
+
+
 def pinned_ruff_version(lock_text: str) -> str | None:
     m = _LOCK_RUFF.search(lock_text)
     return m.group(1) if m else None
@@ -144,11 +183,17 @@ def _key(issue: Issue, path: str) -> tuple[str, str, str]:
     return path, issue.get("code") or "?", issue.get("message") or ""
 
 
-def new_issues(base: list[Issue], head: list[Issue], renamed: dict[str, str]) -> list[Issue]:
+def new_issues(
+    base: list[Issue], head: list[Issue], renamed: dict[str, str], other_bases: list[list[Issue]] | None = None
+) -> list[Issue]:
     """Head issues beyond the count of the same (file, rule, message) at the merge base, in head order.
 
-    `renamed` maps a base path to its head path, so a renamed file keeps its old issues."""
+    `renamed` maps a base path to its head path, so a renamed file keeps its old issues. `other_bases` are more
+    baselines (the code before a reverted commit, same paths as `base`): a key may appear as often as in the baseline
+    that has it most often."""
     budget = Counter(_key(i, renamed.get(i["_path"], i["_path"])) for i in base)
+    for other in other_bases or []:
+        budget |= Counter(_key(i, renamed.get(i["_path"], i["_path"])) for i in other)
     seen: Counter = Counter()
     found = []
     for issue in sorted(head, key=lambda i: (i["_path"], (i.get("location") or {}).get("row") or 0)):
@@ -204,18 +249,30 @@ def report(found: list[Issue], files: int, head_count: int, merge_base: str) -> 
     return lines
 
 
-def strict_new_issues(root: Path, ruff: str, merge_base: str) -> tuple[list[Issue], int, int, int]:
-    """(new issues, changed files, head issue count, base issue count)."""
+def _issues_at(root: Path, ruff: str, rev: str, paths: list[str]) -> list[Issue]:
+    """Strict-rule issues of the paths as they were at rev, linted with that revision's ruff config."""
+    with tempfile.TemporaryDirectory(prefix="ruff-changed-") as tmp:
+        export(root, rev, [*CONFIG_FILES, *paths], Path(tmp))
+        return run_ruff(ruff, Path(tmp), paths)
+
+
+def strict_new_issues(
+    root: Path, ruff: str, merge_base: str
+) -> tuple[list[Issue], int, int, int, list[tuple[str, str]]]:
+    """(new issues, changed files, head issue count, base issue count, reverted commits used as baselines)."""
     pairs = changed_python_files(root, merge_base)
     if not pairs:
-        return [], 0, 0, 0
+        return [], 0, 0, 0, []
     head = run_ruff(ruff, root, [new for _, new in pairs])
     base_paths = [old for old, _ in pairs if old]
-    with tempfile.TemporaryDirectory(prefix="ruff-changed-") as tmp:
-        export(root, merge_base, [*CONFIG_FILES, *base_paths], Path(tmp))
-        base = run_ruff(ruff, Path(tmp), base_paths)
+    base = _issues_at(root, ruff, merge_base, base_paths)
+    reverted = reverted_commits(root, merge_base)
+    # the code a revert restores: each changed file as it was just before the reverted commit (an added file under
+    # its own path, since a revert re-adds what the commit deleted)
+    before_paths = [old or new for old, new in pairs]
+    before = [_issues_at(root, ruff, f"{sha}^", before_paths) for sha, _ in reverted]
     renamed = {old: new for old, new in pairs if old and old != new}
-    return new_issues(base, head, renamed), len(pairs), len(head), len(base)
+    return new_issues(base, head, renamed, before), len(pairs), len(head), len(base), reverted
 
 
 def _version_warning(root: Path, ruff: str) -> None:
@@ -247,10 +304,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         merge_base = a.merge_base or git(root, "merge-base", a.base, "HEAD").strip()
         _version_warning(root, ruff)
-        found, files, head_count, base_count = strict_new_issues(root, ruff, merge_base)
+        found, files, head_count, _, reverted = strict_new_issues(root, ruff, merge_base)
     except (RuntimeError, OSError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"cannot run the check: {exc}\n")
         return 2
+    for sha, subject in reverted:
+        out(f"strict ruff: this branch reverts {sha[:12]} ({subject}); issues the files had before it are not new")
     for line in report(found, files, head_count, merge_base):
         out(line)
     return 1 if found else 0

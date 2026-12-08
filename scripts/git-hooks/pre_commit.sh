@@ -43,11 +43,24 @@ echo "[pre-commit] No formatting changes detected. Running ruff checks and licen
 
 RUFF_CMD="${RUFF_CMD:-poetry run ruff}"
 LICENSE_CMD="${LICENSE_CMD:-poetry run python scripts/license_headers/check_license_headers.py}"
+RUFF_CHANGED_CMD="${RUFF_CHANGED_CMD:-poetry run python scripts/check_ruff_changed.py --base origin/main}"
 
 # 2.a Ruff check (non-mutating)
 if ! $RUFF_CMD check; then
   echo "[pre-commit] Ruff check failed. Please fix linting issues above."
   exit 1
+fi
+
+# 2.a.1 Strict ruff on the files this branch changes, new issues only: the same check as the review pipeline's
+# build step (EPMCDME-16990), so it fails here first (EPMCDME-18442). Exit 2 = it could not run (no origin/main,
+# git or ruff error): warn, do not block the commit.
+changed_rc=0
+$RUFF_CHANGED_CMD || changed_rc=$?
+if [[ $changed_rc -eq 1 ]]; then
+  echo "[pre-commit] Strict ruff check failed (the review pipeline runs the same check). Tip: 'make ruff-changed'."
+  exit 1
+elif [[ $changed_rc -ne 0 ]]; then
+  echo "[pre-commit] Warning: strict ruff check skipped (exit $changed_rc). Run 'make ruff-changed' before pushing."
 fi
 
 # 2.b Apache 2.0 license header check
