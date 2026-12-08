@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-28T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 9,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "One backend constant in activity_taxonomy.py (2 insertions, 1 deletion) plus a new API test and an xfail removal in the separate test-harness repo; no new abstractions." },
+    { "dimension": "file_change_estimate", "reason": "1 modified file in codemie, 1 new and 1 modified test file in codemie-test-harness: 3 files across 2 repos." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

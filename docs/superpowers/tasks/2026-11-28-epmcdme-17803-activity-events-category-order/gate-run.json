@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17803_sort-activity-event-categories",
+  "head": "e6d023ec73cf0a0ba76cf44f8a80789845af92ae",
+  "runner": "poetry",
+  "started_at": "2026-11-28T18:22:05Z",
+  "completed_at": "2026-11-28T18:23:06Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1346,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1355,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 58054,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make build",
+      "exit_code": null,
+      "notes": "No dependency or packaging change."
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test",
+      "exit_code": null,
+      "notes": "Tests are explicit-only in this repo and were not requested."
+    }
+  ],
+  "failures": {}
+}

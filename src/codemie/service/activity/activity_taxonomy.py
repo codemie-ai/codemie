@@ -19,7 +19,8 @@ instead of failing the whole listing. Rows written by older code or other
 emitters can still be in the table, so lookups must be total.
 """
 
-CATEGORIES = ("Budget", "Members", "Settings", "Account")
+# Alphabetical order; it is exposed as-is by the activity-events metadata API.
+CATEGORIES = ("Account", "Budget", "Members", "Settings")
 FALLBACK_CATEGORY = "Other"
 
 EVENT_TAXONOMY: dict[str, tuple[str, str]] = {

@@ -80,6 +80,11 @@ def test_every_taxonomy_entry_resolves_to_a_label_and_a_known_category(event_typ
     assert get_category(event_type) in CATEGORIES
 
 
+def test_categories_are_alphabetical_and_unique():
+    # CATEGORIES is returned as-is by the activity-events metadata API, so a new category must be added in order.
+    assert list(CATEGORIES) == sorted(set(CATEGORIES))
+
+
 def test_event_classes_are_discovered():
     assert {cls.__name__ for cls in ALL_EVENT_CLASSES} >= {"ProjectManagementEvent", "MarketplaceModerationEvent"}
 

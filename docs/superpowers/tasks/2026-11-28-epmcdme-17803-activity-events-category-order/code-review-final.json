@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved; review found 0 findings (compact, confidence low: no spec)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved; review found 0 findings (compact, confidence low: no spec)"
+    }
+  ],
+  "reviewed_head": "e6d023ec73cf0a0ba76cf44f8a80789845af92ae",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran clean (compact profile; acceptance n/a, no spec). Reachability check: only activity_event_service.py:140,161 consume activity_taxonomy.CATEGORIES, as list(); no indexing or zip, and usage_attribution CATEGORIES is an unrelated constant. 0 deferred, 0 dismissed. Confidence is low because no spec existed; ACs 3-4 tests live outside this diff.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run (profile omits standards)."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run (profile omits standards)."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run (profile omits standards)."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran clean (compact profile; acceptance n/a, no spec). Reachability check: only activity_event_service.py:140,161 consume activity_taxonomy.CATEGORIES, as list(); no indexing or zip, and usage_attribution CATEGORIES is an unrelated constant. 0 deferred, 0 dismissed. Confidence is low because no spec existed; ACs 3-4 tests live outside this diff.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
