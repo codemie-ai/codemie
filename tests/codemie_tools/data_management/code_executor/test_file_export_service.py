@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from codemie_tools.base.artifact_publishing import PublishContext, PublishResult
 from codemie_tools.data_management.code_executor.file_export_service import FileExportService
@@ -57,31 +57,3 @@ def test_store_exported_bytes_without_publisher_is_not_delivered():
     assert "report.csv" in result
     assert "not delivered: storage not configured" in result
     assert "sandbox:" not in result
-
-
-def test_collect_single_file_without_owner_returns_none_and_warns():
-    service = FileExportService(user_id="")
-    session = MagicMock()
-
-    with (
-        patch("codemie_tools.data_management.code_executor.file_export_service.FileObject") as file_object_cls,
-        patch("codemie_tools.data_management.code_executor.file_export_service.logger.warning") as warning,
-    ):
-        result = service._collect_single_file(session, "out/report.csv", "/workdir", "/tmp", 1)
-
-    assert result is None
-    file_object_cls.assert_not_called()
-    warning.assert_called_once()
-
-
-def test_export_single_file_publishes_by_path_so_size_is_checked_before_reading(tmp_path):
-    publisher = _publisher(PublishResult(link="sandbox:/v1/files/ENC", name="big.xlsx"))
-    service = FileExportService(user_id=USER_ID, publisher=publisher, publish_context=CTX)
-    session = MagicMock()
-
-    with patch("builtins.open") as opened:
-        result = service._export_single_file(session, "out/big.xlsx", "/work", str(tmp_path), 1)
-
-    assert result == " File 'big.xlsx', URL `sandbox:/v1/files/ENC`"
-    opened.assert_not_called()
-    publisher.publish.assert_called_once_with(CTX, "big.xlsx", path=str(tmp_path / "big.xlsx"))

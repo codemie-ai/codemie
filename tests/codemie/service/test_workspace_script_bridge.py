@@ -253,14 +253,13 @@ class TestSettingsValue:
         assert settings.max_parallel_calls == 2
 
 
-class TestOnlyTheJobsModeHasABridge:
-    def test_the_pooled_sandbox_resolves_off_although_the_component_is_on(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+class TestToolCallingDependsOnlyOnTheFeature:
+    def test_the_bridge_is_on_whatever_the_sandbox_mode_env_says(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("CODE_EXECUTOR_SANDBOX_MODE", "sandbox-shared")
         with patch.object(bridge_module, "customer_config", _fake_customer_config(enabled=True)):
-            assert resolve_tool_calling_settings() is None
-
-    def test_the_jobs_sandbox_resolves_on(self) -> None:
-        with patch.object(bridge_module, "customer_config", _fake_customer_config(enabled=True)):
             assert resolve_tool_calling_settings() is not None
+
+    def test_the_bridge_is_off_when_the_feature_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CODE_EXECUTOR_SANDBOX_MODE", "sandbox-shared")
+        with patch.object(bridge_module, "customer_config", _fake_customer_config(enabled=False)):
+            assert resolve_tool_calling_settings() is None

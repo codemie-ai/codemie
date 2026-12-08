@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Remove the deprecated sandbox-shared (pooled) Code Executor mode so sandbox-jobs is the only mode, handle a legacy CODE_EXECUTOR_SANDBOX_MODE=sandbox-shared value safely, and clean up shared-only modules, tests, docs and release notes.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L: SandboxMode config, CodeExecutorTool dispatch and shared-only helpers, the session stack (session_manager, session_factory, pod_discovery, session_retry, file_upload_service), mixed-purpose file_export_service and llm_sandbox, WorkspaceScriptRunner's inherited shared branch, and the workspace script bridge gate. Bumped to XL because both the Code Executor and the Workspace Script tool are affected. The work is mostly deletion; no new abstractions." },
+    { "dimension": "file_change_estimate", "reason": "About 10 source/doc files modified (models, code_executor_tool, workspace_script_runner, workspace_script_bridge, file_export_service, batch_job_runner docstring, README, default_security_policies.yaml, CHANGELOG, possibly deploy-templates). About 8 test files need rewriting, including a workspace fixture that defaults to SHARED. Around 5 modules and 6 test files get deleted. That is above the XL file range, but the changes are mechanical and live in one package plus two service files, so I scored it XL rather than XXL." },
+    { "dimension": "technical_risk", "reason": "M: there is a direct precedent. The removed pods-isolated value now raises, with a test, and the SAFE alias and the README migration section give a pattern for deprecations. The risks to watch are helpers that the workspace runner inherits, splitting the mixed-purpose modules, config that is validated lazily at each from_env call site, and the sandbox-shared metrics label disappearing for external dashboards. The removal also drops the weaker regex-only security path, so no security-gap bump applies." },
+    { "dimension": "requirements_clarity", "reason": "M: AC4 leaves the handling of a legacy value open (reject, ignore in favour of jobs, or migrate). The env example files were not checked, and EPMCDME-15424 and EPMCDME-12781 are unresolved. The rest of the acceptance criteria are concrete." },
+    { "dimension": "total", "reason": "Total 20 sits on the M/L boundary, and Component Scope is XL, so the borderline rule leans higher. Size stays M because that is what the matrix gives for 20; routing is brainstorming either way. Calibration: this lines up with bundled M example epmcdme-10202 (15). It is lower than L example epmcdme-10401 (22), which had a config migration with schema changes and a new provider." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (Code Executor tool and Workspace Script tool/bridge)"
+  ],
+  "split_recommendation": null
+}

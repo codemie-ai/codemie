@@ -70,12 +70,9 @@ def test_validate_export_paths_traversal_raises(path):
 
 def test_execute_sandbox_blocks_bad_export_path_before_io():
     tool = CodeExecutorTool(file_repository=MagicMock(), user_id="test_user")
-    with (
-        patch.object(tool, "_sandbox_session", side_effect=AssertionError("should not reach session")),
-        patch(
-            "codemie_tools.data_management.code_executor.code_executor_tool.run_via_jobs",
-            side_effect=AssertionError("should not reach jobs I/O"),
-        ),
+    with patch(
+        "codemie_tools.data_management.code_executor.code_executor_tool.run_via_jobs",
+        side_effect=AssertionError("should not reach jobs I/O"),
     ):
         with pytest.raises(ToolException, match="working directory"):
             tool._execute_sandbox("print('hi')", export_files=["../../etc/passwd"])
@@ -95,10 +92,11 @@ def test_execute_sandbox_keeps_export_validation_before_guard_build():
 def test_execute_sandbox_script_blocks_bad_export_path_before_io():
     tool = WorkspaceScriptRunner(file_repository=MagicMock(), user_id="test_user")
     with (
-        patch.object(tool, "_sandbox_session", side_effect=AssertionError("should not reach session")),
         patch.object(tool, "_get_script_content", return_value="print('hi')"),
-        patch.object(tool, "_validate_code_security"),
-        patch.object(tool, "_execute_code_sandbox", side_effect=AssertionError("should not reach execution")),
+        patch(
+            "codemie_tools.data_management.workspace.workspace_script_runner.BatchJobRunner",
+            side_effect=AssertionError("should not reach jobs I/O"),
+        ),
     ):
         with pytest.raises(ToolException, match="working directory"):
             tool._execute_sandbox_script("/workspace/script.py", export_files=["../other_user/secret.txt"])

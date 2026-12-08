@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased] - yyyy-mm-dd
 - [EPMCDME-18122](https://jiraeu.epam.com/browse/EPMCDME-18122) Confluence search now ranks each search leg separately and finds a long page by title or label, and a short page by any of its headings, when the query has extra words; existing Confluence data sources need a full reindex for the heading case
+- [EPMCDME-15425](https://jiraeu.epam.com/browse/EPMCDME-15425) Remove the sandbox-shared Code Executor mode: all runs use sandbox-jobs, a leftover `CODE_EXECUTOR_SANDBOX_MODE=sandbox-shared` resolves to jobs with a warning, the `CODE_EXECUTOR_SESSION_TIMEOUT`, `CODE_EXECUTOR_KEEP_TEMPLATE` and `CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP` variables are removed, and deployments that pinned sandbox-shared must follow the migration checklist in the code_executor README
 - [EPMCDME-9553](https://jiraeu.epam.com/browse/EPMCDME-9553) Confluence data sources are now searchable by page title, header and label; existing Confluence data sources need a full reindex to benefit
 - [MDTUGPT-1218](https://jiraeu.epam.com/browse/MDTUGPT-1218) Implement Conversation Logging to Elasticsearch for User-Assistant Interactions
 - [MDTUGPT-1114](https://jiraeu.epam.com/browse/MDTUGPT-1114) Extend Knowledge Base Upload Feature to Handle Multiple Files

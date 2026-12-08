@@ -12,15 +12,47 @@ The Code Executor Tool provides a secure, isolated sandbox environment for execu
 - **File Upload & Export**: Upload files to sandbox and export generated files with optimized parallel transfer
 - **Resource Management**: Configurable CPU and memory limits
 - **Timeout Protection**: Automatic timeout for infinite loops and long-running operations
-- **Session Management**: Persistent session pooling with health checks
 - **Full Configuration**: Environment variables and programmatic configuration
-- **Kubernetes Integration**: Supports shared-pod and jobs-based sandbox execution modes
+- **Kubernetes Integration**: Every execution runs as its own Kubernetes Job (`sandbox-jobs`)
 
 ## Execution Mode
 
 Code runs in an isolated Kubernetes sandbox pod. `CODE_EXECUTOR_EXECUTION_MODE`
 defaults to `sandbox`, which is the only accepted value, so it does not need to
 be set explicitly.
+
+## Migration: sandbox-shared removed (EPMCDME-15425)
+
+The pooled `sandbox-shared` mode is removed. Every Code Executor and Workspace Script run now goes through
+`sandbox-jobs`: one Kubernetes Job per execution, with the AST always-block layer. Jobs has been the default
+since EPMCDME-14806. Related tickets: EPMCDME-14806, EPMCDME-15424, EPMCDME-12781 (direct HTTP invocation of
+`code_executor` is blocked with 403).
+
+What changes:
+
+- A leftover `CODE_EXECUTOR_SANDBOX_MODE=sandbox-shared` (any case) does not fail. It resolves to
+  `sandbox-jobs` and logs a warning once per process that points to this section. Remove the value from the
+  configuration. Unset, empty or `sandbox-jobs` resolves to jobs without a warning. Any other value still raises
+  `ValueError`.
+- These environment variables are removed and no longer read: `CODE_EXECUTOR_SESSION_TIMEOUT`,
+  `CODE_EXECUTOR_KEEP_TEMPLATE`, `CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP`.
+- The `sandbox_mode="sandbox-shared"` metrics label no longer appears; the `sandbox_mode` label always reports
+  `sandbox-jobs`. Dashboards and alerts that filter on `sandbox-shared` lose their data.
+
+A deployment that pinned `sandbox-shared` must check the following before it upgrades. Skipping them fails at run
+time, not at startup. Without the RBAC verbs a run fails at once with "environment unavailable". If the configured
+RuntimeClass (an empty or `none` value omits it) does not exist, the pod cannot start: the run waits for the pod-start
+budget (the execution timeout plus 60 s, 90 s by default) and fails with a timeout.
+
+1. The executor Role grants batch `jobs`/`jobs/status` create/get/list/watch/delete. The chart's Role grants these only when `features.tools.code_executor.rbac.enabled` is on (in the chart's `values.yaml`, default false).
+2. The RuntimeClass named by `CODE_EXECUTOR_RUNTIME_CLASS_NAME` (default `gvisor`, read in `CodeExecutorConfig.from_env`) exists, together with the tolerations it needs.
+3. `CODE_EXECUTOR_MAX_POD_POOL_SIZE` now caps concurrent executions per replica, and every run starts its own pod. Size it and the namespace quota to match.
+4. Code that uses `exec`/`eval`/`__import__` is now blocked by the AST layer, and files no longer persist between runs.
+5. If `workspaceScriptBridge` is on, script tool calling turns on with the upgrade. Rollout gates 1-9 in the "Rollout gates" section below (deny-all egress first) must be checked before that.
+6. After the upgrade, run the cleanup step for orphaned pooled pods: `kubectl delete pod -n <executor namespace> -l 'app=codemie-executor,!job-name'`. This leaves running Job pods alone; they carry the same `app` label but also `job-name`.
+
+Verify the cleanup with `kubectl get pod -n <executor namespace> -l 'app=codemie-executor,!job-name'`, which must
+return nothing.
 
 ## Migration: `CODE_EXECUTOR_SECURITY_THRESHOLD` semantics changed (EPMCDME-13877)
 
@@ -45,12 +77,8 @@ non-disabled setting and will stop blocking `LOW` and `MEDIUM` severity patterns
 
 Sandbox-escape techniques detected by the AST layer (`exec`, `eval`, `__import__`, `__builtins__`
 access) are blocked at every threshold, including `NONE` and `LOW`, and are unaffected by this change —
-**but only on the `check_security_policy` path** (used by `SandboxMode.JOBS`, and any other caller of
-`check_code_with_ast`). The default `SandboxMode.SHARED` execution path
-(`_validate_code_security` in `code_executor_tool.py`) validates code via the sandbox session's own
-`is_safe()` check, which is regex-only and never invokes the AST layer. For the default sandbox mode,
-`security_threshold` is the only protection against these patterns — the AST layer's always-block
-guarantee does not apply there.
+**but only on the `check_security_policy` path** (used by `SandboxMode.JOBS`, the only execution path,
+and any other caller of `check_code_with_ast`).
 
 ## Configuration
 
@@ -80,10 +108,10 @@ All configuration is managed through environment variables. The tool automatical
 |----------|-------------|-----|
 | `CODE_EXECUTOR_NAMESPACE` | Kubernetes namespace for executor pods | `codemie-code-executor` |
 | `CODE_EXECUTOR_DOCKER_IMAGE` | Docker image for Python execution environment | `codemie/codemie-code-executor:2.58.0` |
-| `CODE_EXECUTOR_MAX_POD_POOL_SIZE` | Maximum number of pods to create dynamically | `5` |
+| `CODE_EXECUTOR_MAX_POD_POOL_SIZE` | Maximum number of concurrent executions per replica; every run starts its own pod | `5` |
 | `CODE_EXECUTOR_POD_NAME_PREFIX` | Prefix for dynamically created pod names | `codemie-executor-` |
-| `CODE_EXECUTOR_SANDBOX_MODE` | Sandbox mode: `sandbox-shared` or `sandbox-jobs` | `sandbox-jobs` |
-| `CODE_EXECUTOR_POD_ANNOTATIONS` | JSON object of string keys and values added as annotations to the Job pod template; `sandbox-jobs` only (ignored in `sandbox-shared`). Applied verbatim and acted on by cluster controllers. For Datadog library injection (`admission.datadoghq.com/python-lib.version`) the admission controller may also need an opt-in pod label (`admission.datadoghq.com/enabled`) or `mutateUnlabelled` / namespace-wide injection; this setting sets annotations only. The injected init container counts against the pod-start budget, and an unreachable library image leaves the pod Pending for the whole ~90 s budget. Applies to Jobs created after restart. The executed script does not get Datadog tracing even with the annotation set: `_build_wrapper_command` starts the script with `env -i` and an explicit allow-list, so the init container's injected variables (`PYTHONPATH`/`LD_PRELOAD`, `DD_*`) never reach the user process | empty (none) |
+| `CODE_EXECUTOR_SANDBOX_MODE` | Sandbox mode: `sandbox-jobs` is the only mode (see the migration section above) | `sandbox-jobs` |
+| `CODE_EXECUTOR_POD_ANNOTATIONS` | JSON object of string keys and values added as annotations to the Job pod template. Applied verbatim and acted on by cluster controllers. For Datadog library injection (`admission.datadoghq.com/python-lib.version`) the admission controller may also need an opt-in pod label (`admission.datadoghq.com/enabled`) or `mutateUnlabelled` / namespace-wide injection; this setting sets annotations only. The injected init container counts against the pod-start budget, and an unreachable library image leaves the pod Pending for the whole ~90 s budget. Applies to Jobs created after restart. The executed script does not get Datadog tracing even with the annotation set: `_build_wrapper_command` starts the script with `env -i` and an explicit allow-list, so the init container's injected variables (`PYTHONPATH`/`LD_PRELOAD`, `DD_*`) never reach the user process | empty (none) |
 
 #### Working Directory
 
@@ -96,7 +124,6 @@ All configuration is managed through environment variables. The tool automatical
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CODE_EXECUTOR_EXECUTION_TIMEOUT` | Code execution timeout in seconds (protects against infinite loops) | `30.0` |
-| `CODE_EXECUTOR_SESSION_TIMEOUT` | Session lifetime in seconds | `300.0` |
 | `CODE_EXECUTOR_DEFAULT_TIMEOUT` | Default operation timeout in seconds | `30.0` |
 
 #### Resource Limits
@@ -123,8 +150,6 @@ All configuration is managed through environment variables. The tool automatical
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CODE_EXECUTOR_VERBOSE` | Enable verbose logging (`true`/`false`) | `false` |
-| `CODE_EXECUTOR_KEEP_TEMPLATE` | Persist template after code execution | `true` |
-| `CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP` | Skip environment setup in sandbox (`true`/`false`) | `false` |
 | `CODE_EXECUTOR_YAML_POLICY_PATH` | Optional path to custom YAML policy file | `""` |
 | `CODE_EXECUTOR_KUBECONFIG_PATH` | Optional kubeconfig path | `""` |
 
@@ -315,14 +340,13 @@ customer-config component `features:workspaceScriptBridge` is enabled. The compo
 - The value in the YAML file is the default when nothing is saved. `FEATURE_WORKSPACE_SCRIPT_BRIDGE=true|false`
   overrides `enabled` in the YAML at load time, only where the component exists in the loaded file; changing
   the file or this variable needs a backend restart.
-- The bridge works in `sandbox-jobs` mode (`CODE_EXECUTOR_SANDBOX_MODE`, the default) **only**. In the pooled
-  `sandbox-shared` mode the component counts as off: the script tool's description has no SDK reference and a script
-  that calls the SDK gets `unavailable`. When it is on in jobs mode, the
+- The bridge runs on the jobs path, the only execution path, and is on whenever its feature flag is on,
+  whatever `CODE_EXECUTOR_SANDBOX_MODE` holds. When it is on, the
   Job deadline (`activeDeadlineSeconds`) widens to `max(execution timeout, timeoutSeconds) + 60s`. The
   tool-call exchange folder is stopped and removed right after the script finishes, before exports and
   changed files are pulled from the Job.
-- **One settings value.** The backend reads the component once per run (`resolve_tool_calling_settings()`, which also
-  checks the sandbox mode) into one frozen value, `ToolCallingSettings` (`run_timeout_seconds`, `max_payload_bytes`,
+- **One settings value.** The backend reads the component once per run (`resolve_tool_calling_settings()`, gated only on the
+  `workspaceScriptBridge` feature) into one frozen value, `ToolCallingSettings` (`run_timeout_seconds`, `max_payload_bytes`,
   `max_parallel_calls`). It builds the run budget and the configuration the SDK gets in the sandbox, and it is the only
   thing passed between the layers, so a new setting for script runs is a field there, its reading and its declaration.
 - **`timeoutSeconds` rules.** One validator reads the value everywhere: a missing, non-numeric, non-positive or

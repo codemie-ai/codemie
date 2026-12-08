@@ -14,9 +14,9 @@
 
 """What one sandbox run learned about itself: the executor capacity it asked for, how it ended and how long it took.
 
-The code that holds the capacity (the Job slots, the shared pod pool) and runs the script marks the facts; the tool
-that started the run reads them afterwards, once. A run marks each fact at most once, however long it waited or however
-often it looked: ``waited`` implies ``requested``, and ``rejected`` implies ``waited``.
+The code that holds the capacity (the Job slots) and runs the script marks the facts; the tool that started
+the run reads them afterwards, once. A run marks each fact at most once, however long it waited or however often it
+looked: ``waited`` implies ``requested``, and ``rejected`` implies ``waited``.
 """
 
 from __future__ import annotations
@@ -51,6 +51,10 @@ class SandboxFailure(ToolException):
     def __init__(self, message: str, outcome: RunOutcome) -> None:
         super().__init__(message)
         self.outcome = outcome
+
+
+def environment_unavailable(detail: str) -> str:
+    return f"The code execution environment is unavailable (this is not a problem with your code): {detail}"
 
 
 class SandboxRunObserver:

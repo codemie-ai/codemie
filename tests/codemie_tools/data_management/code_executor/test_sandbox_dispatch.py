@@ -1,15 +1,13 @@
 # Copyright 2026 EPAM Systems, Inc. ("EPAM")
 # Licensed under the Apache License, Version 2.0
-"""Dispatch tests for CodeExecutorTool._sandbox_session."""
+"""Dispatch tests for CodeExecutorTool: every run goes through sandbox-jobs."""
 
-import inspect
 import json
 import os
-import threading
 import unittest
-from contextlib import contextmanager
 from unittest.mock import ANY, MagicMock, patch
 
+from codemie_tools.base.file_object import FileObject
 from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
 from codemie_tools.data_management.code_executor.job_bridge import JobBridgeOptions, new_job_bridge_options
 from codemie_tools.data_management.code_executor.tool_calling_limits import ToolCallingSettings
@@ -34,65 +32,31 @@ def _denial_marker(payload) -> str:
     return f"__CODEMIE_FS_DENIED__{json.dumps(payload)}\n"
 
 
-class TestSandboxSessionDispatch(unittest.TestCase):
-    def test_shared_mode_routes_through_session_manager(self):
-        tool = _make_tool(SandboxMode.SHARED)
-        fake_session = MagicMock(name="session")
+class TestJobsOnlyDispatch(unittest.TestCase):
+    """Code Executor always runs through sandbox-jobs; there is no shared fallback."""
 
-        with patch.object(tool, "_acquire_session", return_value=(fake_session, 0.1)) as acquire:
-            with tool._sandbox_session("/home/codemie/u") as session:
-                assert session is fake_session
+    def test_print_hi_runs_via_jobs(self):
+        tool = CodeExecutorTool(file_repository=MagicMock(name="file_repository"))
 
-            acquire.assert_called_once_with("/home/codemie/u", None)
+        with patch(
+            "codemie_tools.data_management.code_executor.code_executor_tool.run_via_jobs", return_value="hi"
+        ) as run_via_jobs:
+            out = tool.execute('print("hi")')
 
-    def test_sandbox_helpers_take_no_min_remaining_seconds(self):
-        for helper in (CodeExecutorTool._sandbox_session, CodeExecutorTool._acquire_session):
-            with self.subTest(helper=helper.__name__):
-                assert "min_remaining_seconds" not in inspect.signature(helper).parameters
+        assert out == "hi"
+        run_via_jobs.assert_called_once()
 
-    def test_acquire_session_does_not_pass_min_remaining_seconds_to_get_session(self):
-        tool = _make_tool(SandboxMode.SHARED)
-        fake_session = MagicMock(name="session")
+    def test_dispatch_has_no_shared_fallback(self):
+        assert not hasattr(CodeExecutorTool, "_run_in_sandbox_with_retry")
 
-        with patch("codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager") as manager:
-            manager.return_value.get_session.return_value = fake_session
-            session, _ = tool._acquire_session("/home/codemie/u")
+    def test_environment_unavailable_lives_in_run_observer(self):
+        from codemie_tools.data_management.code_executor.run_observer import environment_unavailable
 
-        assert session is fake_session
-        assert "min_remaining_seconds" not in manager.return_value.get_session.call_args.kwargs
-
-
-class TestExecuteSandboxIntegration(unittest.TestCase):
-    """Verify _execute_sandbox uses the _sandbox_session context manager in SHARED mode."""
-
-    def test_execute_sandbox_uses_session_helper_in_shared_mode(self):
-        tool = _make_tool(SandboxMode.SHARED)
-        fake_session = MagicMock(name="session")
-        fake_session.is_safe.return_value = (True, [])
-        fake_result = MagicMock(exit_code=0, stdout="hello\n", stderr="", plots=[])
-        fake_session.run.return_value = fake_result
-
-        @contextmanager
-        def fake_sandbox_session(workdir, sandbox_run=None):
-            yield fake_session
-
-        with (
-            patch.object(tool, "_sandbox_session", side_effect=fake_sandbox_session) as sb,
-            patch.object(tool, "_get_user_workdir", return_value="/home/codemie/u"),
-            patch.object(tool, "_export_files_from_execution", return_value=[]),
-            patch.object(tool, "_format_execution_result", return_value="hello"),
-        ):
-            out = tool.execute("print('hello')")
-
-        sb.assert_called_once_with("/home/codemie/u", ANY)
-        executed_code = fake_session.run.call_args.args[0]
-        assert "__CODEMIE_FS_DENIED__" in executed_code
-        assert "print('hello')" in executed_code
-        assert "hello" in out
+        assert "unavailable" in environment_unavailable("detail")
 
 
 class TestExecuteSandboxJobsMode(unittest.TestCase):
-    """Verify _execute_sandbox bypasses _sandbox_session in JOBS mode."""
+    """Verify _execute_sandbox runs through BatchJobRunner."""
 
     def test_jobs_mode_calls_batch_job_runner(self):
         tool = _make_tool(SandboxMode.JOBS)
@@ -101,7 +65,6 @@ class TestExecuteSandboxJobsMode(unittest.TestCase):
         with (
             patch("codemie_tools.data_management.code_executor.batch_job_runner.BatchJobRunner") as runner_cls,
             patch.object(tool, "_format_execution_result", return_value="hi") as fmt,
-            patch.object(tool, "_sandbox_session") as sb,
         ):
             runner_cls.return_value.run.return_value = fake_result
             out = tool.execute("print('hi')")
@@ -118,7 +81,6 @@ class TestExecuteSandboxJobsMode(unittest.TestCase):
             "sandbox_run": ANY,
         }
         fmt.assert_called_once_with(fake_result)
-        sb.assert_not_called()
         assert out == "hi"
 
     def test_jobs_mode_delivers_user_input_only_in_the_uploaded_script(self):
@@ -218,6 +180,32 @@ class TestExecuteSandboxJobsMode(unittest.TestCase):
         assert out == "ok"
 
 
+class TestReadInputFileBytes(unittest.TestCase):
+    """Files that already carry content are not re-read by their sandbox path (EPMCDME-15558)."""
+
+    def test_carried_content_is_used_without_re_reading(self):
+        repository = MagicMock()
+        tool = CodeExecutorTool(file_repository=repository, user_id="u")
+        file_object = FileObject(
+            name="skills/foo-12345678/a.py", owner="skill-x", mime_type="text/x-python", content=b"print(1)"
+        )
+
+        result = tool._read_input_file_bytes([file_object])
+
+        repository.read_file.assert_not_called()
+        assert result == {"skills/foo-12345678/a.py": b"print(1)"}
+
+    def test_file_without_content_is_read_from_the_repository(self):
+        repository = MagicMock()
+        repository.read_file.return_value = FileObject(name="a.py", owner="o", mime_type="text/plain", content=b"x")
+        tool = CodeExecutorTool(file_repository=repository, user_id="u")
+
+        result = tool._read_input_file_bytes([FileObject(name="a.py", owner="o", mime_type="text/plain")])
+
+        repository.read_file.assert_called_once_with(file_name="a.py", owner="o", mime_type="text/plain")
+        assert result == {"a.py": b"x"}
+
+
 class TestGuardDenialLogging(unittest.TestCase):
     def test_ignores_customer_forged_markers_from_stdout(self):
         tool = _make_tool(SandboxMode.JOBS)
@@ -302,23 +290,6 @@ class TestGuardDenialLogging(unittest.TestCase):
 
         assert info.call_count == 2
 
-    def test_session_based_validation_logs_created_by_env_on_block(self):
-        from langchain_core.tools import ToolException
-
-        tool = _make_tool(SandboxMode.SHARED)
-        session = MagicMock(name="session")
-        violation = MagicMock()
-        violation.severity.name = "HIGH"
-        violation.description = "blocked import"
-        session.is_safe.return_value = (False, [violation])
-
-        with patch("codemie_tools.data_management.code_executor.code_executor_tool.logger.warning") as warn:
-            with self.assertRaises(ToolException):
-                tool._validate_code_security(session, "import os", user_id="user-1", creator_env="codemie")
-
-        warn.assert_called_once()
-        assert "created_by_env=codemie" in warn.call_args[0][0]
-
     def test_jobs_mode_validation_logs_created_by_env_on_block(self):
         from langchain_core.tools import ToolException
 
@@ -341,7 +312,7 @@ class TestGuardDenialLogging(unittest.TestCase):
         assert "created_by_env=codemie" in warn.call_args[0][0]
 
     def test_rejects_malformed_or_untrusted_stderr_markers(self):
-        tool = _make_tool(SandboxMode.SHARED)
+        tool = _make_tool(SandboxMode.JOBS)
         invalid_payloads = [
             "not-json",
             json.dumps(["open", "../x", "outside_workspace"]),
@@ -406,7 +377,6 @@ class TestWorkspaceScriptRunnerJobsMode(unittest.TestCase):
             patch.object(WorkspaceScriptRunner, "_format_execution_result", return_value="ok"),
             patch.object(WorkspaceScriptRunner, "_store_exported_bytes", return_value=[]),
             patch.object(WorkspaceScriptRunner, "_log_execution_timing", return_value=None),
-            patch.object(WorkspaceScriptRunner, "_sandbox_session") as sb,
         ):
             runner_cls.return_value.run.return_value = fake_result
             out = runner._execute_sandbox_script("script.py")
@@ -424,7 +394,6 @@ class TestWorkspaceScriptRunnerJobsMode(unittest.TestCase):
             "bridge": None,
             "sandbox_run": None,
         }
-        sb.assert_not_called()
         assert out == "ok"
 
     def test_workspace_script_jobs_mode_with_tool_calling_passes_bridge_options(self):
@@ -448,7 +417,6 @@ class TestWorkspaceScriptRunnerJobsMode(unittest.TestCase):
             patch.object(WorkspaceScriptRunner, "_format_execution_result", return_value="ok"),
             patch.object(WorkspaceScriptRunner, "_store_exported_bytes", return_value=[]),
             patch.object(WorkspaceScriptRunner, "_log_execution_timing", return_value=None),
-            patch.object(WorkspaceScriptRunner, "_sandbox_session") as sb,
         ):
             runner_cls.return_value.run.return_value = fake_result
             runner._execute_sandbox_script("script.py")
@@ -457,89 +425,6 @@ class TestWorkspaceScriptRunnerJobsMode(unittest.TestCase):
         assert run_kwargs["bridge"].exchange_dir.startswith(".codemie_bridge/")
         assert run_kwargs["bridge"].settings.run_timeout_seconds == 120.0
         assert {"input_files", "export_files", "workdir", "baseline_hashes"} <= set(run_kwargs)
-        sb.assert_not_called()
-
-    def test_workspace_script_shared_mode_still_uses_sandbox_session(self):
-        from codemie_tools.data_management.workspace.workspace_script_runner import (
-            WorkspaceScriptRunner,
-        )
-
-        runner = _make_workspace_runner(SandboxMode.SHARED)
-
-        fake_session = MagicMock(name="session")
-        fake_session.is_safe.return_value = (True, [])
-        fake_session.run.return_value = MagicMock(exit_code=0, stdout="", stderr="", plots=[])
-
-        @contextmanager
-        def fake_sandbox_session(workdir, sandbox_run=None):
-            yield fake_session
-
-        with (
-            patch.object(WorkspaceScriptRunner, "_sandbox_session", side_effect=fake_sandbox_session) as sb,
-            patch.object(WorkspaceScriptRunner, "_get_user_workdir", return_value="/home/codemie/conv"),
-            patch.object(WorkspaceScriptRunner, "_get_input_file_hashes", return_value={}),
-            patch.object(WorkspaceScriptRunner, "_get_script_content", return_value="print('x')"),
-            patch.object(WorkspaceScriptRunner, "_collect_sandbox_changed_files", return_value=[]),
-            patch.object(WorkspaceScriptRunner, "_export_files_from_execution", return_value=[]),
-            patch.object(WorkspaceScriptRunner, "_format_execution_result", return_value="ok"),
-        ):
-            out = runner._execute_sandbox_script("script.py")
-
-        sb.assert_called_once_with("/home/codemie/conv", None)
-        executed_code = fake_session.run.call_args.args[0]
-        assert "__CODEMIE_FS_DENIED__" in executed_code
-        assert "runpy.run_path" in executed_code
-        assert "script.py" in executed_code
-        assert out == "ok"
-
-
-class TestExecuteCodeSandbox(unittest.TestCase):
-    """_execute_code_sandbox: serial execution under the per-pod lock with the configured timeout."""
-
-    def test_signature_has_no_channel_pre_run_or_timeout(self):
-        parameters = inspect.signature(CodeExecutorTool._execute_code_sandbox).parameters
-
-        assert list(parameters) == ["self", "session", "code"]
-
-    def test_runs_under_the_pod_lock_with_config_timeout(self):
-        tool = _make_tool(SandboxMode.SHARED)
-        session = MagicMock(name="session")
-        session._codemie_pod_name = "pod-1"
-        lock = threading.Lock()
-        locked_during_run: list[bool] = []
-
-        def fake_run(code: str, timeout: float | None = None) -> MagicMock:
-            locked_during_run.append(lock.locked())
-            return MagicMock(exit_code=0)
-
-        session.run.side_effect = fake_run
-
-        with patch("codemie_tools.data_management.code_executor.session_manager.SandboxSessionManager") as manager_cls:
-            manager_cls.return_value._get_or_create_lock.return_value = lock
-            tool._execute_code_sandbox(session, "print(1)")
-
-        manager_cls.return_value._get_or_create_lock.assert_called_once_with("pod-1")
-        assert locked_during_run == [True]
-        assert not lock.locked()
-        assert session.run.call_args.kwargs == {"timeout": tool.config.execution_timeout}
-
-    def test_timeout_raises_tool_exception_reporting_config_timeout(self):
-        from langchain_core.tools import ToolException
-        from llm_sandbox.exceptions import SandboxTimeoutError
-
-        tool = _make_tool(SandboxMode.SHARED)
-        session = MagicMock(name="session")
-        session._codemie_pod_name = "pod-1"
-        session.run.side_effect = SandboxTimeoutError("boom")
-        lock = threading.Lock()
-
-        with patch("codemie_tools.data_management.code_executor.session_manager.SandboxSessionManager") as manager_cls:
-            manager_cls.return_value._get_or_create_lock.return_value = lock
-            with self.assertRaises(ToolException) as ctx:
-                tool._execute_code_sandbox(session, "print(1)")
-
-        assert f"timed out after {tool.config.execution_timeout:g} seconds" in str(ctx.exception)
-        assert not lock.locked()
 
 
 class TestCapacityMetrics(unittest.TestCase):
@@ -578,7 +463,7 @@ class TestCapacityMetrics(unittest.TestCase):
         assert kwargs["dimensions"]["assistant_id"] == "a-1"
 
     def test_a_failed_run_is_reported_too(self):
-        tool = self._tool(SandboxMode.SHARED)
+        tool = self._tool()
         with (
             patch.object(tool, "_execute_sandbox", side_effect=RuntimeError("boom")),
             patch(
@@ -589,7 +474,7 @@ class TestCapacityMetrics(unittest.TestCase):
                 tool.execute("print(1)")
 
         send_run.assert_called_once()
-        assert send_run.call_args.kwargs["sandbox_mode"] == "sandbox-shared"
+        assert send_run.call_args.kwargs["sandbox_mode"] == "sandbox-jobs"
 
     def test_a_jobs_run_hands_the_observer_to_the_job_runner(self):
         tool = self._tool()

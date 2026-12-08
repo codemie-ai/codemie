@@ -14,6 +14,7 @@
 
 """Unit tests for CodeExecutor models."""
 
+import logging
 import os
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,7 @@ import pytest
 from llm_sandbox.security import SecurityIssueSeverity
 from pydantic import ValidationError
 
+from codemie_tools.data_management.code_executor import models
 from codemie_tools.data_management.code_executor.models import (
     CodeExecutorConfig,
     ExecutionMode,
@@ -53,7 +55,6 @@ class TestCodeExecutorConfigDefaults(unittest.TestCase):
         assert config.runtime_class_name == "gvisor"
         assert config.docker_image == "codemie/codemie-code-executor:2.58.0"
         assert config.execution_timeout == 30.0
-        assert config.session_timeout == 300.0
         assert config.default_timeout == 30.0
         assert config.memory_limit == "256Mi"
         assert config.memory_request == "256Mi"
@@ -68,8 +69,6 @@ class TestCodeExecutorConfigDefaults(unittest.TestCase):
         assert config.yaml_policy_path == ""
         assert config.execution_mode == ExecutionMode.SANDBOX
         assert config.verbose is False
-        assert config.keep_template is True
-        assert config.skip_environment_setup is False
         assert config.kubeconfig_path == ""
 
 
@@ -83,14 +82,6 @@ class TestCodeExecutorConfigValidation(unittest.TestCase):
 
         with pytest.raises(ValueError):
             CodeExecutorConfig(execution_timeout=-1)
-
-    def test_session_timeout_must_be_positive(self):
-        """Test that session_timeout must be greater than 0."""
-        with pytest.raises(ValueError):
-            CodeExecutorConfig(session_timeout=0)
-
-        with pytest.raises(ValueError):
-            CodeExecutorConfig(session_timeout=-1)
 
     def test_default_timeout_must_be_positive(self):
         """Test that default_timeout must be greater than 0."""
@@ -323,13 +314,11 @@ class TestCodeExecutorConfigFromEnv(unittest.TestCase):
             os.environ,
             {
                 "CODE_EXECUTOR_EXECUTION_TIMEOUT": "60.0",
-                "CODE_EXECUTOR_SESSION_TIMEOUT": "600.0",
                 "CODE_EXECUTOR_DEFAULT_TIMEOUT": "45.0",
             },
         ):
             config = CodeExecutorConfig.from_env()
             assert config.execution_timeout == 60.0
-            assert config.session_timeout == 600.0
             assert config.default_timeout == 45.0
 
     def test_from_env_resource_limits(self):
@@ -383,14 +372,10 @@ class TestCodeExecutorConfigFromEnv(unittest.TestCase):
             os.environ,
             {
                 "CODE_EXECUTOR_VERBOSE": "true",
-                "CODE_EXECUTOR_KEEP_TEMPLATE": "false",
-                "CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP": "1",
             },
         ):
             config = CodeExecutorConfig.from_env()
             assert config.verbose is True
-            assert config.keep_template is False
-            assert config.skip_environment_setup is True
 
     def test_from_env_kubeconfig_path(self):
         """Test from_env with CODE_EXECUTOR_KUBECONFIG_PATH."""
@@ -446,9 +431,8 @@ class TestCodeExecutorConfigCustomValues(unittest.TestCase):
 
     def test_custom_timeouts(self):
         """Test creating config with custom timeout values."""
-        config = CodeExecutorConfig(execution_timeout=60.0, session_timeout=600.0, default_timeout=45.0)
+        config = CodeExecutorConfig(execution_timeout=60.0, default_timeout=45.0)
         assert config.execution_timeout == 60.0
-        assert config.session_timeout == 600.0
         assert config.default_timeout == 45.0
 
     def test_custom_resource_limits(self):
@@ -708,11 +692,9 @@ class TestSandboxMode(unittest.TestCase):
     """Test suite for SandboxMode enum."""
 
     def test_sandbox_mode_values(self):
-        assert SandboxMode.SHARED.value == "sandbox-shared"
         assert SandboxMode.JOBS.value == "sandbox-jobs"
 
     def test_sandbox_mode_is_string_enum(self):
-        assert isinstance(SandboxMode.SHARED, str)
         assert isinstance(SandboxMode.JOBS, str)
 
 
@@ -722,10 +704,6 @@ class TestSandboxModeValidation(unittest.TestCase):
     def test_default_sandbox_mode_is_jobs(self):
         config = CodeExecutorConfig()
         assert config.sandbox_mode == SandboxMode.JOBS
-
-    def test_sandbox_mode_string_shared(self):
-        config = CodeExecutorConfig(sandbox_mode="sandbox-shared")
-        assert config.sandbox_mode == SandboxMode.SHARED
 
     def test_sandbox_mode_string_jobs(self):
         config = CodeExecutorConfig(sandbox_mode="sandbox-jobs")
@@ -761,11 +739,6 @@ class TestSandboxModeFromEnv(unittest.TestCase):
             config = CodeExecutorConfig.from_env()
             assert config.sandbox_mode == SandboxMode.JOBS
 
-    def test_from_env_reads_sandbox_mode_shared(self):
-        with patch.dict(os.environ, {"CODE_EXECUTOR_SANDBOX_MODE": "sandbox-shared"}, clear=True):
-            config = CodeExecutorConfig.from_env()
-            assert config.sandbox_mode == SandboxMode.SHARED
-
     def test_from_env_invalid_raises(self):
         with patch.dict(os.environ, {"CODE_EXECUTOR_SANDBOX_MODE": "bogus"}, clear=True):
             with pytest.raises(ValueError):
@@ -800,3 +773,64 @@ class TestResourceLimitFields(unittest.TestCase):
         with patch.dict(os.environ, {"CODE_EXECUTOR_MAX_OPEN_FILES": "32"}):
             config = CodeExecutorConfig.from_env()
         assert config.max_open_files == 32
+
+
+@pytest.fixture
+def shared_warning_records(monkeypatch):
+    monkeypatch.setattr(models, "_SHARED_MODE_WARNED", False)
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = _Capture(level=logging.DEBUG)
+    models.logger.addHandler(handler)
+    yield lambda: [r for r in records if r.levelno == logging.WARNING]
+    models.logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("value", ["sandbox-shared", "Sandbox-SHARED"])
+def test_sandbox_shared_resolves_to_jobs_with_warning(value, shared_warning_records):
+    config = CodeExecutorConfig(sandbox_mode=value)
+
+    assert config.sandbox_mode is SandboxMode.JOBS
+    warnings = shared_warning_records()
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "sandbox-shared" in message
+    assert "remove" in message
+    assert "Migration: sandbox-shared removed (EPMCDME-15425)" in message
+    assert "domain=code_executor" in message
+
+
+def test_sandbox_shared_warning_once_per_process(shared_warning_records):
+    with patch.dict(os.environ, {"CODE_EXECUTOR_SANDBOX_MODE": "sandbox-shared"}, clear=True):
+        CodeExecutorConfig.from_env()
+        CodeExecutorConfig.from_env()
+
+    assert len(shared_warning_records()) == 1
+
+
+@pytest.mark.parametrize("value", [None, "", "sandbox-jobs"])
+def test_jobs_or_empty_no_warning(value, shared_warning_records):
+    env = {} if value is None else {"CODE_EXECUTOR_SANDBOX_MODE": value}
+    with patch.dict(os.environ, env, clear=True):
+        config = CodeExecutorConfig.from_env()
+
+    assert config.sandbox_mode is SandboxMode.JOBS
+    assert shared_warning_records() == []
+
+
+@pytest.mark.parametrize("value", ["foo", "pods-isolated"])
+def test_unknown_mode_raises(value):
+    with pytest.raises(ValueError) as exc_info:
+        CodeExecutorConfig(sandbox_mode=value)
+
+    assert "sandbox-jobs" in str(exc_info.value)
+    assert "sandbox-shared" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("field", ["session_timeout", "keep_template", "skip_environment_setup"])
+def test_shared_only_fields_removed(field):
+    assert field not in CodeExecutorConfig.model_fields

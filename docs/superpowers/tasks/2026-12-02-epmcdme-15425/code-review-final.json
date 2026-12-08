@@ -1,0 +1,431 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: check round resolved CR-001..CR-007"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-007 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: check round resolved CR-001..CR-007"
+    }
+  ],
+  "reviewed_head": "be77c148942b3ebdb65da4379d09e270f5b13bf6",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of 4 blocking findings: all resolved on current-source inspection at f5fe46ee (README tool-calling bullet, carried-content upload test re-added, run_observer/batch_job_runner docstrings, license header). 3 advisory fix-set ids (CR-005..CR-007) also resolved; business_review and standards_review carried forward from the final round, and the new tests are left to Stage 7 to run.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change",
+    "config behaviour change (env var alias)",
+    "deployment/migration docs"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/README.md",
+      "line": 299,
+      "title": "README still says tool calling checks sandbox mode",
+      "problem": "The 'One settings value' bullet says resolve_tool_calling_settings() 'also checks the sandbox mode', but this diff removed that check: tool calling is now gated only on the workspaceScriptBridge feature. The README is an AC10 file and still describes the old mode-dependent behaviour.",
+      "impact": "AC10 (docs describe jobs as the only path) is partial. Operators reading it can believe setting sandbox-shared still disables script tool calling, and be surprised when the bridge turns on after the upgrade.",
+      "recommendation": "Reword the \"One settings value\" bullet to say `resolve_tool_calling_settings()` is gated only on the `workspaceScriptBridge` feature, and drop \"which also checks the sandbox mode\".",
+      "status": "resolved",
+      "check_notes": "README.md:299 now says resolve_tool_calling_settings() is gated only on the workspaceScriptBridge feature; no 'sandbox mode' text left in README",
+      "fix": {
+        "change": "README 'One settings value' bullet now says resolve_tool_calling_settings() is gated only on the workspaceScriptBridge feature",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "line": 583,
+      "title": "Carried-content upload test deleted without replacement",
+      "problem": "Deleting test_file_upload_service_content.py removed test_jobs_mode_input_bytes_use_carried_content_without_re_reading (EPMCDME-15558), the only test that a FileObject already carrying content is not re-read from the repository by its sandbox path. _read_input_file_bytes (code_executor_tool.py:570-591) is now the only upload path for both the Code Executor and the Workspace Script runner (workspace_script_runner.py:162), and test_sandbox_dispatch.py:95 patches it out rather than exercising it.",
+      "impact": "A regression that re-reads skill files by sandbox path (EPMCDME-15558) would ship untested on the one remaining upload path. That path is live for every run with input files.",
+      "recommendation": "Re-add the deleted test_jobs_mode_input_bytes_use_carried_content_without_re_reading (from test_file_upload_service_content.py) against CodeExecutorTool._read_input_file_bytes, e.g. in test_sandbox_dispatch.py: a FileObject carrying content returns its bytes and file_repository.read_file is not called.",
+      "status": "resolved",
+      "check_notes": "test_sandbox_dispatch.py TestReadInputFileBytes asserts carried content returned without read_file, and repository read for content-less files; matches code_executor_tool.py:570-591",
+      "fix": {
+        "change": "Restored carried-content and repository-read tests against CodeExecutorTool._read_input_file_bytes",
+        "test": "tests/codemie_tools/data_management/code_executor/test_sandbox_dispatch.py::TestReadInputFileBytes"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/run_observer.py",
+      "line": 17,
+      "title": "run_observer docstring still names shared pod pool",
+      "problem": "run_observer.py is touched by this diff, but its module docstring at line 17 still names 'the Job slots, the shared pod pool' as capacity holders. The pod pool no longer exists. batch_job_runner.py:137 also still says its state 'is independent of SandboxSessionManager', a class this diff deletes.",
+      "impact": "AC10 (docstrings describe jobs as the only path) is partial, which blocks the story. Maintainers are pointed at a capacity holder and a class that no longer exist.",
+      "recommendation": "Reword the module docstring to name only the Job slots as the capacity holder; also drop \"is independent of SandboxSessionManager\" from the BatchJobRunner docstring (batch_job_runner.py:137).",
+      "status": "resolved",
+      "check_notes": "run_observer.py docstring names only the Job slots; batch_job_runner.py:136 SandboxSessionManager sentence removed; no pod pool/SandboxSessionManager hits remain",
+      "fix": {
+        "change": "run_observer module docstring names only the Job slots; BatchJobRunner docstring drops SandboxSessionManager",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_tools/data_management/code_executor/test_package_imports.py",
+      "line": 1,
+      "title": "New test file lacks license header",
+      "problem": "code-quality.md License Headers requires the Apache 2.0 header on new .py files under src/, scripts/ and tests/. The new test_package_imports.py starts directly with imports, while sibling files such as test_models.py carry the header.",
+      "impact": "make license-check fails on the new file, and a documented code-quality rule is not met for the only file this change adds.",
+      "recommendation": "Run make license-fix FILE=tests/codemie_tools/data_management/code_executor/test_package_imports.py, or prepend the Apache 2.0 header used by the sibling test files.",
+      "status": "resolved",
+      "check_notes": "test_package_imports.py now starts with the Apache 2.0 header matching sibling test files",
+      "fix": {
+        "change": "Added Apache 2.0 header to test_package_imports.py",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/README.md",
+      "line": 49,
+      "title": "Migration checklist pins stale line references",
+      "problem": "Checklist items 1, 2 and 5 cite values.yaml:259-260, models.py:391 and README.md:422-440. RUNTIME_CLASS_NAME is read at models.py:384, not 391, and the Rollout gates section starts at README.md:444, not 422.",
+      "impact": "Narrow: a reader following the references lands a few lines off. The workaround is cheap, since the section names are given alongside. Docs only, no behaviour change.",
+      "recommendation": "Replace the line pins with section or symbol names (e.g. 'Rollout gates' section, CODE_EXECUTOR_RUNTIME_CLASS_NAME in from_env).",
+      "status": "resolved",
+      "check_notes": "checklist items 1, 2, 5 now cite values.yaml, CodeExecutorConfig.from_env and the 'Rollout gates' section instead of line pins",
+      "fix": {
+        "change": "Migration checklist cites values.yaml, CodeExecutorConfig.from_env and the Rollout gates section instead of line numbers",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/models.py",
+      "line": 49,
+      "title": "Once-per-process warning flag has no lock",
+      "problem": "_warn_shared_mode_removed (models.py:49-53) does an unlocked check-then-set on the module-global _SHARED_MODE_WARNED.",
+      "impact": "Narrow trigger: only concurrent first construction of CodeExecutorConfig with sandbox-shared set. The worst case is a duplicate WARNING line, against the 'once per process' wording in the README and CHANGELOG.",
+      "recommendation": "Guard the check-then-set with a module-level threading.Lock, or accept and soften the 'once per process' wording.",
+      "status": "resolved",
+      "check_notes": "models.py: check-then-set wrapped in module-level threading.Lock; warning logged outside lock only by the first caller",
+      "fix": {
+        "change": "Once-per-process sandbox-shared warning check-then-set guarded by a module threading.Lock",
+        "test": "tests/codemie_tools/data_management/code_executor/test_models.py"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie_tools/data_management/workspace/test_agent_workspace_toolkit.py",
+      "line": 43,
+      "title": "_patch_bridge_inputs helper no longer called",
+      "problem": "_patch_bridge_inputs lost its sandbox_mode parameter and the edge-case lens reports that no test calls it any more. The toolkit-level check that tool calling follows only the feature flag is gone; the service-level test in test_workspace_script_bridge.py remains.",
+      "impact": "Dead test helper, and a small coverage loss at toolkit level. AC6 is still covered at the service level, so there is no behaviour consequence today.",
+      "recommendation": "Remove the helper, or use it in a toolkit test that asserts tool calling follows the feature flag.",
+      "status": "resolved",
+      "check_notes": "_patch_bridge_inputs removed from test_agent_workspace_toolkit.py; no remaining references under tests/",
+      "fix": {
+        "change": "Removed the unused _patch_bridge_inputs helper from the toolkit tests",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Mode resolution: empty/sandbox-jobs -> jobs; sandbox-shared -> jobs with WARNING; other values raise ValueError",
+      "status": "pass",
+      "notes": "models.py validate_sandbox_mode and _warn_shared_mode_removed; test_models.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Code Executor dispatch always validates security policy then calls run_via_jobs",
+      "status": "pass",
+      "notes": "code_executor_tool.py SandboxMode branch removed"
+    },
+    {
+      "kind": "spec",
+      "item": "Workspace Script tool always uses _execute_sandbox_script_jobs; shared helpers removed",
+      "status": "pass",
+      "notes": "workspace_script_runner.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Workspace Script Bridge tool calling depends only on WORKSPACE_SCRIPT_BRIDGE_FEATURE",
+      "status": "pass",
+      "notes": "workspace_script_bridge.py mode check removed"
+    },
+    {
+      "kind": "spec",
+      "item": "Direct invoke /v1/tools/code_executor/invoke unchanged (403)",
+      "status": "pass",
+      "notes": "routers/tool.py and config.py untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Metrics sandbox_mode label always reports sandbox-jobs",
+      "status": "pass",
+      "notes": "TestCapacityMetrics asserts sandbox-jobs"
+    },
+    {
+      "kind": "spec",
+      "item": "Remove shared-only methods and _POD_LOCK_WAIT_MARGIN_SECONDS / _custom_pod_manifest",
+      "status": "pass",
+      "notes": "deleted in code_executor_tool.py"
+    },
+    {
+      "kind": "spec",
+      "item": "environment_unavailable moves to run_observer.py; session_retry.py deleted",
+      "status": "pass",
+      "notes": "run_observer.py adds it; import updated"
+    },
+    {
+      "kind": "spec",
+      "item": "llm_sandbox.py deleted; patch call and __init__ export removed",
+      "status": "pass",
+      "notes": "deleted and exports updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Delete session_manager, session_factory, pod_discovery, session_retry, file_upload_service, llm_sandbox modules",
+      "status": "pass",
+      "notes": "all six deleted; test_package_imports asserts find_spec is None"
+    },
+    {
+      "kind": "spec",
+      "item": "file_export_service.py keeps only store_exported_bytes and _publish_line",
+      "status": "pass",
+      "notes": "session methods and SandboxSession import removed"
+    },
+    {
+      "kind": "spec",
+      "item": "Remove config fields/env vars session_timeout, keep_template, skip_environment_setup",
+      "status": "pass",
+      "notes": "models.py and README tables updated"
+    },
+    {
+      "kind": "spec",
+      "item": "SandboxMode keeps JOBS only",
+      "status": "pass",
+      "notes": "models.py enum"
+    },
+    {
+      "kind": "spec",
+      "item": "Delete tests covering only removed code",
+      "status": "pass",
+      "notes": "session test files deleted; shared cases removed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: no code path selects/runs shared sandbox; no removed-module imports; tool and runner still import",
+      "status": "pass",
+      "notes": "no SandboxMode.SHARED or removed-module imports outside docs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: unset/empty/sandbox-jobs resolves to jobs with no warning",
+      "status": "pass",
+      "notes": "test_jobs_or_empty_no_warning"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: sandbox-shared resolves to jobs, warns once per process with migration pointer",
+      "status": "pass",
+      "notes": "_SHARED_MODE_WARNED guard; tests for warning and once-per-process"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: any other value still raises ValueError",
+      "status": "pass",
+      "notes": "test_unknown_mode_raises"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: Code Executor run goes through run_via_jobs; mocked print(\"hi\") returns hi",
+      "status": "pass",
+      "notes": "TestJobsOnlyDispatch.test_print_hi_runs_via_jobs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: Workspace Script tool always takes jobs path; bridge tool calling follows feature flag only",
+      "status": "pass",
+      "notes": "TestRunnerIsJobsOnly; TestToolCallingDependsOnlyOnTheFeature"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: direct invoke returns 403 with existing message",
+      "status": "pending-stage-7",
+      "notes": "router and test untouched; test run remains"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: fixtures/helpers forcing SHARED moved to JOBS; metrics assert sandbox-jobs",
+      "status": "pass",
+      "notes": "named test locations updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: deploy templates and env examples do not mention shared mode or removed env vars",
+      "status": "pass",
+      "notes": "no hits in deploy-templates/, docker/; .env example files blocked by search guard, unconfirmed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: README, default_security_policies.yaml and docstrings describe jobs as the only path",
+      "status": "partial",
+      "notes": "run_observer.py:17 names the shared pod pool; README.md:299 says tool calling checks sandbox mode; batch_job_runner.py:137 names SandboxSessionManager"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: README migration section with fallback, removed env vars, metrics label, refs, checklist 1-6",
+      "status": "pass",
+      "notes": "README migration section present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: CHANGELOG Unreleased has an EPMCDME-15425 entry",
+      "status": "pass",
+      "notes": "CHANGELOG.md updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: manual print(\"hi\"), direct invoke 403, orphaned-pod cleanup verified",
+      "status": "pending-stage-7",
+      "notes": "runtime evidence for Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: code-executor-rbac.yaml not changed",
+      "status": "pass",
+      "notes": "not in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: HTTP_BLOCKED_TOOLS and 403 behaviour not changed",
+      "status": "pass",
+      "notes": "not in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: llm-sandbox dependency not removed",
+      "status": "pass",
+      "notes": "pyproject untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: max_pod_pool_size and pod_name_prefix not changed",
+      "status": "pass",
+      "notes": "fields untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: jobs path behaviour not changed",
+      "status": "pass",
+      "notes": "run_via_jobs arguments unchanged"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 commit subjects in the range follow the documented EPMCDME-####: Description format from git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md License Headers: new tests/.../test_package_imports.py has no Apache 2.0 header while every sibling test file has one; rest of the change is mostly deletion"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo; no concrete security issue seen: every execution goes through check_security_policy"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff: lenses saw it in part, and AC9 could not be confirmed for .env.example and standalone/.env.standalone.example (search guard), so confidence is low. 4 blocking (AC10 partial on the run_observer docstring and the README tool-calling note, a deleted carried-content upload test with no replacement, a missing license header on the new test file) and 3 advisory in 7 findings; 0 deferred; 13 dismissed as noise (see code-review-dismissed.local.md); no lens failed and every candidate was checked against source.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "config behaviour change (env var alias)",
+      "deployment/migration docs"
+    ]
+  }
+}

@@ -247,7 +247,7 @@ customEnv:
   # - name: CODE_EXECUTOR_TOLERATIONS
   #   value: '[{"key":"runtime","operator":"Equal","value":"kata-vm-isolation","effect":"NoSchedule"}]'
 
-  # Annotations for Code Executor sandbox Job pods (sandbox-jobs mode only; ignored in sandbox-shared).
+  # Annotations for Code Executor sandbox Job pods (applied to every Job).
   # Applied verbatim to the Job pod template and acted on by cluster controllers, so only the Datadog
   # library-version annotation is covered here. The injected init container and tracer start count
   # against each run's pod-start budget; a library image unreachable from the executor namespace

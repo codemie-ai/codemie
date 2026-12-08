@@ -35,11 +35,10 @@ def standalone_unconfigured(monkeypatch):
 
 def test_code_executor_not_configured_never_touches_cluster(standalone_unconfigured):
     tool = CodeExecutorTool(file_repository=MagicMock(), user_id="u")
-    with patch(f"{MOD}.run_via_jobs") as jobs, patch(f"{MOD}.SandboxSessionManager") as mgr:
+    with patch(f"{MOD}.run_via_jobs") as jobs:
         with pytest.raises(ToolException, match="not configured"):
             tool.execute("print(1)")
     jobs.assert_not_called()
-    mgr.assert_not_called()
 
 
 def test_script_runner_not_configured(standalone_unconfigured):

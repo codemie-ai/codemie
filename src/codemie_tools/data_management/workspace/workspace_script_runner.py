@@ -12,18 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Runs a workspace script in a sandbox: a jobs-mode Job (with the tool-call bridge) or a pooled session."""
+"""Runs a workspace script in a sandbox: a Job (with the tool-call bridge)."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import mimetypes
 import time as _time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from langchain_core.tools import ToolException
 from pydantic import Field
@@ -33,23 +32,17 @@ from codemie_tools.base.file_object import FileObject
 from codemie_tools.data_management.code_executor.batch_job_runner import BatchJobRunner
 from codemie_tools.data_management.code_executor.run_observer import SandboxRunObserver
 from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
-from codemie_tools.data_management.code_executor.file_export_service import FileExportService
 from codemie_tools.data_management.code_executor.job_bridge import JobBridgeOptions
-from codemie_tools.data_management.code_executor.llm_sandbox import is_sandbox_system_file_path
-from codemie_tools.data_management.code_executor.models import ExecutionMode, SandboxMode
+from codemie_tools.data_management.code_executor.models import ExecutionMode
 from codemie_tools.data_management.code_executor.sandbox_guard import build_guarded_workspace_script
 
 logger = logging.getLogger(__name__)
 
 
-def _is_system_output_path(file_path: str) -> bool:
-    return file_path.endswith(".pyc") or is_sandbox_system_file_path(file_path)
-
-
 class WorkspaceScriptRunner(CodeExecutorTool):
     conversation_id: str | None = Field(default=None, exclude=True)
     last_execution_files: list[FileObject] = Field(default_factory=list, exclude=True)
-    #: Script tool calls for this run (jobs mode only); ``None``: the script cannot call tools.
+    #: Script tool calls for this run; ``None``: the script cannot call tools.
     bridge: JobBridgeOptions | None = Field(default=None, exclude=True)
     #: Learns whether the run had to wait for executor capacity or was refused for the lack of it.
     sandbox_run: SandboxRunObserver | None = Field(default=None, exclude=True)
@@ -142,80 +135,12 @@ class WorkspaceScriptRunner(CodeExecutorTool):
 
         raise ToolException(f"Script file '{script_path}' was not provided to the execution workspace")
 
-    def _collect_sandbox_changed_files(
-        self, session: Any, workdir: str, input_file_hashes: dict[str, str]
-    ) -> list[FileObject]:
-        current_snapshot = self._get_sandbox_file_snapshot(session, workdir)
-        changed_paths = [
-            file_path
-            for file_path, content_hash in sorted(current_snapshot.items())
-            if input_file_hashes.get(file_path) != content_hash and not _is_system_output_path(file_path)
-        ]
-
-        if not changed_paths:
-            return []
-
-        export_service = FileExportService(self.user_id)
-        return export_service.collect_files_from_execution(session, changed_paths, workdir)
-
-    def _get_sandbox_file_snapshot(self, session: Any, workdir: str) -> dict[str, str]:
-        snapshot_code = (
-            "import hashlib, json, os\n"
-            f"root = {workdir!r}\n"
-            "snapshot = {}\n"
-            "for current_root, dirs, files in os.walk(root):\n"
-            "    if '__pycache__' in current_root.split(os.sep):\n"
-            "        continue\n"
-            "    for name in files:\n"
-            "        path = os.path.join(current_root, name)\n"
-            "        rel = os.path.relpath(path, root).replace(os.sep, '/')\n"
-            "        if rel.endswith('.pyc'):\n"
-            "            continue\n"
-            "        with open(path, 'rb') as file_handle:\n"
-            "            snapshot[rel] = hashlib.sha256(file_handle.read()).hexdigest()\n"
-            "print('__CODEMIE_FILE_SNAPSHOT__' + json.dumps(snapshot, sort_keys=True))\n"
-        )
-        result = session.run(snapshot_code, timeout=self.config.execution_timeout)
-        if result.exit_code != 0:
-            raise ToolException(f"Failed to inspect sandbox files.\n\n{self._format_execution_result(result)}")
-
-        stdout = result.stdout or ""
-        for line in reversed(stdout.splitlines()):
-            if line.startswith("__CODEMIE_FILE_SNAPSHOT__"):
-                payload = line.removeprefix("__CODEMIE_FILE_SNAPSHOT__")
-                return json.loads(payload)
-
-        return {}
-
     def _execute_sandbox_script(self, script_path: str, export_files: Optional[list[str]] = None) -> str:
         self._ensure_executor_configured()
         user_workdir = self._get_user_workdir()
         self._validate_export_paths(export_files, user_workdir)
 
-        if self.config.sandbox_mode == SandboxMode.JOBS:
-            return self._execute_sandbox_script_jobs(script_path, export_files, user_workdir)
-
-        with self._sandbox_session(user_workdir, self.sandbox_run) as session:
-            input_file_hashes = self._get_input_file_hashes()
-
-            if self.input_files:
-                self._upload_files_to_sandbox(session, self.input_files, user_workdir)
-
-            script_code = self._get_script_content(script_path)
-            self._validate_code_security(session, script_code)
-            wrapper_code = self._build_script_wrapper(script_path, user_workdir)
-
-            result, exec_time = self._execute_code_sandbox(session, wrapper_code)
-            self._log_execution_timing(0.0, exec_time)
-            self._log_guard_denials(result.stdout or "", result.stderr or "", workdir=user_workdir)
-
-            result_text = self._format_execution_result(result)
-            self.last_execution_files = self._collect_sandbox_changed_files(session, user_workdir, input_file_hashes)
-            exported_files = self._export_files_from_execution(session, export_files, user_workdir)
-            if exported_files:
-                result_text += ", ".join(exported_files)
-
-            return result_text
+        return self._execute_sandbox_script_jobs(script_path, export_files, user_workdir)
 
     def _execute_sandbox_script_jobs(
         self, script_path: str, export_files: Optional[list[str]], user_workdir: str

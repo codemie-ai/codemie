@@ -16,9 +16,7 @@
 #
 # So a higher threshold blocks more. Separately from this threshold (including at NONE), the
 # AST layer's hardcoded sandbox-escape detections (exec, eval, __import__, __builtins__) are
-# always on — but only on the check_security_policy path (SandboxMode.JOBS). The default
-# SandboxMode.SHARED path validates via the sandbox session's own is_safe() check and does not
-# invoke the AST layer.
+# always on, on the check_security_policy path used by SandboxMode.JOBS, the only execution path.
 
 version: "1.0"
 

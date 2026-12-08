@@ -7,8 +7,7 @@ rollout gates and limits in the code executor README, section "Workspace Script 
 
 A script in a conversation's or run's workspace, run with the workspace script tool, can call platform tools through
 the module `codemie_runtime_sdk` (protocol version 1). Tool calling is available only while the environment's
-`features:workspaceScriptBridge` setting is on **and** the sandbox runs in jobs mode (the default); otherwise a call raises
-`ToolCallError` with code `unavailable`.
+`features:workspaceScriptBridge` setting is on; otherwise a call raises `ToolCallError` with code `unavailable`.
 
 ```python
 from codemie_runtime_sdk import call_tool, ToolCallError

@@ -22,7 +22,6 @@ from unittest.mock import MagicMock, patch
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
 from codemie.service.agent_workspace_service import AgentWorkspaceService
-from codemie_tools.data_management.code_executor.models import SandboxMode
 from codemie_tools.data_management.code_executor.tool_calling_limits import ToolCallingSettings
 from codemie_tools.data_management.workspace.toolkit import AgentWorkspaceToolkit
 
@@ -38,23 +37,6 @@ def _toolkit(skill_ids=None, user=None):
         conversation_id="c-1",
         user=user or User(id="u-1", name="tester"),
         assistant=assistant,
-    )
-
-
-def _patch_bridge_inputs(feature_enabled: bool, sandbox_mode: SandboxMode):
-    """Patch what resolve_tool_calling_settings reads, so each gate is exercised on its own."""
-    return (
-        patch(
-            "codemie.service.workspace_script_bridge.customer_config",
-            MagicMock(
-                is_feature_enabled=MagicMock(return_value=feature_enabled),
-                get_feature_setting=MagicMock(return_value=None),
-            ),
-        ),
-        patch(
-            "codemie.service.workspace_script_bridge.CodeExecutorConfig.from_env",
-            return_value=SimpleNamespace(sandbox_mode=sandbox_mode),
-        ),
     )
 
 

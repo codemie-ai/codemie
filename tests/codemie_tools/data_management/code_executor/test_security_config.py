@@ -210,8 +210,7 @@ class TestSecurityThresholdIntegration(unittest.TestCase):
     def setUp(self) -> None:
         self.mock_file_repo = MagicMock()
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_tool_uses_config_threshold(self, mock_manager_class):
+    def test_tool_uses_config_threshold(self):
         """Test that CodeExecutorTool uses threshold from config."""
         from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
 
@@ -225,8 +224,7 @@ class TestSecurityThresholdIntegration(unittest.TestCase):
             assert tool.config.security_threshold == SecurityIssueSeverity.MEDIUM
             assert tool.security_policy.severity_threshold == SecurityIssueSeverity.MEDIUM
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_tool_default_threshold_is_high(self, mock_manager_class):
+    def test_tool_default_threshold_is_high(self):
         """CodeExecutorTool defaults to the HIGH (strict) threshold."""
         from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
 

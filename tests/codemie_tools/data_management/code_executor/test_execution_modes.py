@@ -158,8 +158,7 @@ class TestCodeExecutorToolSchemaInitialization(unittest.TestCase):
         assert "code" in tool.args_schema.model_fields
         assert "export_files" in tool.args_schema.model_fields
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_tool_initializes_schema_for_sandbox_mode(self, mock_manager):
+    def test_tool_initializes_schema_for_sandbox_mode(self):
         """Test that tool initializes correct schema for SANDBOX mode."""
         tool = CodeExecutorTool(
             user_id="test_user", execution_mode=ExecutionMode.SANDBOX, file_repository=self.mock_file_repo
@@ -169,8 +168,7 @@ class TestCodeExecutorToolSchemaInitialization(unittest.TestCase):
         assert "code" in tool.args_schema.model_fields
         assert "export_files" in tool.args_schema.model_fields
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_tool_schema_includes_input_file_names(self, mock_manager):
+    def test_tool_schema_includes_input_file_names(self):
         """Test that tool schema includes input file names when provided."""
         file1 = FileObject(name="input.csv", mime_type="text/csv", owner="user")
         file2 = FileObject(name="config.json", mime_type="application/json", owner="user")
@@ -194,33 +192,22 @@ class TestExecutionModeRouting(unittest.TestCase):
     def setUp(self) -> None:
         self.mock_file_repo = MagicMock()
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_sandbox_mode_routes_to_execute_sandbox(self, mock_manager_class):
-        """Test that SANDBOX mode routes to _execute_sandbox."""
-        # Setup mocks
-        mock_manager = MagicMock()
-        mock_session = MagicMock()
-        mock_manager.get_session.return_value = mock_session
-        mock_manager._get_available_pod_name.return_value = "test-pod"
-        mock_manager_class.return_value = mock_manager
-
-        mock_session.is_safe.return_value = (True, [])
-        mock_result = MagicMock()
-        mock_result.stdout = "Sandbox execution result"
-        mock_result.stderr = ""
-        mock_result.exit_code = 0
-        mock_session.run.return_value = mock_result
-
+    def test_sandbox_mode_routes_to_execute_sandbox(self):
+        """SANDBOX mode runs the code through run_via_jobs."""
         tool = CodeExecutorTool(
             user_id="test_user", execution_mode=ExecutionMode.SANDBOX, file_repository=self.mock_file_repo
         )
-        tool.config = tool.config.model_copy(update={"sandbox_mode": SandboxMode.SHARED})
+        tool.config = tool.config.model_copy(update={"sandbox_mode": SandboxMode.JOBS})
 
-        with patch.object(tool, '_get_available_pod_name', return_value="test-pod"):
+        with patch(
+            "codemie_tools.data_management.code_executor.code_executor_tool.run_via_jobs",
+            return_value="Sandbox execution result",
+        ) as run_via_jobs:
             result = tool.execute(code="print('hello')")
 
-            mock_session.run.assert_called_once()
-            assert "Sandbox execution result" in result
+        run_via_jobs.assert_called_once()
+        assert "print('hello')" in run_via_jobs.call_args.args[1]
+        assert "Sandbox execution result" in result
 
 
 class TestSchemaFieldDescriptions(unittest.TestCase):
@@ -278,8 +265,7 @@ class TestExecutionModeConfiguration(unittest.TestCase):
 
         assert tool.config.execution_mode == ExecutionMode.SANDBOX
 
-    @patch('codemie_tools.data_management.code_executor.code_executor_tool.SandboxSessionManager')
-    def test_security_policy_only_initialized_for_both_modes(self, mock_manager):
+    def test_security_policy_only_initialized_for_both_modes(self):
         """Test that security policy is initialized for sandbox mode."""
         # Test SANDBOX mode
         tool_sandbox = CodeExecutorTool(

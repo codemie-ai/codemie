@@ -16,7 +16,7 @@ process therefore exits naturally so `ttlSecondsAfterFinished` reaps the
 Job, while `activeDeadlineSeconds` is the hard wall-clock kill switch.
 
 A process-wide BoundedSemaphore caps concurrent Jobs at
-config.max_pod_pool_size, matching the ephemeral pods path.
+config.max_pod_pool_size.
 """
 
 import base64
@@ -133,8 +133,7 @@ class JobResult:
 class BatchJobRunner:
     """Process-wide singleton that submits one V1Job per execution.
 
-    The semaphore caps concurrent Jobs at config.max_pod_pool_size. State
-    is independent of SandboxSessionManager.
+    The semaphore caps concurrent Jobs at config.max_pod_pool_size.
     """
 
     _instance: Optional["BatchJobRunner"] = None
@@ -606,8 +605,7 @@ class BatchJobRunner:
     def _exec(self, pod_name: str, command: List[str], stdin: Optional[bytes] = None) -> bytes:
         """Run a command in the executor container via exec, return stdout bytes.
 
-        Mirrors the proven write_stdin/EOF pattern used by `llm_sandbox._copy_to_container`
-        so tar uploads terminate cleanly. Raises ToolException on non-zero exit.
+        Uses the write_stdin/EOF pattern so tar uploads terminate cleanly. Raises ToolException on non-zero exit.
         """
         core = self.client_manager.get_client()
         resp = stream(

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from codemie.configs import config
 from codemie.configs.customer_config import customer_config
-from codemie_tools.data_management.code_executor.models import CodeExecutorConfig, SandboxMode
 from codemie_tools.data_management.code_executor.tool_calling_limits import (
     ToolCallingSettings,
     normalize_max_parallel_calls,
@@ -31,14 +30,11 @@ WORKSPACE_SCRIPT_BRIDGE_FEATURE = "workspaceScriptBridge"
 def resolve_tool_calling_settings() -> ToolCallingSettings | None:
     """The settings of a script run with tool calling, or ``None`` when tool calling is off.
 
-    It is on only when the component is enabled **and** the sandbox runs in jobs mode: the bridge exists only there
-    (a pooled sandbox has none, and advertising an SDK that cannot work would only mislead the model). Customer config
-    is read here and nowhere else. A missing or invalid value falls back to its default and an oversized one is
+    It is on exactly when the ``workspaceScriptBridge`` feature is enabled. Customer config is read here and nowhere
+    else. A missing or invalid value falls back to its default and an oversized one is
     clamped (see the ``normalize_*`` functions); neither turns the feature off.
     """
     if not customer_config.is_feature_enabled(WORKSPACE_SCRIPT_BRIDGE_FEATURE):
-        return None
-    if CodeExecutorConfig.from_env().sandbox_mode != SandboxMode.JOBS:
         return None
     return ToolCallingSettings(
         run_timeout_seconds=normalize_run_timeout(

@@ -21,6 +21,7 @@ in a secure, isolated Kubernetes environment.
 
 import json
 import os
+import threading
 from enum import Enum
 from typing import Optional
 
@@ -38,11 +39,27 @@ class ExecutionMode(str, Enum):
     SANDBOX = "sandbox"
 
 
-class SandboxMode(str, Enum):
-    """Sandbox execution mode for code execution."""
+_SHARED_MODE_WARNED: bool = False
+_SHARED_MODE_WARNED_LOCK = threading.Lock()
 
-    SHARED = "sandbox-shared"
+
+class SandboxMode(str, Enum):
+    """Sandbox execution mode for code execution. Jobs is the only mode."""
+
     JOBS = "sandbox-jobs"
+
+
+def _warn_shared_mode_removed() -> None:
+    global _SHARED_MODE_WARNED  # noqa: PLW0603 - once-per-process flag, guarded by a lock
+    with _SHARED_MODE_WARNED_LOCK:
+        if _SHARED_MODE_WARNED:
+            return
+        _SHARED_MODE_WARNED = True
+    logger.warning(
+        "sandbox_mode=sandbox-shared is no longer supported, resolving to sandbox-jobs: "
+        "remove CODE_EXECUTOR_SANDBOX_MODE=sandbox-shared from the configuration. "
+        "Migration: sandbox-shared removed (EPMCDME-15425), domain=code_executor"
+    )
 
 
 class CodeExecutorConfig(CodeMieToolConfig):
@@ -92,12 +109,6 @@ class CodeExecutorConfig(CodeMieToolConfig):
     execution_timeout: float = Field(
         default=30.0,
         description="Code execution timeout in seconds (protects against infinite loops)",
-        gt=0,
-    )
-
-    session_timeout: float = Field(
-        default=300.0,
-        description="Session lifetime in seconds",
         gt=0,
     )
 
@@ -157,10 +168,10 @@ class CodeExecutorConfig(CodeMieToolConfig):
         description="Environment identifier of the backend instance that created this executor pod/Job (from ENV env var)",
     )
 
-    # Dynamic pod pool configuration
+    # Concurrency and Job naming
     max_pod_pool_size: int = Field(
         default=5,
-        description="Maximum number of pods to create dynamically in the pool",
+        description="Maximum number of concurrent executions (Jobs) per replica. The name is kept for backward compatibility; there is no pod pool",
         gt=0,
     )
 
@@ -199,9 +210,7 @@ class CodeExecutorConfig(CodeMieToolConfig):
         "HIGH: strict, blocks LOW, MEDIUM and HIGH severity patterns. "
         "Separately from this threshold (including at NONE), the AST layer's hardcoded "
         "sandbox-escape detections (exec, eval, __import__, __builtins__) are always on — "
-        "but only on the check_security_policy path (SandboxMode.JOBS); the default "
-        "SandboxMode.SHARED path validates via the sandbox session's own is_safe() check "
-        "and does not invoke the AST layer.",
+        "on the check_security_policy path used for every execution.",
     )
 
     yaml_policy_path: str = Field(
@@ -219,23 +228,12 @@ class CodeExecutorConfig(CodeMieToolConfig):
 
     sandbox_mode: SandboxMode = Field(
         default=SandboxMode.JOBS,
-        description="Sandbox execution mode: 'sandbox-shared' (pooled long-lived pods), "
-        "or 'sandbox-jobs' (one K8s Job per execution, default).",
+        description="Sandbox execution mode: 'sandbox-jobs' (one K8s Job per execution), the only supported mode.",
     )
 
     verbose: bool = Field(
         default=False,
         description="Enable verbose logging",
-    )
-
-    keep_template: bool = Field(
-        default=True,
-        description="Persist template after code execution",
-    )
-
-    skip_environment_setup: bool = Field(
-        default=False,
-        description="Skip environment setup in sandbox",
     )
 
     kubeconfig_path: str = Field(
@@ -277,11 +275,11 @@ class CodeExecutorConfig(CodeMieToolConfig):
         if isinstance(v, str):
             v_lower = v.lower()
             if v_lower == "sandbox-shared":
-                return SandboxMode.SHARED
-            elif v_lower == "sandbox-jobs":
+                _warn_shared_mode_removed()
                 return SandboxMode.JOBS
-            else:
-                raise ValueError(f"Invalid sandbox_mode: {v}. Must be 'sandbox-shared' or 'sandbox-jobs'")
+            if v_lower == "sandbox-jobs":
+                return SandboxMode.JOBS
+            raise ValueError(f"Invalid sandbox_mode: {v}. Must be 'sandbox-jobs'")
 
         raise ValueError(f"Invalid sandbox_mode type: {type(v)}")
 
@@ -377,7 +375,6 @@ class CodeExecutorConfig(CodeMieToolConfig):
                 of string keys and values (optional, default: none, sandbox-jobs mode only)
             CODE_EXECUTOR_DOCKER_IMAGE: Docker image
             CODE_EXECUTOR_EXECUTION_TIMEOUT: Execution timeout in seconds
-            CODE_EXECUTOR_SESSION_TIMEOUT: Session timeout in seconds
             CODE_EXECUTOR_DEFAULT_TIMEOUT: Default timeout in seconds
             CODE_EXECUTOR_MEMORY_LIMIT: Memory limit
             CODE_EXECUTOR_MEMORY_REQUEST: Memory request
@@ -385,7 +382,7 @@ class CodeExecutorConfig(CodeMieToolConfig):
             CODE_EXECUTOR_CPU_REQUEST: CPU request
             CODE_EXECUTOR_EPHEMERAL_STORAGE_LIMIT: Ephemeral storage limit (default: 1Gi)
             CODE_EXECUTOR_EPHEMERAL_STORAGE_REQUEST: Ephemeral storage request (default: 1Gi)
-            CODE_EXECUTOR_MAX_POD_POOL_SIZE: Maximum number of pods to create dynamically
+            CODE_EXECUTOR_MAX_POD_POOL_SIZE: Maximum number of concurrent executions (Jobs) per replica
             CODE_EXECUTOR_POD_NAME_PREFIX: Prefix for dynamically created pod names
             CODE_EXECUTOR_RUN_AS_USER: User ID
             CODE_EXECUTOR_RUN_AS_GROUP: Group ID
@@ -393,10 +390,9 @@ class CodeExecutorConfig(CodeMieToolConfig):
             CODE_EXECUTOR_SECURITY_THRESHOLD: Security policy threshold (NONE/LOW/MEDIUM/HIGH or 0/1/2/3; SAFE accepted as deprecated alias for NONE)
             CODE_EXECUTOR_YAML_POLICY_PATH: Path to custom YAML security policy file (optional)
             CODE_EXECUTOR_VERBOSE: Enable verbose logging (true/false)
-            CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP: Skip environment setup (true/false)
             CODE_EXECUTOR_KUBECONFIG_PATH: Path to kubeconfig file (optional, takes priority over in-cluster config)
-            CODE_EXECUTOR_SANDBOX_MODE: Sandbox mode (sandbox-shared/sandbox-jobs,
-                default: sandbox-jobs)
+            CODE_EXECUTOR_SANDBOX_MODE: Sandbox mode (sandbox-jobs; the removed
+                sandbox-shared value resolves to sandbox-jobs with a warning)
             CODE_EXECUTOR_MAX_THREADS: Max threads per execution (default: 64)
             CODE_EXECUTOR_MAX_OPEN_FILES: Max open files per execution (default: 256)
 
@@ -417,7 +413,6 @@ class CodeExecutorConfig(CodeMieToolConfig):
             pod_annotations=os.getenv("CODE_EXECUTOR_POD_ANNOTATIONS", ""),
             docker_image=os.getenv("CODE_EXECUTOR_DOCKER_IMAGE", "codemie/codemie-code-executor:2.58.0"),
             execution_timeout=float(os.getenv("CODE_EXECUTOR_EXECUTION_TIMEOUT", "30.0")),
-            session_timeout=float(os.getenv("CODE_EXECUTOR_SESSION_TIMEOUT", "300.0")),
             default_timeout=float(os.getenv("CODE_EXECUTOR_DEFAULT_TIMEOUT", "30.0")),
             memory_limit=os.getenv("CODE_EXECUTOR_MEMORY_LIMIT", "256Mi"),
             memory_request=os.getenv("CODE_EXECUTOR_MEMORY_REQUEST", "256Mi"),
@@ -433,8 +428,6 @@ class CodeExecutorConfig(CodeMieToolConfig):
             security_threshold=os.getenv("CODE_EXECUTOR_SECURITY_THRESHOLD", "HIGH"),
             yaml_policy_path=os.getenv("CODE_EXECUTOR_YAML_POLICY_PATH", ""),
             verbose=str_to_bool(os.getenv("CODE_EXECUTOR_VERBOSE", "false")),
-            keep_template=str_to_bool(os.getenv("CODE_EXECUTOR_KEEP_TEMPLATE", "true")),
-            skip_environment_setup=str_to_bool(os.getenv("CODE_EXECUTOR_SKIP_ENVIRONMENT_SETUP", "false")),
             kubeconfig_path=os.getenv("CODE_EXECUTOR_KUBECONFIG_PATH", ""),
             sandbox_mode=os.getenv("CODE_EXECUTOR_SANDBOX_MODE", "sandbox-jobs"),
             max_threads=int(os.getenv("CODE_EXECUTOR_MAX_THREADS", "64")),

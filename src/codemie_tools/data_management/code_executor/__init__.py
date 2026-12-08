@@ -26,16 +26,14 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
-    from codemie_tools.data_management.code_executor.llm_sandbox import apply_llm_sandbox_patch
     from codemie_tools.data_management.code_executor.models import CodeExecutorConfig, ExecutionMode
 
-__all__ = ["CodeExecutorConfig", "CodeExecutorTool", "ExecutionMode", "apply_llm_sandbox_patch"]
+__all__ = ["CodeExecutorConfig", "CodeExecutorTool", "ExecutionMode"]
 
 _EXPORTS: dict[str, str] = {
     "CodeExecutorConfig": "models",
     "CodeExecutorTool": "code_executor_tool",
     "ExecutionMode": "models",
-    "apply_llm_sandbox_patch": "llm_sandbox",
 }
 
 
