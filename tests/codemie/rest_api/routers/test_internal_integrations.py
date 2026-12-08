@@ -224,10 +224,10 @@ def _body(**over) -> bytes:
     return json.dumps(body).encode()
 
 
-def _sign(key, body: bytes, *, principal="u1", nonce=None, ts=None, method="POST", path=PATH, app="control-plane"):
+def _sign(key, body: bytes, *, principal="u1", nonce=None, ts=None, method="POST", app="control-plane"):
     nonce = nonce or str(uuid.uuid4())
     ts = ts or str(int(time.time()))
-    message = "\n".join([nonce, ts, principal, method, path, hashlib.sha256(body).hexdigest()]).encode()
+    message = "\n".join([nonce, ts, principal, method, hashlib.sha256(body).hexdigest()]).encode()
     pss = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32)
     return {
         "X-CP-App": app,
@@ -301,6 +301,15 @@ def test_the_answer_does_not_open_for_another_alias_or_setting(client, ready, st
         open_sealed(sealed, cp_key, _aad(headers, json.loads(body), alias="other"))
     with pytest.raises(InvalidTag):
         open_sealed(sealed, cp_key, _aad(headers, json.loads(body), setting_id="id-other"))
+
+
+def test_a_signed_call_is_served_under_a_root_path(client, ready, stored, cp_key):
+    body = _body()
+    rooted = TestClient(client.app, root_path="/code-assistant-api", raise_server_exceptions=False)
+
+    response = rooted.post(PATH, content=body, headers=_sign(cp_key, body))
+
+    assert response.status_code == 200, response.text
 
 
 def test_a_release_is_recorded_with_run_and_never_the_values(client, ready, stored, cp_key):
@@ -484,13 +493,12 @@ def test_signed_by_another_key_is_a_bare_401(client, ready, stored, cp_key, othe
     assert ready.events == []
 
 
-def test_tampered_body_principal_or_path_is_401(client, ready, stored, cp_key):
+def test_tampered_body_or_principal_is_401(client, ready, stored, cp_key):
     body = _body()
     headers = _sign(cp_key, body)
 
     assert client.post(PATH, content=_body(project="other"), headers=headers).status_code == 401
     assert client.post(PATH, content=body, headers=headers | {"X-CP-Principal": "u2"}).status_code == 401
-    assert client.post(PATH, content=body, headers=_sign(cp_key, body, path="/v1/other")).status_code == 401
 
 
 def test_expired_timestamp_is_401(client, ready, stored, cp_key):
@@ -604,6 +612,6 @@ def test_loopback_bind_key_does_not_open_the_endpoint(client, ready, stored):
 def test_valid_signature_authenticates_no_other_route(client, ready, cp_key):
     path = "/v1/settings/project"
 
-    response = client.get(path, headers=_sign(cp_key, b"", method="GET", path=path))
+    response = client.get(path, headers=_sign(cp_key, b"", method="GET"))
 
     assert response.status_code == 401

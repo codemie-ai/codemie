@@ -60,7 +60,9 @@ class VerifiedControlPlaneRequest(BaseModel):
 
 
 class SignedRequestParts(BaseModel):
-    """What the Control Plane signs: its headers' nonce, timestamp and principal, and the method, path and body."""
+    """What the Control Plane signs: its headers' nonce, timestamp and principal, and the method and body.
+
+    Not the path: behind an ingress or a root path the one the Control Plane calls differs from the one served here."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -68,14 +70,11 @@ class SignedRequestParts(BaseModel):
     timestamp: str
     principal: str
     method: str
-    path: str
     body: bytes
 
     def canonical(self) -> bytes:
         body_hash = hashlib.sha256(self.body).hexdigest()
-        return "\n".join(
-            [self.nonce, self.timestamp, self.principal, self.method.upper(), self.path, body_hash]
-        ).encode("utf-8")
+        return "\n".join([self.nonce, self.timestamp, self.principal, self.method.upper(), body_hash]).encode("utf-8")
 
 
 class NonceStore:
@@ -132,7 +131,7 @@ class ControlPlaneRequestVerifier:
         return path
 
     def verify(
-        self, key_path: Path, headers: Mapping[str, str], method: str, path: str, body: bytes
+        self, key_path: Path, headers: Mapping[str, str], method: str, body: bytes
     ) -> VerifiedControlPlaneRequest:
         nonce = headers.get("X-CP-Nonce")
         timestamp = headers.get("X-CP-Timestamp")
@@ -146,9 +145,7 @@ class ControlPlaneRequestVerifier:
             crypto = self._crypto(key_path)
         except (OSError, ValueError):
             raise self._rejected("key_unusable") from None
-        signed = SignedRequestParts(
-            nonce=nonce, timestamp=timestamp, principal=principal, method=method, path=path, body=body
-        )
+        signed = SignedRequestParts(nonce=nonce, timestamp=timestamp, principal=principal, method=method, body=body)
         if not crypto.verify(signature, signed.canonical()):
             raise self._rejected("bad_signature")
         if not self._nonces.remember(nonce):

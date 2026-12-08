@@ -32,7 +32,6 @@ from codemie.service.internal_requests.base import (
     ControlPlaneRequestVerifier,
 )
 
-PATH = "/v1/internal/integrations/resolve"
 BODY = b'{"project":"demo"}'
 
 
@@ -42,7 +41,7 @@ def _public_pem(key) -> bytes:
 
 def _headers(key, *, principal="u1", nonce=None, timestamp=None, app="control-plane", body=BODY) -> dict[str, str]:
     nonce, timestamp = nonce or str(uuid.uuid4()), timestamp or str(int(time.time()))
-    text = "\n".join([nonce, timestamp, principal, "POST", PATH, hashlib.sha256(body).hexdigest()]).encode()
+    text = "\n".join([nonce, timestamp, principal, "POST", hashlib.sha256(body).hexdigest()]).encode()
     pss = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32)
     return {
         "X-CP-App": app,
@@ -72,7 +71,7 @@ def verifier() -> ControlPlaneRequestVerifier:
 
 
 def _verify(verifier, key_path, headers, body=BODY):
-    return verifier.verify(key_path, headers, "POST", PATH, body)
+    return verifier.verify(key_path, headers, "POST", body)
 
 
 class _Clock:
@@ -189,15 +188,13 @@ class TestVerify:
 
         assert caught.value.cause == "bad_signature"
 
-    def test_a_changed_body_method_or_path_is_rejected(self, verifier, key_path, key):
+    def test_a_changed_body_or_method_is_rejected(self, verifier, key_path, key):
         headers = _headers(key)
 
         with pytest.raises(SignatureRejectedError):
             _verify(verifier, key_path, headers, body=b"{}")
         with pytest.raises(SignatureRejectedError):
-            verifier.verify(key_path, headers, "PUT", PATH, BODY)
-        with pytest.raises(SignatureRejectedError):
-            verifier.verify(key_path, headers, "POST", "/other", BODY)
+            verifier.verify(key_path, headers, "PUT", BODY)
 
     def test_a_signature_that_is_not_base64_is_rejected(self, verifier, key_path, key):
         with pytest.raises(SignatureRejectedError):

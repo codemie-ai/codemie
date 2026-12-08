@@ -129,7 +129,7 @@ class InternalIntegrationsService(InternalRequestServiceBase):
     async def run(self, request: Request) -> list[ResolvedIntegration]:
         key_path = control_plane_verifier.key_path(request.headers, self.origin)
         raw = await self._read_body(request)
-        verified = control_plane_verifier.verify(key_path, request.headers, request.method, request.url.path, raw)
+        verified = control_plane_verifier.verify(key_path, request.headers, request.method, raw)
         try:
             call = SignedResolveCall(application=verified, request=ResolveRequest.model_validate_json(raw))
         except ValidationError as exc:
