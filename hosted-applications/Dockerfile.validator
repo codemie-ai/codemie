@@ -17,7 +17,7 @@
 # Official Python 3.13 / Alpine 3.24, pinned by tag and by multi-architecture index digest.
 # Security (EPMCDME-17875): Python 3.12 images carry krb5-libs (via libnsl and libtirpc) with the CVE-2026-40355 series;
 # Python 3.13 dropped the nis module, so the base has none of them. Do not move back to 3.12 without re-scanning.
-FROM python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+FROM python:3.13.18-alpine3.25@sha256:87f4d9a392eadb3a39dc97fbed5a9cc78656c84b3d9b90661ec819ac16aa44c5
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src \
     VALIDATOR_BIND_HOST=127.0.0.1 VALIDATOR_PORT=8091 VALIDATOR_WORKSPACE=/work
 COPY hosted-applications/requirements-validator.txt /tmp/requirements-validator.txt
@@ -29,9 +29,7 @@ COPY hosted-applications/requirements-validator.txt /tmp/requirements-validator.
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements-validator.txt \
     && rm /tmp/requirements-validator.txt \
     && pip uninstall -y pip
-# Base image ships libcrypto3/libssl3 3.5.9-r0; drop the OpenSSL constraints once the base carries >=3.5.10-r0.
-RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
-    && apk add --no-cache chromium=158.0.8127.107-r0
+RUN apk add --no-cache chromium=158.0.8127.107-r0
 LABEL org.codemie.chromium-version=158.0.8127.107-r0
 WORKDIR /app
 COPY src/codemie/__init__.py /app/src/codemie/__init__.py
