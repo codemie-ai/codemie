@@ -220,7 +220,7 @@ class TestMCPToolkit(unittest.TestCase):
         args_schema = toolkit._create_args_schema(self.mock_tool_definition1)
 
         # Verify json_schema_to_model was called with the right parameters
-        mock_json_schema_to_model.assert_called_once_with(self.mock_tool_definition1.inputSchema)
+        mock_json_schema_to_model.assert_called_once_with(self.mock_tool_definition1.inputSchema, close_undeclared=True)
 
         # Verify the result is what was returned by json_schema_to_model
         self.assertEqual(args_schema, mock_model)

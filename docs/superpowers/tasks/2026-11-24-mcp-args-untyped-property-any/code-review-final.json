@@ -1,0 +1,80 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted recommended dispositions"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted recommended dispositions"
+    }
+  ],
+  "reviewed_head": "fc91446403bc2cd58a82c90fa71b642f2963f4e5",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Only the edge-case lens ran (compact profile, no spec); one of three candidates kept as advisory, 2 dismissed (gating on close_undeclared is the stated intent; default-on-omission is below the floor). Confidence low: no spec/story to audit against.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/json_schema_utils.py",
+      "line": 651,
+      "title": "Other annotation keywords still bypass Any mapping",
+      "problem": "_ANNOTATION_KEYWORDS covers only description/title/default/examples; an untyped property carrying deprecated, readOnly, writeOnly or $comment is not treated as annotation-only and reaches the error/passthrough path.",
+      "impact": "Narrow trigger: uncommon annotation keywords on an untyped MCP property, only under close_undeclared; the ticket shape is covered. Reachability not fully traced.",
+      "recommendation": "Add deprecated, readOnly, writeOnly, $comment to _ANNOTATION_KEYWORDS if such MCP schemas are realistic.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "standards not expected for this profile"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "standards not expected for this profile"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "standards not expected for this profile"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Only the edge-case lens ran (compact profile, no spec); one of three candidates kept as advisory, 2 dismissed (gating on close_undeclared is the stated intent; default-on-omission is below the floor). Confidence low: no spec/story to audit against.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

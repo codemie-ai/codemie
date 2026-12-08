@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15972_mcp-args-stripped",
+  "head": "189c36099c4d6a515dca47e54eba4eafbee980a4",
+  "runner": "poetry",
+  "started_at": "2026-10-16T13:00:00Z",
+  "completed_at": "2026-10-16T13:25:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9022,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 15722,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5251,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 26418,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "First run failed on Git Bash path mangling; re-ran same command with MSYS_NO_PATHCONV=1, no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 626734,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "206 failed, 11 errors, 20456 passed. Changed area tests/codemie/service/mcp: 485 passed, 2 failed (ModuleNotFoundError codemie_enterprise, env). Other failures in enterprise/mcp_auth, scripts hooks, code_executor, cli_analytics postgres etc. appear Windows/env related; baseline not compared."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-harness",
+      "notes": "Not opening MR / needs docker stack"
+    },
+    {
+      "id": "pre-commit-hooks",
+      "source": "hook",
+      "status": "N/A",
+      "command": "scripts/git-hooks/pre_commit.sh",
+      "notes": "Covered by lint/license/gitleaks gates; pre-push runs pytest+sonar-local, sonar not run (credentials unavailable)"
+    }
+  ],
+  "failures": {
+    "unit": "make test: 206 failed, 11 errors, 20456 passed, 197 skipped in 612s. Top failing: code_executor/test_filesystem_policy (56), enterprise/mcp_auth/test_post_auth_401_bridge (30), rest_api/routers/test_conversation_pagination (18), cli_analytics/postgres/test_dirty (14), scripts/test_commit_msg_hook (12). mcp service: test_toolkit_service_auth_resolver 2 failures, No module named codemie_enterprise."
+  }
+}

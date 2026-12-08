@@ -260,8 +260,9 @@ class TestMCPToolkitValidation(unittest.TestCase):
         self.assertTrue(hasattr(tool, "args_schema"))
         self.assertTrue(issubclass(tool.args_schema, BaseModel))
 
-        # The args_schema should not have any fields
-        self.assertEqual(len(tool.args_schema.__annotations__), 0)
+        # No declared properties: schema is passthrough and args survive parsing
+        self.assertEqual(tool.args_schema.model_config.get("extra"), "allow")
+        self.assertEqual(tool._parse_input({"k": "v"}, None), {"k": "v"})
 
     def test_schema_with_unsupported_types(self):
         """

@@ -95,7 +95,7 @@ class TestMCPToolkitCreation(unittest.TestCase):
         invalid_tool_def = MCPToolDefinition(
             name="invalid_tool",
             description="Invalid tool",
-            inputSchema={"type": "object", "properties": {}},
+            inputSchema={"type": "object", "properties": {"p": {"type": "string"}}},
         )
 
         with patch('codemie.service.mcp.toolkit.json_schema_to_model') as mock_create_schema:
@@ -228,7 +228,7 @@ class TestMCPToolkitCreation(unittest.TestCase):
                 result = toolkit._create_args_schema(complex_schema)
 
                 # Verify json_schema_to_model was called with the correct schema
-                mock_json_schema_to_model.assert_called_once_with(complex_schema.inputSchema)
+                mock_json_schema_to_model.assert_called_once_with(complex_schema.inputSchema, close_undeclared=True)
 
                 # Assertions
                 self.assertTrue(issubclass(result, BaseModel), "Result should be a Pydantic model")

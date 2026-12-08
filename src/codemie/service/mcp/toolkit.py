@@ -25,11 +25,11 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import suppress
-from typing import Any, Type, override
+from typing import Any, override
 from urllib.parse import quote, urlsplit
 
 from cachetools import TTLCache
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, ConfigDict, create_model
 
 from codemie_tools.base.artifact_publishing import PublishContext
 from codemie_tools.base.base_toolkit import BaseToolkit
@@ -64,6 +64,46 @@ MIME_TO_EXTENSION = {
     "image/webp": ".webp",
     "image/svg+xml": ".svg",
 }
+
+
+def _passthrough_schema(name: str) -> type[BaseModel]:
+    """Zero-field args model that keeps every key the LLM supplies (extra="allow")."""
+    return create_model(f"{name.capitalize()}ArgsSchema", __config__=ConfigDict(extra="allow"))
+
+
+def _typed_extras_schema(name: str, value_schema: dict, base: type[BaseModel] = BaseModel) -> type[BaseModel]:
+    """Args model (declared fields of `base`, if any) whose extra keys are kept and validated against `value_schema`."""
+    holder = json_schema_to_model({"type": "object", "properties": {"v": value_schema}, "required": ["v"]})
+    value_type = holder.model_fields["v"].annotation
+    return type(
+        f"{name.capitalize()}ArgsSchema",
+        (base,),
+        {
+            "__annotations__": {"__pydantic_extra__": dict[str, value_type]},
+            "model_config": ConfigDict(extra="allow"),
+        },
+    )
+
+
+def _convert_input_schema(tool_name: str, input_schema: dict) -> type[BaseModel]:
+    """Convert a declared inputSchema; a property that cannot be converted is declared as `Any` instead of
+    degrading the whole tool, so supported fields keep their declarations, required flags and extra-key checks."""
+    try:
+        return json_schema_to_model(input_schema, close_undeclared=True)
+    except Exception:
+        props = input_schema.get("properties")
+        if not isinstance(props, dict) or not props:
+            raise
+        shared = {k: input_schema[k] for k in ("$defs", "definitions") if k in input_schema}
+        fixed = {}
+        for name, prop in props.items():
+            try:
+                json_schema_to_model({"type": "object", "properties": {name: prop}, **shared}, close_undeclared=True)
+                fixed[name] = prop
+            except Exception as e:
+                logger.warning(f"Unsupported schema for property '{name}' of MCP tool '{tool_name}', using Any: {e}")
+                fixed[name] = {"description": prop.get("description", "")} if isinstance(prop, dict) else {}
+        return json_schema_to_model({**input_schema, "properties": fixed}, close_undeclared=True)
 
 
 class MCPToolExecutionError(Exception):
@@ -111,7 +151,7 @@ class MCPTool(CodeMieTool):
         description: str,
         mcp_client: MCPConnectClient,
         mcp_server_config: MCPServerConfig,
-        args_schema: Type[BaseModel],
+        args_schema: type[BaseModel],
         mcp_tool_name: str | None = None,
         **kwargs,
     ):
@@ -143,6 +183,17 @@ class MCPTool(CodeMieTool):
         if self.metadata is None:
             self.metadata = {}
         self.metadata[TOOL_TYPE] = ToolType.MCP
+
+    def _to_args_and_kwargs(self, tool_input, tool_call_id):
+        """LangChain drops all input for zero-field schemas; passthrough must keep it, closed ones must reject it."""
+        schema = self.args_schema
+        if (
+            isinstance(tool_input, dict)
+            and isinstance(schema, type)
+            and schema.model_config.get("extra") in ("allow", "forbid")
+        ):
+            return (), self._parse_input(tool_input, tool_call_id)
+        return super()._to_args_and_kwargs(tool_input, tool_call_id)
 
     async def _aexecute_with_context(
         self, execution_context: MCPExecutionContext | None = None, **kwargs
@@ -625,7 +676,7 @@ class MCPToolkit(BaseToolkit):
         # Create tools based on definitions
         self.tools = self._create_tools()
 
-    def _create_args_schema(self, tool_def: MCPToolDefinition) -> Type[BaseModel]:
+    def _create_args_schema(self, tool_def: MCPToolDefinition) -> type[BaseModel]:
         """
         Create a Pydantic model for tool arguments based on the tool's input schema.
 
@@ -640,12 +691,17 @@ class MCPToolkit(BaseToolkit):
             A dynamically created Pydantic model class for validating the tool's arguments
         """
 
-        # Process each property in the input schema
-        if tool_def.inputSchema:
-            args_schema = json_schema_to_model(tool_def.inputSchema)
-        else:
-            # Create the model dynamically
-            args_schema = create_model(f"{tool_def.name.capitalize()}ArgsSchema")
+        input_schema = tool_def.inputSchema
+        args_schema = _convert_input_schema(tool_def.name, input_schema) if input_schema else None
+        # close_undeclared rejects undeclared keys by name instead of silently dropping them. Converting first
+        # keeps composed schemas (allOf, ...) intact; only a field-less model that is not explicitly closed
+        # (additionalProperties: false) becomes passthrough.
+        value_schema = (input_schema or {}).get("additionalProperties")
+        if args_schema is not None and value_schema and isinstance(value_schema, dict):
+            return _typed_extras_schema(tool_def.name, value_schema, args_schema)
+        if args_schema is None or (not args_schema.model_fields and args_schema.model_config.get("extra") != "forbid"):
+            logger.warning(f"MCP tool '{tool_def.name}' declares no input properties, forwarding arguments as-is")
+            return _passthrough_schema(tool_def.name)
 
         return args_schema
 
@@ -688,7 +744,7 @@ class MCPToolkit(BaseToolkit):
             except Exception as outer_e:
                 try:
                     sanitized_name = sanitize_tool_name(tool_def.name)
-                    fallback_schema = create_model(f"{sanitized_name.capitalize()}ArgsSchema")
+                    fallback_schema = _passthrough_schema(sanitized_name)
                     tool = MCPTool(
                         name=sanitized_name,
                         description=tool_def.description,

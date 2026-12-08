@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15972_mcp-args-stripped",
+  "head": "fc91446403bc2cd58a82c90fa71b642f2963f4e5",
+  "runner": "poetry",
+  "started_at": "2026-11-24T14:00:00Z",
+  "completed_at": "2026-11-24T14:45:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9529,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 27661,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5379,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 54509,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "First attempt failed from Git Bash path mangling; rerun with MSYS_NO_PATHCONV=1 passed: no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 1268630,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "266 failed, 207 errors, 31742 passed. Failures look Windows/env related (No module named 'fcntl', charmap codec, live postgres) in enterprise/mcp_auth, rest_api, cli_analytics; none in changed test file tests/codemie/service/mcp/test_toolkit_args_forwarding.py. Confirm baseline on Linux/CI."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 300000,
+      "command": "make sonar-local",
+      "exit_code": 143,
+      "notes": "Regenerates coverage via full pytest; killed by 300s runner timeout before analysis. Known to fail on Windows."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-harness",
+      "notes": "Only needed when opening an MR; needs docker stack."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "N/A",
+      "command": "scripts/git-hooks/validate_secrets.sh",
+      "notes": "Staged-diff variant, covered by make gitleaks."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml wait-ci-init",
+      "notes": "Waits on external statuses; not runnable locally."
+    }
+  ],
+  "failures": {
+    "unit": "ERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_blocked_when_critical_finding_present\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_optional_only_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_no_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_reject_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_force_publish_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_entity_review_detail_serializes_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_review_verdict_returns_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_all_four_entries\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_none_on_config_failure\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_does_not_leak_prompts_or_credentials\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_masks_sensitive_prompt_variables\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_response_model_declares_the_projection\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_5xx_body_has_no_traceback\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_audit_run_is_rate_limited\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_assess_is_rate_limited\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMServiceInitialization::test_litellm_service_initialized_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMServiceInitialization::test_litellm_service_not_initialized_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMModelsInitialization::test_initialize_models_called_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMModelsInitialization::test_initialize_models_not_called_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMBudgetInitialization::test_budget_setup_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMBudgetInitialization::test_budget_setup_skipped_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_litellm_service_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_llm_proxy_client_closed\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_observability_provider_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestCliAnalyticsRuntimeLifecycle::test_runtime_is_started_on_boot_and_stopped_on_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestGlobalServiceRegistry::test_litellm_service_registered_globally\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_initialize_mcp_auth_runs_during_startup\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_initialize_mcp_auth_failure_aborts_startup\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_shutdown_mcp_auth_runs_during_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::test_lifespan_computes_model_provider_readiness_and_stores_it_on_app_state\nERROR tests/codemie/service/spend/test_budget_period.py::TestTheStartIsClampedToWhenTheBudgetBegan::test_a_naive_value_is_read_as_utc\n= 266 failed, 31742 passed, 433 skipped, 5 xfailed, 369 warnings, 207 errors in 1268.63s (0:21:08) =\nException ignored in atexit callback: <function cleanup_numbered_dir at 0x000001F2F9577EC0>\nTraceback (most recent call last):\n  File \"C:\\Users\\BogdanPorodko\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-zj2IdcDJ-py3.12\\Lib\\site-packages\\_pytest\\pathlib.py\", line 374, in cleanup_numbered_dir\n    cleanup_dead_symlinks(root)\n  File \"C:\\Users\\BogdanPorodko\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-zj2IdcDJ-py3.12\\Lib\\site-packages\\_pytest\\pathlib.py\", line 360, in cleanup_dead_symlinks\n    left_dir.unlink()\n  File \"C:\\Users\\BogdanPorodko\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\pathlib.py\", line 1342, in unlink\n    os.unlink(self)\nPermissionError: [WinError 5] Access is denied: 'C:\\\\Users\\\\BogdanPorodko\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-BogdanPorodko\\\\pytest-current'\nmake: *** [test] \u00f0\u00cf\u00cd\u00c9\u00cc\u00cb\u00c1 1\n"
+  }
+}

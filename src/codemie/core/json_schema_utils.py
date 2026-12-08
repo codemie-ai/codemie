@@ -44,7 +44,8 @@ class _ExcludeUnsetModel(BaseModel):
 
 
 class Cache:
-    def __init__(self) -> None:
+    def __init__(self, close_undeclared: bool = False) -> None:
+        self.close_undeclared = close_undeclared  # see json_schema_to_model
         self.ref_path: list[str] = ["#"]
         self._cache = dict[str, type[BaseModel]]()
         self._processing_stack: set[str] = set()  # Track models currently being created
@@ -80,7 +81,7 @@ type ModelCache = Cache
 # ===========================================================================
 
 
-def json_schema_to_model(schema: JsonSchema) -> type[ModelT]:
+def json_schema_to_model(schema: JsonSchema, *, close_undeclared: bool = False) -> type[ModelT]:
     """
     Generate a Pydantic v2 model dynamically from a JSON Schema dictionary.
 
@@ -90,6 +91,9 @@ def json_schema_to_model(schema: JsonSchema) -> type[ModelT]:
 
     Args:
         schema: A dictionary representing the JSON Schema.
+        close_undeclared: Reject keys a schema does not declare instead of silently dropping them:
+            every object that declares fields and does not set 'additionalProperties' gets extra='forbid',
+            and 'additionalProperties': true gets extra='allow'. Off by default (Pydantic's extra='ignore').
 
     Returns:
         A dynamically created Pydantic BaseModel subclass reflecting the schema.
@@ -109,7 +113,7 @@ def json_schema_to_model(schema: JsonSchema) -> type[ModelT]:
             "(e.g., have 'type': 'object', 'properties', 'allOf', 'anyOf', or 'oneOf')."
         )
 
-    cache: ModelCache = Cache()
+    cache: ModelCache = Cache(close_undeclared)
     model_name = _normalise_name(schema.get("title", "GeneratedModel"))
 
     return _create_model_from_schema(model_name, schema, cache)
@@ -123,6 +127,34 @@ class SkipPropertyException(Exception): ...
 # ===========================================================================
 
 
+def _flatten_composed_schema(schema: JsonSchema, cache: ModelCache) -> JsonSchema:
+    """
+    Flattens a top-level anyOf/oneOf into a single object schema.
+
+    _is_object_schema permits these when all branches are object schemas, but _process_properties
+    reads only top-level 'properties'. Merge all branch properties into a flat object schema so fields
+    are preserved. Fields are made optional (no "required") because any single branch may apply.
+    """
+    for keyword in ("anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if not branches:
+            continue
+        merged_props: dict[str, Any] = {}
+        for branch in branches:
+            merged_props.update(branch.get("properties", {}))
+        effective_schema: JsonSchema = {"type": "object", "properties": merged_props}
+        if "additionalProperties" in schema:
+            effective_schema["additionalProperties"] = schema["additionalProperties"]
+        elif cache.close_undeclared and any(br.get("additionalProperties") is True for br in branches):
+            # The flattened model is the union of the branches, so one open branch opens it.
+            effective_schema["additionalProperties"] = True
+        for defs_key in (_DEFS_KEY, "definitions"):
+            if defs_key in schema:
+                effective_schema[defs_key] = schema[defs_key]
+        return effective_schema
+    return schema
+
+
 def _create_model_from_schema(model_name: TypeName, schema: JsonSchema, cache: ModelCache) -> type[BaseModel]:
     """
     Creates a Pydantic BaseModel subclass from an 'object' JSON schema.
@@ -131,22 +163,7 @@ def _create_model_from_schema(model_name: TypeName, schema: JsonSchema, cache: M
     and 'additionalProperties' configuration.
     """
 
-    # Handle top-level anyOf/oneOf: _is_object_schema permits these when all branches
-    # are object schemas, but _process_properties reads only top-level 'properties'.
-    # Merge all branch properties into a flat object schema so fields are preserved.
-    # Fields are made optional (no "required") because any single branch may apply.
-    for keyword in ("anyOf", "oneOf"):
-        branches = schema.get(keyword)
-        if branches:
-            merged_props: dict[str, Any] = {}
-            for branch in branches:
-                merged_props.update(branch.get("properties", {}))
-            effective_schema: JsonSchema = {"type": "object", "properties": merged_props}
-            for defs_key in (_DEFS_KEY, "definitions"):
-                if defs_key in schema:
-                    effective_schema[defs_key] = schema[defs_key]
-            schema = effective_schema
-            break
+    schema = _flatten_composed_schema(schema, cache)
 
     # 1. Determine Base Model (handles 'allOf')
     base_model = _determine_base_model(model_name, schema.get("allOf"), cache)
@@ -157,7 +174,7 @@ def _create_model_from_schema(model_name: TypeName, schema: JsonSchema, cache: M
     field_definitions = _process_properties(schema, cache)
 
     # 3. Determine Model Configuration (e.g., 'additionalProperties')
-    model_config = _configure_model_extras(schema)
+    model_config = _configure_model_extras(schema, cache, base_model, field_definitions)
 
     # 4. Create the Pydantic Model using create_model
     #    Fields from 'properties' override any identically named fields from 'allOf' base.
@@ -193,7 +210,7 @@ def _handle_object(model_name: TypeName, schema: JsonSchema, cache: ModelCache) 
     field_definitions = _process_properties(schema, cache)
 
     # 3. Determine Model Configuration (e.g., 'additionalProperties')
-    model_config = _configure_model_extras(schema)
+    model_config = _configure_model_extras(schema, cache, base_model, field_definitions)
 
     # 4. Create the Pydantic Model using create_model
     #    Fields from 'properties' override any identically named fields from 'allOf' base.
@@ -397,19 +414,41 @@ def _create_field_definition(
     return final_annotation, field_info
 
 
-def _configure_model_extras(schema: JsonSchema) -> ConfigDict | None:
+def _as_bases(base_model: type[BaseModel] | tuple[type[BaseModel], ...] | None) -> tuple[type[BaseModel], ...]:
+    if base_model is None:
+        return ()
+    return base_model if isinstance(base_model, tuple) else (base_model,)
+
+
+def _configure_model_extras(
+    schema: JsonSchema,
+    cache: ModelCache | None = None,
+    base_model: type[BaseModel] | tuple[type[BaseModel], ...] | None = None,
+    field_definitions: Mapping[str, Any] | None = None,
+) -> ConfigDict | None:
     """
     Creates a Pydantic ConfigDict based on schema keywords like 'additionalProperties'.
 
     - additionalProperties: false  → extra='forbid'
     - additionalProperties: <dict> → extra='allow'  (free-form / typed map)
     - otherwise                    → no config (Pydantic default)
+
+    With cache.close_undeclared, 'additionalProperties': true → extra='allow', and a model that has
+    fields (own or inherited via allOf) and no 'additionalProperties' → extra='forbid', unless an
+    allOf base already allows extras.
     """
     additional_props = schema.get("additionalProperties")
     if additional_props is False:
         return ConfigDict(extra="forbid")
     if isinstance(additional_props, dict):
         return ConfigDict(extra="allow")
+    if cache is not None and cache.close_undeclared:
+        if additional_props is True:
+            return ConfigDict(extra="allow")
+        bases = _as_bases(base_model)
+        has_fields = bool(field_definitions) or any(b.model_fields for b in bases)
+        if has_fields and not any(b.model_config.get("extra") == "allow" for b in bases):
+            return ConfigDict(extra="forbid")
     return None
 
 
@@ -609,6 +648,19 @@ def _handlers_after_primitive_types(name: TypeName, core_schema: JsonSchema, cac
     return None
 
 
+_ANNOTATION_KEYWORDS = frozenset({"description", "title", "default", "examples"})
+
+
+def _is_annotation_only(schema: JsonSchema) -> bool:
+    """True when the fragment has no `type` and carries only annotation keywords."""
+    return "type" not in schema and set(schema) <= _ANNOTATION_KEYWORDS
+
+
+def _is_any_schema(schema: JsonSchema, cache: ModelCache) -> bool:
+    """Empty, explicit 'any', or (when closing undeclared keys) annotation-only fragments."""
+    return not schema or schema.get("type") == "any" or (cache.close_undeclared and _is_annotation_only(schema))
+
+
 def _schema_to_type_annotation(
     name: TypeName, base_prop_name: TypeName, schema: JsonSchema, cache: ModelCache
 ) -> TypeAnnotation:
@@ -645,7 +697,7 @@ def _schema_to_type_annotation(
             core_annotation = _handle_pure_map_schema(name, core_schema, cache)
         else:
             core_annotation = _handle_object(base_prop_name, core_schema, cache)
-    elif not core_schema or core_schema.get("type") == "any":  # Empty or explicit 'any'
+    elif _is_any_schema(core_schema, cache):
         core_annotation = Any
     elif annotation := _handlers_after_primitive_types(name, core_schema, cache):
         core_annotation = annotation
