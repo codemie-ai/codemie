@@ -18,9 +18,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, Path, Query, Request, UploadFile
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from codemie.clients.postgres import get_session
+from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.security.idp_lock import require_no_idp_lock
 from codemie.core.models import Application
@@ -37,7 +38,9 @@ from codemie.rest_api.models.project import (
 from codemie.rest_api.routers.projects._common import (
     _authorize_project_access,
 )
+from codemie.repository.user_project_repository import map_default_conflict
 
+from codemie.rest_api.security.authentication import require_admin_or_maintainer
 
 router = APIRouter()
 
@@ -135,6 +138,19 @@ def remove_user_from_project(
     return ProjectAssignmentResponse(**result)
 
 
+def _invalidate_defaulted_users(results: list[dict]) -> None:
+    """Drop cached auth users whose default project just changed; failures are logged, never raised."""
+    from codemie.service.user.authentication_service import invalidate_user_from_cache
+
+    for result in results:
+        if not result.get("is_default"):
+            continue
+        try:
+            invalidate_user_from_cache(result["user_id"])
+        except Exception as exc:
+            logger.warning(f"bulk_assign_cache_invalidation_failed: user_id={result['user_id']}, error={exc}")
+
+
 @router.post("/projects/{projectName}/assignments", response_model=BulkAssignmentResponse)
 def bulk_assign_users_to_project(
     request: Request,
@@ -147,8 +163,13 @@ def bulk_assign_users_to_project(
 
     Assigns new users and updates roles for existing members in a single
     atomic operation. All users are validated before any changes are applied.
+    With set_as_default, the project also becomes each listed user's default
+    (platform admin or maintainer only).
     """
     from codemie.service.project.project_assignment_service import project_assignment_service
+
+    if payload.set_as_default:
+        require_admin_or_maintainer(request.state.user)
 
     with get_session() as session, _member_assignment_errors():
         results = project_assignment_service.bulk_assign_users_to_project(
@@ -158,8 +179,15 @@ def bulk_assign_users_to_project(
             project_name=project_name,
             actor=request.state.user,
             action=f"{request.method} {request.url.path}",
+            set_as_default=payload.set_as_default,
         )
-        session.commit()
+        try:
+            session.commit()
+        except DBAPIError as exc:
+            map_default_conflict(session, exc)
+            raise
+
+    _invalidate_defaulted_users(results)
 
     project_assignment_service.refresh_member_shares(project_name)
 

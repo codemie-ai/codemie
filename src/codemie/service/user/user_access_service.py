@@ -23,6 +23,7 @@ from sqlmodel import Session
 
 from codemie.configs.logger import logger
 from codemie.rest_api.security.user import User, resolve_membership_default
+from codemie.repository.user_project_repository import map_default_conflict
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
 from codemie.repository.user_repository import user_repository
@@ -37,8 +38,6 @@ _ERRORS = SimpleNamespace(
     PROJECT_NOT_FOUND="Project not found",
     NO_PROJECT_ACCESS="User does not have access to this project",
 )
-
-_ONE_DEFAULT_INDEX = "uix_user_projects_one_default"
 
 
 class UserAccessService:
@@ -158,10 +157,9 @@ class UserAccessService:
                     raise ExtendedHTTPException(code=404, message=_ERRORS.NO_PROJECT_ACCESS)
                 session.commit()
             except IntegrityError as e:
+                map_default_conflict(session, e)
                 session.rollback()
-                if _ONE_DEFAULT_INDEX not in str(e.orig):
-                    raise
-                raise ExtendedHTTPException(code=409, message="Default project changed concurrently — please retry")
+                raise
             except (StaleDataError, ObjectDeletedError):
                 session.rollback()
                 raise ExtendedHTTPException(code=404, message=_ERRORS.NO_PROJECT_ACCESS)

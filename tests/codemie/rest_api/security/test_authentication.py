@@ -25,6 +25,7 @@ from codemie.rest_api.security.authentication import (
     authenticate,
     admin_access_only,
     admin_or_maintainer_access_only,
+    require_admin_or_maintainer,
     get_bind_key,
     sign_internal_request,
     _verify_internal_request,
@@ -200,6 +201,19 @@ async def test_admin_or_maintainer_access_only_failure_for_regular_user(mocker):
         await admin_or_maintainer_access_only(request)
 
     assert exc_info.value.code == 403
+
+
+@patch.object(config, 'ENV', 'dev')
+class TestRequireAdminOrMaintainer:
+    def test_denies_regular_user(self):
+        user = User(id='1', username='test', roles=[], is_admin=False, is_maintainer=False)
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            require_admin_or_maintainer(user)
+        assert exc_info.value.code == 403
+
+    def test_allows_admin_and_maintainer(self):
+        assert require_admin_or_maintainer(User(id='1', username='a', roles=[], is_admin=True)) is None
+        assert require_admin_or_maintainer(User(id='2', username='m', roles=[], is_maintainer=True)) is None
 
 
 def test_get_bind_key_returns_non_empty_string():

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add optional set_as_default flag to bulk project assignment with admin/maintainer-only conditional permission, atomic memberships plus is_default write, and per-user result reporting.",
+  "generated": "2026-10-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Request/response models, membership router handler, ProjectAssignmentService.bulk_assign_users_to_project (shared with csv_import_service) and UserProjectRepository.set_default reuse; shared service signature must stay compatible." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is _change_default_project, but it owns its session and commits, so it cannot be reused; atomicity, IntegrityError 409 placement, post-commit auth cache invalidation, per-user FOR UPDATE locking and a body-conditional permission check (existing guard is unconditional) have no exact precedent. Security-sensitive authorization gap bumped risk." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security/authorization requirement (body-conditional admin/maintainer check not covered by existing unconditional dependency)"
+  ],
+  "split_recommendation": null
+}

@@ -2108,6 +2108,109 @@ class TestProjectAssignmentEndpoints:
         assert response.is_project_admin is True
 
 
+class TestBulkAssignSetAsDefaultRouter:
+    _SERVICE = "codemie.service.project.project_assignment_service.project_assignment_service"
+    _INVALIDATE = "codemie.service.user.authentication_service.invalidate_user_from_cache"
+
+    @staticmethod
+    def _user(elevated: bool):
+        return SimpleNamespace(id="actor-1", is_admin_or_maintainer=elevated)
+
+    @classmethod
+    def _call(cls, user, set_as_default=None):
+        body = {"users": [{"user_id": "u-1", "is_project_admin": False}]}
+        if set_as_default is not None:
+            body["set_as_default"] = set_as_default
+        return bulk_assign_users_to_project(
+            request=MagicMock(
+                method="POST",
+                url=SimpleNamespace(path="/v1/projects/shared-proj/assignments"),
+                state=SimpleNamespace(user=user),
+            ),
+            payload=BulkAssignmentRequest(**body),
+            project_name="shared-proj",
+            authorized_project=MagicMock(project_type="shared"),
+        )
+
+    @staticmethod
+    def _result(is_default):
+        return {"user_id": "u-1", "action": "assigned", "is_project_admin": False, "is_default": is_default}
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_project_admin_with_flag_gets_403_and_no_work(self, mock_get_session):
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE) as invalidate:
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                self._call(self._user(False), set_as_default=True)
+
+        assert exc_info.value.code == 403
+        service.bulk_assign_users_to_project.assert_not_called()
+        mock_get_session.assert_not_called()
+        invalidate.assert_not_called()
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_project_admin_without_flag_succeeds(self, mock_get_session):
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE) as invalidate:
+            service.bulk_assign_users_to_project.return_value = [self._result(False)]
+            response = self._call(self._user(False))
+
+        assert service.bulk_assign_users_to_project.call_args.kwargs["set_as_default"] is False
+        assert response.results[0].is_default is False
+        invalidate.assert_not_called()
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_elevated_user_with_flag_passes_it_through(self, mock_get_session):
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE):
+            service.bulk_assign_users_to_project.return_value = [self._result(True)]
+            response = self._call(self._user(True), set_as_default=True)
+
+        assert service.bulk_assign_users_to_project.call_args.kwargs["set_as_default"] is True
+        assert response.results[0].is_default is True
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_commit_index_violation_maps_to_409_without_invalidation(self, mock_get_session):
+        from sqlalchemy.exc import IntegrityError
+
+        session = mock_get_session.return_value.__enter__.return_value
+        session.commit.side_effect = IntegrityError("stmt", {}, Exception("uix_user_projects_one_default"))
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE) as invalidate:
+            service.bulk_assign_users_to_project.return_value = [self._result(True)]
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                self._call(self._user(True), set_as_default=True)
+
+        assert exc_info.value.code == 409
+        invalidate.assert_not_called()
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_invalidates_defaulted_users_only_after_commit(self, mock_get_session):
+        session = mock_get_session.return_value.__enter__.return_value
+        manager = MagicMock()
+        manager.attach_mock(session.commit, "commit")
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE) as invalidate:
+            manager.attach_mock(invalidate, "invalidate")
+            service.bulk_assign_users_to_project.return_value = [self._result(True)]
+            self._call(self._user(True), set_as_default=True)
+
+        assert [c[0] for c in manager.mock_calls] == ["commit", "invalidate"]
+        invalidate.assert_called_once_with("u-1")
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_service_failure_skips_invalidation(self, mock_get_session):
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE) as invalidate:
+            service.bulk_assign_users_to_project.side_effect = ExtendedHTTPException(code=404, message="nf")
+            with pytest.raises(ExtendedHTTPException):
+                self._call(self._user(True), set_as_default=True)
+
+        invalidate.assert_not_called()
+
+    @patch("codemie.rest_api.routers.projects.membership.get_session")
+    def test_invalidation_error_does_not_fail_response(self, mock_get_session):
+        with patch(self._SERVICE) as service, patch(self._INVALIDATE, side_effect=RuntimeError("cache down")):
+            service.bulk_assign_users_to_project.return_value = [self._result(True)]
+            response = self._call(self._user(True), set_as_default=True)
+
+        assert response.total == 1
+
+
 class TestDeleteProjectEndpoint:
     """Tests for DELETE /v1/projects/{projectName}."""
 

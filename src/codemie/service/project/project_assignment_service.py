@@ -34,6 +34,7 @@ from codemie.repository.user_repository import user_repository
 from codemie.service.user.active_user import require_active_user
 from codemie.rest_api.models.user_management import UserProject
 from codemie.rest_api.security.user import User
+from codemie.service.project.default_project_assignment import assign_users_as_default
 from codemie.service.activity.activity_models import (
     ActivityDomain,
     ActivityEntityType,
@@ -439,13 +440,14 @@ class ProjectAssignmentService:
         }
 
     @staticmethod
-    def bulk_assign_users_to_project(
+    def bulk_assign_users_to_project(  # noqa: PLR0913 - set_as_default extends an already-wide, callers-fixed signature
         session: Session,
         project: Application,
         users: list[dict],
         project_name: str,
         actor: User,
         action: str,
+        set_as_default: bool = False,
     ) -> list[dict]:
         """Bulk assign/upsert users to a project (all-or-nothing).
 
@@ -466,6 +468,7 @@ class ProjectAssignmentService:
             project_name: Project name
             actor: User performing the request
             action: Action string for logging
+            set_as_default: Also make the project each listed user's default project
 
         Returns:
             List of per-user result dicts
@@ -512,9 +515,18 @@ class ProjectAssignmentService:
                 help="Verify all user IDs and try again",
             )
 
+        labels = user_repository.get_display_labels(session, user_ids)
+
+        if set_as_default:
+            # Memberships are read inside, after the user rows are locked.
+            results = assign_users_as_default(session, users, project_name, actor, labels)
+            logger.info(
+                f"Bulk assignment with default completed: project={project_name}, total={len(users)}, by={actor.id}"
+            )
+            return results
+
         # Bulk-fetch existing assignments
         existing_assignments = user_project_repository.get_by_users_and_project(session, user_ids, project_name)
-        labels = user_repository.get_display_labels(session, user_ids)
 
         # Execute: assign new or update existing (using pre-fetched objects to avoid N+1)
         results = []
@@ -568,6 +580,7 @@ class ProjectAssignmentService:
                     "user_id": user_id,
                     "action": action_taken,
                     "is_project_admin": is_project_admin,
+                    "is_default": False,
                 }
             )
 

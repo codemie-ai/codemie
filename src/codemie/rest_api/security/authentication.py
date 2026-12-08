@@ -211,16 +211,21 @@ async def require_customer_config_write(request: Request):
     _deny_unless_admin_or_maintainer(request, "customer_config")
 
 
-async def admin_or_maintainer_access_only(request: Request):
-    """Checks if current user is admin or maintainer."""
-    if not request.state.user.is_admin_or_maintainer:
-        logger.warning(f"access_denied_admin: actor_user_id={request.state.user.id}, domain=user_management")
+def require_admin_or_maintainer(user: User) -> None:
+    """Raise 403 unless the given user is admin or maintainer."""
+    if not user.is_admin_or_maintainer:
+        logger.warning(f"access_denied_admin: actor_user_id={user.id}, domain=user_management")
         raise ExtendedHTTPException(
             code=status.HTTP_403_FORBIDDEN,
             message=ACCESS_DENIED_MESSAGE,
             details=_ADMIN_OR_MAINTAINER_REQUIRED,
             help=_ELEVATED_ACCESS_HELP,
         )
+
+
+async def admin_or_maintainer_access_only(request: Request):
+    """Checks if current user is admin or maintainer."""
+    require_admin_or_maintainer(request.state.user)
 
 
 async def maintainer_access_only(request: Request):

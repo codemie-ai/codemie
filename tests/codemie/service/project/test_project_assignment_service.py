@@ -24,6 +24,7 @@ import pytest
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
 from codemie.rest_api.models.user_management import UserDB, UserProject
+from codemie.service.activity.activity_models import UserManagementEvent
 from codemie.service.budget.budget_enums import AllocationMode, SyncStatus
 from codemie.service.budget.budget_models import Budget, ProjectBudgetAssignment, ProjectMemberBudgetAssignment
 from codemie.service.project.project_assignment_service import ProjectAssignmentService, project_assignment_service
@@ -586,6 +587,274 @@ class TestProjectAssignmentServiceBulkAssign:
 
         assert exc_info.value.code == 409
         assert "alice@example.com" in exc_info.value.message
+
+
+_SVC = "codemie.service.project.project_assignment_service"
+_DEFAULTS = "codemie.service.project.default_project_assignment"
+
+
+def _bulk_rows(rows):
+    """Fake set_default that mimics the swap: target on, every other row of that user off."""
+
+    def _set_default(session, user_id, project_name):
+        target = None
+        for row in rows:
+            if row.user_id != user_id:
+                continue
+            if row.project_name == project_name:
+                row.is_default = True
+                target = row
+            else:
+                row.is_default = False
+        return target
+
+    return _set_default
+
+
+class _BulkDefaultBase:
+    """Wires patched repositories and a row store for the set_as_default flow."""
+
+    @pytest.fixture
+    def env(self):
+        with (
+            patch(f"{_SVC}.activity_event_repository") as activity,
+            patch(f"{_DEFAULTS}.activity_event_repository", activity),
+            patch(f"{_SVC}.user_repository") as user_repo,
+            patch(f"{_SVC}.user_project_repository") as up_repo,
+            patch(f"{_DEFAULTS}.user_project_repository", up_repo),
+            patch(f"{_SVC}.logger"),
+        ):
+            session = MagicMock()
+            rows: list[UserProject] = []
+            up_repo.set_default.side_effect = _bulk_rows(rows)
+
+            def _add(obj):
+                if isinstance(obj, UserProject) and obj not in rows:
+                    rows.append(obj)
+
+            session.add.side_effect = _add
+            yield MagicMock(session=session, rows=rows, up_repo=up_repo, user_repo=user_repo, activity=activity)
+
+    @staticmethod
+    def _call(env, users, existing=None, set_as_default=True, project=None):
+        ids = {u["user_id"] for u in users}
+        env.user_repo.get_existing_user_ids.return_value = ids
+        env.user_repo.get_display_labels.return_value = {}
+        env.up_repo.get_by_users_and_project.return_value = existing or {}
+        kwargs = {"set_as_default": set_as_default} if set_as_default is not None else {}
+        actor = MagicMock(id=str(uuid4()), is_admin=True, email="actor@example.com")
+        actor.name = "Actor Name"
+        return ProjectAssignmentService.bulk_assign_users_to_project(
+            session=env.session,
+            project=project or Application(id=str(uuid4()), name="team-project", project_type="team"),
+            users=users,
+            project_name="team-project",
+            actor=actor,
+            action="POST /v1/projects/team-project/assignments",
+            **kwargs,
+        )
+
+
+class TestBulkAssignSetAsDefault(_BulkDefaultBase):
+    def test_new_users_get_requested_role_and_default(self, env):
+        u1, u2 = str(uuid4()), str(uuid4())
+        results = self._call(
+            env, [{"user_id": u1, "is_project_admin": True}, {"user_id": u2, "is_project_admin": False}]
+        )
+
+        by_user = {r.user_id: r for r in env.rows}
+        assert by_user[u1].is_project_admin is True and by_user[u2].is_project_admin is False
+        assert all(r.is_default for r in env.rows)
+        assert [(r["action"], r["is_default"]) for r in results] == [("assigned", True)] * 2
+
+    def test_existing_member_role_not_mutated(self, env):
+        u1 = str(uuid4())
+        member = UserProject(user_id=u1, project_name="team-project", is_project_admin=False)
+        env.rows.append(member)
+
+        results = self._call(env, [{"user_id": u1, "is_project_admin": True}], existing={u1: member})
+
+        assert member.is_project_admin is False
+        assert member.is_default is True
+        assert len(env.rows) == 1
+        assert results == [{"user_id": u1, "action": "updated", "is_project_admin": False, "is_default": True}]
+        events = [c.args[0].event_type for c in env.activity.insert.call_args_list]
+        assert UserManagementEvent.USER_PROJECT_ROLE_UPDATED not in events
+
+    def test_previous_default_row_is_swapped_off(self, env):
+        u1 = str(uuid4())
+        old = UserProject(user_id=u1, project_name="other", is_default=True)
+        env.rows.append(old)
+
+        self._call(env, [{"user_id": u1, "is_project_admin": False}])
+
+        new = next(r for r in env.rows if r.project_name == "team-project")
+        assert old.is_default is False and new.is_default is True
+        assert sum(r.is_default for r in env.rows if r.user_id == u1) == 1
+
+    def test_idempotent_repeat(self, env):
+        u1 = str(uuid4())
+        member = UserProject(user_id=u1, project_name="team-project", is_project_admin=False, is_default=True)
+        env.rows.append(member)
+
+        results = self._call(env, [{"user_id": u1, "is_project_admin": False}], existing={u1: member})
+
+        assert len(env.rows) == 1 and member.is_default is True
+        assert results[0]["action"] == "updated" and results[0]["is_default"] is True
+
+    def test_mixed_batch(self, env):
+        new_id, existing_id, default_id = (str(uuid4()) for _ in range(3))
+        existing = UserProject(user_id=existing_id, project_name="team-project", is_project_admin=True)
+        already = UserProject(user_id=default_id, project_name="team-project", is_default=True)
+        env.rows.extend([existing, already])
+        users = [
+            {"user_id": new_id, "is_project_admin": False},
+            {"user_id": existing_id, "is_project_admin": False},
+            {"user_id": default_id, "is_project_admin": True},
+        ]
+
+        results = self._call(env, users, existing={existing_id: existing, default_id: already})
+
+        assert [r["action"] for r in results] == ["assigned", "updated", "updated"]
+        assert [r["is_project_admin"] for r in results] == [False, True, False]
+        assert all(r["is_default"] for r in results)
+
+    def test_results_in_request_order_set_default_sorted(self, env):
+        users = [{"user_id": f"00000000-0000-0000-0000-00000000000{n}", "is_project_admin": False} for n in (3, 1, 2)]
+
+        results = self._call(env, users)
+
+        assert [r["user_id"] for r in results] == [u["user_id"] for u in users]
+        assert [c.args[1] for c in env.up_repo.set_default.call_args_list] == sorted(u["user_id"] for u in users)
+
+    def test_flag_off_parity(self, env):
+        u1, u2 = str(uuid4()), str(uuid4())
+        member = UserProject(user_id=u1, project_name="team-project", is_project_admin=False)
+        env.rows.append(member)
+
+        results = self._call(
+            env,
+            [{"user_id": u1, "is_project_admin": True}, {"user_id": u2, "is_project_admin": False}],
+            existing={u1: member},
+            set_as_default=False,
+        )
+
+        env.up_repo.set_default.assert_not_called()
+        assert member.is_project_admin is True
+        assert next(r for r in env.rows if r.user_id == u2).is_default is False
+        assert [r["is_default"] for r in results] == [False, False]
+
+    def test_default_argument_is_flag_off(self, env):
+        self._call(env, [{"user_id": str(uuid4()), "is_project_admin": False}], set_as_default=None)
+        env.up_repo.set_default.assert_not_called()
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_validation_failure_has_no_side_effects(self, env, flag):
+        dup = str(uuid4())
+        users = [{"user_id": dup, "is_project_admin": False}] * 2
+        with pytest.raises(ExtendedHTTPException) as e:
+            self._call(env, users, set_as_default=flag)
+        assert e.value.code == 400
+        self._assert_untouched(env)
+
+    def test_user_not_found_has_no_side_effects(self, env):
+        u1 = str(uuid4())
+        env.user_repo.get_existing_user_ids.return_value = set()
+        env.user_repo.get_deactivated_labels.return_value = []
+        with pytest.raises(ExtendedHTTPException) as e:
+            ProjectAssignmentService.bulk_assign_users_to_project(
+                session=env.session,
+                project=Application(id=str(uuid4()), name="team-project", project_type="team"),
+                users=[{"user_id": u1, "is_project_admin": False}],
+                project_name="team-project",
+                actor=MagicMock(id=str(uuid4()), is_admin=True),
+                action="POST x",
+                set_as_default=True,
+            )
+        assert e.value.code == 404
+        self._assert_untouched(env)
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_personal_project_rejected(self, env, flag):
+        personal = Application(id=str(uuid4()), name="u@example.com", project_type="personal")
+        with pytest.raises(ExtendedHTTPException):
+            self._call(
+                env, [{"user_id": str(uuid4()), "is_project_admin": False}], set_as_default=flag, project=personal
+            )
+        self._assert_untouched(env)
+
+    @staticmethod
+    def _assert_untouched(env):
+        env.up_repo.set_default.assert_not_called()
+        env.session.add.assert_not_called()
+
+
+class TestBulkAssignSetAsDefaultFailures(_BulkDefaultBase):
+    @staticmethod
+    def _users(n=2):
+        return [{"user_id": str(uuid4()), "is_project_admin": False} for _ in range(n)]
+
+    def test_unique_index_violation_on_second_user_maps_to_409(self, env):
+        from sqlalchemy.exc import IntegrityError
+
+        users = self._users()
+        ok = _bulk_rows(env.rows)
+        calls = {"n": 0}
+
+        def _flaky(session, user_id, project_name):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise IntegrityError("stmt", {}, Exception("duplicate key uix_user_projects_one_default"))
+            return ok(session, user_id, project_name)
+
+        env.up_repo.set_default.side_effect = _flaky
+
+        with pytest.raises(ExtendedHTTPException) as e:
+            self._call(env, users)
+
+        assert e.value.code == 409
+        env.session.rollback.assert_called_once()
+        env.session.commit.assert_not_called()
+
+    def test_unrelated_integrity_error_is_reraised(self, env):
+        from sqlalchemy.exc import IntegrityError
+
+        env.session.flush.side_effect = IntegrityError("stmt", {}, Exception("other constraint"))
+
+        with pytest.raises(IntegrityError):
+            self._call(env, self._users())
+
+    def test_set_default_none_means_membership_vanished(self, env):
+        env.up_repo.set_default.side_effect = lambda *a: None
+
+        with pytest.raises(ExtendedHTTPException) as e:
+            self._call(env, self._users(1))
+
+        assert e.value.code == 409
+        assert e.value.message == "Project membership changed concurrently - please retry"
+        env.session.rollback.assert_called_once()
+
+    def test_membership_unique_violation_maps_to_409(self, env):
+        from sqlalchemy.exc import IntegrityError
+
+        env.session.flush.side_effect = IntegrityError(
+            "stmt", {}, Exception('duplicate key value violates unique constraint "uix_user_project"')
+        )
+
+        with pytest.raises(ExtendedHTTPException) as e:
+            self._call(env, self._users(1))
+
+        assert e.value.code == 409
+        assert e.value.message == "Project membership changed concurrently - please retry"
+        env.session.rollback.assert_called_once()
+
+    def test_mid_batch_failure_never_commits(self, env):
+        env.up_repo.set_default.side_effect = [MagicMock(), RuntimeError("boom")]
+
+        with pytest.raises(RuntimeError):
+            self._call(env, self._users())
+
+        env.session.commit.assert_not_called()
 
 
 class TestProjectAssignmentServiceBulkRemove:

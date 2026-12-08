@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-10-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Router, models, assignment service plus new default_project_assignment module, repository, auth cache invalidation and conflict mapping." },
+    { "dimension": "technical_risk", "reason": "Atomic default switching under user lock, deadlock/conflict mapping to retryable errors, admin/maintainer gating and auth cache invalidation." },
+    { "dimension": "file_change_estimate", "reason": "14 files per diffstat (8 source, 6 test), 804 insertions." }
+  ],
+  "red_flags_applied": ["Technical Risk raised: authorization gating and concurrency handling"],
+  "split_recommendation": null
+}

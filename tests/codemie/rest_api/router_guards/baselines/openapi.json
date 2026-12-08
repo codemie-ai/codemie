@@ -5516,6 +5516,12 @@
       "BulkAssignmentRequest": {
         "description": "Bulk assignment request body - assigns new users and/or updates existing roles.",
         "properties": {
+          "set_as_default": {
+            "default": false,
+            "description": "Also make this project the default project of every listed user (admin/maintainer only)",
+            "title": "Set As Default",
+            "type": "boolean"
+          },
           "users": {
             "description": "List of users to assign/update (1-1000)",
             "items": {
@@ -5576,6 +5582,11 @@
             ],
             "title": "Action",
             "type": "string"
+          },
+          "is_default": {
+            "default": false,
+            "title": "Is Default",
+            "type": "boolean"
           },
           "is_project_admin": {
             "anyOf": [
@@ -82618,7 +82629,7 @@
         ]
       },
       "post": {
-        "description": "Bulk assign/upsert users to a project.\n\nAssigns new users and updates roles for existing members in a single\natomic operation. All users are validated before any changes are applied.",
+        "description": "Bulk assign/upsert users to a project.\n\nAssigns new users and updates roles for existing members in a single\natomic operation. All users are validated before any changes are applied.\nWith set_as_default, the project also becomes each listed user's default\n(platform admin or maintainer only).",
         "operationId": "bulk_assign_users_to_project_v1_projects__projectName__assignments_post",
         "parameters": [
           {

@@ -18,10 +18,26 @@ from datetime import datetime, UTC
 from typing import Optional
 
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Session, func, select
 
+from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.user_management import UserDB, UserProject
+
+ONE_DEFAULT_INDEX = "uix_user_projects_one_default"
+DEFAULT_CONFLICT_MESSAGE = "Default project changed concurrently — please retry"
+
+
+def map_default_conflict(session: Session, exc: DBAPIError) -> None:
+    """Roll back and raise 409 when exc is a default-project index violation.
+
+    Returns without raising for any other error so the caller can re-raise the original.
+    """
+    if ONE_DEFAULT_INDEX not in str(getattr(exc, "orig", None)):
+        return
+    session.rollback()
+    raise ExtendedHTTPException(code=409, message=DEFAULT_CONFLICT_MESSAGE)
 
 
 class UserProjectRepository:
