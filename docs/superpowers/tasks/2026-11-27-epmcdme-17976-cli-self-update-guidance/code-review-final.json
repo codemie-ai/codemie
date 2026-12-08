@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "0 findings; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "0 findings; user approved"
+    }
+  ],
+  "reviewed_head": "3c5d258ad5ccc8b7ef5bf308c887b8c094dfeaf2",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Compact profile: only the edge-case lens ran; acceptance was not dispatched (no spec/story artifact), so confidence is low, and the standards audit is not part of this profile. 0 findings, 0 advisory, 0 deferred; 1 dismissed (npm fallback hint for CLIs predating self-update contradicts the task's AC forbidding npm install guidance) — see code-review-dismissed.local.md.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run: compact review profile omits it."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run: compact review profile omits it."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run: compact review profile omits it."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Compact profile: only the edge-case lens ran; acceptance was not dispatched (no spec/story artifact), so confidence is low, and the standards audit is not part of this profile. 0 findings, 0 advisory, 0 deferred; 1 dismissed (npm fallback hint for CLIs predating self-update contradicts the task's AC forbidding npm install guidance) — see code-review-dismissed.local.md.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

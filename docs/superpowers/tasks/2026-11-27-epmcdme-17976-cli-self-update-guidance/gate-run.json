@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17976",
+  "head": "3c5d258ad5ccc8b7ef5bf308c887b8c094dfeaf2",
+  "runner": "custom",
+  "started_at": "2026-11-27T13:58:57Z",
+  "completed_at": "2026-11-27T14:03:17Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 13421,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "make is not installed on this machine (make ruff exited 127, 'make: command not found'); ran the target's Makefile recipe lines instead: poetry run ruff format && poetry run ruff check --fix && poetry run ruff check. 4066 files unchanged, 'All checks passed!'. Also covers the pre-commit hook's 'poetry run ruff check' step."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 37210,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "make not installed (exit 127); ran Makefile recipe 'poetry build'. Built sdist and wheel for codemie 0.8.0 into dist/."
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6593,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "make not installed (exit 127); ran Makefile recipe 'poetry run python scripts/license_headers/check_license_headers.py --check --quiet'. Checked 3728 files, 0 missing. Also covers the pre-commit hook's license step."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make gitleaks",
+      "notes": "Guide 'Skip if: Docker is unavailable'. docker info: 'error during connect: this error may indicate that the docker daemon is not running'. No Podman machine exists and no local gitleaks binary is installed. Not a clean scan. To enable it, start Docker Desktop and run the recipe, or install gitleaks and run 'gitleaks dir --no-banner .' (the fallback named in security/README.md)."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "guide",
+      "status": "N/A",
+      "notes": "Pre-commit 'gitleaks protect --staged' scans only staged changes. Nothing is staged because the change is already committed at HEAD, and no container engine is running either."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 102913,
+      "command": "poetry run pytest tests/enterprise/litellm/test_proxy_router.py",
+      "exit_code": 0,
+      "notes": "Scoped at the caller's request instead of the guide's 'make test' (full tests/). 177 passed, 3 warnings."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "notes": "Guide 'Skip if: the user did not request coverage'."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "N/A",
+      "notes": "Outside the requested minimal scope: make sonar-local runs the full pytest suite with coverage before the scan. The script also exits 0 with 'Skipping Sonar scan because SONAR_TOKEN is not set' when no token is set. It is still owed and is not run by CI in this repo."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "notes": "Outside the requested scope. Its parts (ruff, license, gitleaks, test) are recorded separately above; make is not installed."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "notes": "Outside the requested minimal scope. It is still required before opening an MR: the auto_epm-cdme_vcs bot needs the 'make test-harness' (uvx codemie-test-harness --sanity-api) summary in the MR description. It needs the docker stack up, and Docker is not running."
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "N/A",
+      "notes": "scripts/git-hooks/_ruff_staged.sh checks only staged .py content, and nothing is staged. The full 'ruff format' run in the lint gate left every file unchanged."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 567,
+      "command": "bash scripts/git-hooks/commit_msg.sh <file containing HEAD commit message>",
+      "exit_code": 0,
+      "notes": "HEAD subject 'EPMCDME-17976: Recommend codemie self-update in unsupported CLI version errors' matches ^EPMCDME-[0-9]+:"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 5037,
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Always-on pre-push step. origin/main ref present locally (not fetched)."
+    },
+    {
+      "id": "pre-push-pytest-sonar",
+      "source": "hook",
+      "status": "N/A",
+      "notes": "Opt-in pre-push steps (CODEMIE_PREPUSH_ENABLED, off by default) running the full pytest (excluding tests/enterprise) and sonar-local. Outside the requested minimal scope."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "notes": ".gitlab-ci.yml has only an external pre-ci-guard (wait-ci-init waiting for the ci-pipeline and compliance-report contexts) from the epm-cdme/codemie-gitlab-templates include. These run on external infrastructure and cannot run locally. Doc mismatch: quality-gates.md 'After merge' says no pipeline exists, but .gitlab-ci.yml does exist. security/README.md also still says the pre-commit hook runs the full tests and sonar; that now happens in the opt-in pre-push hook."
+    }
+  ],
+  "failures": {}
+}

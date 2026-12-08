@@ -3417,6 +3417,19 @@ class TestCheckCliVersion:
                 _check_cli_version(request)
         assert exc_info.value.status_code == 426
 
+    @pytest.mark.parametrize("header", ["not-a-version", "0.9.0"])
+    def test_rejection_recommends_self_update(self, header):
+        """Both 426 paths recommend `codemie self-update`, never npm install."""
+        request = self._make_request({HEADER_CODEMIE_CLI: header})
+        with patch("codemie.enterprise.litellm.proxy_router.config") as mock_config:
+            mock_config.CODEMIE_MIN_CLI_VERSION = "1.0.0"
+            with pytest.raises(HTTPException) as exc_info:
+                _check_cli_version(request)
+        detail = exc_info.value.detail
+        assert detail.endswith("Run: codemie self-update")
+        assert "npm install" not in detail
+        assert header in detail and "1.0.0" in detail
+
 
 class TestProxyResponseHeaderFiltering:
     """Test response header filtering from LiteLLM."""

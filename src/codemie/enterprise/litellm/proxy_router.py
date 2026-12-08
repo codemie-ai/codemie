@@ -132,6 +132,8 @@ LITELLM_CACHE_KEY_HEADER = "x-litellm-cache-key"
 # does, this header carries the model that was actually billed downstream.
 ROUTED_MODEL_HEADER = "x-litellm-router-routed-model"
 UNKNOWN = "unknown"
+#: Recovery hint closing every 426 unsupported-CLI-version message.
+CLI_UPGRADE_HINT = "Run: codemie self-update"
 
 #: Key under which the resolved budget category travels on `request_info` to the header builder.
 SPEND_ATTRIBUTION_CATEGORY = "spend_attribution_category"
@@ -518,7 +520,7 @@ def _check_cli_version(request: Request) -> None:
             detail=(
                 f"Unsupported CodeMie CLI version '{cli_header}'. "
                 f"Please upgrade to CodeMie CLI {min_version_str} or higher. "
-                f"Run: npm install -g @codemieai/code"
+                f"{CLI_UPGRADE_HINT}"
             ),
         )
 
@@ -529,7 +531,7 @@ def _check_cli_version(request: Request) -> None:
             detail=(
                 f"Unsupported CodeMie CLI version '{cli_version}'. "
                 f"Please upgrade to CodeMie CLI {min_version_str} or higher. "
-                f"Run: npm install -g @codemieai/code"
+                f"{CLI_UPGRADE_HINT}"
             ),
         )
 

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 1, "label": "XS" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 6,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Single module (proxy_router.py): one module constant CLI_UPGRADE_HINT and the two raise sites inside _check_cli_version. No layer boundary crossed." },
+    { "dimension": "requirements_clarity", "reason": "Diff replaces the closing hint string with the exact text 'Run: codemie self-update'; no open decisions." },
+    { "dimension": "technical_risk", "reason": "Pure message-string change, no security, performance or data impact. Existing parametrized test test_rejection_recommends_self_update covers both 426 paths. Calibrated against bundled XS example epmcdme-10101-add-logging-to-endpoint (score 1 on all dimensions, single-file API change); this change is consistent with it." },
+    { "dimension": "file_change_estimate", "reason": "2 modified files (proxy_router.py, test_proxy_router.py), 0 new, one directory tree (enterprise/litellm). Diffstat 17 insertions, 2 deletions." },
+    { "dimension": "dependencies", "reason": "No dependency manifests in changed_files. No new packages." },
+    { "dimension": "affected_layers", "reason": "API layer only (HTTP 426 detail text). No schema, persistence or external integration change." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
