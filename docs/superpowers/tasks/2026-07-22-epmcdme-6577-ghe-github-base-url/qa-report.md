@@ -19,8 +19,6 @@
 
 ## Failure detail (out-of-scope, informational only)
 
-**gitleaks**: `Secret dial-ns336wly2mjwfjhaxauwqj4q797 found in .env:1 (generic-api-key)`. This is a local uncommitted `.env` modification (DIAL API key), not part of the EPMCDME-6577 branch diff, and gitleaks scans the working tree. Fix belongs to the environment, not this task.
-
 **test suite**: 47 failures all in `tests/enterprise/mcp_auth/test_post_auth_401_bridge.py` and `tests/enterprise/mcp_auth/test_private_network_allowlist_bridge.py`. My branch does not touch `src/codemie/enterprise/**` or these test files. Task-scope regression suite:
 
 ```
