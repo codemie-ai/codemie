@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "gate": "code-review.final",
+  "ts": "2026-12-07T09:20:13Z",
+  "decision": "approve",
+  "confidence": "high",
+  "rationale": "The MR escapes literal braces in the user's system prompt before it is concatenated with json_react_template_v2 in get_react_json_prompt_template (src/codemie/agents/assistant_agent.py:161). The framework placeholders ({tools}, {tool_names}, {input}) live in the template and stay unescaped, so they are still substituted. This addresses the root cause in the ticket: literal JSON examples in the prompt were parsed as LangChain input variables, which produced the KeyError for {'file_path', 'comment'}. The change is limited to the ReAct path (_create_react_agent is the only caller). Tool-calling prompts are unchanged. Two new tests cover the literal-JSON case and the framework substitution case. No security-sensitive, auth, CI or dependency files are touched. Remaining items are minor and do not block merge.",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    {
+      "standard": "git-workflow",
+      "status": "pass",
+      "notes": "Commit subject follows EPMCDME-<n>: format. Branch name EPMCDME-7785_escape-react-prompt-braces matches the ticket key."
+    },
+    {
+      "standard": "code-quality",
+      "status": "pass",
+      "notes": "Helper is a small pure function with a docstring. Import is grouped with the existing assistant_base imports. Line length is within the project limit."
+    },
+    {
+      "standard": "security",
+      "status": "pass",
+      "notes": "No shell, file or network input is involved. The change escapes braces only, so it cannot introduce template injection. Jinja rendering on the tool-calling path is unchanged."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "severity": "nit",
+      "triage": "defer",
+      "title": "escape_template_braces has no direct unit test",
+      "file": "src/codemie/templates/agents/assistant_base.py",
+      "line": 137,
+      "problem": "The helper is covered only indirectly through get_react_json_prompt_template. A direct test of the doubling behaviour would make a future change to the helper fail with a clearer message.",
+      "impact": "Low. The indirect tests already fail if the escape is removed or doubled incorrectly.",
+      "recommendation": "Optional follow-up: add a one-line parametrized test for '{' and '}'.",
+      "working_tree_fix": "none"
+    },
+    {
+      "id": "CR-002",
+      "severity": "nit",
+      "triage": "defer",
+      "title": "Tool-calling path still interprets Jinja in user text",
+      "file": "src/codemie/agents/assistant_agent.py",
+      "line": 160,
+      "problem": "The MR description already records that {{, {% and {# in user text are still interpreted on the tool-calling path. This is not changed by this MR.",
+      "impact": "Pre-existing and out of scope for EPMCDME-7785.",
+      "recommendation": "Track as a separate follow-up, as the MR description already says.",
+      "working_tree_fix": "none"
+    },
+    {
+      "id": "CR-003",
+      "severity": "nit",
+      "triage": "defer",
+      "title": "Required-value validation waived",
+      "file": "src/codemie/service/assistant_service.py",
+      "line": 203,
+      "problem": "The bot raised a missing-required-prompt-variable check (ac-gap) on two threads. These were waived in the MR with a stated reason: the KeyError came from literal braces, not from unset Jinja variables, and strict validation could break assistants that use optional Jinja blocks.",
+      "impact": "Behaviour is unchanged for missing Jinja variables, which render as empty text as before.",
+      "recommendation": "If the ticket acceptance criterion must still be met, open a separate ticket with a defined rule for optional references.",
+      "working_tree_fix": "none"
+    }
+  ],
+  "_review_context": {
+    "scope": "origin/main...HEAD, 3 files, +49 -3 (src and tests reviewed in full)",
+    "method": "Manual review of the diff and of the template placeholders and callers. The test suite was not re-run in this review. The MR description records a make test-harness run that the author reports as passing. This review did not verify it.",
+    "reviewer": "claude (manual review)"
+  }
+}

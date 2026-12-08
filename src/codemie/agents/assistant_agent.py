@@ -102,7 +102,12 @@ from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.models import MCPToolInvocationResponse
 from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
-from codemie.templates.agents.assistant_base import json_react_template_v2, user_prompt, markdown_response_prompt
+from codemie.templates.agents.assistant_base import (
+    escape_template_braces,
+    json_react_template_v2,
+    user_prompt,
+    markdown_response_prompt,
+)
 
 
 class InvalidPromptTemplate(Exception):
@@ -153,7 +158,7 @@ class TaskResult(BaseModel):
 
 def get_react_json_prompt_template(system_prompt):
     messages = [
-        SystemMessagePromptTemplate.from_template(system_prompt + json_react_template_v2),
+        SystemMessagePromptTemplate.from_template(escape_template_braces(system_prompt) + json_react_template_v2),
         MessagesPlaceholder("chat_history", optional=True),
         MessagesPlaceholder(variable_name="messages", optional=True),
         HumanMessagePromptTemplate.from_template(user_prompt),

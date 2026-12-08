@@ -133,6 +133,12 @@ blob with a single action, and NOTHING else):
 Thought:"
 """
 
+
+def escape_template_braces(text: str) -> str:
+    """Escape curly braces so LangChain f-string templates treat ``text`` as literal content."""
+    return text.replace("{", "{{").replace("}", "}}")
+
+
 markdown_response_prompt = """
 You MUST use markdown syntax to respond to the user, especially when writing any code snippets.
 You MUST always specify the correct language name for code blocks. You are aware of all languages, including mermaid and others
