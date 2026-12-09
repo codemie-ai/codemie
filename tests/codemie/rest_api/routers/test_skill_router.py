@@ -19,12 +19,13 @@ Tests API endpoints and request parsing logic.
 """
 
 import json
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from fastapi import status
 
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ServiceAccountPersonalChargeRejected
 from codemie.rest_api.models.skill import MarketplaceFilter, SkillCategory, SkillScopeFilter, SkillVisibility
 from codemie.rest_api.routers.skill import (
     _parse_categories,
@@ -33,6 +34,9 @@ from codemie.rest_api.routers.skill import (
     _parse_visibility,
 )
 from codemie.rest_api.security.user import User
+
+
+BUDGET_REJECTION = "Request blocked: default project 'demo' has no platform-models budget."
 
 
 # =============================================================================
@@ -661,3 +665,34 @@ class TestSkillEndpoints:
         # Assert
         mock_detach.assert_called_once_with(assistant_id, skill_id, mock_user)
         assert "detached" in result.message.lower()
+
+    @pytest.mark.parametrize(
+        ("llm_error", "expected"),
+        [
+            pytest.param(
+                ServiceAccountPersonalChargeRejected(BUDGET_REJECTION), (403, BUDGET_REJECTION), id="budget_rejection"
+            ),
+            pytest.param(RuntimeError("model down"), (500, "Failed to generate instructions"), id="unrelated_failure"),
+        ],
+    )
+    @patch("codemie.service.skill_service.get_llm_by_credentials")
+    @patch("codemie.service.llm_service.utils.set_llm_context")
+    def test_instruction_generation_keeps_a_budget_rejection_and_wraps_other_failures(
+        self, _set_llm_context, mock_build_llm, llm_error, expected
+    ):
+        from codemie.rest_api.models.skill import SkillInstructionsGenerateRequest
+        from codemie.rest_api.routers.skill import generate_skill_instructions
+        from codemie.service.llm_service.llm_service import llm_service
+
+        mock_build_llm.side_effect = llm_error
+        user = User(id="sa-1", username="svc", current_project="demo")
+        raw_request = SimpleNamespace(state=SimpleNamespace(uuid="req-1"))
+        request = SkillInstructionsGenerateRequest(description="Answer with OK to every question.")
+
+        with (
+            patch.object(type(llm_service), "default_llm_model", new_callable=PropertyMock, return_value="gpt-4.1"),
+            pytest.raises(ExtendedHTTPException) as raised,
+        ):
+            generate_skill_instructions(raw_request=raw_request, request=request, user=user)
+
+        assert (raised.value.code, raised.value.message) == expected

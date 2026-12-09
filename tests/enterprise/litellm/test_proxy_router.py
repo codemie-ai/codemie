@@ -2296,6 +2296,50 @@ class TestProxyToLLMProxy:
         assert mock_background_tasks.add_task.called
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "endpoint", "charges_budget"),
+        [
+            pytest.param("GET", "/v1/models", False, id="models_list"),
+            pytest.param("GET", "/models", False, id="models_list_without_version"),
+            pytest.param("GET", "/v1/health", False, id="health"),
+            pytest.param("GET", "/health", False, id="health_without_version"),
+            pytest.param("POST", "/v1/messages/count_tokens", False, id="anthropic_token_count"),
+            pytest.param("POST", "/messages/count_tokens", False, id="anthropic_token_count_without_version"),
+            pytest.param("POST", "/v1/models/gemini-2.5-flash:countTokens", False, id="gemini_token_count"),
+            pytest.param("POST", "/v1/chat/completions", True, id="chat"),
+            pytest.param("POST", "/v1/models/gemini-2.5-flash:generateContent", True, id="gemini_generate"),
+        ],
+    )
+    async def test_only_budget_charging_endpoints_reach_the_personal_charge_guard(
+        self, method, endpoint, charges_budget
+    ):
+        class StopAfterBudgetStream(Exception):
+            pass
+
+        mock_request = MagicMock()
+        mock_request.method = method
+        mock_request.headers = Headers({HEADER_CODEMIE_CLIENT: "cli"})
+        mock_request.body = AsyncMock(return_value=b'{"messages": [], "model": "gpt-4"}')
+        mock_user = MagicMock()
+        mock_user.id = "user-123"
+        mock_user.username = "testuser"
+
+        with (
+            patch("codemie.enterprise.litellm.proxy_router.is_litellm_enabled", return_value=True),
+            patch("codemie.enterprise.litellm.proxy_router.resolve_litellm_user_credentials", return_value=None),
+            patch(
+                "codemie.enterprise.litellm.proxy_router._resolve_budget_attribution_stream",
+                new=AsyncMock(side_effect=StopAfterBudgetStream),
+            ) as budget_stream,
+            pytest.raises(StopAfterBudgetStream),
+        ):
+            await _proxy_to_llm_proxy(
+                request=mock_request, user=mock_user, endpoint=endpoint, background_tasks=MagicMock()
+            )
+
+        assert budget_stream.call_args.kwargs["charges_budget"] is charges_budget
+
+    @pytest.mark.asyncio
     async def test_proxy_resolves_user_credentials_without_header(self):
         """Proxy should resolve user credentials from backend settings without an integration header."""
 

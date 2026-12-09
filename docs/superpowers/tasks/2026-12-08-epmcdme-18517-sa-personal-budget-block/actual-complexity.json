@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L: a new service-account budget guard service, two new raw-SQL queries in the project budget repository, a new exception type in core, and call sites in the web LiteLLM factory, the CLI proxy router and the routed chat model. Bumped to XL because the guard is wired into two separate runtimes (web chat and the CLI proxy) plus routed-assistant candidate selection." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing budget-resolution TTL cache and attribution fallback, so the mechanics are known (base M). Bumped to L because this is an enforcement gate that rejects requests: it fails closed with a 503 when the lookup fails, has sync and async twins that must stay in agreement, and in a routed chat it drops only the rejected candidate models. The final commit fixing routed assistants shows how easy it was to regress." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 11 files (6 source, 4 test, 1 guide; 1154 insertions), which maps to XL. Only 2 files are new (the guard and its test suite), and they sit across src/codemie/{core,enterprise,repository,service} and the matching test trees." },
+    { "dimension": "affected_layers", "reason": "M: the Service layer (guard), DB-Persistence (read-only EXISTS and category queries, no schema change or migration) and the API layer (CLI proxy router, web LLM factory). Without a schema change it does not reach L." },
+    { "dimension": "requirements_clarity", "reason": "M: three rejection outcomes (no_project, no_allocation, no_budget) with exact messages are clearly defined, but the routed-assistant behaviour only surfaced during implementation." },
+    { "dimension": "calibration", "reason": "Agrees with the bundled L example epmcdme-10401 (total 22, 8 files, similar risk profile). This change has more files but no schema migration, so it lands at the bottom of L." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (web LLM factory, CLI proxy, routed assistants)",
+    "Technical Risk bumped from M to L: enforcement/authorization-like gate on request charging that fails closed"
+  ],
+  "split_recommendation": null
+}

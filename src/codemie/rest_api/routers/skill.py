@@ -60,7 +60,7 @@ from codemie.service.skill_service import SkillService
 from codemie.service.skill_generator_service import SkillGeneratorService
 from codemie.service.skill_user_interaction_service import skill_user_interaction_service
 from codemie.core.models import BaseResponse, CreatedByUser
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ServiceAccountBudgetError
 from codemie.rest_api.routers.utils import normalize_mcp_config_ids_or_400
 
 router = APIRouter(
@@ -872,6 +872,8 @@ def generate_skill_instructions(
 
         return result
 
+    except ServiceAccountBudgetError:
+        raise
     except Exception as e:
         from codemie.configs import logger
 

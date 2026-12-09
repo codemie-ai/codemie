@@ -27,6 +27,7 @@ from codemie.core.models import AssistantChatRequest
 from codemie.core.constants import UniqueThoughtParentIds
 from codemie.core.dependecies import scoped_llm_context
 from codemie.core.exception_formatting import describe_exception
+from codemie.core.exceptions import ServiceAccountBudgetError
 from codemie.service.assistant.assistant_engine_builder import (
     SubagentBuildContext,
     SubagentHandle,
@@ -232,8 +233,8 @@ def custom_build_jobs(  # noqa: PLR0913 -- mirrors the sub-assistant build signa
 def collect_custom_executors(
     assistants: list[Assistant], outcomes: list[tuple[Any, BaseException | None]]
 ) -> list[SubagentHandle]:
-    """Walk build outcomes in list order: skip regular failures, re-raise MCP load failures with context
-    and refused sub-assistant kinds as they are."""
+    """Walk build outcomes in list order: skip regular failures, re-raise MCP load failures with context,
+    refused sub-assistant kinds and service-account budget guard errors as they are."""
     handles: list[SubagentHandle] = []
     for assistant, (handle, error) in zip(assistants, outcomes, strict=False):
         if error is None:
@@ -247,6 +248,9 @@ def collect_custom_executors(
             raise error
         elif isinstance(error, ExternalAgentRefused):
             logger.error(f"Sub-assistant '{assistant.name}' (id={assistant.id}) was refused: {error.details['reason']}")
+            raise error
+        elif isinstance(error, ServiceAccountBudgetError):
+            logger.error(f"Sub-assistant '{assistant.name}' (id={assistant.id}) was blocked: {error.message}")
             raise error
         else:
             logger.error(f"Failed to create executor for assistant {assistant.id}: {describe_exception(error)}")

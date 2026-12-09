@@ -91,6 +91,7 @@ from codemie.service.spend.spend_logs_metadata import (
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.service.budget.budget_resolution_service import budget_resolution_service
 from codemie.service.budget.budget_service import budget_service
+from codemie.service.budget.service_account_budget_guard import guard_personal_charge
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.monitoring.llm_proxy_monitoring_service import LLMProxyMonitoringService
 from codemie.service.monitoring.routing_monitoring_service import RoutingMonitoringService
@@ -246,11 +247,28 @@ def _sanitize_local_response_headers(headers: dict) -> dict:
 # Gemini-style /v1/models/{model}:action variants, which carry a path segment
 # after ``models`` and must pass straight through.
 _MODELS_LIST_ENDPOINTS: frozenset[str] = frozenset({"v1/models", "models"})
+_UNBILLED_ENDPOINTS: frozenset[str] = _MODELS_LIST_ENDPOINTS | {
+    "v1/health",
+    "health",
+    "v1/messages/count_tokens",
+    "messages/count_tokens",
+}
+_GEMINI_COUNT_ACTION_SUFFIX = ":counttokens"
+
+
+def _route_key(endpoint: str) -> str:
+    return endpoint.split("?", 1)[0].strip("/").lower()
 
 
 def _is_models_list_endpoint(endpoint: str) -> bool:
     """Return True for the plain model-listing endpoint (GET /v1/models)."""
-    return endpoint.split("?", 1)[0].strip("/").lower() in _MODELS_LIST_ENDPOINTS
+    return _route_key(endpoint) in _MODELS_LIST_ENDPOINTS
+
+
+def _charges_budget(endpoint: str) -> bool:
+    """False for model listing, health checks and token counting: no budget is charged for them."""
+    route = _route_key(endpoint)
+    return route not in _UNBILLED_ENDPOINTS and not route.endswith(_GEMINI_COUNT_ACTION_SUFFIX)
 
 
 def _build_router_model_entry(
@@ -1133,11 +1151,31 @@ def _record_paying_step(user: User, request_info: dict, decision: AttributionDec
         )
 
 
+async def _guard_personal_charge_for_cli(
+    *, user: User, request_info: dict, decision: AttributionDecision, user_budget_ids: dict[str, str | None]
+) -> None:
+    """Reject a personal charge the service-account budget guard does not allow for this CLI request."""
+
+    def resolve_category(categories):
+        availability = BudgetAvailability(user_budget_ids=user_budget_ids, project_scopes=categories)
+        return _resolve_tracking_identity(user=user, request_info=request_info, availability=availability)[0]
+
+    await guard_personal_charge(
+        user_id=user.id,
+        project=decision.candidates[0] if decision.candidates else None,
+        project_named=decision.named_project is not None,
+        personal_project=None if decision.candidates else decision.targeted_project,
+        resolve_category=resolve_category,
+        component="proxy_router",
+    )
+
+
 async def _resolve_budget_attribution_stream(
     body_bytes: bytes,
     user: User,
     request_info: dict,
     user_credentials: ResolvedLiteLLMUserCredentials | None = None,
+    charges_budget: bool = True,
 ):
     """
     Create the request body stream and record the LiteLLM customer id for budget attribution.
@@ -1218,6 +1256,10 @@ async def _resolve_budget_attribution_stream(
                 project_runtime=project_runtime,
             )
 
+    if charges_budget:
+        await _guard_personal_charge_for_cli(
+            user=user, request_info=request_info, decision=decision, user_budget_ids=user_budget_ids
+        )
     if steps:
         _record_personal_fallback_origin(request_info, decision)
     # The person's own customer pays; the row names the project only as where the call was made.
@@ -2252,6 +2294,7 @@ async def _proxy_to_llm_proxy(
         user=user,
         request_info=request_info,
         user_credentials=user_credentials,
+        charges_budget=_charges_budget(endpoint),
     )
 
     # Extract IDs for logging

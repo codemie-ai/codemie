@@ -115,6 +115,34 @@ async def test_get_project_budget_categories_batch_returns_rows_for_requested_ca
 
 
 @pytest.mark.asyncio
+async def test_is_member_of_budgeted_project_binds_user_and_type():
+    repo = ProjectBudgetAssignmentRepository()
+    session = AsyncMock()
+    result_mock = MagicMock()
+    result_mock.scalar.return_value = True
+    session.execute = AsyncMock(return_value=result_mock)
+
+    result = await repo.is_member_of_budgeted_project(session, "sa-1", "service_account")
+
+    assert result is True
+    assert session.execute.call_args.args[1] == {"user_id": "sa-1", "user_type": "service_account"}
+
+
+@pytest.mark.asyncio
+async def test_get_active_budget_categories_returns_distinct_categories():
+    repo = ProjectBudgetAssignmentRepository()
+    session = AsyncMock()
+    result_mock = MagicMock()
+    result_mock.scalars.return_value.all.return_value = ["platform", "cli"]
+    session.execute = AsyncMock(return_value=result_mock)
+
+    result = await repo.get_active_budget_categories(session, "proj-a")
+
+    assert result == {"platform", "cli"}
+    assert session.execute.call_args.args[1] == {"project_name": "proj-a"}
+
+
+@pytest.mark.asyncio
 async def test_get_active_for_projects_returns_empty_for_empty_input():
     repo = ProjectBudgetAssignmentRepository()
     session = AsyncMock()

@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18517_block-personal-budget-for-service-accounts",
+  "head": "2c81a6bf5c0fbf44b3bbc60d66fca60ebf692556",
+  "runner": "custom",
+  "started_at": "2026-12-08T11:18:44Z",
+  "completed_at": "2026-12-08T11:23:35Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1982,
+      "command": "../../repos/codemie/.venv/Scripts/python -m ruff format --check && ../../repos/codemie/.venv/Scripts/python -m ruff check",
+      "exit_code": 0,
+      "notes": "Ran in place of 'make ruff' because the worktree has no poetry env (caller instruction); non-mutating. 4362 files already formatted; All checks passed. Also covers the codemie-pre-commit hook steps (ruff check, ruff-staged); nothing was staged."
+    },
+    {
+      "id": "lint-imports",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "lint-imports --config .importlinter",
+      "notes": "Sub-step of 'make ruff'. Not run: import-linter is not installed in the main checkout venv (ModuleNotFoundError: No module named 'importlinter'). The diff does not touch codemie_integrations. Enable with 'poetry install' in a worktree env, then 'make lint-imports'."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 20038,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Built codemie-0.8.0 sdist and wheel into dist/ (gitignored). poetry created an empty .venv in the worktree as a side effect; it was removed afterwards."
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1830,
+      "command": "../../repos/codemie/.venv/Scripts/python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "Same script as 'make license-check', run with the main venv's python. Checked 4013 files, 0 missing license headers."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make gitleaks",
+      "notes": "Skipped by the gate's own condition 'Docker is unavailable': no docker on PATH (only podman). Enable locally by running the same gitleaks v8.30.1 image with podman, or install Docker."
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "codemie-gitleaks pre-commit hook scans the staged diff only, and nothing is staged (all branch changes are already committed), so there was nothing to scan. The full-tree secret scan is the gitleaks gate above, which was skipped."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 70774,
+      "command": "PYTHONPATH=src ../../repos/codemie/.venv/Scripts/python -m pytest tests/codemie/service/budget tests/codemie/core/test_router_chat_model.py tests/codemie/agents/test_langgraph_agent_initialize_llm.py tests/enterprise/litellm -q -p no:cacheprovider",
+      "exit_code": 0,
+      "notes": "Scoped run in place of 'make test' (full tests/), per workspace policy and caller instruction: only tests related to the change. 1460 passed, 0 skipped."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"<files>\"",
+      "notes": "Required only for a migration or PostgreSQL-only SQL. There is no migration in the diff. The new SQL in project_budget_repository.py uses only portable SQL (EXISTS, JOIN, DISTINCT, = TRUE) and has a sqlite test; no *_pg.py test exists. HOSTED_TEST_DATABASE_URL is unset. Whether this SQL counts as PostgreSQL-specific is the caller's call."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skipped by the gate's own condition: coverage was not requested."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "Skipped by the gate's own condition: required credentials are missing. SONAR_TOKEN is unset, and run-local-sonar.js would itself print 'Skipping Sonar scan because SONAR_TOKEN is not set.' Enable by exporting SONAR_TOKEN. The external CI pipeline runs Sonar for real."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skipped by the gate's own condition: environment prerequisites are missing (no poetry env in the worktree, no Docker for gitleaks). Its parts (ruff, license, gitleaks, test) are recorded separately above."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "command": "git log --format=%s origin/main..HEAD, checked against the commit_msg.sh rule ^EPMCDME-[0-9]+:",
+      "exit_code": 0,
+      "notes": "All 4 branch commit subjects start with 'EPMCDME-18517:'."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 730,
+      "command": "../../repos/codemie/.venv/Scripts/python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Always-on step of the codemie-pre-push hook and the 'check-alembic' Makefile target. The guide does not list it. alembic: 236 versions OK; alembic_cli_analytics: 15 versions OK. The opt-in heavy pre-push steps (full pytest, sonar) are covered by the unit and sonar gates."
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "command": "external GitLab context 'ci-pipeline' awaited by .gitlab-ci.yml wait-ci-init",
+      "notes": "Guide mismatch: the guide says this repo has no pipeline, but .gitlab-ci.yml includes pre-ci-guard, and for MRs targeting main it waits on the external 'ci-pipeline' context (build, tests, Sonar). Its job definitions are not in this repo and cannot run locally; only CI can settle it."
+    },
+    {
+      "id": "compliance-report",
+      "source": "ci",
+      "status": "N/A",
+      "command": "external GitLab context 'compliance-report' awaited by .gitlab-ci.yml wait-ci-init",
+      "notes": "External MR compliance bot. It checks the MR description, including the '## Test harness' section, and cannot be run locally. Still owed at MR time."
+    }
+  ],
+  "failures": {}
+}

@@ -74,6 +74,35 @@ class ExtendedHTTPException(Exception):
         self.expected = expected
 
 
+class ServiceAccountBudgetError(ExtendedHTTPException):
+    """An error of the service-account budget guard; flows that wrap LLM failures re-raise it unchanged."""
+
+    def __str__(self) -> str:
+        return f"{self.message} {self.details}" if self.details else self.message
+
+
+class ServiceAccountPersonalChargeRejected(ServiceAccountBudgetError):
+    """Raised by the service-account budget guard instead of charging a blocked account's personal budget.
+
+    Its own type so a routed chat can drop the one candidate model the guard rejected and keep the funded ones.
+    """
+
+    RETRYABLE = False
+
+    def __init__(self, message: str, details: str | None = None):
+        super().__init__(code=403, message=message, details=details)
+
+
+class ServiceAccountBudgetCheckUnavailable(ServiceAccountBudgetError):
+    """Raised by the service-account budget guard when it cannot tell whether a personal charge is allowed.
+
+    Its own type so a routed chat can drop only the candidate that needed the check and keep the funded ones.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(code=503, message=message)
+
+
 class ModelNotAllowedException(ExtendedHTTPException):
     """Raised when a requested model does not exist in the system.
 

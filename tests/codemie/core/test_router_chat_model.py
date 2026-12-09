@@ -568,3 +568,175 @@ class TestRoutedPayer:
         )
 
         assert chat_model.bind_tools([]).payers == {"sonnet": payer}
+
+
+class TestServiceAccountRejectedCandidates:
+    """A candidate whose build hits the service-account personal-budget guard is dropped, not fatal."""
+
+    @pytest.fixture
+    def llm_context(self):
+        from codemie.core.dependecies import litellm_context
+        from codemie.rest_api.models.settings import LiteLLMContext
+
+        context = LiteLLMContext(
+            credentials=None,
+            current_project="dept-a",
+            principal_email="sa@example.com",
+            personal_project="sa@example.com",
+            routing_project="dept-a",
+            budget_candidates=["dept-a"],
+        )
+        token = litellm_context.set(context)
+        yield context
+        litellm_context.reset(token)
+
+    @staticmethod
+    def _builds(*, rejected: dict, failing: dict | None = None, payers: dict | None = None):
+        from codemie.core.dependecies import litellm_context
+
+        def build(*, llm_model, **kwargs):
+            if llm_model in rejected:
+                raise rejected[llm_model]
+            if failing and llm_model in failing:
+                raise failing[llm_model]
+            if payers and llm_model in payers:
+                context = litellm_context.get()
+                context.current_project = payers[llm_model]
+                context.budget_outcome_built = True
+            return _make_candidate(llm_model, f"reply from {llm_model}")
+
+        return build
+
+    @staticmethod
+    def _build(router):
+        from codemie.core.router_chat_model import LLMParams
+
+        return build_chat_model_for(
+            router, model_name="router", request_id="req-1", llm_params=LLMParams(temperature=None, top_p=None)
+        )
+
+    def test_rejected_default_is_dropped_and_the_next_funded_candidate_becomes_default(self, monkeypatch, llm_context):
+        from codemie.core.exceptions import ServiceAccountPersonalChargeRejected
+
+        router = _make_router(None)
+        router.candidate_models.return_value = ("opus", "sonnet", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds(
+                rejected={"opus": ServiceAccountPersonalChargeRejected("Request blocked: no opus budget.")},
+                payers={"sonnet": "dept-a", "haiku": "dept-b"},
+            ),
+        )
+
+        result = self._build(router)
+
+        assert isinstance(result, RouterChatModel)
+        assert sorted(result.candidates) == ["haiku", "sonnet"]
+        assert result.default_model == "sonnet"
+        assert "opus" not in result.payers
+        assert llm_context.current_project == "dept-a"
+        assert llm_context.budget_outcome_built is True
+
+    def test_every_candidate_rejected_raises_the_first_rejection(self, monkeypatch, llm_context):
+        from codemie.core.exceptions import ServiceAccountPersonalChargeRejected
+
+        first = ServiceAccountPersonalChargeRejected("Request blocked: project 'dept-a' has no premium-models budget.")
+        second = ServiceAccountPersonalChargeRejected(
+            "Request blocked: project 'dept-a' has no platform-models budget."
+        )
+        router = _make_router(None)
+        router.candidate_models.return_value = ("opus", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds(rejected={"opus": first, "haiku": second}),
+        )
+
+        with pytest.raises(ServiceAccountPersonalChargeRejected) as exc_info:
+            self._build(router)
+
+        assert exc_info.value is first
+        assert (exc_info.value.code, exc_info.value.message) == (403, first.message)
+
+    def test_a_candidate_whose_check_could_not_run_is_dropped(self, monkeypatch, llm_context):
+        from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable
+
+        router = _make_router(None)
+        router.candidate_models.return_value = ("opus", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds(rejected={"opus": ServiceAccountBudgetCheckUnavailable("Request blocked: try again later.")}),
+        )
+
+        result = self._build(router)
+
+        assert isinstance(result, RouterChatModel)
+        assert sorted(result.candidates) == ["haiku"]
+        assert result.default_model == "haiku"
+
+    def test_with_no_candidate_left_a_failed_check_wins_over_a_rejection(self, monkeypatch, llm_context):
+        from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable, ServiceAccountPersonalChargeRejected
+
+        unavailable = ServiceAccountBudgetCheckUnavailable("Request blocked: try again later.")
+        router = _make_router(None)
+        router.candidate_models.return_value = ("opus", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds(
+                rejected={
+                    "opus": ServiceAccountPersonalChargeRejected("Request blocked: no opus budget."),
+                    "haiku": unavailable,
+                }
+            ),
+        )
+
+        with pytest.raises(ServiceAccountBudgetCheckUnavailable) as exc_info:
+            self._build(router)
+
+        assert exc_info.value is unavailable
+        assert exc_info.value.code == 503
+
+    @pytest.mark.parametrize("error", ["plain_403", "unrelated_503", "runtime"])
+    def test_any_other_build_error_still_fails_the_build(self, monkeypatch, llm_context, error):
+        from codemie.core.exceptions import ExtendedHTTPException
+
+        exc = {
+            "plain_403": ExtendedHTTPException(code=403, message="Model not allowed"),
+            "unrelated_503": ExtendedHTTPException(code=503, message="Budget check is temporarily unavailable"),
+            "runtime": RuntimeError("provider down"),
+        }[error]
+        router = _make_router(None)
+        router.candidate_models.return_value = ("opus", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials", self._builds(rejected={}, failing={"opus": exc})
+        )
+
+        with pytest.raises(type(exc)) as exc_info:
+            self._build(router)
+
+        assert exc_info.value is exc
+
+    @pytest.mark.asyncio
+    async def test_a_decision_for_a_dropped_model_runs_on_the_remaining_default(self, monkeypatch, llm_context):
+        from codemie.core.exceptions import ServiceAccountPersonalChargeRejected
+
+        decision = RoutingDecision(
+            model="opus", tier="capable", decision_source="llm_classifier", routing_family="switchyard"
+        )
+        router = _make_router(decision)
+        router.candidate_models.return_value = ("opus", "haiku")
+        monkeypatch.setattr(
+            "codemie.core.dependecies.get_llm_by_credentials",
+            self._builds(
+                rejected={"opus": ServiceAccountPersonalChargeRejected("Request blocked: no opus budget.")},
+                payers={"haiku": "dept-a"},
+            ),
+        )
+        chat_model = self._build(router)
+
+        result = await chat_model._agenerate([AIMessage(content="hi")])
+
+        assert result.generations[0].message.content == "reply from haiku"
+        chat_model.candidates["haiku"].ainvoke.assert_awaited_once()
+        stamped_decision = router.routing_info.call_args.args[0]
+        assert stamped_decision.model == "haiku"
+        assert stamped_decision.tier == "capable"

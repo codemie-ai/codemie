@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from codemie.service.default_tool_names import DEFAULT_CONTEXT_TOOL_NAMES
 from codemie.configs.logger import current_username, logger, logging_user_id
 from codemie.core.dependecies import get_llm_by_credentials, get_project_for_metric
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import ExtendedHTTPException, ServiceAccountBudgetError
 from codemie.rest_api.models.assistant import Assistant, QualityValidationResult
 from codemie.rest_api.models.assistant_generator import (
     AssistantContext,
@@ -189,6 +189,8 @@ class AssistantGeneratorService:
                     categories=categories,
                 )
 
+            except ServiceAccountBudgetError:
+                raise
             except Exception as e:
                 logger.error(f"Failed to generate assistant details: {e}", exc_info=True)
                 send_log_metric(
@@ -287,6 +289,8 @@ class AssistantGeneratorService:
                     system_prompt=response.system_prompt,
                 )
 
+            except ServiceAccountBudgetError:
+                raise
             except Exception as e:
                 logger.error(f"Failed to generate/refine prompt: {e}", exc_info=True)
                 send_log_metric(

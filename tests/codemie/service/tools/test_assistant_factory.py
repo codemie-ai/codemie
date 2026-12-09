@@ -17,11 +17,17 @@
 import pytest
 from unittest.mock import Mock, patch
 
+from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable, ServiceAccountPersonalChargeRejected
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.models.assistant import Assistant, ToolPermissionsConfig
 from codemie.rest_api.security.user import User
 from codemie.service.tools.agent_tools_result import AgentToolsResult
-from codemie.service.tools.assistant_factory import AssistantFactory, create_assistant_executors, prepare_assistants
+from codemie.service.tools.assistant_factory import (
+    AssistantFactory,
+    collect_custom_executors,
+    create_assistant_executors,
+    prepare_assistants,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -1116,3 +1122,35 @@ def test_only_the_streaming_channels_build_a_root_that_can_resume_a_pause(channe
         BuildChannel.A2A,
         BuildChannel.HEALTH_CHECK,
     }
+
+
+def _sub_assistant(assistant_id: str) -> Mock:
+    assistant = Mock(spec=Assistant)
+    assistant.id = assistant_id
+    assistant.name = f"Sub {assistant_id}"
+    return assistant
+
+
+class TestCollectCustomExecutors:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ServiceAccountPersonalChargeRejected("Request blocked: project 'team-a' has no CLI budget.", None),
+            ServiceAccountBudgetCheckUnavailable("Request blocked: project budgets could not be verified."),
+        ],
+        ids=["personal_charge_rejected", "budget_check_unavailable"],
+    )
+    def test_budget_guard_error_propagates_instead_of_skipping_the_sub_assistant(self, error):
+        assistants = [_sub_assistant("ok"), _sub_assistant("blocked")]
+
+        with pytest.raises(type(error)) as raised:
+            collect_custom_executors(assistants, [("handle", None), (None, error)])
+
+        assert raised.value is error
+
+    def test_regular_failure_is_skipped(self):
+        assistants = [_sub_assistant("failing"), _sub_assistant("ok")]
+
+        handles = collect_custom_executors(assistants, [(None, RuntimeError("boom")), ("handle", None)])
+
+        assert handles == ["handle"]

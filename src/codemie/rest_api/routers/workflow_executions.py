@@ -26,7 +26,7 @@ from codemie.rest_api.dependencies.core import require_core
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
 from codemie.core.dependecies import set_disable_prompt_cache
-from codemie.core.exceptions import ExtendedHTTPException, ValidationException
+from codemie.core.exceptions import ExtendedHTTPException, ServiceAccountBudgetError, ValidationException
 from codemie.core.models import BaseResponse
 from codemie.core.thread import ThreadedGenerator
 from codemie.core.dual_queue import DualQueue
@@ -568,6 +568,8 @@ def request_workflow_execution_output_changes(
             request_id=raw_request.state.uuid,
         )
         return BaseResponse(message=result)
+    except ServiceAccountBudgetError:
+        raise
     except Exception as e:
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,

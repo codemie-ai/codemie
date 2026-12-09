@@ -815,6 +815,48 @@ def _record_direct_budget_attribution(
         )
 
 
+def _is_personal_project(project: str | None, context: LiteLLMContext | None, username: str | None) -> bool:
+    return same_project_name(project, username) or bool(
+        context and same_project_name(project, context.personal_project)
+    )
+
+
+def _guard_service_account_personal_charge(
+    *,
+    llm_model_details: LLMModel,
+    litellm_context: LiteLLMContext | None,
+    candidates: list[str | None],
+    username: str | None,
+    user_id: str | None,
+) -> None:
+    from codemie.service.budget.budget_service import budget_service
+    from codemie.service.budget.service_account_budget_guard import guard_personal_charge_sync
+
+    def resolve_category(categories: set[CoreBudgetCategory]) -> CoreBudgetCategory:
+        return _resolve_direct_budget_category(
+            username=username or "",
+            llm_model=llm_model_details.base_name,
+            availability=DirectBudgetAvailability(
+                user_budget_ids=budget_service.get_all_category_budget_ids_for_request_sync(user_id),
+                project_scopes=categories,
+            ),
+        )
+
+    project = candidates[0] if candidates else None
+    personal_project = None
+    if project is None or _is_personal_project(project, litellm_context, username):
+        personal_project = project or (litellm_context.current_project if litellm_context else None)
+        project = None
+    guard_personal_charge_sync(
+        user_id=user_id,
+        project=project,
+        project_named=bool(litellm_context and litellm_context.named_project),
+        personal_project=personal_project,
+        resolve_category=resolve_category,
+        component="litellm_llm_factory",
+    )
+
+
 def _configure_direct_runtime_overrides(
     *,
     llm_model_details: "LLMModel",
@@ -908,10 +950,17 @@ def _configure_direct_runtime_overrides(
         has_real_project_context = has_real_project_context or bool(
             runtime_context
             and runtime_context.current_project
-            and not same_project_name(runtime_context.current_project, username)
-            and not same_project_name(runtime_context.current_project, runtime_context.personal_project)
+            and not _is_personal_project(runtime_context.current_project, runtime_context, username)
             and has_project_budget_scopes
         )
+
+    _guard_service_account_personal_charge(
+        llm_model_details=llm_model_details,
+        litellm_context=litellm_context,
+        candidates=candidates,
+        username=username,
+        user_id=user_id,
+    )
 
     context_project = litellm_context.current_project if litellm_context else None
     project = candidates[0] if candidates else context_project

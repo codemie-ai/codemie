@@ -20,7 +20,7 @@ from fastapi import APIRouter, status, Request, Depends
 from fastapi.responses import JSONResponse
 
 from codemie.configs.logger import set_logging_info
-from codemie.core.exceptions import ExtendedHTTPException, MCPAuthenticationRequiredException
+from codemie.core.exceptions import ExtendedHTTPException, MCPAuthenticationRequiredException, ServiceAccountBudgetError
 from codemie.rest_api.models.assistant import (
     MCPServerCheckRequest,
 )
@@ -90,6 +90,8 @@ def generate_assistant(raw_request: Request, request: AssistantGeneratorRequest,
             request_id=request_id,
         )
         return result
+    except ServiceAccountBudgetError:
+        raise
     except Exception as e:
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -131,6 +133,8 @@ def generate_assistant_prompt(
             request_id=request_id,
         )
         return result
+    except ServiceAccountBudgetError:
+        raise
     except Exception as e:
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -26,12 +26,31 @@ The walk is decided once per request and walked **again** where the model is bui
 - **Own key** (personal LiteLLM credentials) pays by itself; attribution does not apply.
 - **Integration header** (`X-CodeMie-Integration`) runs the request on the requester's own USER LiteLLM integration, global or in the project the request names (no project named: any of their own), or the request fails; it never falls back to another key or budget (`_resolve_integration_credentials`). Missing, someone else's or project-level: 403, one answer for all and no admin or maintainer exception. Own integration of another project: 403 naming both projects. Own integration with a missing or unreadable key: 400. Integration lookup failing on the database: 503. CodeMie drops the client's `x-litellm-end-user-id` header on every request. On the own-key path it also strips the end-user fields from a JSON body (`strip_end_user_fields`) and rejects a form body with 400, so LiteLLM records no end user.
 
+### Service accounts in budgeted projects
+
+A personal-budget charge cannot be billed back to a project, so a service account in a budgeted project is never charged to P. The account is **blocked** when budget enforcement is on (`is_budget_enforcement_active()`), its stored `users.user_type` is exactly `'service_account'` (not `is_service_account()`, which also matches provisioning clients), and it is a member or project admin of at least one project with an active budget in any category, with or without an allocation. A blocked account's request is rejected exactly where P would be charged, whether or not a personal budget exists. Project charging, own-key and integration-header paths and project hard limits are unchanged.
+
+Two enforcement points, both after the project steps and before the personal charge: web in `_configure_direct_runtime_overrides` (covers chat, embeddings and STT), CLI/IDE in `_resolve_budget_attribution_stream` (before the personal-fallback bookkeeping, so a rejected request records no fallback). The CLI skips the guard for model listing, health checks and token counting (`_charges_budget`): no budget is charged for them. The blocked check is cached per user id for 60 s (`BUDGET_RESOLUTION_CACHE_TTL`), shared by both points; a failed check is not cached. The 403 is raised as `ServiceAccountPersonalChargeRejected` and the 503 as `ServiceAccountBudgetCheckUnavailable`: a routed chat (`build_chat_model_for`) drops each candidate whose build raises either, makes the first remaining candidate the default (its payer restored), and sends a decision for a dropped model to that default. When every candidate is dropped it raises the first 503 if a check failed, else the first 403; any other build error still fails the build. Both share the base `ServiceAccountBudgetError`, which flows that wrap LLM failures in a generic 500 re-raise unchanged (assistant and prompt generation, skill instructions, workflow output change requests).
+
+| Case | Code | Message / details |
+|---|---|---|
+| Project has no budget in the request's category | 403 | `Request blocked: project '<p>' has no <label> budget.` |
+| Same, the target is the default project | 403 | `Request blocked: default project '<p>' has no <label> budget.` |
+| The category has an active budget, no allocation | 403 | `Request blocked: no allocation in the <label> budget of project '<p>'.` (`default project '<p>'` for the default) |
+| The request fell to the account's personal default project | 403 | `Request blocked: this service account can't use its personal budget.` / details `Its default project '<personal>' is personal. Set a default project with a budget.` |
+| No project known | 403 | Same message / details `Set a default project with a budget.` |
+| The categories lookup failed for a project | 403 | Same message, no details |
+| The blocked check failed | 503 | `Request blocked: project budgets could not be verified. Try again later.` Applies to any user about to be charged to P, not only service accounts: the account type is read by the same query, so a failed check fails closed (log `budget_event=service_account_guard_lookup_failed`) |
+
+`<p>` is the first project step (web `budget_candidates[0]`, CLI `decision.candidates[0]`). With no project step, the project the request fell to is the personal default project (web `current_project`, CLI `decision.targeted_project`). `<label>` is the category each runtime's own categorizer picks against the project's active budget categories: `platform-models`, `premium-models` or `CLI`. To unblock such an account, an admin sets it a default project whose budget covers it, or gives it an allocation in the target project's budget.
+
 ## Where it lives
 
 | Concern | Code |
 |---|---|
 | Decision (pure, sync + async) | `service/budget/attribution_resolver.py`: `attribution_input_for_user`, `resolve_attribution`, `aresolve_attribution` |
 | Funded check (one SQL, 60 s cache incl. "no budget") | `service/budget/budget_resolution_service.py`: `probe_project_budget_scopes(_sync)`; SQL `PROJECT_BUDGET_FUNDED_SQL` |
+| Service-account guard (blocked check, 60 s cache; messages) | `service/budget/service_account_budget_guard.py`: `guard_personal_charge(_sync)`; reads through `ProjectBudgetAssignmentRepository.is_member_of_budgeted_project(_sync)` and `get_active_budget_categories(_sync)` |
 | Web / in-app | `service/llm_service/utils.py:set_llm_context` → `LiteLLMContext` (with `budget_candidates`); model construction walks them again in `enterprise/litellm/llm_factory.py:_configure_direct_runtime_overrides` (`_runtime_candidates`) |
 | CLI / IDE proxy | `enterprise/litellm/proxy_router.py:_apply_budget_attribution` (category-aware via `_project_funds_request`), then `_resolve_budget_attribution_stream` (`_runtime_steps`). `_authorize_project_header` writes the header project into the request only for members |
 | Nested assets | `core/dependecies.py:scoped_llm_context`, used by sub-assistant prebuilds, workflow member builds and `BaseNode.__call__` |

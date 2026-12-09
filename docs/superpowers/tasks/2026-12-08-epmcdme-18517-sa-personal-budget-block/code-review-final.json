@@ -1,0 +1,512 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approve; all blocking findings resolved; CR-006 accepted by the user (message accurate); fix set empty."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: fix CR-001 (router skips guard-rejected candidates), CR-002, CR-003, CR-004, CR-006, CR-009, CR-010; CR-007 and CR-008 wont-fix; CR-005 accepted."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approve; all blocking findings resolved; CR-006 accepted by the user (message accurate); fix set empty."
+    }
+  ],
+  "reviewed_head": "2c81a6bf5c0fbf44b3bbc60d66fca60ebf692556",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check: all 4 fix-set blocking findings resolved - CR-001 per the recorded a1 decision (router drops guard-rejected candidates, implemented in router_chat_model.py), CR-002 and CR-004 annotation fixes, CR-003 via new sqlite tests of the blocking SQL whose unchanged source file is not in changed_files and whose tests were not executed here (Stage 7 runs them), hence medium confidence. Advisory: CR-009 and CR-010 resolved, CR-006 unresolved (no change near llm_factory.py:1105); CR-005, CR-007, CR-008 waived outside the fix set; no new findings by contract.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/core/router_chat_model.py",
+      "line": 322,
+      "title": "Router fails whole build on one unfunded candidate",
+      "problem": "The router builder constructs every candidate model eagerly through build_with_payer (router_chat_model.py:322-331), with no error handling around the build. For a blocked service account, a candidate whose category the project does not fund, or has no allocation in, now raises the guard's 403 from _configure_direct_runtime_overrides, so the whole routed request fails even when the router would pick a funded candidate.",
+      "impact": "Routed assistants used by service accounts in projects with budgets or allocations in only some categories stop working entirely, although a funded candidate could serve the request with no personal charge. Path confirmed live: the guard raises during model construction and build_with_payer (dependecies.py:191-209) does not catch it.",
+      "recommendation": "Decide the intended behaviour: either drop router candidates whose build raises the service-account 403 and fail only when none (or the default candidate) remain, or keep failing the whole request as a deliberate reading of the spec and document it in budget-attribution.md.",
+      "status": "decided",
+      "check_notes": "fix_evidence records decision a1 with rationale; build_chat_model_for drops ServiceAccountPersonalChargeRejected candidates, defaults to first left, _agenerate reroutes a dropped decision",
+      "fix": {
+        "change": "Guard rejection is now ServiceAccountPersonalChargeRejected (core/exceptions.py); build_chat_model_for drops candidates raising it, defaults to the first survivor and restores its payer, re-raises the first rejection when none survive; _agenerate sends a decision for a dropped model to the default",
+        "test": "tests/codemie/core/test_router_chat_model.py::TestServiceAccountRejectedCandidates"
+      },
+      "decision": {
+        "outcome": "(a1) Drop router candidates whose build raises the service-account personal-budget 403 and fail only when none remain; the first remaining candidate becomes the default and its payer is restored; a decision for a dropped model runs on the remaining default; when every candidate is rejected, raise the first candidate's rejection; any other build error keeps failing as today.",
+        "rationale": "A routed request for a blocked service account should not fail when a funded candidate can serve it with no personal charge; only the guard's own rejection is swallowed, so unrelated build errors stay visible."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted; direction: the router skips candidates rejected by the guard and fails only when none remain",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/llm_factory.py",
+      "line": 770,
+      "title": "New helpers use Optional instead of X | None",
+      "problem": "code-quality.md Types And Imports (line 19) says to avoid typing.Optional[X] in favour of X | None. The new _is_personal_project, _rejection_project and _guard_service_account_personal_charge (llm_factory.py:770-792) declare context, litellm_context, username and user_id as Optional[...], while the same signatures already use str | None.",
+      "impact": "New code breaks a documented project code-quality rule that no automated gate enforces (ruff select in pyproject.toml has no UP rules), so only review catches it; the task asked for a focus on code quality.",
+      "recommendation": "Change Optional[\"LiteLLMContext\"] to \"LiteLLMContext | None\" and Optional[str] to str | None in the signatures of _is_personal_project, _rejection_project and _guard_service_account_personal_charge.",
+      "status": "resolved",
+      "check_notes": "_is_personal_project, _rejection_project and _guard_service_account_personal_charge now use X | None (llm_factory.py:770-792); remaining Optional uses are pre-existing",
+      "fix": {
+        "change": "_is_personal_project, _rejection_project and _guard_service_account_personal_charge signatures use X | None instead of Optional[X]",
+        "test": "n/a (annotation only; tests/enterprise/litellm/test_llm_factory.py stays green)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/project_budget_repository.py",
+      "line": 56,
+      "title": "Blocking SQL never exercised by any test",
+      "problem": "Regression gap: SERVICE_ACCOUNT_IN_BUDGETED_PROJECT_SQL and PROJECT_ACTIVE_BUDGET_CATEGORIES_SQL (project_budget_repository.py:56-72) and their bindings in _load_blocked(_sync) and _load_project_categories(_sync) hold the whole blocking rule (user_type exactly 'service_account', membership, live assignment, active budget). Every new test stubs the loaders, and no file under tests/ references either constant or calls _load_blocked_sync.",
+      "impact": "Dropping the u.user_type predicate, a wrong :service_account_type binding, or losing b.is_active / pba.deleted_at would 403 every human member of a budgeted project on web chat, embeddings, STT and the CLI proxy, or would block no service account at all, and no test would fail. Consumers: guard_personal_charge_sync from llm_factory.py:912 and guard_personal_charge from proxy_router.py:1220.",
+      "recommendation": "Add a sqlite-backed test (pattern in tests/codemie/clients/test_postgres_transactional_session.py) that inserts users, user_projects, budgets and project_budget_assignments rows and asserts _load_blocked_sync is True only for a service_account member of a project with an active, non-deleted assignment, and False for a regular user in the same project, an inactive budget, a soft-deleted assignment and a non-member; also assert _load_project_categories_sync returns only active, non-deleted categories.",
+      "status": "resolved",
+      "check_notes": "TestBlockedLookupSql runs the real SQL constants via _load_blocked_sync/_load_project_categories_sync on sqlite covering user_type, inactive, deleted, non-member; not executed here",
+      "fix": {
+        "change": "Added SQLite-backed TestBlockedLookupSql running SERVICE_ACCOUNT_IN_BUDGETED_PROJECT_SQL and PROJECT_ACTIVE_BUDGET_CATEGORIES_SQL through the real loaders",
+        "test": "tests/codemie/service/budget/test_service_account_budget_guard.py::TestBlockedLookupSql"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/budget/service_account_budget_guard.py",
+      "line": 47,
+      "title": "Guard cache annotated as bare TTLCache",
+      "problem": "code-quality.md Types And Imports (line 19) prefers parameterized generics over bare annotations. The new module annotates _blocked_cache as bare TTLCache, with its key and value types only in a trailing comment.",
+      "impact": "A new module breaks a documented code-quality rule that no automated gate enforces; the str -> bool mapping is invisible to type checkers.",
+      "recommendation": "Annotate the cache as TTLCache[str, bool] (the module already has from __future__ import annotations) and drop the type comment.",
+      "status": "resolved",
+      "check_notes": "_blocked_cache annotated TTLCache[str, bool], type comment dropped (service_account_budget_guard.py:47)",
+      "fix": {
+        "change": "_blocked_cache annotated as TTLCache[str, bool]; trailing type comment dropped",
+        "test": "n/a (annotation only)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/enterprise/litellm/llm_factory.py",
+      "line": 785,
+      "title": "Guard adapter added to 1000+ line factory",
+      "problem": "code-quality.md Module Cohesion (line 43) says not to add to a file of about 500+ lines unless the change is its core responsibility. _rejection_project and _guard_service_account_personal_charge (about 45 lines, llm_factory.py:776-812) were added to llm_factory.py; they depend on factory internals (_resolve_direct_budget_category, DirectBudgetAvailability), so they may count as the factory's own budget-routing wiring.",
+      "impact": "No behaviour consequence today; the file grows further and the web rejection logic sits apart from the guard module. Correct if keeping the wiring next to the charge point is intended.",
+      "recommendation": "Question: is keeping the adapter in llm_factory.py intended? If not, move _rejection_project and the adapter into a small module next to it and keep only the call site in llm_factory.py.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/llm_factory.py",
+      "line": 1105,
+      "title": "'No allocation' message when provider returns nothing",
+      "problem": "When the project resolves a budget for the account but dispatch_runtime_sync returns None (llm_factory.py:1105-1112), the walk yields no overrides and falls through to the guard, whose _rejection (service_account_budget_guard.py:139-140) reports 'no allocation in the <label> budget' because the category is among the project's active categories.",
+      "impact": "A blocked service account that does hold an allocation is told it has none, sending admins after the wrong fix; the request is still correctly blocked. Reachability unconfirmed: it needs the provider dispatch to return no result for a resolved project budget, a narrow trigger.",
+      "recommendation": "Confirm dispatch_runtime_sync cannot return None for a resolved project scope; if it can, carry that signal to the guard and use a distinct message or log line.",
+      "status": "wont-fix",
+      "check_notes": "No change near llm_factory.py:1105 and no evidence that dispatch_runtime_sync cannot return None",
+      "disposition": {
+        "rationale": "dispatch_runtime_sync returns nothing only when the funded query found no active budget with an allocation for the account, so the no-allocation message is accurate",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/project_budget_repository.py",
+      "line": 56,
+      "title": "Deleted project may keep account blocked",
+      "problem": "SERVICE_ACCOUNT_IN_BUDGETED_PROJECT_SQL checks pba.deleted_at and b.is_active but nothing about the project itself, and user_projects has no soft-delete column (user_management.py:77-81). If deleting a project leaves its budget assignment live, a member service account stays blocked.",
+      "impact": "Trigger: a project deleted without retiring its budget assignment; the account is then rejected instead of charged to its personal budget. Reachability unconfirmed: whether project deletion soft-deletes its assignments was not established.",
+      "recommendation": "Confirm project deletion retires its project_budget_assignments rows; if it does not, join the projects table and exclude deleted projects.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "project deletion is refused while the project has assigned users (project_service.delete_project), so a deleted project cannot keep a member blocked",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/budget/service_account_budget_guard.py",
+      "line": 47,
+      "title": "Shared TTLCache used from threads without lock",
+      "problem": "_blocked_cache is read and written by the sync web path (model construction, which resolve_sync's own docstring says runs in thread pools) and the async CLI path with no lock (service_account_budget_guard.py:162-168, 198-204); cachetools TTLCache is not thread-safe. The get at line 162 sits outside the try, so a race during expiry surfaces as a 500, not the 503.",
+      "impact": "Narrow trigger: concurrent requests hitting entry expiry at the same moment. The existing budget caches (budget_resolution_service.py:37, budget_service.py:76) share the pattern, while credentials.py:58 uses a Lock.",
+      "recommendation": "Guard the cache get/set with a threading.Lock, as credentials.py does for _integration_credentials_cache.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "the existing budget caches (budget_resolution_service, budget_service) share the unlocked TTLCache pattern on the same request path; locking all of them belongs in a separate follow-up",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/budget/service_account_budget_guard.py",
+      "line": 105,
+      "title": "Lookup-failure log tags humans as SA rejections",
+      "problem": "_lookup_failed logs budget_event=service_account_personal_charge_rejected for any user whose lookup failed, but the lookup runs for every user (the user_type filter is inside the SQL), so human users are logged under the service-account rejection event.",
+      "impact": "Metrics or alerts keyed on that event overcount service-account rejections during a database failure; no user-facing effect.",
+      "recommendation": "Log lookup failures under a distinct event (for example service_account_guard_lookup_failed) that does not imply the user is a service account.",
+      "status": "resolved",
+      "check_notes": "_lookup_failed now logs budget_event=service_account_guard_lookup_failed; test asserts the old event is absent",
+      "fix": {
+        "change": "Lookup failures log budget_event=service_account_guard_lookup_failed instead of the service-account rejection event",
+        "test": "tests/codemie/service/budget/test_service_account_budget_guard.py::TestRejectionLogging::test_lookup_failure_is_logged_as_warning"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/budget/service_account_budget_guard.py",
+      "line": 160,
+      "title": "Lookup failure returns 503 to regular users",
+      "problem": "_guard_applies (service_account_budget_guard.py:97-100) checks only user_id and the enforcement gate; the service-account filter lives in the SQL. Every user who falls through to the personal budget runs the lookup, and a failure raises the 503 at line 167 for regular users too.",
+      "impact": "Regular users get 503 'project budgets could not be verified' when this one query fails on a cache miss, against 'Regular/external users: no change'. Narrow trigger: in a broader database outage _apply_platform_budget's own query (llm_factory.py:951) fails anyway.",
+      "recommendation": "Accept and document in budget-attribution.md that a failed lookup blocks any personal-budget charge, or fail open when the caller is known not to be a service account.",
+      "status": "resolved",
+      "check_notes": "Accepted: budget-attribution.md now documents that a failed check fails closed for any user about to be charged to personal",
+      "fix": {
+        "change": "Kept fail-closed and documented in budget-attribution.md that a failed blocked check returns 503 to any user about to be charged to P",
+        "test": "n/a (documentation)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Rule: blocked only when budget enforcement is active",
+      "status": "pass",
+      "notes": "_guard_applies checks is_budget_enforcement_active before any lookup"
+    },
+    {
+      "kind": "spec",
+      "item": "Rule: blocked only when a user id is known",
+      "status": "pass",
+      "notes": "_guard_applies returns False on a falsy user_id"
+    },
+    {
+      "kind": "spec",
+      "item": "Rule: stored users.user_type exactly 'service_account'",
+      "status": "pass",
+      "notes": "SQL filters u.user_type = :service_account_type bound to SERVICE_ACCOUNT_USER_TYPE"
+    },
+    {
+      "kind": "spec",
+      "item": "Rule: member/admin of a project with an active, not deleted budget, any category, no allocation needed",
+      "status": "pass",
+      "notes": "user_projects joined to live project_budget_assignments and active budgets; no allocation join"
+    },
+    {
+      "kind": "spec",
+      "item": "Reject exactly where personal would be charged, regardless of personal budget existence",
+      "status": "pass",
+      "notes": "Guard calls sit after the project loops in llm_factory.py:912 and proxy_router.py:1220"
+    },
+    {
+      "kind": "spec",
+      "item": "Web enforcement point after the project loop, before _try_apply_premium_budget",
+      "status": "pass",
+      "notes": "llm_factory.py:912"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI enforcement point after the step loop, before personal-fallback bookkeeping",
+      "status": "pass",
+      "notes": "proxy_router.py:1220-1232"
+    },
+    {
+      "kind": "spec",
+      "item": "Guard module: sync/async checks sharing one TTLCache, cache-clear function, message builders",
+      "status": "pass",
+      "notes": "service_account_budget_guard.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Guard imports nothing from codemie.enterprise or litellm",
+      "status": "pass",
+      "notes": "Enterprise logic injected via resolve_category callback"
+    },
+    {
+      "kind": "spec",
+      "item": "SQL: two constants next to PROJECT_BUDGET_FUNDED_SQL",
+      "status": "pass",
+      "notes": "project_budget_repository.py:56-72"
+    },
+    {
+      "kind": "spec",
+      "item": "Errors are ExtendedHTTPException with message only",
+      "status": "pass",
+      "notes": "_lookup_failed and _rejection set code and message only"
+    },
+    {
+      "kind": "spec",
+      "item": "Error table: 403 message variants and 503 for a failed blocked lookup",
+      "status": "pass",
+      "notes": "Strings match the table verbatim"
+    },
+    {
+      "kind": "spec",
+      "item": "Labels: platform-models, premium-models, CLI",
+      "status": "pass",
+      "notes": "_CATEGORY_LABELS"
+    },
+    {
+      "kind": "spec",
+      "item": "<p> web: budget_candidates[0] else current_project; personal or empty gives generic",
+      "status": "pass",
+      "notes": "_rejection_project filters personal via _is_personal_project"
+    },
+    {
+      "kind": "spec",
+      "item": "<p> CLI: decision.candidates[0]; personal or none gives generic",
+      "status": "pass",
+      "notes": "decision.candidates is payable_candidates, which stops at a personal step"
+    },
+    {
+      "kind": "spec",
+      "item": "<label> from each runtime's own categorizer with the project's active categories",
+      "status": "pass",
+      "notes": "Web _resolve_direct_budget_category, CLI _resolve_tracking_identity"
+    },
+    {
+      "kind": "spec",
+      "item": "Categories lookup runs only on the rejection path and is not cached",
+      "status": "pass",
+      "notes": "Called only after blocked is True"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: blocked SA on web gets the matching 403; premium/platform charge does not run",
+      "status": "pass",
+      "notes": "Guard raises before both calls"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: same on CLI; global budget stream and check_user_budget do not run",
+      "status": "pass",
+      "notes": "Guard raises before _create_global_budget_body_stream"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: blocked account whose project budget pays is not rejected",
+      "status": "pass",
+      "notes": "Guard runs only after the loops; no dedicated premium-in-platform-only test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: unblocked SA, regular user, provisioning client, unknown user charged to personal",
+      "status": "pass",
+      "notes": "EXISTS with exact user_type yields False"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: enforcement off or no user id means no query and no block",
+      "status": "pass",
+      "notes": "_guard_applies short-circuits"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: failed blocked lookup returns 503, never charges personal, not cached",
+      "status": "pass",
+      "notes": "Raised before the cache write"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: exact message variants incl. categories-lookup failure fallback",
+      "status": "pass",
+      "notes": "TestRejectionMessages and fallback tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: sync and async checks share one cache",
+      "status": "pass",
+      "notes": "Both use _blocked_cache"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: own-key and integration-header paths unchanged",
+      "status": "pass",
+      "notes": "Early returns untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: budget-attribution.md documents the SA rule, enforcement points and errors",
+      "status": "pass",
+      "notes": "New guide section"
+    },
+    {
+      "kind": "spec",
+      "item": "NG1: no change to personal-budget provisioning",
+      "status": "pass",
+      "notes": "No provisioning code in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "NG2: no change to personal projects",
+      "status": "pass",
+      "notes": "Only the _is_personal_project helper extraction"
+    },
+    {
+      "kind": "spec",
+      "item": "NG3: no change to attribution decision, set_llm_context or _runtime_steps",
+      "status": "pass",
+      "notes": "Not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "NG4: no trying other budgeted projects",
+      "status": "pass",
+      "notes": "Loops unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "NG5: no change for regular/external users or provisioning clients",
+      "status": "pass",
+      "notes": "Exact user_type filter in SQL"
+    },
+    {
+      "kind": "spec",
+      "item": "NG6: no change to hard limits, own-key or integration-header paths",
+      "status": "pass",
+      "notes": "Not touched"
+    },
+    {
+      "kind": "spec",
+      "item": "NG7: no migration, UI or codemie-chargeback change",
+      "status": "pass",
+      "notes": "None in the changed files"
+    },
+    {
+      "kind": "spec",
+      "item": "NG8: no special rendering of the new errors",
+      "status": "pass",
+      "notes": "No rendering changes"
+    },
+    {
+      "kind": "spec",
+      "item": "Assumption: rendering of a web 403/503 raised in model construction (chat, workflows, indexing, STT)",
+      "status": "pending-stage-7",
+      "notes": "Runtime rendering evidence owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: seam tests at both charge points and guard tests in the three named files",
+      "status": "pass",
+      "notes": "test_llm_factory.py, test_cli_attribution_chain.py, test_service_account_budget_guard.py"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 3 commit subjects in 561fbcbfb3..HEAD follow the git-workflow.md 'EPMCDME-####: Description' format (EPMCDME-18517: ...)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Optional[...] in three new llm_factory.py helpers (770-792) and bare TTLCache annotation (guard:47) break code-quality.md Types And Imports; Module Cohesion question on llm_factory.py"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security-practices.md absent, no documented standard; both new SQL statements use bound parameters and logs carry no credentials"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality partial); request-changes on 3 major patch findings (guard SQL never exercised by tests, two code-quality.md annotation violations) and 1 decision_needed: routed assistants fail entirely when one candidate model's category is unfunded for a blocked service account. 10 findings including 6 advisory, 0 deferred, 13 dismissed (code-review-dismissed.local.md); one spec item (error rendering in streaming/workflows/STT) is pending Stage 7.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

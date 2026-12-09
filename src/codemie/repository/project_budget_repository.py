@@ -53,6 +53,24 @@ PROJECT_BUDGET_FUNDED_SQL = """
       AND  b.is_active = TRUE
 """
 
+MEMBER_OF_BUDGETED_PROJECT_SQL = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM   users u
+        JOIN   user_projects up ON up.user_id = u.id
+        JOIN   project_budget_assignments pba ON pba.project_name = up.project_name AND pba.deleted_at IS NULL
+        JOIN   budgets b ON b.budget_id = pba.budget_id
+        WHERE  u.id = :user_id AND u.user_type = :user_type AND b.is_active = TRUE
+    )
+"""
+
+PROJECT_ACTIVE_BUDGET_CATEGORIES_SQL = """
+    SELECT DISTINCT pba.budget_category
+    FROM   project_budget_assignments pba
+    JOIN   budgets b ON b.budget_id = pba.budget_id
+    WHERE  pba.project_name = :project_name AND pba.deleted_at IS NULL AND b.is_active = TRUE
+"""
+
 
 @dataclass
 class ProjectBudgetContext:
@@ -122,7 +140,7 @@ class MemberAllocationColumnUpdates:
 
 
 class ProjectBudgetAssignmentRepository:
-    """Async repository for project_budget_assignments."""
+    """Repository for project_budget_assignments."""
 
     async def insert(
         self,
@@ -520,6 +538,25 @@ class ProjectBudgetAssignmentRepository:
             )
             for row in result.mappings().all()
         }
+
+    async def is_member_of_budgeted_project(self, session: AsyncSession, user_id: str, user_type: str) -> bool:
+        """Whether a user of this type belongs to a project with an active budget, whatever its own allocation."""
+        params = {"user_id": user_id, "user_type": user_type}
+        result = await session.execute(text(MEMBER_OF_BUDGETED_PROJECT_SQL), params)
+        return bool(result.scalar())
+
+    def is_member_of_budgeted_project_sync(self, session: Session, user_id: str, user_type: str) -> bool:
+        params = {"user_id": user_id, "user_type": user_type}
+        return bool(session.execute(text(MEMBER_OF_BUDGETED_PROJECT_SQL), params).scalar())
+
+    async def get_active_budget_categories(self, session: AsyncSession, project_name: str) -> set[str]:
+        """Categories in which the project has an active, not deleted budget."""
+        result = await session.execute(text(PROJECT_ACTIVE_BUDGET_CATEGORIES_SQL), {"project_name": project_name})
+        return set(result.scalars().all())
+
+    def get_active_budget_categories_sync(self, session: Session, project_name: str) -> set[str]:
+        result = session.execute(text(PROJECT_ACTIVE_BUDGET_CATEGORIES_SQL), {"project_name": project_name})
+        return set(result.scalars().all())
 
     async def get_active_by_group_id(
         self,

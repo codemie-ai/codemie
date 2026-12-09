@@ -523,3 +523,196 @@ class TestTheCliStreamTriesTheDefaultProjectBeforeThePersonalBudget:
 
         assert raised.value.code == 503
         assert probes.await_count == 1
+
+
+class TestAServiceAccountInABudgetedProjectIsNeverChargedToPersonal:
+    GUARD = "codemie.service.budget.service_account_budget_guard"
+    PERSONAL_BUDGET_MESSAGE = "Request blocked: this service account can't use its personal budget."
+
+    @pytest.fixture(autouse=True)
+    def storage(self, monkeypatch):
+        from codemie.configs import config
+        from codemie.service.budget.budget_resolution_service import clear_budget_resolution_cache
+        from codemie.service.budget.service_account_budget_guard import clear_service_account_guard_cache
+
+        monkeypatch.setattr(config, "ENV", "development")
+        clear_budget_resolution_cache()
+        clear_service_account_guard_cache()
+        with (
+            patch("codemie.service.budget.feature_gate.is_budget_enforcement_active", return_value=True),
+            patch(f"{self.GUARD}._load_personal_charge_blocked", new=AsyncMock(return_value=True)) as blocked,
+            patch(f"{self.GUARD}._load_project_categories", new=AsyncMock(return_value=set())) as categories,
+            patch(
+                "codemie.service.budget.budget_resolution_service._load_project_budget_rows",
+                new=AsyncMock(return_value={}),
+            ),
+            patch(
+                f"{PROXY_ROUTER}.budget_service.get_all_category_budget_ids_for_request",
+                new=AsyncMock(return_value={"cli": "cli-b"}),
+            ),
+            patch(f"{PROXY_ROUTER}.budget_service.track_proxy_budget_assignment_for_request", new=AsyncMock()),
+            patch(f"{PROXY_ROUTER}.check_user_budget", return_value=MagicMock()) as charge,
+        ):
+            self.blocked = blocked
+            self.categories = categories
+            self.check_user_budget = charge
+            yield
+        clear_budget_resolution_cache()
+        clear_service_account_guard_cache()
+
+    @staticmethod
+    def _user(default_project: str | None = "team-d") -> User:
+        return User(
+            id="sa-1",
+            username="svc",
+            email="svc@example.com",
+            project_names=["team-a", "team-d"],
+            default_project=default_project,
+        )
+
+    @staticmethod
+    def _request_info(*, requested: str | None = None, cli: bool = True) -> dict:
+        request_info = {
+            proxy_router.REQUEST_ID: "req-1",
+            proxy_router.LLM_MODEL: "gpt-4.1",
+            proxy_router.CLI_REQUESTED_PROJECT: requested,
+        }
+        if cli:
+            request_info[proxy_router.CLIENT_TYPE] = "codemie-cli"
+        return request_info
+
+    @staticmethod
+    async def _stream(user: User, request_info: dict, user_credentials=None):
+        return await proxy_router._resolve_budget_attribution_stream(
+            body_bytes=b"{}", user=user, request_info=request_info, user_credentials=user_credentials
+        )
+
+    async def _rejection(self, user: User, request_info: dict):
+        from codemie.core.exceptions import ExtendedHTTPException
+
+        with pytest.raises(ExtendedHTTPException) as raised:
+            await self._stream(user, request_info)
+        return raised.value
+
+    @pytest.mark.asyncio
+    async def test_the_default_project_without_a_cli_budget_is_named(self):
+        exc = await self._rejection(self._user(), self._request_info())
+
+        assert (exc.code, exc.message) == (403, "Request blocked: default project 'team-d' has no CLI budget.")
+        self.categories.assert_awaited_once_with("team-d")
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_named_project_without_an_allocation_is_named(self):
+        from codemie.service.budget.budget_enums import BudgetCategory as CoreBudgetCategory
+
+        self.categories.return_value = {CoreBudgetCategory.PLATFORM}
+
+        exc = await self._rejection(self._user(), self._request_info(requested="team-a", cli=False))
+
+        assert (exc.code, exc.message) == (
+            403,
+            "Request blocked: no allocation in the platform-models budget of project 'team-a'.",
+        )
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_personal_default_project_explains_the_personal_budget(self):
+        user = User(
+            id="sa-1",
+            username="svc",
+            email="svc@example.com",
+            project_names=["team-a", "svc@example.com"],
+            default_project="svc@example.com",
+        )
+
+        exc = await self._rejection(user, self._request_info())
+
+        assert (exc.code, exc.message, exc.details) == (
+            403,
+            self.PERSONAL_BUDGET_MESSAGE,
+            "Its default project 'svc@example.com' is personal. Set a default project with a budget.",
+        )
+        self.categories.assert_not_awaited()
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_no_target_and_no_default_asks_for_a_default_project(self):
+        exc = await self._rejection(self._user(default_project=None), self._request_info())
+
+        assert (exc.code, exc.message, exc.details) == (
+            403,
+            self.PERSONAL_BUDGET_MESSAGE,
+            "Set a default project with a budget.",
+        )
+        self.categories.assert_not_called()
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_rejection_after_a_funded_decision_records_no_personal_fallback(self):
+        request_info = self._request_info(requested="team-a")
+
+        with (
+            patch(f"{PROXY_ROUTER}._probe_project_budget_scopes", new=AsyncMock(return_value={BudgetCategory.CLI})),
+            patch(f"{PROXY_ROUTER}._resolve_project_budget_runtime", new=AsyncMock(return_value=None)),
+        ):
+            exc = await self._rejection(self._user(), request_info)
+
+        assert (exc.code, exc.message) == (403, "Request blocked: project 'team-a' has no CLI budget.")
+        assert MetricsAttributes.BUDGET_FALLBACK_FROM not in request_info
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_is_503_without_a_personal_charge(self):
+        self.blocked.side_effect = RuntimeError("db down")
+
+        exc = await self._rejection(self._user(), self._request_info())
+
+        assert (exc.code, exc.message) == (
+            503,
+            "Request blocked: project budgets could not be verified. Try again later.",
+        )
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_account_that_is_not_blocked_is_charged_to_personal(self):
+        self.blocked.return_value = False
+
+        await self._stream(self._user(), self._request_info())
+
+        self.blocked.assert_awaited_once_with("sa-1")
+        self.check_user_budget.assert_called_once_with(username="svc_codemie_cli", budget_id="cli-b", user_id="sa-1")
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_charges_no_budget_is_not_blocked(self):
+        await proxy_router._resolve_budget_attribution_stream(
+            body_bytes=b"", user=self._user(), request_info=self._request_info(), charges_budget=False
+        )
+
+        self.blocked.assert_not_called()
+        self.check_user_budget.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_personal_credentials_skip_the_lookup(self):
+        credentials = SimpleNamespace(is_personal=True, alias="own-key")
+
+        await self._stream(self._user(), self._request_info(), user_credentials=credentials)
+
+        self.blocked.assert_not_called()
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_paying_project_skips_the_lookup(self):
+        async def runtime_for(*, user, category, request_info):
+            return SimpleNamespace(headers={}) if request_info[proxy_router.PROJECT] == "team-d" else None
+
+        stream = AsyncMock(return_value="stream")
+        with (
+            patch(f"{PROXY_ROUTER}._probe_project_budget_scopes", new=AsyncMock(return_value={BudgetCategory.CLI})),
+            patch(f"{PROXY_ROUTER}._resolve_project_budget_runtime", new=runtime_for),
+            patch(f"{PROXY_ROUTER}._create_project_runtime_body_stream", new=stream),
+        ):
+            result = await self._stream(self._user(), self._request_info())
+
+        assert result == "stream"
+        assert stream.call_args.kwargs["project_name"] == "team-d"
+        self.blocked.assert_not_called()

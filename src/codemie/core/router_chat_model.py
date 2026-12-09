@@ -204,6 +204,14 @@ class RouterChatModel(BaseChatModel):
         decision = await self.router.decide(openai_messages)
 
         selected_name = decision.model if decision is not None else self.default_model
+        if selected_name not in self.candidates:
+            # The decided model was dropped at build time (service-account guard); the remaining default serves it.
+            logger.info(
+                f"[ROUTING] router={self.router.name!r} decided={selected_name!r} unavailable "
+                f"default={self.default_model!r}"
+            )
+            selected_name = self.default_model
+            decision = dataclasses.replace(decision, model=selected_name)
         selected = self.candidates[selected_name]
         from codemie.core.dependecies import restore_built_payer
 
@@ -304,6 +312,7 @@ def build_chat_model_for(router: Router, *, model_name: str, request_id: str, ll
     it's simply its own sole candidate.
     """
     from codemie.core.dependecies import build_with_payer, get_llm_by_credentials, restore_built_payer
+    from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable, ServiceAccountPersonalChargeRejected
 
     candidates = router.candidate_models()
     if not candidates:
@@ -316,18 +325,32 @@ def build_chat_model_for(router: Router, *, model_name: str, request_id: str, ll
         )
 
     # Each candidate is built in its own copy of the LLM context and keeps the payer its build recorded; until a
-    # call selects one, the context names the default candidate's payer (EPMCDME-16625).
+    # call selects one, the context names the default candidate's payer (EPMCDME-16625). A candidate the service-account
+    # guard rejects or could not check is dropped; with none left, a failed check is raised before a rejection,
+    # since the block was never confirmed.
     llms: dict[str, BaseChatModel | Runnable[LanguageModelInput, AIMessage]] = {}
     payers: dict[str, Any] = {}
+    first_rejection: ServiceAccountPersonalChargeRejected | None = None
+    first_unavailable: ServiceAccountBudgetCheckUnavailable | None = None
     for m in candidates:
-        llms[m], payers[m] = build_with_payer(
-            lambda m=m: get_llm_by_credentials(
-                llm_model=m,
-                request_id=request_id,
-                temperature=llm_params.temperature,
-                top_p=llm_params.top_p,
-                effort=llm_params.effort,
+        try:
+            llms[m], payers[m] = build_with_payer(
+                lambda m=m: get_llm_by_credentials(
+                    llm_model=m,
+                    request_id=request_id,
+                    temperature=llm_params.temperature,
+                    top_p=llm_params.top_p,
+                    effort=llm_params.effort,
+                )
             )
-        )
-    restore_built_payer(payers[candidates[0]])
-    return RouterChatModel(router=router, candidates=llms, default_model=candidates[0], payers=payers)
+        except ServiceAccountPersonalChargeRejected as exc:
+            first_rejection = first_rejection or exc
+            logger.info(f"[ROUTING] candidate={m!r} dropped reason=service_account_personal_charge_rejected")
+        except ServiceAccountBudgetCheckUnavailable as exc:
+            first_unavailable = first_unavailable or exc
+            logger.warning(f"[ROUTING] candidate={m!r} dropped reason=service_account_budget_check_unavailable")
+    if not llms:
+        raise first_unavailable or first_rejection
+    default_model = next(iter(llms))
+    restore_built_payer(payers[default_model])
+    return RouterChatModel(router=router, candidates=llms, default_model=default_model, payers=payers)

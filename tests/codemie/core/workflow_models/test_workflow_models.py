@@ -254,6 +254,31 @@ def test_custom_retry_on_retry_false_for_non_retryable_marker_wrapped_in_task_ex
     mock_default_retry_on.assert_not_called()
 
 
+def test_custom_retry_on_retry_false_for_service_account_personal_charge_rejection(mock_default_retry_on):
+    from codemie.core.exceptions import ServiceAccountPersonalChargeRejected, TaskException
+
+    mock_default_retry_on.return_value = True
+    rejection = ServiceAccountPersonalChargeRejected("Request blocked: project 'demo' has no platform-models budget.")
+    exception_instance = TaskException("Graph node execution failed.", original_exc=rejection)
+
+    result = WorkflowRetryPolicy.custom_retry_on(exception_instance)
+
+    assert result is False
+    mock_default_retry_on.assert_not_called()
+
+
+def test_custom_retry_on_service_account_budget_check_unavailable_defers_to_default_retry_on(mock_default_retry_on):
+    from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable
+
+    mock_default_retry_on.return_value = True
+    unavailable = ServiceAccountBudgetCheckUnavailable("Request blocked: project budgets could not be verified.")
+
+    result = WorkflowRetryPolicy.custom_retry_on(unavailable)
+
+    assert result is True
+    mock_default_retry_on.assert_called_once_with(unavailable)
+
+
 @pytest.mark.parametrize("default_retry_on_decision", (False, True))
 def test_custom_retry_on_unmarked_exception_defers_to_default_retry_on(
     mock_default_retry_on, default_retry_on_decision

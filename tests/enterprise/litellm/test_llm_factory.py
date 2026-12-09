@@ -1261,6 +1261,191 @@ class TestModelConstructionWalksTheAttributionSteps:
         assert context.budget_fallback_kind is None
 
 
+class TestServiceAccountPersonalChargeIsRejected:
+    """A service account in a budgeted project is never charged to its personal budget on web."""
+
+    PERSONAL_BUDGET_MESSAGE = "Request blocked: this service account can't use its personal budget."
+
+    @pytest.fixture(autouse=True)
+    def storage(self):
+        from codemie.service.budget.budget_resolution_service import clear_budget_resolution_cache
+        from codemie.service.budget.budget_service import budget_service
+        from codemie.service.budget.service_account_budget_guard import clear_service_account_guard_cache
+
+        guard = "codemie.service.budget.service_account_budget_guard"
+        clear_budget_resolution_cache()
+        clear_service_account_guard_cache()
+        with (
+            patch("codemie.service.budget.feature_gate.is_budget_enforcement_active", return_value=True),
+            patch(f"{guard}._load_personal_charge_blocked_sync", return_value=True) as blocked,
+            patch(f"{guard}._load_project_categories_sync", return_value=set()) as categories,
+            patch("codemie.service.budget.budget_resolution_service._load_project_budget_rows_sync", return_value={}),
+            patch.object(budget_service, "get_all_category_budget_ids_for_request_sync", return_value={}),
+            patch("codemie.enterprise.litellm.llm_factory._get_direct_request_category_budget_id", return_value=None),
+            patch("codemie.enterprise.litellm.dependencies.check_user_budget", return_value=MagicMock()) as charge,
+            patch("codemie.enterprise.litellm.llm_factory._mirror_budget_assignment"),
+        ):
+            self.blocked = blocked
+            self.categories = categories
+            self.check_user_budget = charge
+            yield
+        clear_budget_resolution_cache()
+        clear_service_account_guard_cache()
+
+    @staticmethod
+    def _context(**overrides):
+        from codemie.rest_api.models.settings import LiteLLMContext
+
+        values = {
+            "credentials": None,
+            "current_project": "team-a",
+            "principal_email": "u@example.com",
+            "personal_project": "u@example.com",
+            "budget_candidates": ["team-a", "team-d"],
+            "named_project": "team-a",
+        }
+        values.update(overrides)
+        return LiteLLMContext(**values)
+
+    @staticmethod
+    def _configure(context, *, user_id="uid-1", creds=None, model="gpt-4.1"):
+        from codemie.enterprise.litellm.llm_factory import _configure_direct_runtime_overrides
+
+        return _configure_direct_runtime_overrides(
+            llm_model_details=MagicMock(base_name=model),
+            litellm_context=context,
+            username="u",
+            user_id=user_id,
+            creds=creds,
+            merged_headers={},
+            request_params={},
+        )
+
+    def _rejection(self, context, **kwargs):
+        from codemie.core.exceptions import ExtendedHTTPException
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            self._configure(context, **kwargs)
+        return exc_info.value
+
+    def test_named_project_without_a_budget_is_named(self):
+        exc = self._rejection(self._context())
+
+        assert (exc.code, exc.message) == (403, "Request blocked: project 'team-a' has no platform-models budget.")
+        self.categories.assert_called_once_with("team-a")
+        self.check_user_budget.assert_not_called()
+
+    def test_default_project_without_an_allocation_is_named(self):
+        from codemie.service.budget.budget_enums import BudgetCategory
+
+        self.categories.return_value = {BudgetCategory.PLATFORM}
+        context = self._context(current_project="team-d", budget_candidates=["team-d"], named_project=None)
+
+        exc = self._rejection(context)
+
+        assert (exc.code, exc.message) == (
+            403,
+            "Request blocked: no allocation in the platform-models budget of default project 'team-d'.",
+        )
+        self.check_user_budget.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "budget_candidates",
+        [pytest.param([], id="empty_walk"), pytest.param(None, id="no_recorded_walk")],
+    )
+    def test_a_personal_default_project_explains_the_personal_budget(self, budget_candidates):
+        context = self._context(
+            current_project="u@example.com", budget_candidates=budget_candidates, named_project=None
+        )
+
+        exc = self._rejection(context)
+
+        assert (exc.code, exc.message, exc.details) == (
+            403,
+            self.PERSONAL_BUDGET_MESSAGE,
+            "Its default project 'u@example.com' is personal. Set a default project with a budget.",
+        )
+        self.categories.assert_not_called()
+        self.check_user_budget.assert_not_called()
+
+    def test_no_context_asks_for_a_default_project(self):
+        exc = self._rejection(None)
+
+        assert (exc.code, exc.message, exc.details) == (
+            403,
+            self.PERSONAL_BUDGET_MESSAGE,
+            "Set a default project with a budget.",
+        )
+        self.categories.assert_not_called()
+        self.check_user_budget.assert_not_called()
+
+    def test_premium_model_in_a_platform_only_project_names_the_platform_budget(self):
+        from codemie.configs import config
+        from codemie.enterprise.litellm.dependencies import is_premium_model
+        from codemie.service.budget.budget_enums import BudgetCategory
+
+        self.categories.return_value = {BudgetCategory.PLATFORM}
+        is_premium_model.cache_clear()
+        try:
+            with patch.object(config, "LITELLM_PREMIUM_MODELS_ALIASES", ["claude-opus"]):
+                exc = self._rejection(self._context(), model="claude-opus-4")
+        finally:
+            is_premium_model.cache_clear()
+
+        assert (exc.code, exc.message) == (
+            403,
+            "Request blocked: no allocation in the platform-models budget of project 'team-a'.",
+        )
+        self.check_user_budget.assert_not_called()
+
+    def test_blocked_lookup_failure_is_503_without_a_personal_charge(self):
+        self.blocked.side_effect = RuntimeError("db down")
+
+        exc = self._rejection(self._context())
+
+        assert (exc.code, exc.message) == (
+            503,
+            "Request blocked: project budgets could not be verified. Try again later.",
+        )
+        self.check_user_budget.assert_not_called()
+
+    def test_not_blocked_charges_personal(self):
+        self.blocked.return_value = False
+
+        category = self._configure(self._context())
+
+        assert category == _CoreBudgetCategory.PLATFORM
+        self.check_user_budget.assert_called_once()
+        assert self.check_user_budget.call_args.kwargs["username"] == "u"
+
+    def test_without_a_user_id_personal_is_charged_without_a_lookup(self):
+        self._configure(self._context(), user_id=None)
+
+        self.blocked.assert_not_called()
+        self.check_user_budget.assert_called_once()
+
+    def test_own_credentials_skip_the_lookup(self):
+        from codemie.rest_api.models.settings import LiteLLMCredentials
+
+        creds = LiteLLMCredentials(api_key="personal-key", url="http://litellm:4000")
+
+        self._configure(self._context(credentials=creds), creds=creds)
+
+        self.blocked.assert_not_called()
+        self.check_user_budget.assert_not_called()
+
+    def test_a_paying_project_skips_the_lookup(self):
+        target_runtime = ({"x-litellm-customer-id": "member-a"}, "key-a", None, True, _CoreBudgetCategory.PLATFORM)
+
+        category, tried, platform, _headers = TestModelConstructionWalksTheAttributionSteps._configure(
+            self._context(), {"team-a": target_runtime}
+        )
+
+        assert (category, tried) == (_CoreBudgetCategory.PLATFORM, ["team-a"])
+        platform.assert_not_called()
+        self.blocked.assert_not_called()
+
+
 class TestDeploymentTagsFollowTheRequestsProject:
     """Review AR-5: tags pick the deployments of the project the request runs for, not of the payer."""
 
