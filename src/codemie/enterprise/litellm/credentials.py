@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 from cachetools import TTLCache
 
 from codemie.configs import config, logger
-from codemie.enterprise.litellm.model_assignments import clear_user_model_caches
 
 if TYPE_CHECKING:
     from codemie.rest_api.models.settings import LiteLLMCredentials, Settings
@@ -68,8 +67,6 @@ def _build_cache_key(
 
 
 def clear_litellm_user_credentials_cache(user_id: str | None = None) -> None:
-    """Clear cached LiteLLM credentials, model listings and key assignments for one user, or for all users."""
-    clear_user_model_caches(user_id)
     _clear_integration_credentials_cache(user_id)
     if user_id is None:
         _user_credentials_cache.clear()
@@ -287,32 +284,6 @@ def _build_resolved(
         alias=getattr(setting, "alias", None),
         is_personal=is_personal,
     )
-
-
-def get_personal_litellm_credentials(
-    user_id: str,
-    user_applications: list[str] | None = None,
-    project_name: str | None = None,
-) -> LiteLLMCredentials | None:
-    """
-    Get the user's personal LiteLLM credentials, for model listing.
-
-    Uses the same resolution as the proxy runtime (resolve_litellm_user_credentials), so a
-    project-scoped key (SettingType.PROJECT) is never taken as the user's own key. When
-    `project_name` is given, only that project (and global user keys) is checked; otherwise
-    global user keys are checked first, followed by the user's `user_applications` projects.
-    Returns None when the user has no personal key, in which case callers keep the
-    account-level model list.
-    """
-    if project_name is not None:
-        resolved = resolve_litellm_user_credentials(user_id=user_id, username=user_id, project_name=project_name)
-        return resolved.credentials if resolved is not None and resolved.is_personal else None
-
-    for candidate_project in (None, *(user_applications or ())):
-        resolved = resolve_litellm_user_credentials(user_id=user_id, username=user_id, project_name=candidate_project)
-        if resolved is not None and resolved.is_personal:
-            return resolved.credentials
-    return None
 
 
 def get_litellm_credentials_for_user(user_id: str, user_applications: list[str]) -> LiteLLMCredentials | None:

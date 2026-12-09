@@ -397,15 +397,11 @@ class LLMService:
         from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
 
         user_override = self.get_user_model_override(user, project) if user else None
-        source_models = (
-            self.get_allowed_models(user, project=project).chat_models
-            if user is not None
-            else self.get_all_llm_model_info()
-        )
 
         if project and not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
             project = None
 
+        source_models = self.get_allowed_models(user).chat_models if user is not None else self.get_all_llm_model_info()
         all_models = self._filter_models_by_visibility(source_models, include_all)
         all_models = [model for model in all_models if model.enabled]
         by_name: dict[str, LLMModel] = {m.base_name: m for m in source_models}
@@ -1179,19 +1175,13 @@ class LLMService:
         """Get default LiteLLM speech-to-text models initialized on startup"""
         return self._default_litellm_audio_transcription_models
 
-    def get_allowed_models(self, user: User, project: Application | None = None) -> LiteLLMModels:
+    def get_allowed_models(self, user: User) -> LiteLLMModels:
         """
         Internal method to get allowed models for a user.
         Returns both chat and embedding models to avoid duplicate API calls.
 
-        The user's own LiteLLM integration (per-user model access) is resolved
-        regardless of user_type: any user with a personal LiteLLM credential is
-        narrowed to that credential's models, while users without one fall back to
-        the account-level model list.
-
         Args:
             user: User object with id, user_type, and applications
-            project: Optional Application being listed; scopes personal key lookup when set
 
         Returns:
             LiteLLMModels containing chat and embedding models
@@ -1206,24 +1196,35 @@ class LLMService:
                 audio_transcription_models=self.get_all_audio_transcription_model_info(),
             )
 
-        # Resolve the user's own LiteLLM integration (personal key), regardless of
-        # user_type. Users without a personal key fall back to the account-level list.
-        logger.debug(f"Checking LiteLLM integration for user {user.id}")
-
-        if project is not None:
-            user_models = get_user_allowed_models(
-                user_id=user.id, user_applications=user.project_names, project_name=project.name
+        # If user is not external, return all enabled models (no restrictions)
+        if not user.is_external_user:
+            return LiteLLMModels(
+                chat_models=self.get_all_llm_model_info(),
+                embedding_models=self.get_all_embedding_model_info(),
+                audio_transcription_models=self.get_all_audio_transcription_model_info(),
             )
-        else:
-            user_models = get_user_allowed_models(user_id=user.id, user_applications=user.project_names)
 
-        if user_models is None:
+        # External user - check for LiteLLM integration
+        logger.debug(f"Checking LiteLLM integration for external user {user.id}")
+
+        user_models = get_user_allowed_models(user_id=user.id, user_applications=user.project_names)
+
+        if not user_models or not (user_models.chat_models or user_models.audio_transcription_models):
             # No user-specific integration - return default LiteLLM models
             logger.info(f"No LiteLLM integration for user {user.id}, using default models")
             return LiteLLMModels(
                 chat_models=self.get_all_llm_model_info(),
                 embedding_models=self.get_all_embedding_model_info(),
                 audio_transcription_models=self.get_all_audio_transcription_model_info(),
+            )
+
+        if not user_models.chat_models:
+            # Transcription-only integration: keep the default chat catalog, use the user's own transcription models
+            logger.info(f"LiteLLM integration of user {user.id} has only audio transcription models")
+            return LiteLLMModels(
+                chat_models=self.get_all_llm_model_info(),
+                embedding_models=user_models.embedding_models or self.get_all_embedding_model_info(),
+                audio_transcription_models=user_models.audio_transcription_models,
             )
 
         # Return user-specific models. These come from the org's own LiteLLM integration and were
@@ -1352,8 +1353,10 @@ class LLMService:
 
         Logic:
         - If LLM_PROXY_ENABLED is False: return all enabled models from config
-        - Resolve the user's own LiteLLM integration (personal key) regardless of user_type:
-            - If found: return models from the user's LiteLLM integration
+        - If user is NOT external: return all enabled models from config
+        - If user IS external:
+            - Check for LiteLLM integration (user-level or project-level)
+            - If found: return models from user's LiteLLM integration
             - If not found: return default LiteLLM models from startup
         - If include_all is False: filter out models where forbidden_for_web=True
         - If project is provided: filter models to only those in project's allowed_models
@@ -1370,10 +1373,11 @@ class LLMService:
         from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
 
         user_override = self.get_user_model_override(user, project)
-        user_models = self.get_allowed_models(user, project=project)
 
         if project and not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
             project = None
+
+        user_models = self.get_allowed_models(user)
 
         chat_models = [m for m in user_models.chat_models if not m.is_declared_litellm_router()]
         models = self._filter_models_by_visibility(chat_models, include_all)
@@ -1450,8 +1454,10 @@ class LLMService:
 
         Logic:
         - If LLM_PROXY_ENABLED is False: return all enabled embedding models from config
-        - Resolve the user's own LiteLLM integration (personal key) regardless of user_type:
-            - If found: return embedding models from the user's LiteLLM integration
+        - If user is NOT external: return all enabled embedding models from config
+        - If user IS external:
+            - Check for LiteLLM integration (user-level or project-level)
+            - If found: return embedding models from user's LiteLLM integration
             - If not found: return default LiteLLM embedding models from startup
         - If include_all is False: filter out models where forbidden_for_web=True
 

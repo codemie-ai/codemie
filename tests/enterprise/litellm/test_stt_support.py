@@ -90,11 +90,12 @@ class TestUserCatalogWithAudioOnly:
         from codemie.enterprise.litellm.models import get_user_allowed_models
         from codemie.rest_api.models.settings import LiteLLMCredentials
 
+        service = MagicMock()
+        service.get_available_models.return_value = raw_models
         credentials = LiteLLMCredentials(api_key="sk-test", url="http://localhost:4000")
         with (
-            patch("codemie.enterprise.litellm.credentials.get_personal_litellm_credentials", return_value=credentials),
-            patch("codemie.enterprise.litellm.models.get_cached_litellm_models", return_value=raw_models),
-            patch("codemie.enterprise.litellm.models.get_user_model_assignments", return_value=frozenset()),
+            patch("codemie.enterprise.litellm.credentials.get_litellm_credentials_for_user", return_value=credentials),
+            patch("codemie.enterprise.litellm.dependencies.get_litellm_service_or_none", return_value=service),
         ):
             return get_user_allowed_models(user_id="user-1", user_applications=["app"])
 
@@ -111,12 +112,8 @@ class TestUserCatalogWithAudioOnly:
         assert [m.base_name for m in models.chat_models] == ["gpt-x"]
         assert models.audio_transcription_models == []
 
-    def test_catalog_without_chat_or_audio_models_is_empty_not_none(self):
-        models = self._user_models([_raw_model("embed-x", "embedding")])
-
-        assert models is not None
-        assert models.chat_models == []
-        assert models.audio_transcription_models == []
+    def test_catalog_without_chat_or_audio_models_is_dropped(self):
+        assert self._user_models([_raw_model("embed-x", "embedding")]) is None
 
 
 class TestSttConfigMapping:

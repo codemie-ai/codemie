@@ -121,7 +121,7 @@ class TestExternalUserAudioOnlyIntegration:
         external.project_names = ["app"]
         return external
 
-    def test_user_audio_models_do_not_expose_unassigned_chat_or_embedding_models(
+    def test_user_audio_models_are_used_and_chat_models_stay_the_default_catalog(
         self, service, external_user, monkeypatch
     ):
         monkeypatch.setattr(config, "LLM_PROXY_ENABLED", True)
@@ -137,8 +137,7 @@ class TestExternalUserAudioOnlyIntegration:
             allowed = service.get_allowed_models(external_user)
 
         assert _names(allowed.audio_transcription_models) == ["own-stt"]
-        assert allowed.chat_models == []
-        assert allowed.embedding_models == []
+        assert _names(allowed.chat_models) == ["default-chat"]
 
     def test_user_model_with_the_env_model_name_is_routed_as_a_litellm_model(self, service, external_user, monkeypatch):
         _enable_env_model(monkeypatch, "whisper")
