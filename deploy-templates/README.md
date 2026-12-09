@@ -105,6 +105,21 @@ A Helm chart for AI/Run API
 | features.tools.hosted-apps.clamd.volumes | list | `[{"emptyDir":{"sizeLimit":"2Gi"},"name":"signatures"},{"emptyDir":{"sizeLimit":"1Mi"},"name":"clamd-run"}]` | Extra volumes for the clamd pod |
 | features.tools.hosted-apps.clamdConfig.existingConfigMap | string | `""` | Name of an existing ConfigMap with the clamd configuration under the clamd.conf key. When empty, the chart creates codemie-hosted-apps-clamd |
 | features.tools.hosted-apps.enabled | bool | `false` | Enable hosted applications resources |
+| features.tools.hosted-apps.httpRoute.annotations | object | `{}` | HTTPRoute annotations |
+| features.tools.hosted-apps.httpRoute.enabled | bool | `false` | Create the hosted applications content HTTPRoute |
+| features.tools.hosted-apps.httpRoute.extensionPolicy | object | `{"name":"","namespace":""}` | Envoy Gateway EnvoyExtensionPolicy applied to the route |
+| features.tools.hosted-apps.httpRoute.extensionPolicy.name | string | `""` | EnvoyExtensionPolicy name |
+| features.tools.hosted-apps.httpRoute.extensionPolicy.namespace | string | `""` | Namespace of the EnvoyExtensionPolicy. When it differs from the release namespace a ReferenceGrant is created |
+| features.tools.hosted-apps.httpRoute.gateway | object | `{"name":"","namespace":"","sectionName":""}` | Gateway to attach the HTTPRoute to. Each empty field falls back to gatewayAPI.gateway; set sectionName to the listener that serves the content domain |
+| features.tools.hosted-apps.httpRoute.hostname | string | `""` | Wildcard hostname of the content domain, e.g. "*.apps-content.example.net". Required when the route is enabled |
+| features.tools.hosted-apps.httpRoute.labels | object | `{}` | Additional labels to assign to the route |
+| features.tools.hosted-apps.httpRoute.rewriteRules | list | `[]` | Envoy Gateway HTTPRouteFilter regex path rewrites, one filter per item |
+| features.tools.hosted-apps.httpRoute.securityPolicy | object | `{"name":"","namespace":""}` | Envoy Gateway SecurityPolicy that protects the route. Not set by default: content hosts must not sit behind an authentication proxy |
+| features.tools.hosted-apps.httpRoute.securityPolicy.name | string | `""` | SecurityPolicy name. The route is labeled with it, the policy selects routes by that label |
+| features.tools.hosted-apps.httpRoute.securityPolicy.namespace | string | `""` | Namespace of the SecurityPolicy. When it differs from the release namespace a ReferenceGrant is created |
+| features.tools.hosted-apps.httpRoute.timeouts | object | `{"backendRequest":"135s","request":"140s"}` | Route timeouts. Content responses may take up to 130 seconds |
+| features.tools.hosted-apps.httpRoute.trafficPolicy | object | `{"requestSize":""}` | Envoy Gateway BackendTrafficPolicy settings. The policy is created only when requestSize is set |
+| features.tools.hosted-apps.httpRoute.trafficPolicy.requestSize | string | `""` | Request body size limit in Mi (value * 1024 * 1024). Empty keeps the gateway default |
 | features.tools.hosted-apps.ingress.annotations | object | `{}` | Additional ingress annotations |
 | features.tools.hosted-apps.ingress.enabled | bool | `true` | Create the hosted applications content Ingress |
 | features.tools.hosted-apps.ingress.host | string | `""` | Wildcard host of the content domain, e.g. "*.apps-content.example.net" |

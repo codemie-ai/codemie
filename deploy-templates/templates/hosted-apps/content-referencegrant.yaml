@@ -1,0 +1,44 @@
+{{- $hostedApps := index .Values.features.tools "hosted-apps" }}
+{{- if and $hostedApps.enabled $hostedApps.httpRoute.enabled }}
+{{- $resourceName := "codemie-hosted-apps-content" }}
+{{- $securityPolicy := $hostedApps.httpRoute.securityPolicy }}
+{{- $extensionPolicy := $hostedApps.httpRoute.extensionPolicy }}
+{{- if and $securityPolicy.name $securityPolicy.namespace (ne $securityPolicy.namespace .Release.Namespace) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: {{ $resourceName }}-security-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "codemie.labels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: {{ $securityPolicy.namespace }}
+  to:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $resourceName }}
+{{- end }}
+{{- if and $extensionPolicy.name $extensionPolicy.namespace (ne $extensionPolicy.namespace .Release.Namespace) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: {{ $resourceName }}-extension-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "codemie.labels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyExtensionPolicy
+      namespace: {{ $extensionPolicy.namespace }}
+  to:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $resourceName }}
+{{- end }}
+{{- end }}

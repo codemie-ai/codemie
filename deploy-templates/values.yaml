@@ -473,6 +473,47 @@ features:
         annotations: {}
         # -- Ingress TLS configuration
         tls: []
+      # HTTPRoute for the content domain, created in the release namespace. Use it instead of the Ingress
+      # (set ingress.enabled to false). TLS terminates on the Gateway listener, so the Gateway needs a
+      # listener and wildcard certificate for the content domain
+      httpRoute:
+        # -- Create the hosted applications content HTTPRoute
+        enabled: false
+        # -- Wildcard hostname of the content domain, e.g. "*.apps-content.example.net". Required when the route is enabled
+        hostname: ""
+        # -- Gateway to attach the HTTPRoute to. Each empty field falls back to gatewayAPI.gateway; set sectionName
+        # to the listener that serves the content domain
+        gateway:
+          name: ""
+          namespace: ""
+          sectionName: ""
+        # -- Additional labels to assign to the route
+        labels: {}
+        # -- HTTPRoute annotations
+        annotations: {}
+        # -- Route timeouts. Content responses may take up to 130 seconds
+        timeouts:
+          request: 140s
+          backendRequest: 135s
+        # -- Envoy Gateway SecurityPolicy that protects the route. Not set by default: content hosts must not sit
+        # behind an authentication proxy
+        securityPolicy:
+          # -- SecurityPolicy name. The route is labeled with it, the policy selects routes by that label
+          name: ""
+          # -- Namespace of the SecurityPolicy. When it differs from the release namespace a ReferenceGrant is created
+          namespace: ""
+        # -- Envoy Gateway EnvoyExtensionPolicy applied to the route
+        extensionPolicy:
+          # -- EnvoyExtensionPolicy name
+          name: ""
+          # -- Namespace of the EnvoyExtensionPolicy. When it differs from the release namespace a ReferenceGrant is created
+          namespace: ""
+        # -- Envoy Gateway BackendTrafficPolicy settings. The policy is created only when requestSize is set
+        trafficPolicy:
+          # -- Request body size limit in Mi (value * 1024 * 1024). Empty keeps the gateway default
+          requestSize: ""
+        # -- Envoy Gateway HTTPRouteFilter regex path rewrites, one filter per item
+        rewriteRules: []
       networkPolicy:
         # -- Create NetworkPolicies for the validator pod and clamd egress, plus a default-deny ingress policy when
         # the hosted applications namespace differs from the release namespace. The policy that admits only the

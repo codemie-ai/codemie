@@ -1,0 +1,63 @@
+{{- $hostedApps := index .Values.features.tools "hosted-apps" }}
+{{- if and $hostedApps.enabled $hostedApps.httpRoute.enabled }}
+{{- $defaultGateway := .Values.gatewayAPI.gateway }}
+{{- $gateway := $hostedApps.httpRoute.gateway }}
+{{- $sectionName := $gateway.sectionName | default $defaultGateway.sectionName }}
+{{- $resourceName := "codemie-hosted-apps-content" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $resourceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- if $hostedApps.httpRoute.trafficPolicy.requestSize }}
+    gateway.envoyproxy.io/traffic-policy: {{ $resourceName }}
+    {{- end }}
+    {{- if $hostedApps.httpRoute.securityPolicy.name }}
+    gateway.envoyproxy.io/security-policy: {{ $hostedApps.httpRoute.securityPolicy.name }}
+    {{- end }}
+    {{- if $hostedApps.httpRoute.extensionPolicy.name }}
+    gateway.envoyproxy.io/extension-policy: {{ $hostedApps.httpRoute.extensionPolicy.name }}
+    {{- end }}
+    {{- include "codemie.labels" . | nindent 4 }}
+    {{- range $key, $value := $hostedApps.httpRoute.labels }}
+    {{- printf "%s: %s" $key (tpl $value $ | quote) | nindent 4 }}
+    {{- end }}
+  {{- with $hostedApps.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ $gateway.name | default $defaultGateway.name }}
+      namespace: {{ $gateway.namespace | default $defaultGateway.namespace }}
+      {{- with $sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  hostnames:
+    - {{ required "features.tools.hosted-apps.httpRoute.hostname is required, e.g. \"*.apps-content.example.net\"" $hostedApps.httpRoute.hostname | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "codemie.fullname" . }}
+          port: {{ .Values.service.port }}
+      {{- with $hostedApps.httpRoute.rewriteRules }}
+      filters:
+        {{- range $index, $rule := . }}
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: {{ $resourceName }}-{{ $index }}
+        {{- end }}
+      {{- end }}
+      {{- with $hostedApps.httpRoute.timeouts }}
+      timeouts:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

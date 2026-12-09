@@ -1,0 +1,20 @@
+{{- $hostedApps := index .Values.features.tools "hosted-apps" }}
+{{- if and $hostedApps.enabled $hostedApps.httpRoute.enabled }}
+{{- range $index, $rule := $hostedApps.httpRoute.rewriteRules }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: codemie-hosted-apps-content-{{ $index }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "codemie.labels" $ | nindent 4 }}
+spec:
+  urlRewrite:
+    path:
+      type: ReplaceRegexMatch
+      replaceRegexMatch:
+        pattern: {{ $rule.pattern | quote }}
+        substitution: {{ $rule.substitution | quote }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,18 @@
+{{- $hostedApps := index .Values.features.tools "hosted-apps" }}
+{{- if and $hostedApps.enabled $hostedApps.httpRoute.enabled $hostedApps.httpRoute.trafficPolicy.requestSize }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: codemie-hosted-apps-content
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "codemie.labels" . | nindent 4 }}
+spec:
+  requestBuffer:
+    limit: {{ $hostedApps.httpRoute.trafficPolicy.requestSize }}Mi
+  targetSelectors:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      matchLabels:
+        gateway.envoyproxy.io/traffic-policy: codemie-hosted-apps-content
+{{- end }}
