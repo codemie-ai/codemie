@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Compact review: no findings; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Compact review: no findings; user approved"
+    }
+  ],
+  "reviewed_head": "59d783b14bdb90313df7211a7c36f51c3a2b3cd6",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran; acceptance was not dispatched (no spec artifact), so confidence is low and AC coverage rests on reading the diff and tests. All 3 edge-case candidates dismissed (2 are out-of-scope NG1 exact-case matching of assistants' own project, 1 pre-existing non-text list item behavior); 0 findings, 0 deferred.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit intentionally omitted by profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit intentionally omitted by profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit intentionally omitted by profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran; acceptance was not dispatched (no spec artifact), so confidence is low and AC coverage rests on reading the diff and tests. All 3 edge-case candidates dismissed (2 are out-of-scope NG1 exact-case matching of assistants' own project, 1 pre-existing non-text list item behavior); 0 findings, 0 deferred.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

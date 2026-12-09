@@ -992,6 +992,89 @@ class TestPersonalProjectShowsNamedGrants:
         user.email = ""
         assert AssistantRepository()._personal_project_grant_condition(user, {"project": ""}) is None
 
+    MIXED_CASE_EMAIL = "Recipient@Example.com"
+
+    @pytest.mark.parametrize("project", [EMAIL, EMAIL.upper(), [EMAIL, "DEMO_PROJECT"]])
+    def test_mixed_case_email_adds_grant_branch_in_marketplace_variant(self, user, project):
+        user.email = self.MIXED_CASE_EMAIL
+        repo = AssistantRepository()
+        personal = repo._build_project_with_marketplace_query(user, {"project": project})
+        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+
+        assert self._grant_subqueries(personal.whereclause) == self._grant_subqueries(other.whereclause) + 1
+
+    @pytest.mark.parametrize("project", [EMAIL, EMAIL.upper(), [EMAIL, "DEMO_PROJECT"]])
+    @patch("codemie.service.assistant.assistant_repository.Session")
+    def test_mixed_case_email_adds_grant_branch_in_visible_variant(self, mock_session_class, user, project):
+        user.email = self.MIXED_CASE_EMAIL
+        personal = self._visible_query_sql(mock_session_class, user, {"project": project})
+        other = self._visible_query_sql(mock_session_class, user, {"project": "DEMO_PROJECT"})
+
+        assert self._grant_subqueries(personal) == self._grant_subqueries(other) + 1
+
+    @patch("codemie.service.assistant.assistant_repository.Session")
+    def test_personal_project_assistants_still_listed_with_mixed_case(self, mock_session_class, user):
+        user.email = self.MIXED_CASE_EMAIL
+        repo = AssistantRepository()
+        personal = repo._build_project_with_marketplace_query(user, {"project": self.EMAIL})
+        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+
+        def project_terms(query):
+            return str(query.whereclause).count("assistants.project = ")
+
+        assert project_terms(personal) >= project_terms(other)
+        visible = self._visible_query_sql(mock_session_class, user, {"project": self.EMAIL})
+        assert "assistants.project in" in str(visible).lower()
+
+    @pytest.mark.parametrize(
+        "project",
+        [
+            "other@example.com",
+            "OTHER@example.com",
+            "Other@Example.COM",
+            ["other@example.com", "OTHER@EXAMPLE.COM"],
+        ],
+    )
+    @patch("codemie.service.assistant.assistant_repository.Session")
+    def test_other_users_personal_project_adds_no_grant_in_any_casing(self, mock_session_class, user, project):
+        user.email = self.MIXED_CASE_EMAIL
+        repo = AssistantRepository()
+        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+        marketplace = repo._build_project_with_marketplace_query(user, {"project": project})
+        visible_other = self._visible_query_sql(mock_session_class, user, {"project": "DEMO_PROJECT"})
+        visible = self._visible_query_sql(mock_session_class, user, {"project": project})
+
+        assert self._grant_subqueries(marketplace.whereclause) == self._grant_subqueries(other.whereclause)
+        assert self._grant_subqueries(visible) == self._grant_subqueries(visible_other)
+
+    @pytest.mark.parametrize("project", [5, {"a": 1}, [5], [5, {"a": 1}], ["DEMO_PROJECT", 7], None, 0, ""])
+    def test_non_text_project_filter_adds_no_grant_and_raises_nothing(self, user, project):
+        assert AssistantRepository()._personal_project_grant_condition(user, {"project": project}) is None
+
+    @pytest.mark.parametrize("filters", [{}, None])
+    def test_missing_project_key_adds_no_grant(self, user, filters):
+        assert AssistantRepository()._personal_project_grant_condition(user, filters) is None
+
+    def test_mixed_list_matching_str_still_grants(self, user):
+        condition = AssistantRepository()._personal_project_grant_condition(
+            user, {"project": ["RECIPIENT@example.com", 5, {"a": 1}]}
+        )
+
+        assert condition is not None
+        assert self._grant_subqueries(condition) == 1
+
+    @pytest.mark.parametrize("project", [5, [5]])
+    @patch("codemie.service.assistant.assistant_repository.Session")
+    def test_non_text_filter_does_not_break_list_variants(self, mock_session_class, user, project):
+        repo = AssistantRepository()
+        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+        marketplace = repo._build_project_with_marketplace_query(user, {"project": project})
+        visible_other = self._visible_query_sql(mock_session_class, user, {"project": "DEMO_PROJECT"})
+        visible = self._visible_query_sql(mock_session_class, user, {"project": project})
+
+        assert self._grant_subqueries(marketplace.whereclause) == self._grant_subqueries(other.whereclause)
+        assert self._grant_subqueries(visible) == self._grant_subqueries(visible_other)
+
 
 def test_admin_path_unchanged():
     """Admin _get_non_global_base_condition stays simple (no permissions subquery needed)."""

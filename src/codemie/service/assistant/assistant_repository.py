@@ -27,7 +27,7 @@ from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse, AssistantRequest, AssistantSortBy
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
-from codemie.rest_api.security.user import User
+from codemie.rest_api.security.user import User, same_project_name
 from codemie.service.filter.filter_services import AssistantFilter
 from codemie.service.mcp.link_predicate import count_assets_using_config
 
@@ -629,11 +629,14 @@ class AssistantRepository:
         The personal project is named after the user's email; assistants shared with the user by name
         belong there regardless of the project they were created in.
         """
-        if not user.email or user.email not in self._project_filter_values(filters):
+        if not user.email or not any(
+            isinstance(value, str) and same_project_name(value, user.email)
+            for value in self._project_filter_values(filters)
+        ):
             return None
         return and_(Assistant.is_global == False, self._per_user_grant_condition(user))  # noqa
 
-    def _get_non_global_base_condition(self, user: User, project: str | None = None):
+    def _get_non_global_base_condition(self, user: User, project: str | list | None = None):
         """
         Get base condition for non-global assistants based on user permissions.
 
@@ -663,7 +666,7 @@ class AssistantRepository:
             # If project is specified, include it in the base condition
             return and_(
                 Assistant.is_global == False,  # noqa
-                Assistant.project == project,
+                Assistant.project.in_(project) if isinstance(project, list) else Assistant.project == project,
                 user_guard_expr,
             )
 
