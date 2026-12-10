@@ -390,47 +390,6 @@ class TestMarkdownCacheService:
         assert 9 in log_args  # size (len(b"%PDF-fake"))
 
 
-class TestMarkdownCacheS3Miss:
-    """EPMCDME-17505: the cache probe stays quiet when S3 reports a real missing key."""
-
-    @pytest.fixture
-    def codemie_caplog(self, caplog):
-        import logging
-
-        codemie_logger = logging.getLogger("codemie")
-        codemie_logger.addHandler(caplog.handler)
-        # WARNING level: the DEBUG miss record carries a traceback that breaks caplog formatting
-        caplog.set_level("WARNING", logger="codemie")
-        yield caplog
-        codemie_logger.removeHandler(caplog.handler)
-
-    def test_get_or_convert_s3_missing_key_is_quiet(self, file_obj, codemie_caplog):
-        from botocore.exceptions import ClientError
-
-        from codemie.repository.aws_file_repository import AWSFileRepository
-        from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
-
-        s3_client = MagicMock()
-        s3_client.get_object.side_effect = ClientError(
-            {"Error": {"Code": "NoSuchKey", "Message": "missing"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
-            "GetObject",
-        )
-        with (
-            patch("boto3.client", return_value=s3_client),
-            patch(
-                "codemie.service.file_service.markdown_cache_service.convert_file_to_markdown",
-                return_value="# converted",
-            ),
-        ):
-            repo = AWSFileRepository(root_bucket="bucket")
-            result = MarkdownCacheService().get_or_convert(file_obj, repo=repo)
-
-        assert result == "# converted"
-        s3_client.put_object.assert_called_once()
-        loud = [r.getMessage() for r in codemie_caplog.records if r.levelno >= 30]
-        assert loud == []
-
-
 _TICKET_TEXT = "ASCII log line\n" * 10_000 + "café\r\n"
 _SVC_PATH = "codemie.service.file_service.markdown_cache_service"
 

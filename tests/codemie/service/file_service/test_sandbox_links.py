@@ -18,14 +18,7 @@ import re
 from types import SimpleNamespace
 
 from codemie.chains.base import Thought
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-
-from codemie.service.file_service.sandbox_links import (
-    SANDBOX_FILE_RE,
-    collect_message_file_tokens,
-    collect_tool_tokens,
-    collect_user_tokens,
-)
+from codemie.service.file_service.sandbox_links import SANDBOX_FILE_RE, collect_message_file_tokens
 
 
 def _message(text=None, file_names=None, thoughts=None):
@@ -67,31 +60,3 @@ def test_thought_only_tokens_are_not_collected() -> None:
 
 def test_empty_history_yields_nothing() -> None:
     assert collect_message_file_tokens([]) == []
-
-
-def test_collect_tool_tokens_reads_tool_messages_only() -> None:
-    messages = [
-        HumanMessage(content="user sandbox:/v1/files/user-tok"),
-        AIMessage(content="ai sandbox:/v1/files/ai-tok"),
-        ToolMessage(content="made sandbox:/v1/files/tool-1 and `sandbox:/v1/files/tool-2`", tool_call_id="1"),
-        ToolMessage(content="no link", tool_call_id="2"),
-    ]
-
-    assert collect_tool_tokens(messages) == ["tool-1", "tool-2"]
-
-
-def test_collect_tool_tokens_ignores_non_text_content() -> None:
-    messages = [ToolMessage(content=[{"type": "text", "text": "x"}], tool_call_id="1")]
-
-    assert collect_tool_tokens(messages) == []
-    assert collect_tool_tokens([]) == []
-
-
-def test_collect_user_tokens_reads_human_messages_only() -> None:
-    messages = [
-        HumanMessage(content="mine sandbox:/v1/files/user-tok"),
-        AIMessage(content="ai sandbox:/v1/files/ai-tok"),
-        ToolMessage(content="sandbox:/v1/files/tool-1", tool_call_id="1"),
-    ]
-
-    assert collect_user_tokens(messages) == ["user-tok"]

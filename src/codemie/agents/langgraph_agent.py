@@ -133,8 +133,6 @@ from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.headroom.hook import build_headroom_pre_model_hook
 from codemie.service.headroom.models import ResolvedHeadroomConfig
 from codemie.service.file_service.image_service import ImageService
-from codemie.service.file_service.link_check import append_link_warning, storage_file_exists
-from codemie.service.file_service.sandbox_links import collect_tool_tokens, collect_user_tokens
 from codemie.service.llm_service.llm_service import LLMService
 from codemie.service.llm_service.utils import set_llm_context
 from codemie.service.spend.origin_context import current_origin
@@ -1314,16 +1312,6 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             # resolved; show the sub-agent's real answer instead of an empty/stale response
             # (EPMCDME-14859 secondary defect).
             last_message = self._last_subassistant_answer
-
-        if isinstance(last_message, str):
-            # Warn-only (EPMCDME-16172): runs before finalizing so the line is in the saved answer. The run log
-            # holds the replayed history and this turn's tool messages.
-            last_message = append_link_warning(
-                last_message,
-                collect_tool_tokens(self._run_messages),
-                collect_user_tokens(self._run_messages),
-                file_exists=storage_file_exists,
-            )
 
         self._finalize_stream_result(last_message)
 

@@ -65,9 +65,6 @@ class FileRepository(ABC):
 
         Returns:
             FileObject: An object with details of the read file.
-
-        Raises FileNotFoundError when the file does not exist. Only the AWS and filesystem backends honour this so
-        far; the GCP and Azure backends still raise their SDK's own exception for a missing file.
         """
         pass
 

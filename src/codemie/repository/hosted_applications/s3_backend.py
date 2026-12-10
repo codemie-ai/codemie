@@ -40,7 +40,6 @@ from botocore.serialize import create_serializer
 from botocore.utils import get_environ_proxies
 
 from codemie.configs import config
-from codemie.repository.s3_errors import MISSING_CODES
 from codemie.repository.hosted_applications.object_storage import (
     OBJECT_THREADS,
     ObjectExists,
@@ -56,6 +55,7 @@ from codemie.repository.hosted_applications.object_storage import (
 MAX_DELETE_KEYS = 1000
 # A conditional create lost to another create of the same key: the key exists, or soon will.
 NOT_CREATED_CODES = frozenset({"PreconditionFailed", "ConditionalRequestConflict"})
+MISSING_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
 # Keys never hold control characters (``_parts``), so NUL safely joins a key marker and an upload-id marker.
 UPLOAD_MARKER_SEPARATOR = "\0"
 # Presigned requests: (connect, read) timeouts in seconds. botocore's session never retries: the writer decides.

@@ -20,7 +20,6 @@ from codemie_tools.base.file_object import FileObject
 
 from codemie.configs import config, logger
 from codemie.repository.base_file_repository import FileRepository, DirectoryObject
-from codemie.repository.s3_errors import is_missing_object_error
 
 
 class AWSFileRepository(FileRepository):
@@ -55,13 +54,7 @@ class AWSFileRepository(FileRepository):
             if not mime_type:
                 mime_type = response['ContentType']
             logger.debug(f"File {full_key} read successfully from bucket {self.root_bucket}")
-        except ClientError as e:
-            if is_missing_object_error(e):
-                logger.debug(f"File {full_key} not found")
-                raise FileNotFoundError(file_name) from e
-            logger.error("Failed to read file from AWS storage: %s", type(e).__name__)
-            raise
-        except BotoCoreError as e:
+        except (BotoCoreError, ClientError) as e:
             logger.error("Failed to read file from AWS storage: %s", type(e).__name__)
             raise
         return FileObject(name=file_name, owner=owner, content=content, mime_type=mime_type)
