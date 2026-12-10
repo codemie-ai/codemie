@@ -212,3 +212,113 @@ def test_an_older_version_that_is_not_the_reverted_one_does_not_count(repo, caps
     _git(repo, "commit", "-qam", "back to the old total")
     assert _check(repo) == 1
     assert "src/total.py:3:12: RET504" in capsys.readouterr().out
+
+
+def _revert_under_filler_commits(repo: Path) -> None:
+    """main: total, rewrite total, then three more commits; the branch reverts "rewrite total" the GitLab way."""
+    _main_rewrites_then_branch(repo, "unused")
+    _git(repo, "checkout", "-q", "main")
+    for i in range(3):
+        _write(repo, f"src/filler_{i}.py", CLEAN)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", f"filler {i}")
+    _git(repo, "checkout", "-q", "-b", "gitlab-revert")
+    _write(repo, "src/total.py", BEFORE)
+    _git(repo, "commit", "-qam", 'Revert "rewrite total"\n\nThis reverts merge request !5114')
+
+
+def _shallow_clone(repo: Path, dest: Path, depth: int = 2) -> str:
+    """A shallow clone of the revert branch (two commits deep by default), as CI checks it out; returns the merge base with main."""
+    _git(
+        dest.parent,
+        "clone",
+        "-q",
+        "--no-local",
+        "--depth",
+        str(depth),
+        "--branch",
+        "gitlab-revert",
+        repo.as_uri(),
+        dest.name,
+    )
+    return _git(repo, "rev-parse", "main").strip()
+
+
+def test_a_revert_deeper_than_a_shallow_clone_is_found_after_fetching_more_history(repo, tmp_path, capsys):
+    """codemie !5114 (2026-12-09): CI's shallow clone stopped above the reverted commit, 11 commits below the merge
+    base, so the restored code counted as new. The clone is deepened once to find it."""
+    _revert_under_filler_commits(repo)
+    clone = tmp_path / "ci"
+    merge_base = _shallow_clone(repo, clone)
+    assert chk.main(["--root", str(clone), "--merge-base", merge_base]) == 0
+    out = capsys.readouterr().out
+    assert "this branch reverts" in out and "(rewrite total)" in out
+
+
+def test_a_revert_the_clone_cannot_find_prints_its_issues_without_failing(repo, tmp_path, capsys):
+    _revert_under_filler_commits(repo)
+    clone = tmp_path / "ci"
+    merge_base = _shallow_clone(repo, clone)
+    _git(clone, "remote", "remove", "origin")
+    assert chk.main(["--root", str(clone), "--merge-base", merge_base]) == 0
+    out = capsys.readouterr().out
+    assert "RET504" in out
+    assert 'reverts "rewrite total", which this clone cannot find' in out
+
+
+def test_a_non_revert_branch_in_a_shallow_clone_still_fails_on_new_issues(repo, tmp_path):
+    _write(repo, "src/new.py", "def run(cmd):\n    return eval(cmd)\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "add run")
+    _git(repo, "branch", "gitlab-revert")
+    clone = tmp_path / "ci"
+    merge_base = _shallow_clone(repo, clone)
+    assert chk.main(["--root", str(clone), "--merge-base", merge_base]) == 1
+
+
+def test_a_revert_title_naming_no_target_branch_commit_excuses_nothing(repo, capsys):
+    """Only a shallow clone that cannot be deepened lets issues through; in a full clone a `Revert "<title>"` whose
+    commit is not on the target branch is not a revert of anything."""
+    _write(repo, "src/new.py", "def run(cmd):\n    return eval(cmd)\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", 'Revert "a change main never had"\n\nThis reverts merge request !1')
+    assert _check(repo) == 1
+    out = capsys.readouterr().out
+    assert "S307" in out
+    assert "cannot find" not in out
+
+
+EVAL = "def run(cmd):\n    return eval(cmd)\n"
+
+
+def test_an_unfound_revert_does_not_excuse_issues_in_files_it_does_not_change(repo, tmp_path, capsys):
+    """codemie !5115 review: the cannot-deepen fallback covers only the files the revert changes."""
+    _revert_under_filler_commits(repo)
+    _write(repo, "src/new.py", EVAL)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "add run")
+    clone = tmp_path / "ci"
+    merge_base = _shallow_clone(repo, clone, depth=3)
+    _git(clone, "remote", "remove", "origin")
+    assert chk.main(["--root", str(clone), "--merge-base", merge_base]) == 1
+    out = capsys.readouterr().out
+    assert "issues in files the revert does not change still fail the check: src/new.py" in out
+
+
+def test_a_sha_revert_of_a_commit_outside_the_target_history_excuses_nothing(repo, capsys):
+    """codemie !5115 review: a reverted commit counts as a baseline only when it is in the target branch's history."""
+    _git(repo, "checkout", "-q", "-b", "other", "main")
+    _write(repo, "src/side.py", EVAL)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "side with eval")
+    _write(repo, "src/side.py", CLEAN)
+    _git(repo, "commit", "-qam", "side clean")
+    off_target = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "feature")
+    _write(repo, "src/side.py", EVAL)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", f'Revert "side clean"\n\nThis reverts commit {off_target}.')
+    assert _check(repo) == 1
+    out = capsys.readouterr().out
+    assert "S307" in out
+    assert "this branch reverts" not in out

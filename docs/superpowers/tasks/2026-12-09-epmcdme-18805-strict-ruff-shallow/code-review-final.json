@@ -1,0 +1,58 @@
+{
+  "decision": "approve",
+  "rationale": "Compact profile: edge-case and acceptance ran (blind, verification-gap and standards not in the profile); 0 blocking, 3 advisory (fetch without timeout, no message when a deepened clone still lacks the reverted commit, question on how broad the cannot-deepen fallback is), 0 deferred. 2 dismissed (see code-review-dismissed.local.md), including acceptance AC5 'partial': regraded to pending-stage-7 because spec AC4 requires the AC3/AC4 guard tests to pass on the old script, the AC1/AC2 tests fail on it by reading, and running them against the old script is Stage 7's job.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    { "kind": "story-ac", "item": "AC1: shallow clone, reverted commit below depth: fetch more history, find it, restored issues not new", "status": "pass", "notes": "reverted_commits deepens with --deepen=500 and re-resolves; covered by test_a_revert_deeper_than_a_shallow_clone_is_found_after_fetching_more_history" },
+    { "kind": "story-ac", "item": "AC2: clone cannot be deepened: print issues and reason, do not fail", "status": "pass", "notes": "fetch error or unchanged rev-list count keeps the revert unresolved; main prints the 'cannot find' line and returns 0; covered by test" },
+    { "kind": "story-ac", "item": "AC3: Revert title naming no target-branch commit in a full clone still fails", "status": "pass", "notes": "non-shallow clone returns found, [] so main returns 1; test_a_revert_title_naming_no_target_branch_commit_excuses_nothing" },
+    { "kind": "story-ac", "item": "AC4: non-revert MR behaviour unchanged (shallow or full)", "status": "pass", "notes": "no revert targets -> nothing unresolved -> no fetch; test_a_non_revert_branch_in_a_shallow_clone_still_fails_on_new_issues" },
+    { "kind": "story-ac", "item": "AC5: new tests fail on the previous version of the script", "status": "pending-stage-7", "notes": "AC1/AC2 tests fail on the old script by reading (old main returned 1, no deepening); AC3/AC4 guards pass on it by design (AC4). Lens said partial; run vs old script is Stage 7" }
+  ],
+  "standards_review": [
+    { "kind": "commit-format", "status": "na", "notes": "standards audit not part of the compact profile" },
+    { "kind": "code-quality", "status": "na", "notes": "standards audit not part of the compact profile" },
+    { "kind": "security", "status": "na", "notes": "standards audit not part of the compact profile" }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "scripts/check_ruff_changed.py",
+      "line": 172,
+      "title": "Deepening fetch runs without a timeout",
+      "problem": "reverted_commits runs `git fetch --quiet --deepen=500` through _run, which sets no timeout and leaves GIT_TERMINAL_PROMPT unset, so a stalled network fetch (or a credential prompt on a developer terminal) blocks the check.",
+      "impact": "Narrow trigger: only a revert MR in a shallow clone whose reverted commit is missing reaches the fetch, and only a stalled fetch hangs; the CI job then waits until its own timeout instead of falling back to the documented 'could not fetch' path. In CI there is no TTY, so a credential prompt fails rather than hangs.",
+      "recommendation": "Pass a timeout (e.g. 120 s) and GIT_TERMINAL_PROMPT=0 to the fetch, and turn subprocess.TimeoutExpired into the existing RuntimeError so it takes the 'could not fetch more history' branch."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "scripts/check_ruff_changed.py",
+      "line": 179,
+      "title": "Still-missing revert after deepening is silent",
+      "problem": "After a successful deepen, reverted_commits re-resolves and discards the second unresolved list (`found, _ = _resolve_reverts(...)`), returning []. A sha revert whose commit is more than 500 commits below the shallow boundary, or a revert naming no target-branch commit, then fails the check with no line saying which revert was not found.",
+      "impact": "Failing here is what the task asks for (only a clone that cannot be deepened is excused), so the gap is diagnostic: the developer sees restored code reported as new issues with no hint that the revert was not matched. Narrow trigger: reverting a commit older than the deepened history, which a full clone would still find for a sha revert.",
+      "recommendation": "Keep the second unresolved list and write it to stderr (e.g. 'strict ruff: reverted commit still not found after fetching more history: <list>') before returning found, []."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "scripts/check_ruff_changed.py",
+      "line": 356,
+      "title": "Cannot-deepen fallback excuses every new issue",
+      "problem": "When the clone cannot be deepened and any revert is unresolved, main returns 0 for all new issues on the branch, including issues in files the revert commit never touched. Spec AC2 asks for this pass-through; spec AC3's principle ('a revert title alone cannot switch the check off') is scoped to full clones only.",
+      "impact": "In a clone that cannot fetch (no remote, fetch failure), a single Revert-titled commit lets unrelated new issues through unflagged by the exit code; they are still printed. Trigger is narrow while CI fetches succeed (AC1 relies on that).",
+      "recommendation": "Question for the author: should the fallback excuse only issues in files the branch's revert commits touch (known from the revert commits themselves) and still return 1 for issues elsewhere? If AC2 is meant literally, no change."
+    }
+  ],
+  "deferred": []
+}

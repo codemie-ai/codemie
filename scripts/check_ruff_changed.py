@@ -31,6 +31,10 @@ for what a merge request changes, so old code does not have to be cleaned up fir
 - Reverts: when the branch reverts a target-branch commit (`git revert`'s "This reverts commit <sha>", or GitLab's
   `Revert "<title>"` matched by subject), the changed files as they were just before that commit are a second
   baseline: an issue the restored code had is not new, even when the file is edited further (EPMCDME-18442).
+  CI checks out a shallow clone; when the reverted commit is not in it, the script fetches more history first. Only
+  when that fetch fails are the issues in files the revert changes printed without failing the check; issues in other
+  files still fail. In a full or deepened clone a revert whose commit is not in the target branch's history excuses
+  nothing.
 - New issue: an issue at the head beyond the number of issues with the same rule and message the same file (or the
   file it was renamed from) had at the merge base. Line numbers are not compared, they shift with every edit.
 The ruff executable comes from RUFF_BIN or PATH (`poetry run` puts the locked one on PATH); a version other than the
@@ -107,12 +111,9 @@ def changed_python_files(root: Path, merge_base: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def reverted_commits(root: Path, merge_base: str) -> list[tuple[str, str]]:
-    """(sha, subject) of the target-branch commits the branch's own commits revert.
-
-    `git revert` writes "This reverts commit <sha>." A GitLab revert writes `Revert "<title>"` and "This reverts merge
-    request !N" with no sha, and main squashes, so its commit is the latest one on the target branch with that subject
-    (codemie !5088)."""
+def _revert_targets(root: Path, merge_base: str) -> tuple[list[str], list[str]]:
+    """(shas, titles) the branch's own commits name as reverted: `git revert` writes "This reverts commit <sha>." A
+    GitLab revert writes `Revert "<title>"` and "This reverts merge request !N" with no sha."""
     shas, titles = [], []
     for raw in git(root, "log", "--format=%B%x00", f"{merge_base}..HEAD").split("\0"):
         body = raw.strip()
@@ -123,21 +124,78 @@ def reverted_commits(root: Path, merge_base: str) -> list[tuple[str, str]]:
         title = _REVERT_TITLE.match(body.splitlines()[0])
         if title and not by_sha:
             titles.append(title.group(1))
+    return shas, titles
+
+
+def _revert_files(root: Path, merge_base: str) -> set[str]:
+    """Files the branch's own revert commits change."""
+    files: set[str] = set()
+    for sha in git(root, "log", "--format=%H", f"{merge_base}..HEAD").split():
+        body = git(root, "log", "-1", "--format=%B", sha).strip()
+        if body and (_REVERT_SHA.search(body) or _REVERT_TITLE.match(body.splitlines()[0])):
+            files.update(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines())
+    files.discard("")
+    return files
+
+
+def _resolve_reverts(
+    root: Path, merge_base: str, shas: list[str], titles: list[str]
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """(found (sha, subject), unresolved shas or titles). Main squashes, so a GitLab revert's commit is the latest one
+    on the target branch with that subject (codemie !5088)."""
+    shas, titles = list(shas), list(titles)
     if titles:
         for line in git(root, "log", "--format=%H%x00%s", f"-n{REVERT_SEARCH_DEPTH}", merge_base).splitlines():
             sha, _, subject = line.partition("\0")
             if subject in titles:
                 shas.append(sha)
                 titles.remove(subject)
-    found = []
+    found, unresolved = [], [f'"{t}"' for t in titles]
     for sha in dict.fromkeys(shas):
         try:
             full = git(root, "rev-parse", "--verify", f"{sha}^{{commit}}").strip()
             git(root, "rev-parse", "--verify", f"{full}^")
         except RuntimeError:
+            unresolved.append(sha)
+            continue
+        try:
+            # only a commit of the target branch's history is a baseline; a revert of the branch's own commit or of
+            # another branch restores nothing main had
+            git(root, "merge-base", "--is-ancestor", full, merge_base)
+        except RuntimeError:
             continue
         found.append((full, git(root, "log", "-1", "--format=%s", full).strip()))
-    return found
+    return found, unresolved
+
+
+def _is_shallow(root: Path) -> bool:
+    try:
+        return git(root, "rev-parse", "--is-shallow-repository").strip() == "true"
+    except RuntimeError:
+        return False
+
+
+def reverted_commits(root: Path, merge_base: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """(sha, subject) of the target-branch commits the branch's own commits revert, and the reverts whose commit this
+    clone does not have. A shallow clone (CI) may stop above the reverted commit (codemie !5114: 11 commits below the
+    merge base), so it is deepened once before giving up."""
+    shas, titles = _revert_targets(root, merge_base)
+    found, unresolved = _resolve_reverts(root, merge_base, shas, titles)
+    if not unresolved or not _is_shallow(root):
+        # a full clone that lacks the commit: the revert names nothing on the target branch, so nothing is excused
+        return found, []
+    depth = git(root, "rev-list", "--count", "HEAD").strip()
+    try:
+        # exits 0 without fetching anything when the clone has no remote, so the depth is compared too
+        git(root, "fetch", "--quiet", f"--deepen={REVERT_SEARCH_DEPTH}")
+    except RuntimeError as exc:
+        sys.stderr.write(f"strict ruff: could not fetch more history to find a reverted commit: {exc}\n")
+        return found, unresolved
+    if git(root, "rev-list", "--count", "HEAD").strip() == depth:
+        sys.stderr.write("strict ruff: fetching more history to find a reverted commit got no new commits\n")
+        return found, unresolved
+    found, _ = _resolve_reverts(root, merge_base, shas, titles)
+    return found, []
 
 
 def pinned_ruff_version(lock_text: str) -> str | None:
@@ -258,21 +316,22 @@ def _issues_at(root: Path, ruff: str, rev: str, paths: list[str]) -> list[Issue]
 
 def strict_new_issues(
     root: Path, ruff: str, merge_base: str
-) -> tuple[list[Issue], int, int, int, list[tuple[str, str]]]:
-    """(new issues, changed files, head issue count, base issue count, reverted commits used as baselines)."""
+) -> tuple[list[Issue], int, int, int, list[tuple[str, str]], list[str]]:
+    """(new issues, changed files, head issue count, base issue count, reverted commits used as baselines, reverts
+    whose commit could not be found)."""
     pairs = changed_python_files(root, merge_base)
     if not pairs:
-        return [], 0, 0, 0, []
+        return [], 0, 0, 0, [], []
     head = run_ruff(ruff, root, [new for _, new in pairs])
     base_paths = [old for old, _ in pairs if old]
     base = _issues_at(root, ruff, merge_base, base_paths)
-    reverted = reverted_commits(root, merge_base)
+    reverted, unresolved = reverted_commits(root, merge_base)
     # the code a revert restores: each changed file as it was just before the reverted commit (an added file under
     # its own path, since a revert re-adds what the commit deleted)
     before_paths = [old or new for old, new in pairs]
     before = [_issues_at(root, ruff, f"{sha}^", before_paths) for sha, _ in reverted]
     renamed = {old: new for old, new in pairs if old and old != new}
-    return new_issues(base, head, renamed, before), len(pairs), len(head), len(base), reverted
+    return new_issues(base, head, renamed, before), len(pairs), len(head), len(base), reverted, unresolved
 
 
 def _version_warning(root: Path, ruff: str) -> None:
@@ -304,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         merge_base = a.merge_base or git(root, "merge-base", a.base, "HEAD").strip()
         _version_warning(root, ruff)
-        found, files, head_count, _, reverted = strict_new_issues(root, ruff, merge_base)
+        found, files, head_count, _, reverted, unresolved = strict_new_issues(root, ruff, merge_base)
     except (RuntimeError, OSError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"cannot run the check: {exc}\n")
         return 2
@@ -312,6 +371,21 @@ def main(argv: list[str] | None = None) -> int:
         out(f"strict ruff: this branch reverts {sha[:12]} ({subject}); issues the files had before it are not new")
     for line in report(found, files, head_count, merge_base):
         out(line)
+    if found and unresolved:
+        revert_files = _revert_files(root, merge_base)
+        outside = sorted({i["_path"] for i in found if i["_path"] not in revert_files})
+        if outside:
+            out(
+                f"strict ruff: this branch reverts {', '.join(unresolved)}, which this clone cannot find; issues in "
+                f"files the revert does not change still fail the check: {', '.join(outside)}"
+            )
+            return 1
+        out(
+            f"strict ruff: this branch reverts {', '.join(unresolved)}, which this clone cannot find, so the issues "
+            "above, all in files the revert changes, may be code it restores; not failing the check. Review them by "
+            "hand."
+        )
+        return 0
     return 1 if found else 0
 
 
