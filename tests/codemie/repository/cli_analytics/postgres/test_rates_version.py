@@ -99,12 +99,16 @@ def test_cost_key_sql_text_is_unchanged_by_the_shared_definition() -> None:
         "key_from_groups": digest(cost_key_sql.cost_key_from_groups_sql()),
         "flags_from_groups": digest(cost_key_sql.kind_flags_from_groups_sql()),
     } == {  # tokens and key moved with EPMCDME-16633's route-aware normalized_model_name, and again with
-        # EPMCDME-16457's dashing of dotted Claude versions; the spend-only tokens went with EPMCDME-17260
+        # EPMCDME-16457's dashing of dotted Claude versions; the spend-only tokens went with EPMCDME-17260; key and
+        # key_from_groups moved with EPMCDME-17196's rate chain (a missing cache rate prices through `chained_rate`),
+        # and again with its Step 3 effective rates (EFFECTIVE_RATES_JOIN), their per-kind bound (CR-004) and the no-input rule;
+        # key and key_from_groups moved once more with the meta rate guard (a rate outside 0..1e300 is missing, no negative
+        # rate in the bound arms; were 4c94b955eefd98de and e1765b41a628fa5e)
         "tokens": "6437031b0a175a31",
-        "key": "658929ae3a6dff2b",
+        "key": "6336e61e12df5cc9",
         "flags": "5fb955ef2e9eb096",
         "cte": "314a2ed0b8e06824",
-        "key_from_groups": "fbde8947bbc1dd3a",
+        "key_from_groups": "425a32082498844b",
         "flags_from_groups": "4b36483840fb7724",
     }
 

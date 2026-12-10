@@ -88,6 +88,8 @@ def test_the_evidence_is_a_used_kind_with_a_rate_beside_the_unpriced_test_of_the
 
     priced, unpriced = priced_test(), unpriced_test()
 
-    assert priced.count("IS NOT NULL") == unpriced.count("IS NULL") == 5  # one term per token kind, same kinds
+    # one term per token kind, same kinds; the priced test also needs an input rate (a row without one is unpriced)
+    assert priced.count("IS NOT NULL") == unpriced.count("IS NULL") + 1 == 6
+    assert priced.startswith("(r.input IS NOT NULL AND ")
     assert priced.count("> 0 AND") == unpriced.count("> 0 AND") == 5  # a kind is used when its tokens are positive
     assert "has_rate" in priced_groups_cte() and priced in priced_groups_cte()

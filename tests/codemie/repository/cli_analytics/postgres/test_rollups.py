@@ -21,12 +21,13 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import asyncpg
 import pytest
 
-from codemie.repository.cli_analytics.postgres import dirty, rollups, session_derived
+from codemie.repository.cli_analytics.postgres import dirty, meta_reprice, price_meta_switch, rollups, session_derived
+from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
 from codemie.repository.cli_analytics.postgres.dirty import RollupFamily
 from codemie.repository.cli_analytics.postgres.agent_call_attribution import AGENT_CALL_TOOLS, carried_agent_ids
 from codemie.repository.cli_analytics.postgres.fork_attribution import (
@@ -78,6 +79,9 @@ class QueueConnection:
             return None
         return {"n": self.queued, "age": 12.5 if self.queued else None}
 
+    async def fetchval(self, sql, timeout=None):  # the price meta switch of the sort-key write: off
+        return False
+
     async def execute(self, sql, *args, timeout=None):
         self.executed.append(sql)
         self.executed_args.append(args)
@@ -125,7 +129,8 @@ async def test_refresh_stops_when_its_time_budget_is_spent():
     conn = QueueConnection(queued=10_000, batch_size=100)
     ticks = iter([0.0, 5.0, 11.0, 99.0])
 
-    with patch.object(rollups.time, "monotonic", side_effect=lambda: next(ticks)):
+    # Only the refresher's clock is replaced: `asyncio.timeout` (which bounds its savepoints) reads the real one.
+    with patch.object(rollups, "time", SimpleNamespace(monotonic=lambda: next(ticks))):
         total = await RollupRefresher(Engine(conn), batch_size=100, max_run_seconds=10).refresh()  # type: ignore[arg-type]
 
     assert total == 200
@@ -144,7 +149,7 @@ async def test_a_batch_recomputes_every_family_then_releases_its_keys_in_one_tra
     # the stored activity facts of the batch's sessions are derived after the last family, then the stamps of the
     # rewritten sessions are dropped (no rates were injected), before the keys are released
     # ... after the start days of the batch's sessions are counted for the user rollup, the last write before them
-    assert conn.executed[-4] == rollups._TOUCH_USER_ROLLUP_DAYS
+    assert conn.executed[-4] == dirty.TOUCH_USER_ROLLUP_DAYS
     assert conn.executed_args[-4][0] == [f"s{n}" for n in range(5)]
     assert conn.executed[-5] == _UNSTAMP
     assert conn.executed[-6] == DERIVE_SQL
@@ -283,7 +288,7 @@ def test_request_derived_rows_of_the_agent_disqualify_its_totals() -> None:
     assert "FROM usage_requests u" in rule and "FROM log_events l" in rule  # the two raw-record tests stay
     assert rule in rollups._TOTALS_ROWS  # inserted only when a source
     # and a stored totals row that no longer qualifies is deleted on whatever day it is (delete-only)
-    assert f"NOT ({rollups._totals_are_a_source('t.session_id', 't.agent_id')})" in rollups._SESSION_USAGE[0]
+    assert f"NOT ({rollups._totals_are_a_source('t.session_id', 't.agent_id')})" in rollups._SESSION_USAGE[1]
 
 
 def test_every_rollup_table_is_recomputed():
@@ -760,7 +765,7 @@ async def test_recompute_updates_derived_columns_after_session_statements() -> N
     assert conn.executed[position:] == [
         DERIVE_SQL,  # every session of the keys, whatever the kind (but not the empty id)
         _UNSTAMP,  # no rates were injected: the rewritten sessions lose their stored sort keys' stamp
-        rollups._TOUCH_USER_ROLLUP_DAYS,  # the start days of the keys' sessions, for the user rollup
+        dirty.TOUCH_USER_ROLLUP_DAYS,  # the start days of the keys' sessions, for the user rollup
         rollups._LOCK_CLAIMED_KEYS,
         rollups._RELEASE_KEYS,
         rollups._RESTAMP_KEYS,
@@ -1288,12 +1293,12 @@ def test_otel_usage_rows_of_the_session_disqualify_subagent_totals() -> None:
     assert "FROM usage_requests u" in rule and "FROM log_events l" in rule  # the three earlier clauses stay
     assert "su.agent_id = v.agent_id" in rule
     assert rule in rollups._TOTALS_ROWS
-    stale_delete = rollups._SESSION_USAGE[0]
+    stale_delete = rollups._SESSION_USAGE[1]
     assert rollups._otel_usage_exists("t.session_id") in stale_delete
 
 
 def test_session_usage_counts_otel_requests_including_matched_ones() -> None:
-    insert = " ".join(" ".join(rollups._SESSION_USAGE[1:]).split())
+    insert = " ".join(" ".join(rollups._SESSION_USAGE[2:]).split())
     # a matched request (transcript tokens, OTel cost) counts too, so the filter names all three kinds
     assert "r.req_kind IN ('matched', 'service', 'otel_only')" in insert
     assert "jsonb_build_object('otel_requests', sum(x.otel))" in insert
@@ -1304,7 +1309,7 @@ def test_session_usage_counts_otel_requests_including_matched_ones() -> None:
 def test_the_otel_requests_marker_is_set_only_when_the_row_has_otel_requests() -> None:
     # Without `WHEN sum(x.otel) > 0` every non-totals row would carry {"otel_requests": 0}; that marks the
     # session as OTel-counted, disqualifies all its subagent totals and the stale-totals DELETE removes them.
-    insert = " ".join(" ".join(rollups._SESSION_USAGE[1:]).split())
+    insert = " ".join(" ".join(rollups._SESSION_USAGE[2:]).split())
     assert (
         f"CASE WHEN bool_and(x.totals) THEN {rollups._TOTALS_ATTRS} "
         "WHEN sum(x.otel) > 0 THEN jsonb_build_object('otel_requests', sum(x.otel)) END FROM ("
@@ -1322,7 +1327,7 @@ def test_sums_written_to_int_columns_of_the_usage_tables_are_bounded() -> None:
     # api_calls and the two web request counts are int columns, and one request may carry up to 10^9 of
     # each: three requests of a key would overflow the INSERT (class 22) and the key would be dropped with
     # every rollup of its transaction. A sum past the column is written as NULL instead.
-    daily = " ".join(" ".join(rollups._SESSION_USAGE[1:]).split())
+    daily = " ".join(" ".join(rollups._SESSION_USAGE[2:]).split())
     hourly = " ".join(" ".join(rollups._SESSION_USAGE_HOURLY).split())
     assert rollups._fits("x") == _int32("x")
 
@@ -1347,7 +1352,7 @@ def test_subagent_totals_come_from_the_latest_event_that_carries_them() -> None:
     assert f"WHERE {carries_totals} ORDER BY h.session_id, coalesce(h.agent_id, ''), h.ts DESC" in latest_event
     # the stale-row delete compares with the day of the same event
     assert f"AND {carries_totals} ORDER BY h.ts DESC" in rollups._latest_totals_day("t.session_id", "t.agent_id")
-    assert rollups._latest_totals_day("t.session_id", "t.agent_id") in rollups._SESSION_USAGE[0]
+    assert rollups._latest_totals_day("t.session_id", "t.agent_id") in rollups._SESSION_USAGE[1]
 
 
 def test_a_transcript_request_is_written_only_on_its_own_day() -> None:
@@ -1754,7 +1759,7 @@ async def test_a_failing_day_mark_does_not_fail_the_batch_and_its_sessions_are_m
         refuse = True
 
         async def execute(self, sql, *args, timeout=None):
-            if sql == rollups._TOUCH_USER_ROLLUP_DAYS and self.refuse:
+            if sql == dirty.TOUCH_USER_ROLLUP_DAYS and self.refuse:
                 raise RuntimeError("lock not available")
             return await super().execute(sql, *args, timeout=timeout)
 
@@ -1769,7 +1774,7 @@ async def test_a_failing_day_mark_does_not_fail_the_batch_and_its_sessions_are_m
 
     conn.refuse, conn.queued = False, 1  # the next batch holds s0 again; s1 is carried over from the failed mark
     assert await refresher.refresh_batch(conn) == 1  # type: ignore[arg-type]
-    marks = [args for sql, args in zip(conn.executed, conn.executed_args) if sql == rollups._TOUCH_USER_ROLLUP_DAYS]
+    marks = [args for sql, args in zip(conn.executed, conn.executed_args) if sql == dirty.TOUCH_USER_ROLLUP_DAYS]
     assert marks == [(["s0", "s1"],)]
     assert refresher._untouched == set()
 
@@ -1839,3 +1844,167 @@ def test_a_start_stored_from_a_lone_session_end_is_replaced_by_the_first_start_h
     # only when the stored instant is that of an end hook and of no start hook of the session
     assert "e.event_type = 'agent.session.end'" in rollups._STORED_START_IS_A_LONE_END
     assert f"e.event_type = ANY({rollups._text_array(START_HOOK_TYPES)})" in rollups._STORED_START_IS_A_LONE_END
+
+
+# --- price_meta: the latest valid meta of a session, kept in its own column (the cost columns stay empty) ---
+
+
+def _insert_columns(statement: str) -> list[str]:
+    return [c.strip() for c in statement.split("(", 1)[1].split(")", 1)[0].split(",")]
+
+
+def test_price_meta_is_a_session_dims_column_kept_out_of_attrs() -> None:
+    assert "price_meta" in rollups._SESSION_DIMS_COLUMNS
+    assert "price_meta" in rollups._NOT_ATTRS
+    assert "price_meta" in rollups._VALUE_KEYS
+    assert f"lv.v - {rollups._text_array(rollups._VALUE_KEYS)}" in dict(rollups._SESSION_DIMS_VALUES)["attrs"]
+    assert "'price_meta'" in rollups._text_array(rollups._VALUE_KEYS)
+
+
+def test_price_meta_is_written_once_in_the_insert_and_the_conflict_set_in_the_same_position() -> None:
+    upsert = rollups._SESSION_DIMS
+    columns = _insert_columns(upsert)
+    assert columns.count("price_meta") == 1
+    assert dict(rollups._SESSION_DIMS_VALUES)["price_meta"] == "lv.v->'price_meta'"
+    conflict = upsert.split("ON CONFLICT", 1)[1]
+    assert conflict.count("price_meta =") == 1
+    set_columns = [c for c in columns if f"\n{c} =" in conflict or f" {c} =" in conflict]
+    assert set_columns.index("price_meta") == [c for c in set_columns if c in columns].index("price_meta")
+    assert "price_meta = coalesce(EXCLUDED.price_meta, sd.price_meta)" in conflict
+
+
+def test_price_meta_merges_by_the_default_branch_with_no_special_case() -> None:
+    assert rollups._session_dims_set("price_meta") == "price_meta = coalesce(EXCLUDED.price_meta, sd.price_meta)"
+    assert rollups._session_dims_set("price_meta") == rollups._session_dims_set("git_commits").replace(
+        "git_commits", "price_meta"
+    )
+
+
+def test_the_latest_price_meta_ranks_summary_and_usage_rows_together_and_needs_an_object() -> None:
+    branch = re.search(r"\(e\.key = 'price_meta'.*?\)\)\n", rollups._LATEST_FIELD, re.S)
+    assert branch, "no price_meta branch in _LATEST_FIELD"
+    text = " ".join(branch.group(0).split())
+    assert "jsonb_typeof(e.value) = 'object'" in text
+    assert rollups._text_array(("agent.session.summary", "agent.usage.request")) in text
+    assert "ORDER BY e.key, r.ts DESC, r.ingest_seq DESC NULLS LAST" in rollups._LATEST_VALUES
+    assert "UNION ALL" in rollups._LATEST_VALUES and "u.attrs FROM usage_requests" in rollups._LATEST_VALUES
+
+
+COST_COLUMN_NAMES = ("priced_cost_usd", "price_status")
+
+
+def test_only_the_session_usage_rebuild_writes_the_day_cost_columns() -> None:
+    insert = rollups._SESSION_USAGE[3]
+    assert insert.lstrip().startswith("INSERT INTO session_usage ")
+    for name in COST_COLUMN_NAMES:
+        assert name in insert
+    for statement in RECOMPUTE:
+        if statement.lstrip().startswith(("INSERT INTO _cli_session_usage_old", "INSERT INTO session_usage ")):
+            continue
+        for name in COST_COLUMN_NAMES:
+            assert name not in statement, (name, statement[:80])
+
+
+def test_the_sort_keys_statement_writes_the_model_group_cost_columns_only_in_the_upsert() -> None:
+    from codemie.repository.cli_analytics.postgres.session_sort_keys import SORT_KEYS_SQL
+
+    mg_upsert = SORT_KEYS_SQL.split("mg_upsert AS (", 1)[1].split("mg_delete AS (", 1)[0]
+    mg_delete = SORT_KEYS_SQL.split("mg_delete AS (", 1)[1]
+    assert "INSERT INTO session_model_groups" in mg_upsert and "IS DISTINCT FROM" in mg_upsert
+    for name in COST_COLUMN_NAMES:
+        assert name in mg_upsert
+        assert name not in mg_delete
+    assert "price_meta" not in mg_delete  # only the priced upsert and the cost key read the session's meta
+
+
+# ── The price meta re-price sweep's failure paths (EPMCDME-17196, B4: meta_reprice) ─────────────────────────────────
+
+
+def _rates_for(names: list[str]) -> dict[str, object]:
+    return {}
+
+
+def _refresher_with_rates(conn: QueueConnection, version: str = "v1") -> RollupRefresher:
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+    refresher.set_rates(lambda: version, _rates_for)  # type: ignore[arg-type]
+    return refresher
+
+
+@pytest.mark.asyncio
+async def test_an_error_out_of_the_sweep_never_fails_the_refresh_and_is_logged() -> None:
+    conn = QueueConnection(queued=0, batch_size=100)
+    refresher = _refresher_with_rates(conn)
+
+    async def batch(_conn) -> int:
+        refresher._drained = True
+        return 7
+
+    with (
+        patch.object(refresher, "refresh_batch", side_effect=batch),
+        patch.object(meta_reprice, "auto_enable_price_meta", side_effect=RuntimeError("connection lost")),
+        patch.object(meta_reprice.logger, "warning") as warning,
+    ):
+        assert await refresher.refresh(conn) == 7  # type: ignore[arg-type]
+
+    (call,) = warning.call_args_list
+    assert "price meta re-price sweep stopped: RuntimeError: connection lost" in call.args[0]
+
+
+@pytest.mark.asyncio
+async def test_under_an_empty_catalog_the_price_meta_switch_is_not_turned_on() -> None:
+    conn = QueueConnection(queued=0, batch_size=100)
+    refresher = _refresher_with_rates(conn, version=EMPTY_RATES_VERSION)
+    auto_enable = AsyncMock(return_value=True)
+
+    with patch.object(meta_reprice, "auto_enable_price_meta", auto_enable):
+        assert await refresher.refresh(conn) == 0  # type: ignore[arg-type]
+
+    auto_enable.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_day_mark_keeps_the_repriced_sessions_for_the_next_run() -> None:
+    conn = QueueConnection(queued=0, batch_size=100)
+    sweep = meta_reprice.MetaRepriceSweep()
+    touch = AsyncMock(side_effect=[RuntimeError("lock not available"), None])
+
+    with patch.object(meta_reprice, "touch_user_rollup_days", touch):
+        await sweep._touch_repriced(conn, ["s2", "s1"])  # type: ignore[arg-type]
+        assert sweep.untouched == {"s1", "s2"}
+        with (
+            patch.object(meta_reprice, "price_meta_enabled", AsyncMock(return_value=True)),
+            patch.object(meta_reprice, "select_meta_batch", AsyncMock(return_value=[])),
+        ):
+            await sweep.run(conn, _rates_for, "v1", budget_s=30.0, batch_size=50)  # type: ignore[arg-type]
+
+    assert touch.await_args_list[1].args[1] == ["s1", "s2"]  # the next run's mark carries them
+    assert sweep.untouched == set()
+
+
+@pytest.mark.asyncio
+async def test_a_unit_that_raises_still_marks_the_days_of_the_units_committed_before_it() -> None:
+    conn = QueueConnection(queued=0, batch_size=100)
+    sweep = meta_reprice.MetaRepriceSweep()
+    batches = [
+        [price_meta_switch.MetaCandidate("a1", "k", None, True)],
+        [price_meta_switch.MetaCandidate("b1", "k", None, True)],
+    ]
+
+    async def reprice(_self, _conn, _rates, batch, _enabled, _version, _deadline, done) -> None:
+        if batch[0].session_id == "b1":
+            raise TimeoutError("client timeout")  # not transient: escapes the unit
+        done.stamped += 1
+        done.touched += [c.session_id for c in batch]
+
+    touch = AsyncMock()
+    with (
+        patch.object(meta_reprice, "price_meta_enabled", AsyncMock(return_value=True)),
+        patch.object(meta_reprice, "select_meta_batch", AsyncMock(side_effect=batches)),
+        patch.object(meta_reprice.MetaRepriceSweep, "_reprice_isolating", reprice),
+        patch.object(meta_reprice, "touch_user_rollup_days", touch),
+        pytest.raises(TimeoutError),
+    ):
+        await sweep.run(conn, _rates_for, "v1", budget_s=30.0, batch_size=1)  # type: ignore[arg-type]
+
+    touch.assert_awaited_once()
+    assert touch.await_args.args[1] == ["a1"]  # a1 left the queue when its unit committed

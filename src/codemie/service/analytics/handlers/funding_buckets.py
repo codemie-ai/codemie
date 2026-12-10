@@ -25,7 +25,7 @@ from typing import Any
 from codemie.repository.cli_analytics.ports import CostGroup
 from codemie.repository.cli_analytics.scope import FUNDING_ROUTES
 from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer, unpriced_display_names
-from codemie.service.analytics.handlers.session_money import token_counts
+from codemie.service.analytics.handlers.session_money import price_row, token_counts
 
 
 def _s(value: Any) -> str:
@@ -34,13 +34,14 @@ def _s(value: Any) -> str:
 
 def price_bucket_rows(rows: list[dict]) -> list[dict]:
     """Price each `get_session_funding_costs` row once with a pricer of its own, so the estimate buckets never add
-    to the spend pricer behind `metadata.unpriced_models`."""
+    to the spend pricer behind `metadata.unpriced_models`. A row with a stored cost keeps it, every other row prices
+    at its session's effective rates (its `price_meta_models`, `price_row`)."""
     pricer = CatalogPricer()
     priced = []
     for row in rows:
         model = _s(row.get("model_name"))
         counts = token_counts(row)
-        cost, missing = pricer.price_flagged(model, counts)
+        cost, missing, priced_some = price_row(pricer, row, model, counts)
         route = _s(row.get("funding_route"))
         priced.append(
             {
@@ -51,7 +52,7 @@ def price_bucket_rows(rows: list[dict]) -> list[dict]:
                 "personal_billed": bool(row.get("personal_billed")),
                 "cost_usd": cost,
                 "missing": missing,
-                "priced": pricer.prices_some_usage(model, counts),  # a used kind with a rate: the evidence
+                "priced": priced_some,  # a used kind with a rate: the evidence
             }
         )
     return priced

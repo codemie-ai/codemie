@@ -43,10 +43,13 @@ ALLOWED_BARE = {
     "detail_gate",
     "_model_sums",
     "_filter_conditions",
+    "build",
 }
 # The gate itself, the gate-only read, a SQL-fragment helper used inside get_session_detail_dispatches, and the
 # session-id narrowing of `_sessions_cte`, which is applied after the viewer scope condition (a filter, not a read).
-EXEMPT = {"authorize_session", "detail_gate", "_model_sums", "_filter_conditions"}
+# `build` is the statement builder nested in `get_session_detail_model_costs`, whose own `detail_gate(` call (checked
+# through DETAIL_METHODS) puts the gate into the tokens it joins the stored cost to.
+EXEMPT = {"authorize_session", "detail_gate", "_model_sums", "_filter_conditions", "build"}
 NON_ADMIN = ViewerScope("me@x.com", False, frozenset({"p1"}), "detail")
 
 
@@ -58,6 +61,10 @@ class _Rec:
     @asynccontextmanager
     async def acquire(self, timeout=None):
         yield self
+
+    @asynccontextmanager
+    async def transaction(self, **_kwargs):
+        yield
 
     async def fetch(self, sql, *args):
         self.statements.append(" ".join(sql.split()))

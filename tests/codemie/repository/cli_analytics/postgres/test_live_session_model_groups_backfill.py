@@ -18,6 +18,7 @@ the state of the shared database does not matter. Skipped when `TEST_LOCAL_PG_UR
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -33,7 +34,7 @@ from codemie.repository.cli_analytics.postgres.maintenance import (
     PartitionMaintainer,
     RetentionPolicy,
 )
-from codemie.repository.cli_analytics.postgres.settings import AnalyticsPgSettings
+from codemie.repository.cli_analytics.postgres.settings import LEGACY_APPLICATION_NAME, AnalyticsPgSettings
 from codemie.repository.cli_analytics.postgres import stored_mode
 from tests.codemie.repository.cli_analytics.postgres.test_live_session_model_groups import (
     _COST_SQL,
@@ -186,6 +187,25 @@ async def test_the_auto_enable_fires_only_at_zero_pending_and_not_for_a_session_
         assert await keys.auto_enable_model_groups(conn)
         assert (await _control(conn))[2] is True
         assert not await keys.auto_enable_model_groups(conn)  # idempotent
+
+
+async def test_the_groups_auto_enable_waits_for_an_older_code_generation(env) -> None:
+    previous = f"{LEGACY_APPLICATION_NAME}/sort-keys"
+    async with env.acquire() as conn:
+        await keys.backfill_model_groups(conn, _no_rates, _VERSION, 10)
+        assert await keys.count_pending_model_groups(conn) == 0
+        old_pod = await asyncpg.connect(_LOCAL_PG_URL, server_settings={"application_name": previous})
+        try:
+            assert not await keys.auto_enable_model_groups(conn)
+            assert (await _control(conn))[2] is False
+        finally:
+            await old_pod.close()
+        for _ in range(50):  # the server drops a closed connection from its activity view a moment later
+            if not await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE application_name = $1", previous):
+                break
+            await asyncio.sleep(0.1)
+        assert await keys.auto_enable_model_groups(conn)
+        assert (await _control(conn))[2] is True
 
 
 async def test_disable_groups_wins_over_the_auto_enable_and_enable_groups_clears_it(env) -> None:

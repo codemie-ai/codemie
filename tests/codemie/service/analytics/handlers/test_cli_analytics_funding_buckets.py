@@ -345,3 +345,63 @@ def test_zero_cost_int_serialises_as_float():
     assert result["funding"]["api_based"]["cost_usd"] == 0.0
     assert isinstance(result["funding"]["api_based"]["cost_usd"], float)
     assert isinstance(result["personal_billed"]["cost_usd"], float)
+
+
+# ── Stage D: the funding rows read the stored cost like the Sessions list (one per-row rule) ──────────────────────
+
+
+def _bucket_row(session_id, model, cost, status, **tokens):
+    return {
+        "session_id": session_id,
+        "model_name": model,
+        "normalized_model_name": model,
+        "funding_route": "api_based",
+        "personal_billed": False,
+        "stored_cost_usd": cost,
+        "price_status": status,
+        **({"input_tokens": 1_000_000} | tokens),
+    }
+
+
+def _priced_rows(rows):
+    from codemie.service.analytics.handlers.funding_buckets import price_bucket_rows
+    from tests.codemie.service.analytics.handlers.test_cli_analytics_handler import _two_model_catalog
+
+    with _two_model_catalog():
+        return price_bucket_rows(rows)
+
+
+def test_funding_rows_use_the_stored_cost_and_its_flag():
+    from codemie.service.analytics.handlers.funding_buckets import pricing_of_rows
+
+    priced = _priced_rows(
+        [
+            _bucket_row("a", "claude-haiku", 7.5, "priced"),  # live 1.0
+            _bucket_row("b", "claude-opus-5", 0.25, "partial"),
+            _bucket_row("c", "claude-haiku", None, None),  # live 1.0
+        ]
+    )
+
+    assert [r["cost_usd"] for r in priced] == [pytest.approx(7.5), pytest.approx(0.25), pytest.approx(1.0)]
+    assert [r["missing"] for r in priced] == [False, True, False]
+    assert all(r["priced"] for r in priced)
+    assert pricing_of_rows(priced)["unpriced_models"] == ["claude-opus-5"]
+
+
+def test_a_stored_priced_row_of_a_dropped_model_is_neither_missing_nor_unpriced_evidence_lost():
+    (row,) = _priced_rows([_bucket_row("a", "definitely-not-a-real-model-xyz-9999", 3.0, "priced")])
+
+    assert row["cost_usd"] == pytest.approx(3.0)
+    assert row["missing"] is False and row["priced"] is True  # the frozen amount and its flag come from one source
+
+
+def test_a_stored_unpriced_row_prices_live_and_a_zero_token_stored_row_is_no_evidence():
+    unpriced, idle = _priced_rows(
+        [
+            _bucket_row("a", "definitely-not-a-real-model-xyz-9999", None, "unpriced"),
+            _bucket_row("b", "claude-haiku", 0.0, "priced", input_tokens=0),
+        ]
+    )
+
+    assert unpriced["cost_usd"] == 0 and unpriced["missing"] is True and unpriced["priced"] is False
+    assert idle["cost_usd"] == 0 and idle["missing"] is False and idle["priced"] is False

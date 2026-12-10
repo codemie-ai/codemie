@@ -368,10 +368,13 @@ def test_the_python_evidence_is_a_used_kind_with_a_rate_by_the_pricers_own_resol
             (priced,) = price_bucket_rows([row])
         return priced["missing"], priced["priced"], priced["cost_usd"]
 
-    # a used zero-rate kind next to a used kind with no rate: incomplete, and priced (at $0)
-    assert run("zero-rate-model", cache_read_tokens=3, cache_creation_tokens=7) == (True, True, 0.0)
-    # only the kind with no rate was used: nothing priced
-    assert run("zero-rate-model", cache_creation_tokens=7) == (True, False, 0.0)
+    # a used zero-rate kind next to a used kind with no rate of its own: incomplete, and priced (the zero rate at $0,
+    # the cache writes through the shared rate chain at the input rate, EPMCDME-17196 Formula)
+    assert run("zero-rate-model", cache_read_tokens=3, cache_creation_tokens=7) == (True, True, pytest.approx(7e-6))
+    # only the kind with no rate of its own was used: incomplete, but a fallback of the chain priced it (the evidence)
+    assert run("zero-rate-model", cache_creation_tokens=7) == (True, True, pytest.approx(7e-6))
+    # only the zero-rate kind was used: a zero rate is a rate, so complete and priced at $0
+    assert run("zero-rate-model", cache_read_tokens=3) == (False, True, 0.0)
     # no used token: neither incomplete nor priced
     assert run("zero-rate-model", input_tokens=0) == (False, False, 0.0)
     # a model outside the catalog: unpriced, nothing priced

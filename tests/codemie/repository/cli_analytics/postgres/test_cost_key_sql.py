@@ -25,9 +25,13 @@ from codemie.service.analytics.handlers import funding_buckets
 
 # sha256 of the statements as the builders produce them on the base (EPMCDME-16427 part2).
 # The session digest moved with EPMCDME-16457's dashing of dotted Claude versions in normalized_model_name. The
-# spend-only form is gone (EPMCDME-17260: every session counts toward the money).
-_SESSION_SQL_DIGEST = "".join(("658929ae3a6dff2b2d94a82d3c42223d", "d22df8d3587b67cf399f90c60c5993fe"))
-_GROUPS_SQL_DIGEST = "".join(("fbde8947bbc1dd3a0dbd08bdf5b90e18", "2fdd32c64a920c243a0f6ff115d4bf51"))
+# spend-only form is gone (EPMCDME-17260: every session counts toward the money). Both moved with EPMCDME-17196's rate
+# chain (a missing cache rate prices through `chained_rate` instead of 0), and again with its Step 3 effective rates (a
+# session's price meta prices the models it lists, `EFFECTIVE_RATES_JOIN`), and with its per-kind AR-2 bound (CR-004),
+# and with the Formula's no-input rule (a rate row with no input rate prices nothing).
+# and with the meta rate guard (a negative or oversized stored rate is missing).
+_SESSION_SQL_DIGEST = "".join(("6336e61e12df5cc96ce864167a23d999", "cc9e294327b71466291e2243bfdfb179"))
+_GROUPS_SQL_DIGEST = "".join(("425a32082498844b6e7ddda317fa193d", "26cd6e9289389e69243ae53e924be1b8"))
 
 
 def _digest(text: str) -> str:
@@ -38,7 +42,8 @@ def test_public_pricing_builders_keep_session_cost_key_unchanged():
     assert _digest(cost_key_sql.session_cost_key_sql()) == _SESSION_SQL_DIGEST
     assert _digest(cost_key_sql.cost_key_from_groups_sql()) == _GROUPS_SQL_DIGEST
     assert cost_key_sql.cost_terms() in cost_key_sql.session_cost_key_sql()
-    assert cost_key_sql.RATES_JOIN in cost_key_sql.session_cost_key_sql()
+    assert cost_key_sql.EFFECTIVE_RATES_JOIN in cost_key_sql.session_cost_key_sql()
+    assert cost_key_sql.RATES_JOIN not in cost_key_sql.session_cost_key_sql()  # the catalog only inside it
     assert cost_key_sql.cache_read_term() in cost_key_sql.cost_terms()
     assert "r.cache_read" in cost_key_sql.cache_read_term()
     assert "r.output" not in cost_key_sql.cache_read_term()

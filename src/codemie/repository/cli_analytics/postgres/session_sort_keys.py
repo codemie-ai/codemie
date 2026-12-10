@@ -54,14 +54,29 @@ from codemie.repository.cli_analytics.postgres.cost_key_sql import (
     normalized_model_name,
     rates_params,
 )
+from codemie.repository.cli_analytics.postgres.cost_row_sql import PRICE_TOKEN_COLUMNS, priced_row_exprs
 from codemie.repository.cli_analytics.postgres.kind_masks import RATE_COLUMNS, kind_mask_sql
 from codemie.repository.cli_analytics.postgres.session_derived import read_classifier_names
-from codemie.repository.cli_analytics.postgres.settings import LEGACY_APPLICATION_NAME
+from codemie.repository.cli_analytics.postgres.session_rates import (
+    ENABLED_PARAM,
+    RATIO_PARAM,
+    meta_params,
+    price_meta_enabled,
+)
+from codemie.repository.cli_analytics.postgres.settings import APPLICATION_NAME, LEGACY_APPLICATION_NAME
 
 logger = logging.getLogger(__name__)
 
-# $1 session ids, $2/$3 the (session, name) pairs, $4 the rates version, $5.. the rate arrays (see `rates_params`).
-_RATE_ARGS = {"rate_models": "$5", **{f"rate_{column}": f"${6 + i}" for i, column in enumerate(RATE_COLUMNS)}}
+# $1 session ids, $2/$3 the (session, name) pairs, $4 the rates version, $5.. the rate arrays (see `rates_params`),
+# $11 `price_now`: whether a rewritten or new group is priced now (the refresher) or left NULL (every other writer),
+# $12 / $13 the price meta switch and bound ratio (`session_rates.meta_params`), $14 the sessions the price meta sweep
+# re-prices: their groups take the new price even with unchanged tokens (empty for every other writer).
+_RATE_ARGS = {
+    "rate_models": "$5",
+    **{f"rate_{column}": f"${6 + i}" for i, column in enumerate(RATE_COLUMNS)},
+    ENABLED_PARAM[1:]: "$12",
+    RATIO_PARAM[1:]: "$13",
+}
 
 
 def _numbered(sql: str) -> str:
@@ -97,6 +112,23 @@ MODEL_GROUPS_NEVER = -MODEL_GROUPS_REV
 # Names are ordered COLLATE "C", as `CLASSIFIER_NAMES_SQL`; a session without names stays NULL. A session without cost
 # rows has no group: key 0, zero totals, NULL model arrays. Calls come from `cost_daily` alone (subagent totals-only
 # rows carry no calls), cache reads from both sources, exactly as the reader's ctx key reads them.
+_GROUP_PRICE = priced_row_exprs("g", "g.model_name", session_alias="d")
+_PRICE_TOKENS_CHANGED = " OR ".join(f"m.{c} IS DISTINCT FROM EXCLUDED.{c}" for c in PRICE_TOKEN_COLUMNS)
+
+
+_REPRICED = "m.session_id = ANY($14::text[])"
+
+
+def _frozen_unless_tokens_change(column: str) -> str:
+    """A stored cost stays as it is while the six price token columns of the group are unchanged (a catalog or rate
+    change never rewrites it); a changed group takes the new value only for the refresher (`$11`), else NULL (price
+    live as today). The sessions of the price meta sweep (`$14`) are re-priced whatever their tokens."""
+    return (
+        f"{column} = CASE WHEN {_PRICE_TOKENS_CHANGED} OR {_REPRICED} "
+        f"THEN (CASE WHEN $11::boolean THEN EXCLUDED.{column} ELSE NULL END) ELSE m.{column} END"
+    )
+
+
 SORT_KEYS_SQL = _numbered(f"""
 WITH sel AS (SELECT DISTINCT unnest($1::text[]) AS session_id),
 {cost_groups_cte()},
@@ -153,20 +185,25 @@ facts AS (
 mg_upsert AS (
     INSERT INTO session_model_groups AS m
         (session_id, model_name, normalized_model_name, input_tokens, output_tokens, cache_read_tokens,
-         cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, has_cost_daily)
+         cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, has_cost_daily,
+         priced_cost_usd, price_status)
     SELECT g.session_id, g.model_name, {normalized_model_name("g.model_name")},
            g.input_tokens, g.output_tokens, g.cache_read_tokens, g.cache_creation_tokens,
            g.cache_creation_5m_tokens, g.cache_creation_1h_tokens,
-           EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id)
+           EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id),
+           CASE WHEN $11::boolean THEN {_GROUP_PRICE.cost} END,
+           CASE WHEN $11::boolean THEN {_GROUP_PRICE.status} END
     FROM g
     JOIN facts f ON f.session_id = g.session_id AND f.model_groups_rev = {MODEL_GROUPS_REV}
     JOIN session_dims d ON d.session_id = g.session_id
+    {_GROUP_PRICE.rates_join}
     ON CONFLICT (session_id, model_name) DO UPDATE
     SET normalized_model_name = EXCLUDED.normalized_model_name, input_tokens = EXCLUDED.input_tokens,
         output_tokens = EXCLUDED.output_tokens, cache_read_tokens = EXCLUDED.cache_read_tokens,
         cache_creation_tokens = EXCLUDED.cache_creation_tokens,
         cache_creation_5m_tokens = EXCLUDED.cache_creation_5m_tokens,
-        cache_creation_1h_tokens = EXCLUDED.cache_creation_1h_tokens, has_cost_daily = EXCLUDED.has_cost_daily
+        cache_creation_1h_tokens = EXCLUDED.cache_creation_1h_tokens, has_cost_daily = EXCLUDED.has_cost_daily,
+        {_frozen_unless_tokens_change("priced_cost_usd")}, {_frozen_unless_tokens_change("price_status")}
     WHERE m.normalized_model_name IS DISTINCT FROM EXCLUDED.normalized_model_name
        OR m.input_tokens IS DISTINCT FROM EXCLUDED.input_tokens
        OR m.output_tokens IS DISTINCT FROM EXCLUDED.output_tokens
@@ -175,6 +212,8 @@ mg_upsert AS (
        OR m.cache_creation_5m_tokens IS DISTINCT FROM EXCLUDED.cache_creation_5m_tokens
        OR m.cache_creation_1h_tokens IS DISTINCT FROM EXCLUDED.cache_creation_1h_tokens
        OR m.has_cost_daily IS DISTINCT FROM EXCLUDED.has_cost_daily
+       OR ({_REPRICED} AND (m.priced_cost_usd IS DISTINCT FROM EXCLUDED.priced_cost_usd
+                            OR m.price_status IS DISTINCT FROM EXCLUDED.price_status))
 ),
 mg_delete AS (
     DELETE FROM session_model_groups m USING facts f
@@ -198,19 +237,30 @@ WHERE sd.session_id = f.session_id
        OR sd.model_groups_rev IS DISTINCT FROM f.model_groups_rev)""")
 
 
-async def update_session_sort_keys(
+# The batch, its rates and the writer's keyword-only modes.
+async def update_session_sort_keys(  # noqa: PLR0913
     conn: asyncpg.Connection,
     session_ids: Sequence[str],
     names: Mapping[str, Sequence[str]],
     rates: Mapping[str, ModelRates],
     rates_version: str,
-    timeout: float | None = None,
+    *,
+    price_now: bool = False,
+    meta_enabled: bool | None = None,
+    reprice: bool = False,
 ) -> int:
     """Write the stored sort keys of `session_ids` (those with a session_dims row); returns how many rows changed.
 
     `names` are the classifier names per session (a session absent from it has none), `rates` the catalog rates the
     cost key is priced with and `rates_version` the catalog version they were resolved under, stamped on every derived
     row. `derive_session_sort_keys` resolves the rates of the sessions' own raw model names first.
+    `price_now`: a new group, or one whose price tokens changed, is stored priced at `rates` (the refresher); without
+    it such a group gets NULL cost and status, which readers price live. A group with unchanged tokens keeps both.
+    `meta_enabled`: the price meta switch of the batch (`session_rates.price_meta_enabled`), read here when None. The
+    cost key and the priced groups take a session's meta rates for the models it lists.
+    `reprice` (the price meta sweep, with `price_now`): the groups of `session_ids` are re-priced even when their
+    tokens are unchanged.
+    Not bounded here: the caller wraps the call in `asyncio.timeout`, inside its savepoint.
     """
     ids = sorted({s for s in session_ids if s})
     if not ids:
@@ -218,6 +268,9 @@ async def update_session_sort_keys(
     pair_sessions = [s for s in ids for _ in dict.fromkeys(names.get(s) or ())]
     pair_names = [n for s in ids for n in dict.fromkeys(names.get(s) or ())]
     params = rates_params(list(rates.values()))
+    if meta_enabled is None:
+        meta_enabled = await price_meta_enabled(conn)
+    meta = meta_params(meta_enabled)
     status = await conn.execute(
         SORT_KEYS_SQL,
         ids,
@@ -226,7 +279,10 @@ async def update_session_sort_keys(
         rates_version,
         params["rate_models"],
         *(params[f"rate_{column}"] for column in RATE_COLUMNS),
-        timeout=timeout,
+        price_now,
+        meta[ENABLED_PARAM[1:]],
+        meta[RATIO_PARAM[1:]],
+        ids if reprice else [],
     )
     return int(status.rsplit(" ", 1)[-1])
 
@@ -252,16 +308,26 @@ async def derive_session_sort_keys(
     rates: RatesFor,
     rates_version: str,
     timeout: float | None = None,
+    *,
+    price_now: bool = False,
+    extra_names: Sequence[str] = (),
+    meta_enabled: bool | None = None,
 ) -> int:
     """`update_session_sort_keys` priced with `rates` of the raw model names the sessions actually carry: the rates
     callable resolves each name as a request resolves its window's names, so a stored cost key equals today's.
+    `extra_names` are resolved in the same call (the refresher's day rows may carry a plain name the groups, which
+    hold the route names, do not).
     `rates_version` is the current catalog version, read before `rates` is called: a catalog change in between leaves
     an older stamp, which the readers distrust and the re-price rewrites, never a new stamp on old prices."""
     ids = sorted({s for s in session_ids if s})
     if not ids:
         return 0
-    resolved = rates(await session_model_names(conn, ids, timeout))
-    return await update_session_sort_keys(conn, ids, names, resolved, rates_version, timeout=timeout)
+    names_of_groups = await session_model_names(conn, ids, timeout)
+    resolved = rates(list(dict.fromkeys([*names_of_groups, *extra_names])))
+    async with asyncio.timeout(timeout):
+        return await update_session_sort_keys(
+            conn, ids, names, resolved, rates_version, price_now=price_now, meta_enabled=meta_enabled
+        )
 
 
 async def unstamp_session_sort_keys(
@@ -350,7 +416,8 @@ async def _derive_isolating(
         )
 
 
-async def _derive_pending(
+# The parameters of the maintenance entry points, passed on as they come.
+async def _derive_pending(  # noqa: PLR0913
     conn: asyncpg.Connection,
     pending: str,
     version: str,
@@ -358,23 +425,23 @@ async def _derive_pending(
     batch: int,
     budget_s: float | None,
     pause_s: float,
-    timeout: float,
     max_batches: int | None = None,
 ) -> tuple[int, int]:
     """Derive the sessions `pending` selects, `batch` at a time, one transaction each; returns (sessions, batches).
-    Stops when none is left, when `budget_s` has passed (checked between batches) or after `max_batches`."""
+    Stops when none is left, when `budget_s` has passed (checked between batches) or after `max_batches`. Each
+    statement is bounded by `_DEFAULT_TIMEOUT_S`."""
     deadline = None if budget_s is None else time.monotonic() + budget_s
     sql = _NEXT_BATCH.format(pending=pending)
     args = (version,) if "$3" in pending else ()
     last, sessions, batches = "", 0, 0
     while (deadline is None or time.monotonic() < deadline) and (max_batches is None or batches < max_batches):
         async with conn.transaction():
-            rows = await conn.fetch(sql, batch, last, *args, timeout=timeout)
+            rows = await conn.fetch(sql, batch, last, *args, timeout=_DEFAULT_TIMEOUT_S)
             if not rows:
                 break
             ids = [r["session_id"] for r in rows]
-            names = await read_classifier_names(conn, ids, timeout)
-            derived = await _derive_isolating(conn, ids, names, rates, version, timeout)
+            names = await read_classifier_names(conn, ids, _DEFAULT_TIMEOUT_S)
+            derived = await _derive_isolating(conn, ids, names, rates, version, _DEFAULT_TIMEOUT_S)
         last = ids[-1]
         sessions += derived
         batches += 1
@@ -390,13 +457,12 @@ async def backfill_session_sort_keys(
     batch: int,
     budget_s: float | None = None,
     pause_s: float = 0.0,
-    timeout: float = _DEFAULT_TIMEOUT_S,
 ) -> SortKeysResult:
     """Derive the stored sort keys of every session whose `rates_version` is NULL, stamping `version` (the
     current catalog version that `rates` resolves under). Idempotent and resumable: a stamped session is never
-    selected again."""
+    selected again. Each statement is bounded by `_DEFAULT_TIMEOUT_S`."""
     started, wal = time.monotonic(), await _wal_start(conn)
-    derived, batches = await _derive_pending(conn, _PENDING_NULL, version, rates, batch, budget_s, pause_s, timeout)
+    derived, batches = await _derive_pending(conn, _PENDING_NULL, version, rates, batch, budget_s, pause_s)
     return SortKeysResult(derived, 0, batches, time.monotonic() - started, await _wal_since(conn, wal))
 
 
@@ -407,13 +473,13 @@ async def reprice_cost_keys(
     batch: int,
     budget_s: float | None = None,
     pause_s: float = 0.0,
-    timeout: float = _DEFAULT_TIMEOUT_S,
 ) -> SortKeysResult:
     """Re-derive the sessions stamped with another rate set than `version`: `cost_key` and the stamp are written by
     one statement, so no session shows the new stamp with an old key. Until it runs, the readers compute those
-    sessions live (they trust `cost_key` only when the stamp equals the current version)."""
+    sessions live (they trust `cost_key` only when the stamp equals the current version). Each statement is bounded
+    by `_DEFAULT_TIMEOUT_S`, the run as a whole by `budget_s`."""
     started, wal = time.monotonic(), await _wal_start(conn)
-    repriced, batches = await _derive_pending(conn, _PENDING_STALE, version, rates, batch, budget_s, pause_s, timeout)
+    repriced, batches = await _derive_pending(conn, _PENDING_STALE, version, rates, batch, budget_s, pause_s)
     return SortKeysResult(0, repriced, batches, time.monotonic() - started, await _wal_since(conn, wal))
 
 
@@ -450,14 +516,13 @@ async def count_never_valid_model_groups(conn: asyncpg.Connection, timeout: floa
     return int(await conn.fetchval(_COUNT_NEVER_VALID_GROUPS, timeout=timeout))
 
 
-async def backfill_model_groups(
+async def backfill_model_groups(  # noqa: PLR0913 - mirrors the CLI maintenance entry point's parameters
     conn: asyncpg.Connection,
     rates: RatesFor,
     version: str,
     batch: int,
     budget_s: float | None = None,
     pause_s: float = 0.0,
-    timeout: float = _DEFAULT_TIMEOUT_S,
     max_batches: int | None = None,
 ) -> ModelGroupsResult:
     """Write the stored model groups of the sessions `PENDING_GROUPS` selects, by re-deriving them through the stamp
@@ -466,7 +531,7 @@ async def backfill_model_groups(
     `budget_s`. `pause_s` is slept between batches, for a quiet-window rollout."""
     started, wal = time.monotonic(), await _wal_start(conn)
     derived, batches = await _derive_pending(
-        conn, PENDING_GROUPS, version, rates, batch, budget_s, pause_s, timeout, max_batches
+        conn, PENDING_GROUPS, version, rates, batch, budget_s, pause_s, max_batches
     )
     return ModelGroupsResult(derived, batches, time.monotonic() - started, await _wal_since(conn, wal))
 
@@ -494,10 +559,7 @@ _IN_FLIGHT = "interval '10 minutes'"
 _AUTO_ENABLE_ELIGIBLE = (
     "SELECT EXISTS (SELECT 1 FROM session_sort_keys_control WHERE NOT enabled AND NOT operator_disabled) "
     f"AND NOT EXISTS (SELECT 1 FROM session_dims WHERE ({_PENDING_NULL} OR {_PENDING_STALE.replace('$3', '$1')}) "
-    f"AND NOT coalesce(last_event_at >= now() - {_IN_FLIGHT}, false)) "
-    # No pod of the previous code is still connected: it would go on rewriting rollups without the stored keys.
-    "AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
-    "AND application_name = $2 AND pid <> pg_backend_pid())"
+    f"AND NOT coalesce(last_event_at >= now() - {_IN_FLIGHT}, false))"
 )
 _AUTO_ENABLE = "UPDATE session_sort_keys_control SET enabled = true WHERE NOT enabled AND NOT operator_disabled"
 # Pods still on the previous code (a rolling deploy) rewrite rollups without touching the stamp; the sessions they
@@ -558,12 +620,14 @@ async def auto_enable_session_sort_keys(
     framework requests by 3-17. Before the switch the stamps of the sessions active in the last `_AUTO_ENABLE_SWEEP`
     are nulled, as `enable` does, so a stored key an older pod of a rolling deploy left behind is not trusted; a pod
     on the old code that writes after the switch is for the operator (storage guide, step 3).
-    Not while a connection of the previous code is open (`LEGACY_APPLICATION_NAME` in `pg_stat_activity`): that is a
+    Not while a connection of an older code generation is open (`older_code_connected`): that is a
     pod of a rolling deploy not yet replaced, and the switch waits for the next run. Not airtight: a pod of the old code
     with no open connection at that moment (the pool keeps none) is not seen, and a pooling proxy may not pass the
     name on.
     Never after an explicit `disable` (`operator_disabled`); idempotent. True when this call turned them on."""
-    if not await conn.fetchval(_AUTO_ENABLE_ELIGIBLE, version, LEGACY_APPLICATION_NAME, timeout=timeout):
+    async with asyncio.timeout(timeout):
+        older = await older_code_connected(conn)
+    if older or not await conn.fetchval(_AUTO_ENABLE_ELIGIBLE, version, timeout=timeout):
         return False
     since = datetime.now(timezone.utc) - _AUTO_ENABLE_SWEEP
     await _null_stamps_pass(conn, since, 5000, timeout, wait=False)
@@ -591,9 +655,7 @@ _GROUPS_AUTO_ENABLE_ELIGIBLE = (
     "SELECT EXISTS (SELECT 1 FROM session_sort_keys_control "
     "WHERE NOT model_groups_enabled AND NOT model_groups_operator_disabled) "
     f"AND NOT EXISTS (SELECT 1 FROM session_dims WHERE {PENDING_GROUPS} "
-    f"AND NOT coalesce(last_event_at >= now() - {_IN_FLIGHT}, false)) "
-    "AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
-    "AND application_name = $1 AND pid <> pg_backend_pid())"
+    f"AND NOT coalesce(last_event_at >= now() - {_IN_FLIGHT}, false))"
 )
 _GROUPS_AUTO_ENABLE = (
     "UPDATE session_sort_keys_control SET model_groups_enabled = true "
@@ -617,12 +679,31 @@ async def disable_model_groups(conn: asyncpg.Connection) -> None:
 
 async def auto_enable_model_groups(conn: asyncpg.Connection, timeout: float = _DEFAULT_TIMEOUT_S) -> bool:
     """Turn the stored-groups readers on once no session is pending (`PENDING_GROUPS`, apart from the sessions that
-    arrived in the last `_IN_FLIGHT`, which the readers compute live) and no connection of the previous code is open.
+    arrived in the last `_IN_FLIGHT`, which the readers compute live) and no connection of an older code generation is
+    open (`older_code_connected`).
     Never after `disable_model_groups`; idempotent. True when this call turned them on."""
-    if not await conn.fetchval(_GROUPS_AUTO_ENABLE_ELIGIBLE, LEGACY_APPLICATION_NAME, timeout=timeout):
+    async with asyncio.timeout(timeout):
+        older = await older_code_connected(conn)
+    if older or not await conn.fetchval(_GROUPS_AUTO_ENABLE_ELIGIBLE, timeout=timeout):
         return False
     status = await conn.execute(_GROUPS_AUTO_ENABLE, timeout=timeout)  # guarded again: a `disable` meanwhile wins
     turned_on = status.endswith(" 1")
     if turned_on:
         logger.info("cli_analytics: stored model groups enabled automatically: every session is derived")
     return turned_on
+
+
+# A connection of another code generation than this one: generation 1 named itself `LEGACY_APPLICATION_NAME`, every
+# later one `LEGACY_APPLICATION_NAME/<suffix>` (settings.py). Any name of that family but the current one counts.
+_OLDER_CODE_CONNECTED = (
+    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() "
+    "AND (application_name = $1 OR starts_with(application_name, $1 || '/')) AND application_name <> $2)"
+)
+
+
+async def older_code_connected(conn: asyncpg.Connection) -> bool:
+    """Whether a connection of an older code generation (a pod of a rolling deploy not replaced yet) is open: the one
+    test of every automatic enable. Not airtight: a pod with no open connection at that moment (the pool keeps none) is
+    not seen, and a pooling proxy may not pass the name on. A newer generation's name counts too (stricter, never
+    looser). Not bounded here: the caller wraps the call in `asyncio.timeout`."""
+    return bool(await conn.fetchval(_OLDER_CODE_CONNECTED, LEGACY_APPLICATION_NAME, APPLICATION_NAME))

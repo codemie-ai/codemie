@@ -68,7 +68,8 @@ from tests.codemie.service.analytics.handlers.test_coding_agent_pricing import (
 )
 
 # EPMCDME-17152 evidence cases: cache read is free (a zero rate is a rate), cache write has no rate
-_ZERO_RATE = _priced_model("zero-rate-model", 1.0e-6, 5.0e-6, 0.0, None, None)
+# A zero input rate: the cache writes without a rate of their own fall back to it (EPMCDME-17196), so they stay $0.
+_ZERO_RATE = _priced_model("zero-rate-model", 0.0, 5.0e-6, 0.0, None, None)
 _CATALOG = [_HAIKU, _NO_1H, _PARTIAL, _ZERO_RATE]
 
 _DIMS_SQL = """
@@ -204,8 +205,13 @@ _VERSION = "parity-v1"
 # dotted Claude versions in normalized_model_name, for the `sub_class` column (the subscription class the Overview
 # splits its cost by), which only adds a column of `sel`, and for EPMCDME-17260, which drops the `spend` column (every
 # session counts toward the money, the Personal-paid ones too), and for EPMCDME-17152, which adds the `has_rate`
-# column (a used token kind with a rate: the priced evidence of `cost_priced`) and changes nothing else.
-_LIVE_FORM_SHA256 = "2135f576f5140b3226bb518088e266dcee79c6cd9717e6cb4e23301034d967ba"
+# column (a used token kind with a rate: the priced evidence of `cost_priced`) and changes nothing else, and for
+# EPMCDME-17196, whose rate chain prices a kind without its own rate at its fallback (`chained_rate`), and whose Step 3
+# prices a session's listed models at its price meta (`session_rates.effective_rates_join`), bounded per kind (CR-004);
+# a rate row with no input rate prices nothing (the Formula, `cost_key_sql._HAS_INPUT`), and a stored meta rate that
+# is not a number in 0..1e300 (negative, beyond float8) is missing, with no negative rate in the bound arms (review
+# comment on unusable meta rates; moved from d00db9cae9866f62c2ac84975a17ae36c562e98cd46e58fa2c97ff39d5c4fdcf).
+_LIVE_FORM_SHA256 = "1f9ca98ea197817876bbe58ddcd15dafcf6d0bd456f7db71e9bb4045500532a3"
 
 
 async def _stamp_for(engine, seed: _GroupedSeed, source: str) -> list[str] | None:

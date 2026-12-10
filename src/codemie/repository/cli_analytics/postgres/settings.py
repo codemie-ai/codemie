@@ -29,11 +29,13 @@ from codemie.repository.cli_analytics.ports import CliAnalyticsStorageConfigErro
 
 logger = logging.getLogger(__name__)
 
-# The application name of every analytics connection. Code from before the stored sort keys connected as
-# `LEGACY_APPLICATION_NAME` and does not keep them current, so a connection still carrying that name (a pod of a rolling
-# deploy that has not been replaced yet) holds back the automatic enable of the stored readers.
+# The application name of every analytics connection carries the code generation that wrote it: 1 connected as
+# `LEGACY_APPLICATION_NAME` (before the stored sort keys), 2 as `LEGACY_APPLICATION_NAME/sort-keys`, 3 (the price meta
+# re-price sweep) as `LEGACY_APPLICATION_NAME/g3`. A connection of any other generation still open (a pod of a rolling
+# deploy that has not been replaced yet) holds back the automatic enables (`session_sort_keys.older_code_connected`).
 LEGACY_APPLICATION_NAME = "codemie-cli-analytics"
-APPLICATION_NAME = f"{LEGACY_APPLICATION_NAME}/sort-keys"
+CODE_GENERATION = 3
+APPLICATION_NAME = f"{LEGACY_APPLICATION_NAME}/g{CODE_GENERATION}"
 
 _POSTGRESQL_SCHEME = "postgresql://"
 _SCHEME = re.compile(r"^(?:postgresql|postgres)(?:\+[a-z0-9_]+)?://")

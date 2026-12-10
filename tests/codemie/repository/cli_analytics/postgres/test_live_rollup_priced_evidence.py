@@ -52,7 +52,8 @@ VERSION = "test-evidence-rates-version"
 _TABLES = ("session_dims", "cost_daily", "log_events")
 # A used kind (cache re-read) with a zero rate next to a used kind (cache write) with none: $0 and incomplete. Live
 # counts the zero rate as priced evidence (partial); the rollup stores no evidence (unknown).
-_ZERO_GAP = _priced_model("zero-gap-model", 1.0e-6, 5.0e-6, 0.0, None, None)
+# The input rate is zero: the cache write falls back to it (EPMCDME-17196's rate chain), so the amount stays $0.
+_ZERO_GAP = _priced_model("zero-gap-model", 0.0, 5.0e-6, 0.0, None, None)
 _CATALOG = [_HAIKU, _ZERO_GAP]
 _SCENARIOS = ("full", "unpriced", "partial", "zero")
 

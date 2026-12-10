@@ -1,0 +1,227 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up accepted by user after final re-ask: 7 findings fixed, regression tests repaired"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: 7 findings fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up accepted by user after final re-ask: 7 findings fixed, regression tests repaired"
+    }
+  ],
+  "reviewed_head": "c4db526c2cc944ee795347df9f991a8a5636bd72",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Standards audit could not run (coverage gap: HEAD equals diff_base, no changed-file list; security guide security-practices.md absent), no spec so acceptance n/a; 2 blocking test-coverage gaps on money paths. 6 advisory (inside total), 0 deferred, 10 dismissed as noise; reachability pass covered the stored-read paths only partly.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "money",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/cli_analytics/postgres/grouped_cost_sql.py",
+      "line": 130,
+      "title": "Stored-cost SQL CASE barely executed in tests",
+      "problem": "priced_groups_cte(stored=True) swaps cost, unpriced and has_rate between stored and live per row. Only test_live_money_stored_cost.py executes it, it is skipped without TEST_LOCAL_PG_URL, and it drives only get_cost_money and get_overview_money. The other statements (users, efficiency, repository, project, branch rankings) are checked by substring assertions on generated SQL.",
+      "impact": "Inverted CASE branches, a dropped IS NOT NULL guard or an alias clash in one ranking statement would ship wrong money while the tests pass. Reachability: path is live on all SQL money pages.",
+      "recommendation": "Add execution tests (or CI-guaranteed live-PG) that seed a stored row whose cost differs from the live price and assert the stored amount and flags on users, efficiency and the repository/project/branch rankings.",
+      "status": "fixed",
+      "fix": {
+        "change": "Parametrized fake-connection test that every money statement embeds the exact stored (or live) priced_groups CTE; live tests for Users page, Efficiency, repository/branch rankings and funding buckets",
+        "test": "test_reader.py::test_every_money_statement_embeds_the_whole_stored_form_or_the_whole_live_one; test_live_money_stored_cost.py::test_the_users_page_and_efficiency_read_the_stored_cost, test_the_repository_branch_and_funding_rankings_read_the_stored_cost"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/cli_analytics/postgres/reader.py",
+      "line": 1609,
+      "title": "Python-priced stored joins have no executed test",
+      "problem": "get_session_model_costs, get_session_funding_costs and get_session_detail_model_costs now LEFT JOIN session_model_groups and extend GROUP BY with priced_cost_usd and price_status. They are checked only through SQL text from a recording fake and hand-built row dicts; no test runs the join.",
+      "impact": "A join mismatch on model_name (e.g. the empty-model row), a duplicated row or a misplaced $stale binding would silently price live or double-count on Sessions list, Sessions detail and funding buckets.",
+      "recommendation": "Add a live-PG test asserting these reads return stored_cost_usd and price_status matching seeded session_model_groups rows, one row per (session, model), and NULL for a $stale session.",
+      "status": "fixed",
+      "fix": {
+        "change": "Live test of the three Python-priced stored joins: one row per (session, model), stored amount and status, NULL for a stale session",
+        "test": "test_live_money_stored_cost.py::test_the_python_priced_reads_join_the_stored_rows_one_per_session_and_model"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/grouped_cost_sql.py",
+      "line": 165,
+      "title": "SQL cache_read_cost not capped at stored cost",
+      "problem": "The SQL stored form leaves cache_read_cost at the live catalog while the Python pricers cap it with min(cache_read, cost), so the two paths disagree for the same data.",
+      "impact": "Trigger: a stored row after a catalog change that raises the cache-read rate; cache_read_cost can exceed cost and bloat_pct exceed 100. Narrow trigger, documented as accepted per the lens.",
+      "recommendation": "Apply LEAST(cache_read, cost_expr) in SQL, or drop the Python cap, so both paths match.",
+      "status": "fixed",
+      "fix": {
+        "change": "SQL stored form caps cache_read_cost with LEAST(cache_read, priced_cost_usd) for stored rows, as the Python pricers do (consistency fix)",
+        "test": "test_grouped_cost_stored_read.py::test_stored_cache_read_cost_is_capped_at_the_stored_cost_like_the_python_pricers"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/reader.py",
+      "line": 1241,
+      "title": "_q_with_stored_cost skips _q's tail handling",
+      "problem": "The helper calls self._fetch(conn, sql, params) without exact= and without the _q-style cleanup; the diff does not show the converted reads need neither. Reachability unconfirmed.",
+      "impact": "Possible differing exact-mode or temp sel cleanup behaviour versus the previous self._q calls; no concrete trigger built.",
+      "recommendation": "Confirm _fetch handles exact/_drop_sel itself, or mirror _q's tail.",
+      "status": "fixed",
+      "fix": {
+        "change": "Confirmed _q and _fetch run the same _records/_rows tail and the Python reads take no exact; documented in cli-analytics-storage.md",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/reader.py",
+      "line": 1610,
+      "title": "Stored cost may pair with different token scope",
+      "problem": "Stored group cost covers the whole session group while live tokens come from token rows that detail_gate or a window may narrow; also tokens grown since the group was written but before $stale lists the session pair a stale frozen cost with newer tokens. Same applies to funding and detail reads (reader.py:3438).",
+      "impact": "Reachability unconfirmed: cost and tokens could disagree on a narrowed detail read or refresh lag; no trigger built from the code read.",
+      "recommendation": "Confirm the token rows are whole-session on these reads and $stale covers refresh lag; otherwise pass NULL stored columns when the gate narrows tokens.",
+      "status": "fixed",
+      "fix": {
+        "change": "Confirmed detail_gate is an all-or-nothing EXISTS per session so tokens are whole-session, and refresh lag is the $stale case; documented in cli-analytics-storage.md",
+        "test": "test_live_money_stored_cost.py::test_the_python_priced_reads_join_the_stored_rows_one_per_session_and_model (stale session yields NULL stored)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/analytics/handlers/session_money.py",
+      "line": 166,
+      "title": "Cache-read cap wrong for partial stored rows",
+      "problem": "min(cache_read, cost) is applied to every stored row, but a stored partial cost excludes kinds without rates, so the cap mixes live and frozen money.",
+      "impact": "Trigger: stored partial row whose cost omits cache-read while the live catalog now has a cache-read rate; bloat_pct inconsistent.",
+      "recommendation": "Cap only for stored priced rows, or document and test the partial behaviour.",
+      "status": "fixed",
+      "fix": {
+        "change": "Decision: the cap applies to partial rows too, in SQL and Python; documented in cli-analytics-storage.md",
+        "test": "test_cli_analytics_session_pricing.py::test_the_cache_read_cap_applies_to_partial_stored_rows_too"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "test_live_money_stored_cost.py",
+      "title": "Dead-session test asserts only truthy ids",
+      "problem": "test_dead_sessions_follow_the_stored_cost ends with assert sids[\"zero\"] and sids[\"unpriced\"], which checks the ids are truthy, not that those sessions are excluded from dead.",
+      "impact": "The test comment claims an exclusion nothing verifies; a regression would pass.",
+      "recommendation": "Assert the zero and unpriced session ids are absent from (or present in) the dead set as intended.",
+      "status": "fixed",
+      "fix": {
+        "change": "Dead-session test now selects the zero and unpriced sessions alone (n == 0) and the four costly ones (n == 4)",
+        "test": "test_live_money_stored_cost.py::test_dead_sessions_follow_the_stored_cost"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "git log diff_base..HEAD is empty: HEAD equals diff_base, no commit subjects to check; change is uncommitted."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "No changed-file list (HEAD equals diff_base; edits uncommitted), so code-quality.md was not adjudicated."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No changed-file list; .ai-run/guides/security/security-practices.md does not exist. No security issues were examined."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Standards audit could not run (coverage gap: HEAD equals diff_base, no changed-file list; security guide security-practices.md absent), no spec so acceptance n/a; 2 blocking test-coverage gaps on money paths. 6 advisory (inside total), 0 deferred, 10 dismissed as noise; reachability pass covered the stored-read paths only partly.",
+    "confidence": "low",
+    "risk_flags": [
+      "money",
+      "data-contract"
+    ]
+  }
+}

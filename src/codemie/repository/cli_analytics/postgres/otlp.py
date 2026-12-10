@@ -57,6 +57,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 
 from codemie.core.unicode_utils import replace_lone_surrogates
 from codemie.repository.cli_analytics.hook_events import safe_str, timestamp_to_ns
+from codemie.repository.cli_analytics.postgres.price_meta import strip_invalid_price_meta
 from codemie.repository.cli_analytics.ports import (
     InvalidTelemetryPayloadError,
     OtlpSignal,
@@ -576,6 +577,7 @@ def _hook_row(
     """`identity` is (session_id, event_type, prompt_id, user_email); `texts` the typed hook
     fields; `extras` everything else, kept apart so no payload key can replace a typed value."""
     session_id, event_type, prompt_id, user_email = identity
+    strip_invalid_price_meta(extras, clean(event_type) or "")
     return HookRow(
         ts.date(), h, ts, _session_key(session_id), clean(event_type) or "", _opt(prompt_id), _opt(user_email),
         *(_opt(texts.get(name, "")) for name in HOOK_TEXT_FIELDS), _jsonb(extras),
@@ -604,6 +606,7 @@ def _usage_row(ts: datetime, h: int, session_id: str, user_email: str, fields: d
     rest = {k: v for k, v in fields.items() if k not in _USAGE_ENVELOPE}
     if rest.get("prompt_id") == "":
         del rest["prompt_id"]  # an empty prompt_id is never stored, as on the OTLP path
+    strip_invalid_price_meta(rest, USAGE_REQUEST_EVENT)
     text = {name: _usage_text(rest.pop(name, None)) for name in _USAGE_TEXT_FIELDS}
     numbers: dict[str, int | None] = {}
     for name in _USAGE_INT_FIELDS:

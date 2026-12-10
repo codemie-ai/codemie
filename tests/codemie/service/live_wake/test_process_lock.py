@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+import importlib
+import os
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from codemie.service.conversation.turns import TurnRow
@@ -131,3 +135,43 @@ def test_an_owner_outside_int4_is_dead_without_a_query(sessions):
     made, _ = sessions
     assert process_lock.owner_alive(_row(2**40)) is False
     assert made == []
+
+
+# --- the fork hook: registered where the OS has it, skipped where it has not (Windows) -----------------------------------
+
+
+@pytest.fixture
+def reloadable():
+    """Reload the module under a patched `os`; the key and the held flag are put back afterwards."""
+    key, held = process_lock.PROCESS_KEY, process_lock._held
+    yield
+    importlib.reload(process_lock)
+    process_lock.PROCESS_KEY, process_lock._held = key, held
+
+
+def test_the_fork_hook_is_registered_when_the_os_has_it(monkeypatch, reloadable):
+    register = MagicMock()
+    monkeypatch.setattr(os, "register_at_fork", register, raising=False)
+
+    importlib.reload(process_lock)
+
+    register.assert_called_once_with(after_in_child=process_lock._redraw_after_fork)
+
+
+def test_the_module_loads_without_register_at_fork(monkeypatch, reloadable):
+    monkeypatch.delattr(os, "register_at_fork", raising=False)
+
+    importlib.reload(process_lock)  # must not raise AttributeError
+
+    assert 1 <= process_lock.PROCESS_KEY <= INT4_MAX
+
+
+def test_a_fork_redraws_the_key_and_drops_the_held_flag(reloadable):
+    process_lock.set_held(True)
+    before = process_lock.PROCESS_KEY
+
+    with patch.object(process_lock, "_new_key", return_value=before + 1):
+        process_lock._redraw_after_fork()
+
+    assert before + 1 == process_lock.PROCESS_KEY
+    assert process_lock.holds_lock() is False

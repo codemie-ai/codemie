@@ -1,0 +1,256 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "check round approve; all 4 findings resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: 4 findings fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "check round approve; all 4 findings resolved"
+    }
+  ],
+  "reviewed_head": "34b764ad51223822aaac9baf7d8b72cb811688ed",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All three blocking findings are resolved: CR-001 by a recorded decision plus the corrected spec Behavior 4, CR-002 and CR-003 by live tests on stored rows and builder agreement cases (read, not executed; Stage 7 runs them). Advisory CR-004 resolved by a pointer to the live files; they still need TEST_LOCAL_PG_URL at Stage 7.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/repository/cli_analytics/postgres/rollups.py",
+      "line": 2527,
+      "title": "Spec Behavior 4 contradicts day-pass failure handling",
+      "problem": "Spec Behavior 4 says a pricing failure rolls back the sort-key savepoint, leaves the session unstamped and drops the group write. _price_day_rows uses a nested savepoint, so group costs and stamps are kept after a failure. The code matches AC7 and the guide, so the spec is internally inconsistent.",
+      "impact": "A required spec requirement is only partly met, and which behavior is intended needs a human decision.",
+      "recommendation": "Decide the intended behavior: keep the nested savepoint and correct Behavior 4, or change the code to roll back the sort-key savepoint.",
+      "status": "decided",
+      "check_notes": "Decision outcome and rationale mapped in fix evidence; spec.md Behavior 4 now describes the nested savepoint and kept group costs, matching the code.",
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "docs/superpowers/tasks/2026-12-08-store-cost-on-write/spec.md"
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "Keep the code behavior (day pass in its own nested savepoint; a day-pass failure keeps group costs and stamps); spec Behavior 4 text corrected to match.",
+        "rationale": "User chose 'Fix all' for the gate; the finding's recommended option was applied (the code already matches plan Task 4, AC7 and the storage guide). The user sees this choice at the check gate and may overrule it."
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/repository/cli_analytics/postgres/test_day_pricing_pass.py",
+      "title": "AC7 failure cases lack stored-cost assertions",
+      "problem": "AC7 cases (b) no rates configured and (c) pricing UPDATE raising are tested only against a fake connection. Neither asserts that an identical-token row keeps its stored cost and status or that a changed row stays NULL. Only (a) has a live test.",
+      "impact": "AC7 is partial on a required criterion, so the failure-path freeze guarantee is unproven for two of three cases.",
+      "recommendation": "Add live-DB tests for (b) and (c) asserting the old cost is kept for identical tokens and a changed row stays NULL.",
+      "status": "resolved",
+      "check_notes": "test_live_cost_raw_driven.py adds live tests for no-rates and raising day UPDATE asserting identical row keeps cost/status and changed row is NULL; fake-connection tests added in test_day_pricing_pass.py.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/repository/cli_analytics/postgres/test_live_cost_raw_driven.py",
+      "title": "AC4 day-vs-group agreement tests missing",
+      "problem": "There are no day-vs-group agreement tests for cache writes with a 5m/1h split, cache writes without a split, subagent totals-only rows or NULL token columns. The known differences (clamp, rounding, row set, retention) have no named tests.",
+      "impact": "AC4 is partial on a required criterion, so day and group costs could diverge on those inputs without a test failing.",
+      "recommendation": "Add agreement tests for the four cases and named tests for the documented differences.",
+      "status": "resolved",
+      "check_notes": "Parametrized day-vs-group agreement tests for split, no split, totals-only, NULL columns, plus named known-difference tests for clamp, rounding, row set and retention; text tests in test_cost_row_sql.py.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/repository/cli_analytics/postgres/test_live_cost_frozen.py",
+      "title": "Freeze semantics only asserted by skippable live tests",
+      "problem": "The carry-over join, the group CASE and the day pricing bindings are asserted only by live tests skipped unless TEST_LOCAL_PG_URL is set. The other tests check SQL text or a fake connection.",
+      "impact": "Low: Stage 7 (AC13) runs the live tests on a throwaway schema; a regression would go unseen only where they are skipped.",
+      "recommendation": "Make sure CI or Stage 7 sets TEST_LOCAL_PG_URL for the two live files.",
+      "status": "resolved",
+      "check_notes": "Fix-up test files now state that live files prove the behavior. Live files still skip without TEST_LOCAL_PG_URL, so Stage 7 must set it.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: refresher writes priced_cost_usd/price_status on day and group rows, one shared builder",
+      "status": "pass",
+      "notes": "cost_row_sql.priced_row_exprs shared by mg_upsert and DAY_PRICING_SQL"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: status priced/partial/unpriced; unpriced NULL cost",
+      "status": "pass",
+      "notes": "covered by cost_row_sql tests and live raw-driven test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: pricing error or empty catalog leaves rollup working",
+      "status": "pass",
+      "notes": "errors swallowed and logged; empty-catalog live test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: day and group rows agree on cache split, no split, totals-only, NULL columns; differences documented",
+      "status": "partial",
+      "notes": "only plain, route, unpriced, partial covered; no agreement tests for the rest"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: day row with non-group model gets own rates",
+      "status": "pass",
+      "notes": "extra_names; live route test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: carry-over keeps cost on unchanged tokens",
+      "status": "pass",
+      "notes": "test_a_rebuilt_day_row_keeps_its_cost_unless_a_price_token_changed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: failure tests keep old cost, changed row NULL for (a) empty catalog, (b) no rates, (c) UPDATE raises",
+      "status": "partial",
+      "notes": "(a) live; (b) and (c) fake-connection only, no cost assertions"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: maintenance writers leave NULL groups",
+      "status": "pass",
+      "notes": "price_now default False; test covers it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: catalog-skew test",
+      "status": "pass",
+      "notes": "test_live_cost_frozen.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: frozen-cost live test",
+      "status": "pass",
+      "notes": "rate change, reprice, backfill, recompute"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: raw-driven live test",
+      "status": "pass",
+      "notes": "test_live_cost_raw_driven.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: absence tests inverted, pinned tests updated",
+      "status": "pass",
+      "notes": "digest test retained"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: live tests run once at the end on a throwaway schema",
+      "status": "pending-stage-7",
+      "notes": "execution evidence is Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: commits contain only plan files, subject format",
+      "status": "na",
+      "notes": "process rule, not observable in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 4: pricing failure rolls back sort-key savepoint",
+      "status": "partial",
+      "notes": "code uses a nested savepoint and keeps group costs; spec text disagrees"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2/3: mg_upsert CASE, $11 flag, conflict WHERE unchanged",
+      "status": "pass",
+      "notes": "_frozen_unless_tokens_change; price_now kw-only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no reader or reprice changes",
+      "status": "pass",
+      "notes": "digest-pinned"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects in range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new price_meta.py is its own module with license header and future annotations; edits to the 2865-line rollups.py are session_dims wiring, its core concern; otlp.py gets only a call; no Optional or untyped public functions found"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; reviewed the changed source anyway and found no concrete security issue"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance found AC4 and AC7 only partly met and spec Behavior 4 contradicting the code (decision needed). Standards ran with no gap. 4 lenses ran; 1 advisory, 0 deferred, 11 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

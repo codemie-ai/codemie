@@ -16,12 +16,15 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
+from typing import Any
 
 from codemie.configs.llm_config import CostConfig
-from codemie.repository.cli_analytics.ports import ModelRates
+from codemie.repository.cli_analytics.ports import RATE_FALLBACKS, ModelRates, chained_rates
+from codemie.repository.cli_analytics.postgres.price_meta import is_price
+from codemie.repository.cli_analytics.postgres.session_rates import META_RATE_CAST_MAX, meta_within_bound
 from codemie.service.llm_service.llm_service import llm_service
 
 logger = logging.getLogger(__name__)
@@ -36,6 +39,7 @@ _VERTEX_DATE = re.compile(r"@(\d{8})$")
 _VERSION_DOT = re.compile(r"(?<=\d)\.(?=\d)")
 _DATE_STAMP = re.compile(r"\d{8}")
 _CATALOG_VARIANT_SUFFIX = re.compile(r"(-\d{8})?(-vertex)?$")
+_TRAILING_DATE = re.compile(r"-\d{8}$")
 
 
 def normalize_model(model: str) -> str:
@@ -207,6 +211,50 @@ def _kind_rates(cost: CostConfig) -> tuple[float | None, ...]:
     )
 
 
+# A session's price meta, as the Python-priced reads carry it (`session_rates.price_meta_models_column`): the `models`
+# object of the session's `price_meta` while the switch is on, else None; a JSON text or a decoded mapping.
+MetaModels = str | Mapping[str, Any] | None
+_META_RATE_KEYS = tuple(RATE_FALLBACKS)  # the meta's rate names, in `kind_tokens` order
+_CAST_MAX = float(META_RATE_CAST_MAX)  # a larger meta rate is missing, as in the statement
+
+
+def meta_models_of(value: MetaModels) -> Mapping[str, Any] | None:
+    """The `models` mapping of a session's price meta (`MetaModels`), None when there is none or it is not an object."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, Mapping) else None
+
+
+def meta_entry(models: Mapping[str, Any], model: str) -> Mapping[str, Any] | None:
+    """The meta entry of a raw model name, the rule of `session_rates.effective_rates_join`: its own name first; for a
+    route name (with '/') else the first plain name (no '/', by code point, as `COLLATE "C"`) it routes, i.e. with the
+    same normalised name up to a trailing 8-digit date (`route_identity.routed_predicate`)."""
+    own = models.get(model)
+    if isinstance(own, Mapping):
+        return own
+    if "/" not in model:
+        return None
+    routed = _TRAILING_DATE.sub("", normalize_model(model))
+    for key in sorted(models):
+        entry = models[key]
+        if isinstance(entry, Mapping) and "/" not in key and _TRAILING_DATE.sub("", normalize_model(key)) == routed:
+            return entry
+    return None
+
+
+def _meta_rates(entry: Mapping[str, Any]) -> tuple[float | None, ...]:
+    """The entry's rates in `kind_tokens` order; a value that is not a JSON number, is negative, not finite or beyond
+    `META_RATE_CAST_MAX` is missing, as in the statement (`session_rates._meta_rate`): a stored meta that skipped the
+    ingest check never raises here."""
+    return tuple(
+        float(v) if v is not None and is_price(v) and v <= _CAST_MAX else None
+        for v in (entry.get(key) for key in _META_RATE_KEYS)
+    )
+
+
 def model_rates_for(model: str) -> ModelRates:
     """Catalog rates of a raw model name (all None when it has no catalog entry)."""
     cost = lookup_cost_config(model) if model else None
@@ -218,15 +266,23 @@ def model_rates_for(model: str) -> ModelRates:
 class CatalogPricer:
     """Prices token counts at the platform catalog; one instance per API request.
 
-    Each distinct model name is resolved once. A model priced with a missing price for a token kind it used, or
-    with no catalog entry at all, lands in ``unpriced``; those tokens contribute 0. An entry with zero input and
+    Each distinct model name is resolved once. A token kind without its own price is priced through the shared rate
+    chain (`ports.RATE_FALLBACKS`: 1h write -> 5m write -> input, cache read or write -> input); a model that used such
+    a kind, or with no catalog entry at all, lands in ``unpriced`` (partial), and tokens no rate of the chain prices
+    contribute 0. An entry with zero input and
     output rates and no positive cache-read rate has no usable rate and counts as a missing entry.
+
+    Given a session's price meta (`meta_models`), a model it lists prices at the session's effective rates, exactly as
+    the SQL readers and the stored cost (`session_rates.effective_rates_join`): the meta entry (`meta_entry`) with at
+    least one rate replaces the catalog rates whole when it is within the AR-2 bound (`meta_within_bound`), a missing
+    meta rate going through the chain within the meta; otherwise the catalog.
     """
 
     def __init__(self) -> None:
         self.catalog_source = llm_service.catalog_source()
         self._costs: dict[str, CostConfig | None] = {}
         self._unpriced: set[str] = set()
+        self._effective: dict[tuple[str, str], tuple[float | None, ...] | None] = {}  # by (model, meta JSON text)
 
     @property
     def unpriced(self) -> list[str]:
@@ -238,56 +294,95 @@ class CatalogPricer:
             self._costs[model] = cost if cost is not None and _has_usable_rate(cost) else None
         return self._costs[model]
 
-    def is_priced(self, model: str) -> bool:
-        """True when the catalog has a usable price entry for the model, whatever the token counts; a zero-rate entry
-        counts as missing. It records nothing."""
-        return self._cost(model) is not None
+    def _rates(self, model: str, meta_models: MetaModels = None) -> tuple[float | None, ...] | None:
+        """The rates `model` prices at, in `kind_tokens` order: the session's meta entry within the bound, else the
+        catalog's; None when neither prices it, and when the chosen rate row has no `input` rate (the Formula: such a
+        model is unpriced, its other rates price nothing; a meta entry is never filled from the catalog)."""
+        rates = self._resolved_rates(model, meta_models)
+        return None if rates is None or rates[0] is None else rates
 
-    def price(self, model: str, counts: TokenCounts) -> float:
-        return self.price_flagged(model, counts)[0]
+    def _resolved_rates(self, model: str, meta_models: MetaModels = None) -> tuple[float | None, ...] | None:
+        if meta_models is None:
+            cost = self._cost(model)
+            return None if cost is None else _kind_rates(cost)
+        if isinstance(meta_models, str):
+            key = (model, meta_models)
+            if key not in self._effective:
+                self._effective[key] = self._effective_rates(model, meta_models_of(meta_models))
+            return self._effective[key]
+        return self._effective_rates(model, meta_models_of(meta_models))
 
-    def price_flagged(self, model: str, counts: TokenCounts) -> tuple[float, bool]:
+    def _effective_rates(self, model: str, models: Mapping[str, Any] | None) -> tuple[float | None, ...] | None:
+        cost = self._cost(model)
+        catalog = None if cost is None else _kind_rates(cost)
+        entry = meta_entry(models, model) if models else None
+        if entry is not None:
+            meta = _meta_rates(entry)
+            if any(rate is not None for rate in meta) and meta_within_bound(meta, catalog or (None,) * len(meta)):
+                return meta
+        return catalog
+
+    def is_priced(self, model: str, meta_models: MetaModels = None) -> bool:
+        """True when the model has a usable price (the session's meta entry within the bound, or a catalog entry),
+        whatever the token counts; a zero-rate catalog entry counts as missing. It records nothing."""
+        return self._rates(model, meta_models) is not None
+
+    def price(self, model: str, counts: TokenCounts, meta_models: MetaModels = None) -> float:
+        return self.price_flagged(model, counts, meta_models)[0]
+
+    def price_flagged(self, model: str, counts: TokenCounts, meta_models: MetaModels = None) -> tuple[float, bool]:
         """`price`, and whether some of these tokens had no price (the model is then in `unpriced`)."""
         tokens_by_kind = kind_tokens(counts)
-        cost = self._cost(model)
+        own = self._rates(model, meta_models)
         total, missing = 0.0, False
-        if cost is None:
+        if own is None:
             # A kind is used when its tokens are positive, as for a catalogued model below and as in the SQL flags
             # (`bool_or(tokens > 0)`): a negative sum is not usage. `cache_creation` is the sum of the two write kinds.
             missing = any(tokens > 0 for tokens in tokens_by_kind)
         else:
-            for tokens, rate in zip(tokens_by_kind, _kind_rates(cost), strict=True):
+            # A kind without its own rate is missing (partial) even when a fallback of the chain prices its tokens.
+            for tokens, rate, priced_at in zip(tokens_by_kind, own, chained_rates(own), strict=True):
                 if tokens <= 0:
                     continue
-                if rate is None:
-                    missing = True
-                    continue
-                total += tokens * rate
+                missing = missing or rate is None
+                if priced_at is not None:
+                    total += tokens * priced_at
         if missing:
             self._unpriced.add(model)
         return total, missing
 
-    def prices_some_usage(self, model: str, counts: TokenCounts) -> bool:
-        """Whether some used kind (tokens > 0) of these tokens has a rate, a zero rate included: the evidence that the
-        usage was priced in part. The same rate resolution as `price_flagged`; tokens of no used kind are none."""
-        cost = self._cost(model)
-        if cost is None:
+    def prices_some_usage(self, model: str, counts: TokenCounts, meta_models: MetaModels = None) -> bool:
+        """Whether some used kind (tokens > 0) of these tokens has a rate, its own or a fallback of the chain, a zero
+        rate included: the evidence that the usage was priced in part. The same rate resolution as `price_flagged`;
+        tokens of no used kind are none."""
+        own = self._rates(model, meta_models)
+        if own is None:
             return False
         return any(
-            tokens > 0 and rate is not None for tokens, rate in zip(kind_tokens(counts), _kind_rates(cost), strict=True)
+            tokens > 0 and rate is not None
+            for tokens, rate in zip(kind_tokens(counts), chained_rates(own), strict=True)
         )
 
     def record_unpriced(self, models: Iterable[str]) -> None:
         """Record models already known to have tokens without a price (the unpriced models the database summed)."""
         self._unpriced.update(models)
 
-    def record_unpriced_from_flags(self, rows: Iterable[tuple[str, Sequence[bool]]]) -> None:
-        """Record unpriced models from per-kind "used" flags (`kind_tokens` order, true = tokens > 0) instead of
-        token counts: an uncatalogued model with any used kind, or a catalogued one missing the rate of a used kind."""
+    def unpriced_from_flags(self, rows: Iterable[tuple[str, Sequence[bool]]]) -> list[str]:
+        """The models unpriced at the CATALOG, from per-kind "used" flags (`kind_tokens` order, true = tokens > 0): an
+        uncatalogued model with any used kind, or a catalogued one missing the rate of a used kind. The flags carry no
+        session, so a session's price meta cannot be applied here: these are the candidates, which the caller settles
+        at the sessions' effective rates (the database's `priced_groups`) when the price meta may price them."""
+        unpriced = []
         for model, used in rows:
             cost = self._cost(model)
             if cost is None:
                 if any(used):
-                    self._unpriced.add(model)
+                    unpriced.append(model)
             elif any(flag and rate is None for flag, rate in zip(used, _kind_rates(cost), strict=True)):
-                self._unpriced.add(model)
+                unpriced.append(model)
+        return unpriced
+
+    def record_unpriced_from_flags(self, rows: Iterable[tuple[str, Sequence[bool]]]) -> None:
+        """Record the catalog-unpriced models of the flags (`unpriced_from_flags`): the whole answer when no session
+        carries a price meta (the switch off); otherwise the caller records what it settled at effective rates."""
+        self._unpriced.update(self.unpriced_from_flags(rows))

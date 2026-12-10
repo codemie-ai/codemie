@@ -21,6 +21,8 @@ the SQL spelling of the kinds and the bit each kind owns live here. A group `g` 
 
 from __future__ import annotations
 
+from codemie.repository.cli_analytics.ports import RATE_FALLBACKS
+
 # The priced kinds of a group row `g`, in `kind_tokens` order (input, output, cache read, cache write = 5m + unsplit,
 # cache write 1h), with the same clamp: the split never prices more than the write it splits.
 _CACHE_1H = "least(coalesce(g.cache_creation_1h_tokens, 0), g.cache_creation_tokens)"
@@ -32,7 +34,7 @@ KIND_TOKENS = (
     f"({_CACHE_5M} + (g.cache_creation_tokens - {_CACHE_1H} - {_CACHE_5M}))",
     _CACHE_1H,
 )
-RATE_COLUMNS = ("input", "output", "cache_read", "cache_write", "cache_write_1h")
+RATE_COLUMNS = tuple(RATE_FALLBACKS)  # input, output, cache_read, cache_write, cache_write_1h
 # One bit per kind, in the order of `RATE_COLUMNS`.
 KIND_BITS = {column: 1 << index for index, column in enumerate(RATE_COLUMNS)}
 

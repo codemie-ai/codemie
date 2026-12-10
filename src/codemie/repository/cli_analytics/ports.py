@@ -193,6 +193,30 @@ class ModelRates:
     cache_write_1h: float | None = None
 
 
+# The rate chain every pricer shares (EPMCDME-17196; the CLI and Control Plane price with the same formula): per kind,
+# in `ModelRates` field order, the kinds whose rate stands in when the kind's own rate is missing, first present wins.
+# A missing 1h write rate falls back to the 5m write rate, then to input; a missing cache read or write rate to input;
+# output and input have none (a missing output rate prices 0, a missing input rate leaves the model unpriced). Tokens a
+# fallback priced are priced, but the row is `partial`: its own rate was missing.
+RATE_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "input": (),
+    "output": (),
+    "cache_read": ("input",),
+    "cache_write": ("input",),
+    "cache_write_1h": ("cache_write", "input"),
+}
+
+
+def chained_rates(rates: Sequence[float | None]) -> tuple[float | None, ...]:
+    """`rates` (one per kind, `RATE_FALLBACKS` order, None = missing) with every missing rate replaced by the first
+    present rate of its chain; still None when the whole chain is missing."""
+    by_kind = dict(zip(RATE_FALLBACKS, rates, strict=True))
+    return tuple(
+        next((by_kind[k] for k in (kind, *fallbacks) if by_kind[k] is not None), None)
+        for kind, fallbacks in RATE_FALLBACKS.items()
+    )
+
+
 # The rates of the raw model names given, keyed by name, each resolved exactly as a request resolves the raw names of
 # its window (the service layer's `model_rates_for`: raw, unwrapped, normalised and alias names), so a stored cost key
 # and today's statement price every raw name alike.

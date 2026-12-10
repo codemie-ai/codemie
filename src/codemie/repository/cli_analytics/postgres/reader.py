@@ -80,6 +80,9 @@ from codemie.repository.cli_analytics.postgres.cost_key_sql import (
     _SEL_SESSIONS,
     _RATE_COLUMNS,
     _token_rows,
+    NO_STORED_COST,
+    STORED_COST_COLUMNS,
+    STORED_COST_SOURCE,
     cost_groups_cte,
     cost_key_from_groups_sql,
     merged_kind_flags_sql,
@@ -128,6 +131,7 @@ from codemie.repository.cli_analytics.postgres.branch_page_sql import branch_ran
 from codemie.repository.cli_analytics.postgres.project_page_sql import project_page_sql
 from codemie.repository.cli_analytics.postgres.project_totals_sql import project_totals_sql
 from codemie.repository.cli_analytics.postgres.session_derived import CLASSIFIER_NAMES_SQL
+from codemie.repository.cli_analytics.postgres.session_rates import price_meta_models_column
 from codemie.repository.cli_analytics.postgres.session_page_sql import (
     FRAMEWORK_NAMES_TABLE,
     LIVE_CTE,
@@ -1235,6 +1239,19 @@ class PostgresCliAnalyticsReader:
                 sql, params = sql.replace(live, priced_groups_cte(stored=True)), {**params, "stale": list(mode.stale)}
             return await self._fetch(conn, sql, params, exact=exact)
 
+    async def _q_with_stored_cost(
+        self, session_ids: Sequence[str] | None, build: Callable[[bool], str], params: dict[str, Any]
+    ) -> Rows:
+        """`_q` for a statement that reads the stored cost of `session_model_groups` next to live tokens: one
+        repeatable-read snapshot reads the mode (`_model_groups_mode_of`) and runs `build(stored)` with `$stale` bound
+        when it is stored; `build(False)` (kill switch off, S over the cap, read error) selects NULL for the stored
+        columns, so the rows are priced live."""
+        async with self._engine.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            mode = await self._model_groups_mode_of(conn, session_ids)
+            if mode.stored:
+                params = {**params, "stale": list(mode.stale)}
+            return await self._fetch(conn, build(mode.stored), params)
+
     async def _drop_sel(self, conn: Any) -> None:
         temp, self._sel_temp = self._sel_temp, None
         files, self._files_temp = self._files_temp, None
@@ -1593,11 +1610,21 @@ class PostgresCliAnalyticsReader:
     async def get_session_model_costs(self, f: LocalAnalyticsFilter) -> Rows:
         """Token sums per (session, raw model), the empty model kept, with the normalised model name: the rows
         every money value is priced from, every selected session's (the Personal-paid ones too, EPMCDME-17260). The
-        5m / 1h sums are NULL when no row of the group has a split."""
-        return await self._q(
-            f"WITH {self._sel_cte(f)} SELECT g.* FROM {model_token_groups()}",
-            window_params(f),
-        )
+        5m / 1h sums are NULL when no row of the group has a split. `price_meta_models` is the session's price meta
+        the live pricer prices the row with (`session_rates.price_meta_models_column`)."""
+
+        meta = f"{price_meta_models_column('pmd')} FROM {model_token_groups()} "
+        meta_join = "LEFT JOIN session_dims pmd ON pmd.session_id = g.session_id"
+
+        def build(stored: bool) -> str:
+            if not stored:
+                return f"WITH {self._sel_cte(f)} SELECT g.*, {NO_STORED_COST}, {meta}{meta_join}"
+            return (
+                f"WITH {self._sel_cte(f)},{LIVE_CTE} SELECT g.*, {STORED_COST_COLUMNS}, {meta}{meta_join} "
+                f"LEFT JOIN {STORED_COST_SOURCE} m ON m.session_id = g.session_id AND m.model_name = g.model_name"
+            )
+
+        return await self._q_with_stored_cost(f.session_ids, build, window_params(f))
 
     async def get_window_model_flags(self, f: LocalAnalyticsFilter) -> list[tuple[str, tuple[bool, ...]]]:
         """Per raw model of the filtered window, which priced token kinds (`kind_tokens` order) were used: the
@@ -1626,9 +1653,20 @@ class PostgresCliAnalyticsReader:
         `subscription_type`: the rows the funding and personal-billed estimate buckets are priced from. Same `sel`,
         so the same read scope."""
         model_name = self._normalized_model_name("c.model_name")
-        return await self._q(
-            f"""
-        WITH {self._sel_cte(f)}
+
+        def build(stored: bool) -> str:
+            columns, join, group = (
+                (
+                    STORED_COST_COLUMNS,
+                    f"LEFT JOIN {STORED_COST_SOURCE} m ON m.session_id = c.session_id "
+                    "AND m.model_name = c.model_name",
+                    ", m.priced_cost_usd, m.price_status",
+                )
+                if stored
+                else (NO_STORED_COST, "", "")
+            )
+            return f"""
+        WITH {self._sel_cte(f)}{"," + LIVE_CTE if stored else ""}
         SELECT c.session_id,
                c.model_name                                 AS model_name,
                {model_name}                                 AS normalized_model_name,
@@ -1640,13 +1678,16 @@ class PostgresCliAnalyticsReader:
                sum(c.cache_read_tokens)::bigint             AS cache_read_tokens,
                sum(c.cache_creation_tokens)::bigint         AS cache_creation_tokens,
                sum(c.cache_creation_5m_tokens)::bigint      AS cache_creation_5m_tokens,
-               sum(c.cache_creation_1h_tokens)::bigint      AS cache_creation_1h_tokens
+               sum(c.cache_creation_1h_tokens)::bigint      AS cache_creation_1h_tokens,
+               {columns},
+               {price_meta_models_column("d")}
         FROM {_token_rows(*_SEL_SESSIONS)}
         JOIN sel s ON s.session_id = c.session_id
         LEFT JOIN session_dims d ON d.session_id = c.session_id
-        GROUP BY c.session_id, c.model_name, d.funding_route, s.subscription_type""",
-            window_params(f),
-        )
+        {join}
+        GROUP BY c.session_id, c.model_name, d.funding_route, d.price_meta, s.subscription_type{group}"""
+
+        return await self._q_with_stored_cost(f.session_ids, build, window_params(f))
 
     async def get_cost_money(
         self, f: LocalAnalyticsFilter, rates: Sequence[ModelRates], buckets: bool = True
@@ -1679,9 +1720,13 @@ class PostgresCliAnalyticsReader:
     async def _model_groups_mode(self, conn: Any, f: LocalAnalyticsFilter) -> ModelGroupsMode:
         """`model_groups_mode` for a request: any error reading the switch or S (in a savepoint, so the request's
         transaction stays usable) is a rate-limited WARNING and the all-live form."""
+        return await self._model_groups_mode_of(conn, f.session_ids)
+
+    async def _model_groups_mode_of(self, conn: Any, session_ids: Sequence[str] | None) -> ModelGroupsMode:
+        """`_model_groups_mode` for the sessions a request asks about (None: the whole window)."""
         try:
             async with conn.transaction():
-                return await model_groups_mode(conn, f.session_ids, self._s_cap)
+                return await model_groups_mode(conn, session_ids, self._s_cap)
         except Exception as exc:
             FALLBACK_WARNINGS.warn_groups(GROUPS_READ_ERROR, f" not read: {exc!r}")
             return ModelGroupsMode(False, GROUPS_READ_ERROR)
@@ -3366,7 +3411,8 @@ class PostgresCliAnalyticsReader:
                                                                                       AS harness_service_name,
                {sql_subscription_type("d.subscription_type")}                          AS subscription_type,
                {sql_project_origin("d.project_origin")}                                AS project_origin,
-               nullif(btrim(d.route_note), '')                                        AS route_note
+               nullif(btrim(d.route_note), '')                                        AS route_note,
+               {price_meta_models_column("d")}
         FROM c
         LEFT JOIN session_dims d ON d.session_id = c.session_id
         CROSS JOIN LATERAL (
@@ -3396,8 +3442,20 @@ class PostgresCliAnalyticsReader:
         """Token sums per raw model of one session, the empty model kept: the rows its money is priced from.
         The 5m / 1h sums are NULL when no row of the model has a split."""
         gate, gate_params = detail_gate(scope)
-        return await self._q(
-            f"""
+
+        def build(stored: bool) -> str:
+            columns, join = (
+                (
+                    STORED_COST_COLUMNS,
+                    "LEFT JOIN session_model_groups m ON m.session_id = $sid::text AND m.model_name = t.model_name "
+                    "AND NOT ($sid::text = ANY($stale::text[]))",
+                )
+                if stored
+                else (NO_STORED_COST, "")
+            )
+            return f"SELECT t.*, {columns} FROM ({tokens}) t {join}"  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+
+        tokens = f"""
         SELECT c.model_name                                 AS model_name,
                sum(c.input_tokens)::bigint                  AS input_tokens,
                sum(c.output_tokens)::bigint                 AS output_tokens,
@@ -3407,9 +3465,8 @@ class PostgresCliAnalyticsReader:
                sum(c.cache_creation_1h_tokens)::bigint      AS cache_creation_1h_tokens
         FROM {_token_rows("c.session_id = $sid::text", "u.session_id = $sid::text")}
         WHERE {gate}
-        GROUP BY c.model_name""",
-            {"sid": session_id, **gate_params},
-        )
+        GROUP BY c.model_name"""  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        return await self._q_with_stored_cost([session_id], build, {"sid": session_id, **gate_params})
 
     async def get_session_detail_scalars(self, session_id: str, *, scope: Any) -> Rows:
         gate, gate_params = detail_gate(scope)

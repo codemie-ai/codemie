@@ -29,6 +29,7 @@ from google.protobuf import json_format
 from codemie.repository.cli_analytics import vocabulary as v
 from codemie.repository.cli_analytics.ports import InvalidTelemetryPayloadError, UnsupportedTelemetryContentTypeError
 from codemie.repository.cli_analytics.postgres import otlp
+from codemie.repository.cli_analytics.postgres import price_meta as price_meta_module
 from codemie.repository.cli_analytics.postgres.otlp import (
     MAX_COST_USD,
     MAX_TOKENS,
@@ -1205,3 +1206,129 @@ def test_session_ids_collects_every_kept_row_kind_and_skips_empty_ids():
 
     assert batch.session_ids() == {"s-log", "s-hook", "s-usage", "s-metric", "s-span"}
     assert DecodedBatch().session_ids() == set()
+
+
+# --- price_meta intake: a meta that cannot be stored is dropped, the event is kept ---
+
+_META = {
+    "version": 1,
+    "source": "litellm",
+    "source_date": "2026-12-01",
+    "models": {"claude-opus-5-5": {"input": 5e-06, "output": 2.5e-05, "cache_read": 5e-07, "cache_write": 6.25e-06}},
+}
+_BAD_METAS = {
+    "oversized": {**_META, "source": "x" * (16 * 1024)},
+    "negative": {"models": {"m": {"input": -1e-06}}},
+    "not_object": [1, 2],
+}
+_PRICE_META_ROUTES = ["hooks_summary", "hooks_usage", "otlp_summary", "otlp_usage"]
+
+
+def _price_event(route: str, **over: object) -> dict[str, object]:
+    return (session_summary if route.endswith("summary") else usage_request)(**over)
+
+
+def _price_row(route: str, event: dict[str, object]) -> HookRow | UsageRow:
+    batch = decode_hook_events([event], "u@example.com", 0) if route.startswith("hooks") else _decode_logs(event)
+    (row,) = batch.hooks if route.endswith("summary") else batch.usage
+    return row
+
+
+@pytest.fixture
+def price_meta_log():
+    with patch.object(price_meta_module, "logger") as logger:
+        yield logger
+
+
+@pytest.mark.parametrize("route", _PRICE_META_ROUTES)
+def test_a_valid_price_meta_is_stored_as_received_and_not_logged(route: str, price_meta_log: MagicMock) -> None:
+    row = _price_row(route, _price_event(route, price_meta=_META))
+
+    assert json.loads(row.attrs)["price_meta"] == _META
+    assert price_meta_log.warning.call_count == 0
+
+
+@pytest.mark.parametrize("route", _PRICE_META_ROUTES)
+@pytest.mark.parametrize("bad", list(_BAD_METAS))
+def test_an_invalid_price_meta_is_dropped_and_everything_else_is_kept(
+    route: str, bad: str, price_meta_log: MagicMock
+) -> None:
+    kept = _price_row(route, _price_event(route))
+    dropped = _price_row(route, _price_event(route, price_meta=_BAD_METAS[bad]))
+
+    assert dropped == kept  # typed columns, the other attrs and the identity are the same as without the field
+    assert "price_meta" not in json.loads(dropped.attrs)
+    assert price_meta_log.warning.call_count == 1
+
+
+@pytest.mark.parametrize("route", _PRICE_META_ROUTES)
+def test_a_price_meta_given_as_a_json_string_is_dropped_as_not_an_object(route: str, price_meta_log: MagicMock) -> None:
+    row = _price_row(route, _price_event(route, price_meta=json.dumps(_META)))
+
+    assert "price_meta" not in json.loads(row.attrs)
+    (call,) = price_meta_log.warning.call_args_list
+    assert "reason=not_object" in call.args[0] % call.args[1:]
+
+
+@pytest.mark.parametrize("route", ["otlp_summary", "otlp_usage"])
+def test_an_otlp_nan_price_is_dropped_as_a_bad_price(route: str, price_meta_log: MagicMock) -> None:
+    row = _price_row(route, _price_event(route, price_meta={"models": {"m": {"input": float("nan")}}}))
+
+    assert "price_meta" not in json.loads(row.attrs)
+    (call,) = price_meta_log.warning.call_args_list
+    assert "reason=bad_price" in call.args[0] % call.args[1:]
+
+
+@pytest.mark.parametrize("route", ["hooks_summary", "hooks_usage"])  # a protobuf log cannot carry such an int
+@pytest.mark.parametrize("price", [10**400, -(10**400)])
+def test_a_price_beyond_float_range_drops_the_meta_and_keeps_the_event(
+    route: str, price: int, price_meta_log: MagicMock
+) -> None:
+    kept = _price_row(route, _price_event(route))
+    row = _price_row(route, _price_event(route, price_meta={"models": {"m": {"input": price}}}))
+
+    assert row == kept
+    assert "price_meta" not in json.loads(row.attrs)
+    (call,) = price_meta_log.warning.call_args_list
+    assert "reason=bad_price" in call.args[0] % call.args[1:]
+
+
+@pytest.mark.parametrize("route", _PRICE_META_ROUTES)
+def test_the_identity_does_not_depend_on_the_dropped_meta(route: str) -> None:
+    # without an event_id the hash is the content hash of the raw event: the meta is part of it, whether it is kept or not
+    with_meta = without(_price_event(route, price_meta=_BAD_METAS["negative"]), "event_id")
+    expected = otlp.record_hash(otlp.json_text(otlp.clean_json(with_meta), sort_keys=True).encode())
+    if route.startswith("hooks"):
+        assert _price_row(route, with_meta).h == expected
+    by_id = _price_event(route, price_meta=_BAD_METAS["negative"])
+    assert _price_row(route, by_id).h == _price_row(route, _price_event(route, price_meta=_META)).h
+
+
+@pytest.mark.parametrize("route", _PRICE_META_ROUTES)
+def test_a_bad_meta_in_a_mixed_batch_leaves_its_neighbours_alone(route: str, price_meta_log: MagicMock) -> None:
+    def event(n: int, **over: object) -> dict[str, object]:
+        return _price_event(route, session_id=f"s-{n}", event_id=f"e-{n}", **over)
+
+    solo = [_price_row(route, event(n, price_meta=_META)) for n in (1, 3)]
+    events = [event(1, price_meta=_META), event(2, price_meta=_BAD_METAS["negative"]), event(3, price_meta=_META)]
+    if route.startswith("hooks"):
+        batch = decode_hook_events(events, "u@example.com", 0)
+    else:
+        batch = otlp.decode_logs(
+            b.logs_request({"service.name": "claude-code"}, [as_otlp_log(e, RECORD_T) for e in events])
+        )
+    rows = batch.hooks if route.endswith("summary") else batch.usage
+
+    assert len(rows) == 3 and [rows[0], rows[2]] == solo
+    assert "price_meta" not in json.loads(rows[1].attrs)
+    assert price_meta_log.warning.call_count == 1
+
+
+@pytest.mark.parametrize("route", ["hooks_other", "otlp_other"])
+def test_an_unrelated_price_meta_key_of_another_event_is_untouched(route: str, price_meta_log: MagicMock) -> None:
+    event = skill_dispatch(price_meta=_BAD_METAS["negative"])
+    batch = decode_hook_events([event], "", 0) if route.startswith("hooks") else _decode_logs(event)
+    (row,) = batch.hooks
+
+    assert json.loads(row.attrs)["price_meta"] == _BAD_METAS["negative"]
+    assert price_meta_log.warning.call_count == 0

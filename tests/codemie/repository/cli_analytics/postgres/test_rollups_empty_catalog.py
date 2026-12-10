@@ -32,6 +32,7 @@ class _Connection:
 
     def __init__(self) -> None:
         self.execute = AsyncMock()
+        self.fetchval = AsyncMock(return_value=False)  # the price meta switch: off
 
     def transaction(self):
         return AsyncMock()

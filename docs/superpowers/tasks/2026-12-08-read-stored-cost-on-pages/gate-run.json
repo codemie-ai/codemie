@@ -1,0 +1,15 @@
+{"schema":1,"branch":"EPMCDME-17196_cost-columns-and-meta","head":"c4db526c2cc944ee795347df9f991a8a5636bd72","runner":"poetry","started_at":"2026-12-08T14:00:00Z","completed_at":"2026-12-08T15:00:00Z","status":"BLOCKED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"FAIL","command":"poetry run ruff format --check && poetry run ruff check","exit_code":1,"notes":"Non-mutating variant of make ruff (no format/--fix, per no-modify constraint). Format: 4211 files clean. Only 5 F821 fcntl errors, all in src/codemie/repository/hosted_applications/filesystem.py (user's uncommitted change, not part of this work)."},
+{"id":"build","source":"guide","status":"PASS","command":"poetry build","exit_code":0},
+{"id":"license","source":"guide","status":"PASS","command":"make license-check","exit_code":0,"notes":"3868 files, 0 missing headers"},
+{"id":"gitleaks","source":"guide","status":"SKIPPED","command":"make gitleaks","notes":"Needs Docker; not pulled per constraint. Only CI can settle it."},
+{"id":"unit-cli-analytics","source":"guide","status":"FAIL","command":"poetry run pytest tests/codemie/repository/cli_analytics tests/codemie/service/analytics -n0 -k \"not live\" -W ignore::DeprecationWarning","exit_code":1,"notes":"20 failed, 5032 passed, 4 skipped, 568 deselected. All 20 are known pre-existing on main: 17 test_dirty calendar edges, 2 test_settings, 1 test_sort_keys_cli. No new failures."},
+{"id":"unit-rest","source":"guide","status":"SKIPPED","command":"poetry run pytest tests/ --ignore=tests/enterprise/ --ignore=tests/codemie/repository/cli_analytics --ignore=tests/codemie/service/analytics -k \"not live\" -W ignore::DeprecationWarning","notes":"Stopped at user request after the run hung at ~98% (twice, >10 min each); left to CI. Partial -v run: ~15232 passed, 135 failed/errored, all outside cli_analytics/analytics (hosted_applications, rest_api routers/guards, datasource loaders, a2ui, run_attributes), the known unrelated areas. No summary line."},
+{"id":"test-harness","source":"guide","status":"N/A","command":"make test-harness","notes":"Needs docker stack; not opening MR."},
+{"id":"precommit-hooks","source":"hook","status":"N/A","command":"scripts/git-hooks/pre_commit.sh, pre_push.sh (sonar-local)","notes":"Hooks mutate files / need sonar credentials; not run. Their lint/license parts are covered above. CI .gitlab-ci.yml only waits for external contexts."}
+],
+"failures":{
+"lint":"src/codemie/repository/hosted_applications/filesystem.py:301:13, 301:33, 336:13, 336:31, 336:47: F821 Undefined name `fcntl`. Found 5 errors.",
+"unit-cli-analytics":"20 failed: test_dirty.py (17: calendar edges 0001-01-01/9999-12-31), test_settings.py (2: overrides4, overrides5), test_sort_keys_cli.py::test_a_since_without_an_offset_is_utc_whatever_the_zone_of_the_host. All listed as known failing on main."
+}}

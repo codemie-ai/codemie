@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 13,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Shared SQL builders (grouped_cost_sql priced_groups CTE, cost_key_sql), the postgres reader, and two analytics handlers (funding_buckets, session_money) were changed, plus the storage guide." },
+    { "dimension": "technical_risk", "reason": "Money figures now come from stored priced_cost_usd/price_status, with a per-row CASE fallback to live pricing and flags that follow the same source as the amount. The SQL is shared by several pages and a wrong branch would silently misprice. The enumerated stored/stale/unpriced row cases needed new edge-case tests." },
+    { "dimension": "file_change_estimate", "reason": "13 files changed: 5 source files, 1 guide and 7 test files (2 of them new: test_grouped_cost_stored_read.py, test_live_money_stored_cost.py). Mapped from the diffstat count of 13." }
+  ],
+  "red_flags_applied": [
+    "Touches core shared utilities (shared cost SQL builders used by several pages): Component Scope at L"
+  ],
+  "split_recommendation": null
+}

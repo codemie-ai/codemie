@@ -34,13 +34,14 @@ from typing import Literal, get_args
 
 from codemie.repository.cli_analytics.postgres.cost_key_sql import (
     _SEL_SESSIONS,
-    RATES_JOIN,
     cache_read_term,
     cost_terms,
     model_token_groups,
     priced_test,
     unpriced_test,
 )
+from codemie.repository.cli_analytics.postgres.kind_masks import KIND_TOKENS
+from codemie.repository.cli_analytics.postgres.session_rates import effective_rates_join
 from codemie.repository.cli_analytics.scope import FUNDING_ROUTES, sql_personal_billed, sql_subscription_type
 
 GroupKey = Literal[
@@ -110,7 +111,7 @@ _LIVE_CTE = """live AS MATERIALIZED (
 # build of the sessions of `live`. Both arms carry the same columns, `g` is the alias the pricing expressions read.
 _STORED_ARM = """SELECT m.session_id, m.model_name, m.normalized_model_name, m.input_tokens, m.output_tokens,
                        m.cache_read_tokens, m.cache_creation_tokens, m.cache_creation_5m_tokens,
-                       m.cache_creation_1h_tokens, m.has_cost_daily
+                       m.cache_creation_1h_tokens, m.has_cost_daily, m.priced_cost_usd, m.price_status
                 FROM session_model_groups m
                 JOIN sel x ON x.session_id = m.session_id
                 LEFT JOIN live l ON l.session_id = m.session_id
@@ -121,7 +122,8 @@ def priced_groups_cte(stored: bool = False) -> str:
     """The CTE `priced_groups AS MATERIALIZED (...)`: session_id, model_name, normalized_model_name, "user"
     (the developer of `sel`), project, repository, branch, funding_route (NULL or outside `FUNDING_ROUTES`:
     'unknown'), personal_billed, sub_class, has_cost_daily, cost, cache_read_cost, unpriced, has_rate.
-    Needs `sel` with the developer column and the `rates_params` of the window's models.
+    Needs `sel` with the developer column, the `rates_params` of the window's models and `session_rates.meta_params`
+    (a session's price meta prices the models it lists, `session_rates.effective_rates_join`).
 
     `stored=False` (the default, and the fallback of every stored read) builds every group live from `cost_daily` and
     `session_usage`. `stored=True` returns two CTEs, `live` and `priced_groups`, and needs the parameter `$stale` (the
@@ -129,15 +131,30 @@ def priced_groups_cte(stored: bool = False) -> str:
     the groups of the other sessions are read from the table (tokens only, priced here with the same builders) and
     those of `$stale` (the ones in `sel`) are built live. The output columns are the same."""
     billed = sql_personal_billed("s")
+    cost_expr = f"round(({cost_terms()})::numeric, 9)"
+    unpriced_expr, has_rate_expr = unpriced_test(), priced_test()
+    cache_read_expr = f"round(({cache_read_term()})::numeric, 9)"
     routes = ", ".join(f"'{route}'" for route in FUNDING_ROUTES)
     if stored:
         tokens = f"""(SELECT g.*,
-                       EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id) AS has_cost_daily
+                       EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id) AS has_cost_daily,
+                       NULL::numeric AS priced_cost_usd, NULL::text AS price_status
                 FROM {_token_groups_joined_to_sel("live")})"""
         source = f"""(({_STORED_ARM})
                 UNION ALL
                 {tokens}) g"""
         prefix, has_cost_daily = f"{_LIVE_CTE},\n        ", "g.has_cost_daily"
+        # The per-row rule: a stored row (priced/partial with a cost) is read as it is, the others price live; the
+        # flags come from the same source as the amount.
+        stored_row = "g.price_status IN ('priced','partial') AND g.priced_cost_usd IS NOT NULL"
+        used = "(" + " OR ".join(f"{tokens} > 0" for tokens in KIND_TOKENS) + ")"
+        cost_expr = f"CASE WHEN {stored_row} THEN g.priced_cost_usd ELSE {cost_expr} END"
+        unpriced_expr = f"CASE WHEN {stored_row} THEN g.price_status = 'partial' ELSE {unpriced_expr} END"
+        has_rate_expr = f"CASE WHEN {stored_row} THEN {used} ELSE {has_rate_expr} END"
+        # No stored cache-read column: it stays at the live catalog but never above the frozen cost of its row
+        # (the same cap as `price_session_models`, partial rows included).
+        capped = f"LEAST({cache_read_expr}, g.priced_cost_usd)"
+        cache_read_expr = f"CASE WHEN {stored_row} THEN {capped} ELSE {cache_read_expr} END"
     else:
         source = _token_groups_joined_to_sel()
         prefix = ""
@@ -154,14 +171,14 @@ def priced_groups_cte(stored: bool = False) -> str:
                {billed}                                     AS personal_billed,
                {sql_subscription_type("s.subscription_type")} AS sub_class,
                {has_cost_daily} AS has_cost_daily,
-               round(({cost_terms()})::numeric, 9)          AS cost,
-               round(({cache_read_term()})::numeric, 9)     AS cache_read_cost,
-               {unpriced_test()}                            AS unpriced,
-               {priced_test()}                              AS has_rate
+               {cost_expr}          AS cost,
+               {cache_read_expr}     AS cache_read_cost,
+               {unpriced_expr}                            AS unpriced,
+               {has_rate_expr}                              AS has_rate
         FROM {source}
         JOIN sel s ON s.session_id = g.session_id
         LEFT JOIN session_dims d ON d.session_id = g.session_id
-        {RATES_JOIN})"""
+        {effective_rates_join(session_alias="d", model_expr="g.model_name")})"""
 
 
 _SESSION_KEYS = tuple(k for k in _GROUP_KEYS if k != "model")

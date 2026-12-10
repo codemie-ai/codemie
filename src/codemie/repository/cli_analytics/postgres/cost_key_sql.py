@@ -25,8 +25,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from codemie.repository.cli_analytics.ports import ModelRates
+from codemie.repository.cli_analytics.ports import RATE_FALLBACKS, ModelRates
 from codemie.repository.cli_analytics.postgres.kind_masks import KIND_BITS, KIND_TOKENS, RATE_COLUMNS
+from codemie.repository.cli_analytics.postgres.session_rates import effective_rates_join, meta_params
 
 
 def normalized_model_name(column: str) -> str:
@@ -134,16 +135,33 @@ _RATE_COLUMNS = RATE_COLUMNS  # the name the reader and the page statements impo
 
 
 def rates_params(rates: Sequence[ModelRates]) -> dict[str, Any]:
-    """Bind parameters of `session_cost_key_sql`: one array per rate column (None = missing), one entry per model."""
+    """Bind parameters of `session_cost_key_sql`: one array per rate column (None = missing), one entry per model, and
+    the `session_rates.meta_params` of a read (the statement reads the price meta switch itself; a writer binds the
+    one it read for its batch instead)."""
     unique = list({r.model: r for r in rates}.values())
     params: dict[str, Any] = {"rate_models": [r.model for r in unique]}
     for column in RATE_COLUMNS:
         params[f"rate_{column}"] = [None if getattr(r, column) is None else float(getattr(r, column)) for r in unique]
-    return params
+    return {**params, **meta_params(None)}
+
+
+def chained_rate(column: str) -> str:
+    """The rate a kind is priced at, the SQL twin of `ports.chained_rates`: its own rate, else the first present rate
+    of its `RATE_FALLBACKS` chain (`coalesce(r.cache_write_1h, r.cache_write, r.input)`); NULL when all are missing.
+    Needs the rate alias `r`. Every SQL pricer reads a rate only through it."""
+    return f"coalesce({', '.join(f'r.{c}' for c in (column, *RATE_FALLBACKS[column]))})"
+
+
+# The Formula (EPMCDME-17196): a rate row with no `input` rate prices nothing (the model is `unpriced`, NULL cost),
+# whatever its other rates, so no term of such a row counts; `ports.chained_rates` gives `input` no fallback.
+_HAS_INPUT = "r.input IS NOT NULL"
 
 
 def _kind_term(tokens: str, column: str) -> str:
-    return f"CASE WHEN {tokens} > 0 THEN {tokens}::float8 * coalesce(r.{column}, 0) ELSE 0 END"
+    return (
+        f"CASE WHEN {tokens} > 0 AND {_HAS_INPUT} THEN {tokens}::float8 * coalesce({chained_rate(column)}, 0) "
+        "ELSE 0 END"
+    )
 
 
 def cost_terms() -> str:
@@ -157,35 +175,51 @@ def cache_read_term() -> str:
 
 
 def unpriced_test() -> str:
-    """Boolean: some kind with tokens > 0 has a NULL rate (a model without rates counts, all its rates are NULL)."""
+    """Boolean: some kind with tokens > 0 lacks its own rate (a model without rates counts, all its rates are NULL),
+    whether or not a fallback of `chained_rate` priced it, or the row has usage and no `input` rate: the row is then
+    `partial` (or `unpriced` without `priced_test`)."""
+    used = " OR ".join(f"{tokens} > 0" for tokens in KIND_TOKENS)
     return (
         "("
         + " OR ".join(
             f"({tokens} > 0 AND r.{column} IS NULL)" for tokens, column in zip(KIND_TOKENS, RATE_COLUMNS, strict=True)
         )
-        + ")"
+        + f" OR (NOT ({_HAS_INPUT}) AND ({used})))"
     )
 
 
 def priced_test() -> str:
-    """Boolean: some kind with tokens > 0 has a rate (a zero rate is a rate): the usage of the group was priced, in
-    part at least. A row with no used kind is neither this nor `unpriced_test`, so it is no evidence either way."""
+    """Boolean: some kind with tokens > 0 has a rate, its own or a fallback of `chained_rate` (a zero rate is a rate):
+    the usage of the group was priced, in part at least. A row with no `input` rate prices nothing (the Formula), so
+    it is never this. A row with no used kind is neither this nor `unpriced_test`, so it is no evidence either way."""
     return (
-        "("
+        f"({_HAS_INPUT} AND ("
         + " OR ".join(
-            f"({tokens} > 0 AND r.{column} IS NOT NULL)"
+            f"({tokens} > 0 AND {chained_rate(column)} IS NOT NULL)"
             for tokens, column in zip(KIND_TOKENS, RATE_COLUMNS, strict=True)
         )
-        + ")"
+        + "))"
     )
 
 
-RATES_JOIN = (
-    "LEFT JOIN unnest($rate_models::text[], "
-    + ", ".join(f"$rate_{c}::float8[]" for c in RATE_COLUMNS)
-    + ") AS r(model_name, "
-    + ", ".join(RATE_COLUMNS)
-    + ") ON r.model_name = g.model_name"
+def catalog_rates_join(alias: str, model_expr: str) -> str:
+    """The catalog rates of the batch (`rates_params`) joined on `model_expr`, as `alias(model_name, <RATE_COLUMNS>)`;
+    a model without an entry gets all-NULL rates. Only the catalog part of `EFFECTIVE_RATES_JOIN`."""
+    return (
+        "LEFT JOIN unnest($rate_models::text[], "
+        + ", ".join(f"$rate_{c}::float8[]" for c in RATE_COLUMNS)
+        + f") AS {alias}(model_name, "
+        + ", ".join(RATE_COLUMNS)
+        + f") ON {alias}.model_name = {model_expr}"
+    )
+
+
+RATES_JOIN = catalog_rates_join("r", "g.model_name")
+# The rates every SQL pricer reads (alias `r`): the session's price meta for the models it lists, within the bound,
+# else the catalog (`session_rates.effective_rates_join`). The form for a statement with no `session_dims` row of the
+# token group's session: it joins it itself. Needs `rates_params` and `session_rates.meta_params`.
+EFFECTIVE_RATES_JOIN = effective_rates_join(
+    session_alias="pmd", model_expr="g.model_name", session_id_expr="g.session_id"
 )
 # The token groups of the window, computed once for the cost key and the kind flags of one statement.
 
@@ -200,7 +234,7 @@ def cost_key_from_groups_sql() -> str:
     """`session_cost_key_sql` over the CTE `cost_groups_cte()`: `k(session_id, cost_key)`, same terms and rates."""
     return (
         f"(SELECT g.session_id, round(sum({cost_terms()})::numeric, 9) AS cost_key "
-        f"FROM g {RATES_JOIN} GROUP BY g.session_id) k"
+        f"FROM g {EFFECTIVE_RATES_JOIN} GROUP BY g.session_id) k"
     )
 
 
@@ -217,11 +251,13 @@ def kind_flags_from_groups_sql() -> str:
 def session_cost_key_sql() -> str:
     """The SQL twin of `CatalogPricer.price` summed per session, as a derived table `k(session_id, cost_key)`:
     the kind-to-rate table of `KIND_TOKENS` / `RATE_COLUMNS`, a kind with `tokens <= 0` skipped, a missing rate
-    (or a model without rates) counting as 0. `cost_key` is `round(cost, 9)` as numeric. Needs `sel` and the
-    `rates_params` of the models; rates are bound as float8."""
+    priced through its `chained_rate` fallbacks and counting as 0 only when the whole chain is missing (a model
+    without rates). `cost_key` is `round(cost, 9)` as numeric. Needs `sel` and the
+    `rates_params` of the models (rates are bound as float8) and `session_rates.meta_params`: a session's price meta
+    prices the models it lists (`EFFECTIVE_RATES_JOIN`)."""
     return (
         f"(SELECT g.session_id, round(sum({cost_terms()})::numeric, 9) AS cost_key "
-        f"FROM {model_token_groups()} {RATES_JOIN} GROUP BY g.session_id) k"
+        f"FROM {model_token_groups()} {EFFECTIVE_RATES_JOIN} GROUP BY g.session_id) k"
     )
 
 
@@ -266,3 +302,16 @@ def merged_kind_flags_sql(live_flags: str, keyed: bool = False) -> str:
         f"(SELECT u.model_name, {used} FROM (SELECT * FROM {live_flags} "
         f"UNION ALL SELECT * FROM {stored_kind_flags_sql(keyed)}) u GROUP BY u.model_name) fl"
     )
+
+
+# The stored cost of a (session, model) group, read next to live tokens by the Python-priced reads (Sessions list,
+# Sessions detail, project funding buckets). `m` is the alias of the stored rows; a session in `live` (the sessions of
+# S) has none, so its rows price live. The source joins `sel` (a join, never `IN (subselect)`: 18 s on 600K sessions)
+# and needs the CTE `live`. Without the stored form the columns are NULL (all rows price live).
+STORED_COST_COLUMNS = "m.priced_cost_usd AS stored_cost_usd, m.price_status"
+NO_STORED_COST = "NULL::numeric AS stored_cost_usd, NULL::text AS price_status"
+STORED_COST_SOURCE = """(SELECT sm.session_id, sm.model_name, sm.priced_cost_usd, sm.price_status
+                FROM session_model_groups sm
+                JOIN sel x ON x.session_id = sm.session_id
+                LEFT JOIN live l ON l.session_id = sm.session_id
+                WHERE l.session_id IS NULL)"""

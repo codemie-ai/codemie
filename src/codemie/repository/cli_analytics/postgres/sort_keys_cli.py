@@ -23,6 +23,9 @@
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli enable-groups
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli disable-groups
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli status
+    python -m codemie.repository.cli_analytics.postgres.sort_keys_cli mark-partial-reprice [--batch N]
+    python -m codemie.repository.cli_analytics.postgres.sort_keys_cli disable-price-meta [--batch N]
+    python -m codemie.repository.cli_analytics.postgres.sort_keys_cli enable-price-meta
 
 `backfill` derives the sessions without stored keys, `reprice` re-derives those priced by another rate set, `disable`
 clears the switch and records the operator's intent (the maintenance job never turns the readers on again) and `enable`
@@ -46,6 +49,18 @@ turns them on again),
 counts; it reads only and takes no lock. The maintenance job backfills one batch an hour and turns the groups on by
 itself once none is pending.
 
+`mark-partial-reprice` is the one-time mark of the shared rate chain (EPMCDME-17196): every session with a stored
+`partial` day row (priced when a missing cache rate counted 0) gets `priced_meta_key = '!reprice'` and a cleared
+`price_meta_failed_key`, `--batch` sessions (default 5,000) per transaction, so the price meta re-price sweep prices it
+again. It writes nothing else and prints how many sessions it marked; a rerun marks none.
+
+`disable-price-meta` reverts the session price meta: it turns the switch off and records the operator's intent (the
+automatic enable never turns it on again), then marks '!reprice' (and clears the failed key) on every session with a
+meta or a priced meta version, `--batch` sessions (default 5,000) per transaction, so the refresher's sweep re-prices
+them from the catalog and stamps NULL. `enable-price-meta` clears the operator's intent; the automatic enable then
+turns the switch on once no older code is connected. Both print how many sessions were marked and how many are still
+pending.
+
 The rates come from the service layer's catalog, which the repository cannot import: `--rates` names the `RatesFor`
 callable `module:function` that resolves raw model names as a request does, `--rates-version` the callable that answers
 the current catalog version (defaults: the ones the application prices and stamps with).
@@ -64,7 +79,7 @@ from typing import Any
 
 from codemie.configs.config import config
 from codemie.repository.cli_analytics.ports import RatesFor
-from codemie.repository.cli_analytics.postgres import session_sort_keys
+from codemie.repository.cli_analytics.postgres import price_meta_switch, session_sort_keys
 from codemie.repository.cli_analytics.postgres.engine import AnalyticsPgEngine
 from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
 from codemie.repository.cli_analytics.postgres.settings import AnalyticsPgSettings
@@ -80,6 +95,7 @@ DEFAULT_PAUSE_S = 0.05
 DEFAULT_PAUSE_MS = 50
 EXIT_LOCKED = 1
 _STATUS_TIMEOUT_S = 330.0
+_BATCH_HELP = "sessions per transaction"
 
 
 def load_rates(spec: str) -> Callable[..., Any]:
@@ -114,7 +130,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("backfill", "reprice"):
         sub = commands.add_parser(name)
-        sub.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help="sessions per transaction")
+        sub.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help=_BATCH_HELP)
         sub.add_argument("--pause", type=float, default=DEFAULT_PAUSE_S, help="seconds between batches")
         sub.add_argument("--budget", type=float, default=None, help="stop after this many seconds (default: no limit)")
         sub.add_argument("--rates", default=DEFAULT_RATES, help="module:function resolving raw model names to rates")
@@ -133,7 +149,7 @@ def _parser() -> argparse.ArgumentParser:
     enable.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH)
     commands.add_parser("disable")
     groups = commands.add_parser("backfill-groups")
-    groups.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help="sessions per transaction")
+    groups.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help=_BATCH_HELP)
     groups.add_argument(
         "--pause-ms", type=_non_negative_int, default=DEFAULT_PAUSE_MS, help="milliseconds between batches"
     )
@@ -145,7 +161,28 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("enable-groups")
     commands.add_parser("disable-groups")
     commands.add_parser("status")
+    mark = commands.add_parser("mark-partial-reprice")
+    mark.add_argument("--batch", type=_positive_int, default=price_meta_switch.MARK_PARTIAL_BATCH, help=_BATCH_HELP)
+    disable_meta = commands.add_parser("disable-price-meta")
+    disable_meta.add_argument(
+        "--batch", type=_positive_int, default=price_meta_switch.MARK_PARTIAL_BATCH, help=_BATCH_HELP
+    )
+    commands.add_parser("enable-price-meta")
     return parser
+
+
+async def _price_meta_switch(conn, args: argparse.Namespace) -> str:
+    """`disable-price-meta` (switch off, mark every priced or meta session for the catalog re-price) and
+    `enable-price-meta` (clear the operator's intent)."""
+    if args.command == "disable-price-meta":
+        done = await price_meta_switch.disable_price_meta(conn, args.batch)
+        marked = f"{done.marked} sessions marked in {done.batches} batches, {done.duration_s:.1f}s"
+    else:
+        await price_meta_switch.enable_price_meta(conn)
+        marked = "0 sessions marked"
+    async with asyncio.timeout(_STATUS_TIMEOUT_S):
+        pending = await price_meta_switch.count_pending_meta(conn)
+    return f"{args.command}: {marked}, {pending} pending"
 
 
 def _current_rates_version(args: argparse.Namespace, version: Callable[[], str] | None) -> str:
@@ -190,6 +227,8 @@ async def _backfill_groups(conn, args: argparse.Namespace, rates: RatesFor | Non
 
 async def _switch(conn, args: argparse.Namespace) -> str:
     """The commands that turn the stored readers on or off (`enable` also nulls the stamps)."""
+    if args.command in ("disable-price-meta", "enable-price-meta"):
+        return await _price_meta_switch(conn, args)
     if args.command == "enable-groups":
         await session_sort_keys.enable_model_groups(conn)
         return "enable-groups: the stored model groups readers are on"
@@ -222,6 +261,12 @@ async def run(
             return await _price_sessions(conn, args, rates, version)
         if args.command == "backfill-groups":
             return await _backfill_groups(conn, args, rates, version)
+        if args.command == "mark-partial-reprice":
+            done = await price_meta_switch.mark_partial_reprice(conn, args.batch)
+            return (
+                f"mark-partial-reprice: {done.marked} sessions marked in {done.batches} batches, "
+                f"{done.duration_s:.1f}s, WAL {done.wal_bytes} bytes"
+            )
         return await _switch(conn, args)
 
 

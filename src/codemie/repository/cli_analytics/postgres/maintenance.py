@@ -370,7 +370,6 @@ class PartitionMaintainer:
             _SORT_KEYS_BATCH,
             budget_s=_SORT_KEYS_BUDGET_S / 2,
             pause_s=_SORT_KEYS_PAUSE_S,
-            timeout=_RAISED_CLIENT_TIMEOUT_S,
         )
         report.sort_keys_derived += derived.derived
         repriced = await session_sort_keys.reprice_cost_keys(
@@ -380,7 +379,6 @@ class PartitionMaintainer:
             _SORT_KEYS_BATCH,
             budget_s=max(_SORT_KEYS_BUDGET_S - (time.monotonic() - started), 1.0),
             pause_s=_SORT_KEYS_PAUSE_S,
-            timeout=_RAISED_CLIENT_TIMEOUT_S,
         )
         report.sort_keys_repriced += repriced.repriced
         await session_sort_keys.auto_enable_session_sort_keys(conn, version, _RAISED_CLIENT_TIMEOUT_S)
@@ -406,7 +404,6 @@ class PartitionMaintainer:
             version,
             _MODEL_GROUPS_BATCH,
             pause_s=_SORT_KEYS_PAUSE_S,
-            timeout=_RAISED_CLIENT_TIMEOUT_S,
             max_batches=1,
         )
         report.model_groups_derived += result.derived

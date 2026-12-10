@@ -16,6 +16,8 @@ from __future__ import annotations
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from codemie.configs.llm_config import CostConfig
 from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer
 from codemie.service.analytics.handlers.session_money import cost_available, token_counts, unpriced_session_ids
@@ -62,8 +64,8 @@ def test_cost_available_false_for_a_zero_rate_catalog_entry():
 
 def test_cost_available_stays_true_for_a_model_priced_for_only_some_token_kinds():
     """A catalogued model with no cache-read rate is priced: the session keeps `cost_available: true`, the cache-read
-    tokens cost 0 and the model is flagged unpriced, so the cost is understated and marked, not unknown
-    (EPMCDME-17138 review CR-002: current behaviour kept and pinned)."""
+    tokens are priced through the shared rate chain (at the input rate, EPMCDME-17196 Formula) and the model is flagged
+    partial (in `unpriced`), so the figure is marked, not unknown (EPMCDME-17138 review CR-002, chain since B2)."""
     row = {"session_id": "s1", "model_name": "no-cache-rate-model", "input_tokens": 1000, "cache_read_tokens": 5000}
     catalog = [_catalog_model("no-cache-rate-model", CostConfig(input=0.000003, output=0.000015))]
     with patch(_CATALOG, return_value=catalog):
@@ -72,7 +74,7 @@ def test_cost_available_stays_true_for_a_model_priced_for_only_some_token_kinds(
         assert unpriced_session_ids([row], pricer) == set()
         cost, missing = pricer.price_flagged("no-cache-rate-model", token_counts(row))
     assert missing is True
-    assert cost == 1000 * 0.000003  # the cache-read tokens add nothing
+    assert cost == pytest.approx((1000 + 5000) * 0.000003, abs=1e-12)  # the cache reads at the input rate (chain)
     assert pricer.unpriced == ["no-cache-rate-model"]
 
 

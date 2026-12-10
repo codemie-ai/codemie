@@ -144,19 +144,20 @@ def index_statements() -> list[str]:
     ]
 
 
-def _build_concurrently(bind) -> None:
-    """Step 2 on a large table. The caller has committed, so no transaction is open and the isolation level may change.
-    Session-level SET: SET LOCAL has no transaction to live in under AUTOCOMMIT."""
+def build_index_concurrently(bind, index: str, create_concurrently: str) -> None:
+    """Step 2 on a large table, for the index `index` created by the statement `create_concurrently` (a1c1a0000023
+    builds its own index through the same code). The caller has committed, so no transaction is open and the isolation
+    level may change. Session-level SET: SET LOCAL has no transaction to live in under AUTOCOMMIT."""
     bind.execution_options(isolation_level="AUTOCOMMIT")
     try:
         # The drop of an invalid leftover is a plain DROP INDEX (it cannot be CONCURRENTLY inside a DO block) and asks
         # for ACCESS EXCLUSIVE on the table: it keeps the bound, or it queues behind any long reader and every later
         # reader and writer of the table queues behind it.
         op.execute(f"SET lock_timeout = '{INDEX_LOCK_TIMEOUT}'")
-        op.execute(drop_if_invalid(PENDING_INDEX))
+        op.execute(drop_if_invalid(index))
         # Only the concurrent build is unbounded: it waits for older transactions anywhere, and a bound fails it.
         op.execute(f"SET lock_timeout = '{CONCURRENT_LOCK_TIMEOUT}'")
-        op.execute(CREATE_PENDING_INDEX_CONCURRENTLY)
+        op.execute(create_concurrently)
     finally:
         op.execute(f"SET lock_timeout = '{_runner_lock_timeout()}'")
         # SQLAlchemy autobegins a transaction object even under AUTOCOMMIT, and the level cannot change inside one.
@@ -176,7 +177,7 @@ def upgrade() -> None:
             op.execute(statement)
         return
     bind.commit()  # end the transaction the size probe started: CONCURRENTLY cannot run inside one
-    _build_concurrently(bind)
+    build_index_concurrently(bind, PENDING_INDEX, CREATE_PENDING_INDEX_CONCURRENTLY)
 
 
 def downgrade() -> None:

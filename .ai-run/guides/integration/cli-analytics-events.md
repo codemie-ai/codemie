@@ -191,6 +191,7 @@ One event per request to the model: one group of transcript lines with the same 
 | `usage_partial` | bool | sent by the Copilot CLI as `true` on a row whose `input_tokens`, `cache_*` tokens are unknown (0) because the session's `session.shutdown` totals were not available when the row was built (incremental `agentStop` slice, killed session, or totals that could not be matched to requests); the same `request_id` is re-sent with totals after the shutdown and the maximum wins; absent means complete; the backend does not interpret it | `attrs` |
 | `is_api_error` | bool | the line is an API error | same name |
 | `git_branch` | string | the branch of the line | same name |
+| `price_meta` | object | the prices the CLI used, sent on the first requests of a session; see [Price meta](#price-meta) | `attrs` of the row; the latest valid one goes to `session_dims.price_meta` |
 | any other key | | | `attrs` |
 
 The discriminator of `event_id` is the request id, else the message id, with the raw model.
@@ -354,6 +355,7 @@ Sent on every stop of the agent and at the end of the session. Each one is a sep
 | `git_branch` | string | the branch of the last line | — (`hook_events.git_branch`) |
 | `client_version` | string | the latest client version | `client_version` |
 | `client_versions` | array of strings | the versions seen, in order | `client_versions` |
+| `price_meta` | object | the prices the CLI used for the session; see [Price meta](#price-meta) | `session_dims.price_meta`, not `attrs` |
 
 - The summary covers the main thread only. Nothing of a subagent is added to a session counter.
 - It carries no tokens, no active time and no cost: tokens travel in `agent.usage.request`, the other two exist in OTel only.
@@ -483,10 +485,26 @@ The state of the repository, sent at the end of the session.
 | with a non-empty `event_id`, either route | `(type, session_id, event_id)` |
 | without `event_id` | the whole content, as for the 13 dimension hook events |
 
-- The first stored version of an identity stays. A re-send is dropped whatever its other fields, its route or the login it arrives under. A changed event must therefore carry a new `event_id`; this is why every summary has its own.
+- The first stored version of an identity stays. A re-send is dropped whatever its other fields, its route or the login it arrives under. A changed event must therefore carry a new `event_id`; this is why every summary has its own (a summary with a `price_meta` also hashes the prices of its models into the id, so a re-send with changed prices is stored and the server derives the new `price_meta_key` from it).
 - Two sessions that share an `event_id` are both stored, as are two types.
 - A repeat is recognised when it carries the same UTC day in `timestamp` and arrives within `CLI_ANALYTICS_DEDUP_RETENTION_DAYS` (14) days. This is why `timestamp` must be deterministic (rule 5): an event re-sent with a `timestamp` on the other side of midnight is stored twice.
 - The identity is taken from the values as they are stored: cleaned, and the session id cut to 256 bytes.
+
+## Price meta
+
+`price_meta` carries the per-token prices (USD) that the CLI priced the session with. It is sent on `agent.session.summary` and on the first `agent.usage.request` events of a session. The server validates and stores it, and prices the session's stored and live cost from it once the database switch is on (`price_meta_enabled`, see `cli-analytics-storage.md`, Cost columns and price meta: effective rates, the ratio bound, the re-price sweep).
+
+```json
+{"version": 1, "source": "litellm", "source_date": "2026-12-01",
+ "models": {"<raw model name>": {"input": 3e-06, "output": 1.5e-05, "cache_read": 3e-07, "cache_write": 3.75e-06, "cache_write_1h": 6e-06}}}
+```
+
+- Prices are USD per token. A price that is missing or `null` is allowed. `models` may be absent or empty. Keys beside `models` (`version`, `source`, `source_date`, any other) are stored and not validated.
+- The whole field is dropped when it is not an object, when `models` is present and not an object, when a model entry is not an object, when it is over 16 KB of compact JSON (a count of bytes, so multi-byte model names cost more; about 110-135 models), or when any value inside a model entry is not a price: a number that is finite and not negative (a string, a boolean, `NaN`, an infinity, an object or a list is not). Every value in an entry is checked, whatever its key, so an unknown token type is a price too. The number of models has no limit of its own.
+- A dropped meta is never partly kept. The event is stored without the field and one WARNING is logged with counts only (`reason`, number of models, bytes): no model name, price, session or user. A JSON `null` is removed without a warning. The request never fails.
+- Only the two event types above are checked. Another event keeps an unrelated `price_meta` key as it came.
+- Ranking: `session_dims.price_meta` is the latest valid meta of the session, taken from summary and usage rows together by the recalculation (latest `ts` wins, then `ingest_seq` descending with NULL last, so at an equal `ts` a summary beats a usage row). This is not the `summary_ts` rule of the summary columns. A later event without a meta, or whose meta was dropped, never clears it.
+- A re-sent summary with the same `event_id` is dropped (see Identity and re-sends), so a changed meta must arrive under a new id. The CLI does this: when a summary carries a `price_meta`, the discriminator of its `event_id` also holds `priceMetaDiscriminator` (the first 12 hex characters of the sha256 of the canonical JSON of `models` only; `claude-code-otlp.event-id.ts`), so a changed price re-sends the summary and an unchanged one, or a new `source_date` alone, does not. Without a `price_meta` the id is unchanged. This hash is not `session_dims.price_meta_key` (md5, 16 characters, taken by the server from the stored meta); the two are never compared. `agent.usage.request` ids are a hash of the whole payload, so the meta is part of them too.
 
 ## Values the server changes or refuses
 
@@ -501,6 +519,7 @@ The state of the repository, sent at the end of the session.
 | Text of a usage row, the sender's email included | NUL characters removed, broken Unicode repaired, cut to 256 bytes; `""` is stored as NULL |
 | A count or a duration read from `attrs` by the recalculation (summary counters, `usage` rows, OTel `duration_ms`) | the integer part when it is a non-negative number within the column's range, with at most 30 digits after the point; otherwise NULL |
 | A `timestamp` that cannot be parsed | the time the event was received |
+| A `price_meta` that is not storable (see [Price meta](#price-meta)) | the field is removed, the event is kept, one warning with counts is logged |
 | `started_at`, `ended_at` and the other times inside a payload that are not valid ISO-8601 UTC | NULL |
 | A client time after today | ignored when idle sessions are purged, so it cannot keep a session past its retention |
 | A bound session (EPMCDME-16440) | idle only when its server-side `updated_at` (refreshed by every accepted write) is also before the cutoff; an unbound legacy row keeps the hook-time rule |

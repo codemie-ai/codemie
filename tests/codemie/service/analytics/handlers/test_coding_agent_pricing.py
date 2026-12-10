@@ -231,7 +231,7 @@ class TestBedrockAliasPricing:
             assert pricer.price(raw, TokenCounts(input=10)) == 0.0
             assert pricer.unpriced == [raw]
 
-    def test_deployment_with_partial_rates_is_unpriced_for_the_missing_kind_only(self):
+    def test_deployment_with_partial_rates_prices_the_missing_kind_at_input_and_is_partial(self):
         from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer, TokenCounts
 
         raw = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -240,7 +240,7 @@ class TestBedrockAliasPricing:
         us.cost = CostConfig(input=1.1e-6, output=5.5e-6)
         with _patch_config([canonical, us]):
             pricer = CatalogPricer()
-            assert pricer.price(raw, TokenCounts(input=10, cache_read=1000)) == pytest.approx(11e-6)
+            assert pricer.price(raw, TokenCounts(input=10, cache_read=1000)) == pytest.approx(1010 * 1.1e-6)
             assert pricer.unpriced == [raw]
 
     def test_same_deployment_uses_its_priced_duplicate_when_another_has_no_tariff(self):
@@ -599,7 +599,8 @@ class TestCatalogPricer:
             pricer = CatalogPricer()
             assert pricer.price("no-1h-model", TokenCounts(input=10, cache_creation=1_000)) == pytest.approx(0.00126)
             assert pricer.unpriced == []
-            assert pricer.price("no-1h-model", TokenCounts(cache_creation=100, cache_1h=100)) == 0.0
+            # the missing 1h rate falls back to the cache_write rate: priced, but partial
+            assert pricer.price("no-1h-model", TokenCounts(cache_creation=100, cache_1h=100)) == pytest.approx(0.000125)
             assert pricer.unpriced == ["no-1h-model"]
 
     def test_empty_and_unknown_models_are_unpriced(self):
@@ -665,9 +666,9 @@ PRICING_CASES = [
         id="split-without-write",
     ),
     pytest.param("claude-haiku-4-5", {"input": -5, "output": 0}, 0.0, False, id="negative-and-zero-sums"),
-    pytest.param("no-1h-model", {"cache_creation": 100, "cache_1h": 100}, 0.0, True, id="missing-1h-rate-used"),
+    pytest.param("no-1h-model", {"cache_creation": 100, "cache_1h": 100}, 0.000125, True, id="missing-1h-rate-used"),
     pytest.param("no-1h-model", {"input": 10, "cache_creation": 1_000}, 0.00126, False, id="missing-1h-rate-unused"),
-    pytest.param("partial-model", {"input": 10, "cache_read": 10}, 0.00001, True, id="missing-cache-read-rate-used"),
+    pytest.param("partial-model", {"input": 10, "cache_read": 10}, 0.00002, True, id="missing-cache-read-rate-used"),
     pytest.param("partial-model", {"input": 10, "output": 2}, 0.00002, False, id="missing-rates-unused"),
     pytest.param("unknown-model", {"input": 5}, 0.0, True, id="uncatalogued-with-tokens"),
     pytest.param("unknown-model", {"input": 0, "cache_5m": 300}, 0.0, False, id="uncatalogued-zero-tokens"),
@@ -684,6 +685,43 @@ PRICING_CASES = [
     pytest.param("vertex_ai/claude-haiku-4-5", {"input": 10, "output": 100}, 0.00051, False, id="route-vertex"),
     pytest.param("anthropic/anthropic.claude-haiku-4-5", {"input": 10}, 0.00001, False, id="route-anthropic"),
 ]
+
+
+class TestFallbackChain:
+    """The shared rate chain (EPMCDME-17196): a missing 1h rate falls back to the cache_write rate, then to input; a
+    missing cache_write or cache_read rate to input. Tokens a fallback priced are priced, the model stays partial."""
+
+    def _price(self, model: str, **counts) -> tuple[float, bool, bool]:
+        from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer, TokenCounts
+
+        with _patch_config([_NO_1H, _PARTIAL]):
+            pricer = CatalogPricer()
+            cost, missing = pricer.price_flagged(model, TokenCounts(**counts))
+            return cost, missing, pricer.prices_some_usage(model, TokenCounts(**counts))
+
+    def test_a_missing_1h_rate_prices_1h_tokens_at_the_cache_write_rate(self):
+        cost, missing, priced = self._price("no-1h-model", cache_creation=1_000, cache_1h=1_000)
+
+        assert cost == pytest.approx(1_000 * 1.25e-6, abs=1e-15)
+        assert (missing, priced) == (True, True)
+
+    def test_a_missing_cache_read_rate_prices_reads_at_input(self):
+        cost, missing, priced = self._price("partial-model", cache_read=1_000)
+
+        assert cost == pytest.approx(1_000 * 1.0e-6, abs=1e-15)
+        assert (missing, priced) == (True, True)
+
+    def test_missing_cache_write_and_1h_rates_price_writes_at_input(self):
+        cost, missing, _ = self._price("partial-model", cache_creation=1_000, cache_5m=400, cache_1h=600)
+
+        assert cost == pytest.approx(1_000 * 1.0e-6, abs=1e-15)
+        assert missing is True
+
+    def test_unused_kinds_without_a_rate_leave_the_row_priced(self):
+        cost, missing, _ = self._price("no-1h-model", input=10, cache_creation=1_000)
+
+        assert cost == pytest.approx(0.00126, abs=1e-15)
+        assert missing is False
 
 
 class TestUnpricedFromFlags:
@@ -704,6 +742,50 @@ class TestUnpricedFromFlags:
             flagged = CatalogPricer()
             flagged.record_unpriced_from_flags([(model, tuple(t > 0 for t in kind_tokens(tc)))])
             assert flagged.unpriced == priced.unpriced
+
+    @pytest.mark.parametrize(
+        ("model", "counts", "meta", "unpriced_at_meta"),
+        [
+            # priced only by the meta (the catalog lacks the model): a candidate, settled as priced
+            ("meta-only", {"input": 10, "output": 5}, {"meta-only": {"input": 1e-6, "output": 2e-6}}, False),
+            # the meta is outside the AR-2 bound: an uncatalogued model has no anchor and a rate above the ceiling is
+            # refused (falls back to the catalog: unpriced); a catalogued one stays priced at the catalog
+            ("meta-only", {"input": 10}, {"meta-only": {"input": 0.5}}, True),
+            ("claude-haiku-4-5", {"input": 10}, {"claude-haiku-4-5": {"input": 2e-5}}, False),
+            # the catalog lacks a used kind's rate and the meta supplies it
+            (
+                "partial-model",
+                {"input": 10, "cache_read": 100},
+                {"partial-model": {"input": 1e-6, "cache_read": 1e-7}},
+                False,
+            ),
+            # the meta lacks that rate as well: unpriced as at the catalog
+            ("partial-model", {"input": 10, "cache_read": 100}, {"partial-model": {"input": 1e-6}}, True),
+            # the meta has no usable rate: the catalog decides
+            ("partial-model", {"input": 10, "cache_read": 100}, {"partial-model": {"input": "x", "output": -1}}, True),
+            ("meta-only", {"input": 10}, {"meta-only": {"input": "x"}}, True),
+            # an unused kind (0 tokens) never counts
+            ("partial-model", {"input": 10}, {"partial-model": {"input": 1e-6}}, False),
+        ],
+    )
+    def test_flags_are_the_catalog_candidates_of_what_the_meta_settles(self, model, counts, meta, unpriced_at_meta):
+        """`unpriced_from_flags` judges at the catalog (the flags carry no session): it lists every model a session's
+        meta leaves unpriced (the candidates), and the extra ones are exactly those the meta prices. The SQL settle
+        (`priced_groups`) makes the cut, with `price_flagged(.., meta_models)` as its Python twin."""
+        from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer, TokenCounts, kind_tokens
+
+        tc = TokenCounts(**counts)
+        flags = [(model, tuple(t > 0 for t in kind_tokens(tc)))]
+        with _patch_config([_HAIKU, _NO_1H, _PARTIAL]):
+            at_catalog = CatalogPricer()
+            at_catalog.price(model, tc)
+            candidates = CatalogPricer().unpriced_from_flags(flags)
+            assert candidates == at_catalog.unpriced  # the catalog verdict, as without a meta
+
+            at_meta = CatalogPricer()
+            _, missing = at_meta.price_flagged(model, tc, meta)
+            assert missing is unpriced_at_meta
+            assert set(at_meta.unpriced) <= set(candidates)  # never a model the candidates lack
 
     def test_flags_without_any_used_kind_record_nothing(self):
         from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer

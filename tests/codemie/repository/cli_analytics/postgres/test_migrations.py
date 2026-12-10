@@ -96,7 +96,7 @@ def test_alembic_upgrades_one_revision_at_a_time_ending_at_the_head_on_that_conn
 
     targets = [call.args[1] for call in upgrade.call_args_list]
     assert len(targets) > 3 and len(set(targets)) == len(targets)
-    assert targets[0] == "a1c1a0000001" and targets[-1] == "a1c1a0000022"  # the first and the head
+    assert targets[0] == "a1c1a0000001" and targets[-1] == "a1c1a0000023"  # the first and the head
     assert targets.index("a1c1a0000010") < targets.index("a1c1a0000011")  # main's publication contract first
     cfg = upgrade.call_args.args[0]
     assert cfg.attributes == {"connection": connection, "schema": "codemie_analytics"}
@@ -472,6 +472,8 @@ def _declared_columns() -> dict[str, set[str]]:
             declared.setdefault(altered.group(1), set()).update(
                 re.findall(r"ADD COLUMN (?:IF NOT EXISTS )?(\w+)", statement)
             )
+    for table, name, _ in COST_COLUMNS.COLUMNS:  # a1c1a0000023 adds its columns inside guarded DO blocks
+        declared.setdefault(table, set()).add(name)
     return declared
 
 
@@ -626,7 +628,7 @@ def test_the_activity_facts_are_one_revision_after_the_publication_contract_with
         module = _load_revision(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - {down for down in revisions.values() if down}
-    assert heads == {"a1c1a0000022"}  # the ranking and Efficiency rollups follow the zero-lines reset
+    assert heads == {"a1c1a0000023"}  # the cost columns follow the ranking and Efficiency rollups
 
 
 def test_the_activity_columns_are_nullable_without_default_under_a_bounded_lock_wait() -> None:
@@ -751,7 +753,7 @@ def test_the_sort_keys_are_one_revision_after_the_activity_facts_with_one_head()
         module = _load_revision(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - {down for down in revisions.values() if down}
-    assert heads == {"a1c1a0000022"}
+    assert heads == {"a1c1a0000023"}
 
 
 def test_the_column_step_adds_nullable_columns_without_default_and_a_disabled_control_row() -> None:
@@ -870,3 +872,135 @@ def test_the_rollup_revision_downgrade_drops_the_tools_and_models_tables() -> No
 
     assert "DROP TABLE IF EXISTS user_day_tools_rollup" in dropped
     assert "DROP TABLE IF EXISTS user_day_tools_models" in dropped
+
+
+COST_COLUMNS = _load_revision("a1c1a0000023_cli_analytics_cost_columns.py")
+_COST_COLUMN_SPECS = [
+    ("session_usage", "priced_cost_usd", "numeric(20,9)"),
+    ("session_usage", "price_status", "text"),
+    ("session_model_groups", "priced_cost_usd", "numeric(20,9)"),
+    ("session_model_groups", "price_status", "text"),
+    ("session_dims", "price_meta", "jsonb"),
+    ("session_dims", "price_meta_key", "text"),
+    ("session_dims", "priced_meta_key", "text"),
+    ("session_dims", "price_meta_failed_key", "text"),
+    ("session_sort_keys_control", "price_meta_enabled", "boolean NOT NULL DEFAULT false"),
+    ("session_sort_keys_control", "price_meta_operator_disabled", "boolean NOT NULL DEFAULT false"),
+]
+_ADD_COLUMN = re.compile(r"ALTER TABLE (\w+) ADD COLUMN (\w+) (.+?); END IF")
+
+
+def test_the_cost_columns_revision_follows_the_ranking_rollup_revision() -> None:
+    assert COST_COLUMNS.revision == "a1c1a0000023"
+    assert COST_COLUMNS.down_revision == RANKING_AND_EFFICIENCY.revision == "a1c1a0000022"
+
+
+def test_the_cost_columns_upgrade_sets_the_lock_wait_then_adds_the_columns_in_order() -> None:
+    statements = _normalised(COST_COLUMNS.UPGRADE)
+
+    assert statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert len(statements) == 1 + len(_COST_COLUMN_SPECS)
+    added = [_ADD_COLUMN.search(s).groups() for s in statements[1:]]
+    assert added == _COST_COLUMN_SPECS
+
+
+def test_the_cost_columns_are_guarded_and_only_the_one_row_switch_has_a_default() -> None:
+    statements = _normalised(COST_COLUMNS.UPGRADE)
+
+    for table, name, _ in _COST_COLUMN_SPECS:
+        assert f"attrelid = '{table}'::regclass AND attname = '{name}' AND NOT attisdropped" in " ".join(statements)
+    for statement in statements[1:]:
+        table, name, definition = _ADD_COLUMN.search(statement).groups()
+        # a default on a big table would rewrite it; the control table has one row
+        assert ("DEFAULT" in definition) == (table == "session_sort_keys_control"), (table, name)
+        assert ("NOT NULL" in definition) == (table == "session_sort_keys_control"), (table, name)
+    text_ = " ".join(statements)
+    for forbidden in ("CREATE INDEX", "CREATE TABLE", "DROP", "UPDATE", "ALTER COLUMN"):
+        assert forbidden not in text_
+    for untouched in ("cost_daily", "session_usage_hourly", "user_day_"):
+        assert untouched not in text_
+
+
+def test_the_cost_columns_downgrade_bounds_the_lock_wait_drops_the_index_first_then_the_columns() -> None:
+    statements = _normalised(COST_COLUMNS.DOWNGRADE)
+
+    assert statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert statements[1] == "DROP INDEX IF EXISTS session_dims_price_meta_pending"
+    dropped = statements[2:]
+    assert dropped == [f"ALTER TABLE {t} DROP COLUMN IF EXISTS {c}" for t, c, _ in reversed(_COST_COLUMN_SPECS)]
+
+
+def test_the_pending_index_is_created_with_the_text_of_the_queue_constant() -> None:
+    from codemie.repository.cli_analytics.postgres.price_meta_switch import PENDING_META_OFF, PENDING_META_ON
+
+    assert _normalized(COST_COLUMNS._create_index()) == (
+        f"CREATE INDEX IF NOT EXISTS session_dims_price_meta_pending ON session_dims (session_id) WHERE {PENDING_META_ON}"
+    )
+    assert COST_COLUMNS._create_index(concurrently=True).startswith("CREATE INDEX CONCURRENTLY IF NOT EXISTS ")
+    assert PENDING_META_ON == (
+        "coalesce(price_meta_key,'') IS DISTINCT FROM coalesce(priced_meta_key,'') "
+        "AND coalesce(price_meta_key,'') IS DISTINCT FROM price_meta_failed_key"
+    )
+    # the switch-off queue narrows the indexed one: the index serves it too
+    assert PENDING_META_OFF == PENDING_META_ON + (
+        " AND priced_meta_key = '!reprice'"
+        " AND price_meta_failed_key IS DISTINCT FROM ('!off:' || coalesce(price_meta_key,''))"
+    )
+
+
+def _upgrade_events(rows: int) -> list:
+    """The events of upgrade() in order, with a fake connection whose size probe answers `rows`."""
+    events: list = []
+    bind = MagicMock()
+    bind.commit.side_effect = lambda: events.append("COMMIT")
+    bind.dialect.default_isolation_level = "READ COMMITTED"
+    bind.execution_options.side_effect = lambda **kw: events.append(f"ISOLATION {kw['isolation_level']}") or bind
+    bind.execute.side_effect = lambda stmt, *a, **k: MagicMock(scalar=lambda: rows)
+    with (
+        patch.object(COST_COLUMNS.op, "execute", side_effect=events.append),
+        patch.object(COST_COLUMNS.op, "get_bind", return_value=bind),
+    ):
+        COST_COLUMNS.upgrade()
+    return events
+
+
+def test_a_small_table_gets_a_plain_index_after_the_columns_are_committed() -> None:
+    events = _upgrade_events(rows=10)
+
+    assert events[: len(COST_COLUMNS.UPGRADE)] == COST_COLUMNS.UPGRADE
+    assert events[len(COST_COLUMNS.UPGRADE)] == "COMMIT"
+    assert events[-4:] == COST_COLUMNS.index_statements()
+    assert not any("ISOLATION" in e or "CONCURRENTLY" in e for e in events)
+
+
+def test_a_large_table_gets_the_index_concurrently_through_the_shared_helper() -> None:
+    events = _upgrade_events(rows=150_001)
+    texts = [e for e in events if isinstance(e, str)]
+
+    assert texts[: len(COST_COLUMNS.UPGRADE)] == COST_COLUMNS.UPGRADE
+    autocommit = texts.index("ISOLATION AUTOCOMMIT")
+    build = next(i for i, e in enumerate(texts) if "CREATE INDEX CONCURRENTLY IF NOT EXISTS" in e)
+    restored = texts.index("ISOLATION READ COMMITTED")
+    assert autocommit < build < restored
+    assert "COMMIT" in texts[:autocommit]
+    drop = next(i for i, e in enumerate(texts) if "DROP INDEX session_dims_price_meta_pending;" in e)
+    assert autocommit < drop < build  # an invalid leftover of a failed build is dropped first
+    assert texts[texts.index("SET lock_timeout = '0'", autocommit) + 1] == COST_COLUMNS._create_index(concurrently=True)
+    assert not any(e == COST_COLUMNS._create_index() for e in texts)  # not the plain form
+
+
+def test_the_cost_columns_revision_is_the_one_head_of_the_chain() -> None:
+    revisions = {}
+    for path in (Path(migrations.ALEMBIC_DIR) / "versions").glob("a1c1a*.py"):
+        module = _load_revision(path.name)
+        revisions[module.revision] = module.down_revision
+
+    assert set(revisions) - {down for down in revisions.values() if down} == {"a1c1a0000023"}
+    assert COST_COLUMNS.branch_labels is None and COST_COLUMNS.depends_on is None
+
+
+def test_price_meta_is_a_declared_session_dims_column_and_a_recompute_column() -> None:
+    assert "price_meta" in _declared_columns()["session_dims"]
+    assert "price_meta" in rollups._SESSION_DIMS_COLUMNS
+    assert {"priced_cost_usd", "price_status"} <= _declared_columns()["session_usage"]
+    assert {"priced_cost_usd", "price_status"} <= _declared_columns()["session_model_groups"]

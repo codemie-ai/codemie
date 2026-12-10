@@ -51,7 +51,13 @@ def _capture(call) -> str:
         seen.append(sql)
         return []
 
+    async def fake_stored(session_ids, build, params):
+        # the reads that select the stored cost next to the tokens: the statement of the all-live fallback, which is
+        # the one this test asserted before they left `_q` (the stored form adds only a join to `session_model_groups`)
+        return await fake(build(False), params)
+
     reader._q = fake  # type: ignore[method-assign]
+    reader._q_with_stored_cost = fake_stored  # type: ignore[method-assign]
     asyncio.run(call(reader))
     return seen[0]
 

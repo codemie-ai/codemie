@@ -92,7 +92,22 @@ def with_window_reads(repo, cost_facts=None, flags=()):
     repo.get_cost_models = AsyncMock(return_value=[model for model, _ in flags])
     repo.get_cost_page = AsyncMock(return_value=(len(ids), list(ids), list(flags)))
     repo.get_framework_page = framework_page_reader([(sid, []) for sid in ids], flags)
+    repo.get_cost_money = window_money(repo)
     return repo
+
+
+def window_money(repo, priced_by_meta=(), unpriced=None):
+    """`get_cost_money` as the window's unpriced settle reads it: every model the request resolved rates for (or the
+    given `unpriced`) is reported unpriced, except `priced_by_meta`, which a session price meta prices (the handler
+    keeps only its own catalog candidates of the answer)."""
+
+    async def get_cost_money(f, rates, buckets=True):
+        names = [r.model for r in rates] if unpriced is None else list(unpriced)
+        unpriced_models = tuple(m for m in names if m not in priced_by_meta)
+        group = CostGroup({}, 0.0, 0.0, 1, unpriced_models, bool(unpriced_models))
+        return GroupedMoney({G_TOTAL: [group]})
+
+    return AsyncMock(side_effect=get_cost_money)
 
 
 def framework_page_reader(window, flags=()):
@@ -498,6 +513,7 @@ async def test_an_empty_page_reports_no_unpriced_models_on_the_default_sort():
 @pytest.mark.asyncio
 async def test_an_empty_cost_sort_page_still_reports_the_windows_unpriced_models():
     handler = make_handler()
+    handler._repo.get_cost_models = AsyncMock(return_value=[UNPRICED_MODEL])
     handler._repo.get_cost_page = AsyncMock(return_value=(3, [], [(UNPRICED_MODEL, _INPUT_ONLY)]))
     _, pricer, _ = await handler.get_sessions(make_filter(), page=9, per_page=5, sort_by="cost_usd", search=None)
     assert pricer.unpriced == [UNPRICED_MODEL]
@@ -508,11 +524,44 @@ async def test_unpriced_models_come_from_the_viewers_own_sessions_under_own_only
     """Page rows are the viewer's own sessions; the cost sort's flags statement carries the viewer's scope."""
     own = LocalAnalyticsFilter(scope=OWN_SCOPE, start_dt=datetime(2026, 1, 1), end_dt=datetime(2026, 12, 31))
     handler = make_handler(cost_facts=[BASE_COST_ROW])
+    handler._repo.get_cost_models = AsyncMock(return_value=[UNPRICED_MODEL])
     handler._repo.get_cost_page = AsyncMock(return_value=(1, ["s1"], [(UNPRICED_MODEL, _INPUT_ONLY)]))
     _, pricer, _ = await handler.get_sessions(own, page=0, per_page=20, sort_by="cost_usd", search=None)
     flags_filter = handler._repo.get_cost_page.call_args.args[0]
     assert (flags_filter.scope, flags_filter.session_ids) == (OWN_SCOPE, None)
     assert pricer.unpriced == [UNPRICED_MODEL]
+
+
+@pytest.mark.parametrize("sort_by", ["cost_usd", "start_time"])
+@pytest.mark.asyncio
+async def test_a_model_the_session_meta_prices_is_not_unpriced_on_the_sessions_list(sort_by):
+    """The flags judge at the catalog; the window settles its candidates at the effective rates: a model the meta
+    prices is no `unpriced_models` entry (and so no `cost_incomplete`), one nothing prices stays."""
+    handler = make_handler(cost_facts=[BASE_COST_ROW])
+    repo = handler._repo
+    flags = [(UNPRICED_MODEL, _INPUT_ONLY), ("meta-priced-model", _INPUT_ONLY)]
+    repo.get_cost_models = AsyncMock(return_value=[model for model, _ in flags])
+    repo.get_cost_page = AsyncMock(return_value=(1, ["s1"], flags))
+    repo.get_framework_page = framework_page_reader([("s1", [])], flags)
+    repo.get_cost_money = window_money(repo, priced_by_meta=("meta-priced-model",))
+    with _two_model_catalog():
+        _, pricer, _ = await handler.get_sessions(
+            make_filter(), page=0, per_page=1, sort_by=sort_by, search=None, framework="Pure chat"
+        )
+    assert pricer.unpriced == [UNPRICED_MODEL]
+    assert repo.get_cost_money.call_args.kwargs == {"buckets": False}
+
+
+@pytest.mark.asyncio
+async def test_no_catalog_unpriced_model_in_the_flags_reads_no_money_statement():
+    handler = make_handler(cost_facts=[BASE_COST_ROW])
+    repo = handler._repo
+    repo.get_cost_page = AsyncMock(return_value=(1, ["s1"], [("claude-haiku", _INPUT_ONLY)]))
+    repo.get_cost_money = window_money(repo)
+    with _two_model_catalog():
+        _, pricer, _ = await handler.get_sessions(make_filter(), page=0, per_page=1, sort_by="cost_usd", search=None)
+    assert pricer.unpriced == []
+    repo.get_cost_money.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -991,9 +1040,34 @@ async def test_projects_blank_search_is_no_search():
 
 
 @pytest.mark.asyncio
+async def test_projects_live_does_not_list_a_model_the_session_meta_prices_as_unpriced():
+    flags = [("meta-priced-model", (True,) * 5), ("uncatalogued-model", (True,) * 5)]
+    page = _project_page(total=2, project_names=[], session_ids=[], model_flags=flags)
+    handler = _project_handler(page)
+    handler._repo.get_cost_money = window_money(
+        handler._repo, priced_by_meta=("meta-priced-model",), unpriced=[m for m, _ in flags]
+    )
+    _, pricer = await handler.get_projects(make_filter(), page=5, per_page=10)
+    assert pricer.unpriced == ["uncatalogued-model"]
+
+
+@pytest.mark.asyncio
+async def test_drilldown_projects_do_not_list_a_model_the_session_meta_prices_as_unpriced():
+    flags = [("meta-priced-model", (True,) * 5), ("uncatalogued-model", (True,) * 5)]
+    page = _drilldown_page(total=2, project_names=[], session_ids=[], unattributed_session_ids=[], model_flags=flags)
+    handler = _drilldown_handler(page, facts=[])
+    handler._repo.get_cost_money = window_money(
+        handler._repo, priced_by_meta=("meta-priced-model",), unpriced=[m for m, _ in flags]
+    )
+    _, pricer = await handler.get_projects(make_filter(), include_repositories=False, page=5, per_page=10)
+    assert pricer.unpriced == ["uncatalogued-model"]
+
+
+@pytest.mark.asyncio
 async def test_projects_empty_page_reads_no_groups_but_reports_the_window_unpriced_models():
     page = _project_page(total=2, project_names=[], session_ids=[], model_flags=[("uncatalogued-model", (True,) * 5)])
     handler = _project_handler(page)
+    handler._repo.get_cost_money = window_money(handler._repo, unpriced=["uncatalogued-model"])
     data, pricer = await handler.get_projects(make_filter(), page=5, per_page=10)
     assert data["rows"] == []
     assert data["pagination"] == {"page": 5, "per_page": 10, "total_count": 2, "has_more": False}
@@ -1266,6 +1340,7 @@ async def test_drilldown_projects_empty_page_reads_no_details_but_reports_the_wi
         model_flags=[("uncatalogued-model", (True,) * 5)],
     )
     handler = _drilldown_handler(page, facts=[])
+    handler._repo.get_cost_money = window_money(handler._repo, unpriced=["uncatalogued-model"])
     data, pricer = await handler.get_projects(make_filter(), include_repositories=False, page=5, per_page=10)
     assert data["rows"] == []
     assert data["pagination"] == {"page": 5, "per_page": 10, "total_count": 2, "has_more": False}
@@ -2654,6 +2729,8 @@ async def test_repositories_and_sessions_price_only_the_sessions_they_return():
         get_cost_page=(1, ["s-opus"], [("claude-opus-5-5", (True,) * 5), ("mystery-model", (True,) * 5)]),
     )
 
+    # The window money statement prices every session of the window, the unlisted one included.
+    session_handler._repo.get_cost_money = window_money(session_handler._repo, unpriced=["mystery-model"])
     repos, repo_pricer = await _priced(repo_handler.get_repositories(make_filter(), 0, 20, False, search="repo"))
     sessions, session_pricer, _ = await _priced(
         session_handler.get_sessions(make_filter(), 0, 20, "cost_usd", "parser")

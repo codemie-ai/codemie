@@ -53,6 +53,7 @@ from codemie.repository.cli_analytics.postgres.reader import (
     truncate_to_ms,
     window_params,
 )
+from codemie.repository.cli_analytics.postgres.cost_key_sql import EFFECTIVE_RATES_JOIN
 from codemie.repository.cli_analytics.postgres.real_work_sql import real_work_filter
 from codemie.repository.cli_analytics.postgres.rollups import (
     _MATCH,
@@ -1735,7 +1736,7 @@ async def test_the_stored_cost_page_reads_keys_of_the_current_rates_version_and_
     # the unfiltered list: `sel` carries the stored key, the kind masks and the models out of the index-only scan
     assert "SELECT x.session_id, x.cost_key, x.models_used, x.kind_masks FROM session_dims x" in sql
     assert "CASE WHEN lk.session_id IS NULL THEN s.cost_key ELSE lk.live_key END" in sql
-    assert "JOIN session_dims" not in sql
+    assert "JOIN session_dims" not in _without_effective_join(sql)  # only the price meta of the groups of `live`
     assert sql.count("g AS MATERIALIZED (") == 1  # the groups of `live` only
     assert sql.count("session_id IN (SELECT session_id FROM live)") == 2  # cost_daily and the subagent totals
     assert "unnest(grp.models_used, grp.kind_masks)" in sql  # the flags of the fresh sessions
@@ -2868,11 +2869,24 @@ async def test_session_model_costs_and_cost_key_share_one_token_grouping():
     assert grouping in " ".join(session_cost_key_sql().split())
 
 
+# The effective rates join of the cost key (`cost_key_sql.EFFECTIVE_RATES_JOIN`), flattened: it joins the groups'
+# `session_dims` row (their price meta) and matches route names with `strpos`, so the text checks below leave it out.
+# A recorded statement has its parameters numbered, so it is cut by its first and last words.
+_EFFECTIVE_JOIN = " ".join(EFFECTIVE_RATES_JOIN.split())
+_EFFECTIVE_JOIN_HEAD = "LEFT JOIN session_dims pmd ON pmd.session_id = g.session_id LEFT JOIN unnest("
+
+
+def _without_effective_join(sql: str) -> str:
+    return re.sub(r"LEFT JOIN session_dims pmd ON .*?AS meta_bounded\) r", "", sql)
+
+
 def test_cost_key_sql_is_the_twin_of_the_python_pricer():
     sql = " ".join(session_cost_key_sql().split())
 
     assert "round(sum(" in sql and ")::numeric, 9) AS cost_key" in sql
-    assert sql.count("> 0 THEN") == 5  # a kind with tokens <= 0 is skipped
+    # a kind with tokens <= 0 is skipped, and a rate row with no input rate prices nothing (the Formula)
+    assert _without_effective_join(sql).count("> 0 AND r.input IS NOT NULL THEN") == 5
+    assert _EFFECTIVE_JOIN in sql
     assert sql.count("coalesce(r.") == 5  # a missing rate counts as 0
     assert "unnest($rate_models::text[], $rate_input::float8[], $rate_output::float8[]" in sql
     assert "least(coalesce(g.cache_creation_1h_tokens, 0), g.cache_creation_tokens)" in sql  # the cache-split clamp
@@ -2915,7 +2929,7 @@ async def test_the_cost_page_builds_the_token_groups_once_for_the_key_and_the_fl
 
     assert len(recorder.statements) == 1
     assert sql.count("g AS MATERIALIZED (") == 1 and "normalized_model_name" not in sql
-    assert "FROM g LEFT JOIN unnest(" in sql and "GROUP BY g.model_name" in sql
+    assert f"FROM g {_EFFECTIVE_JOIN_HEAD}" in sql and "GROUP BY g.model_name" in sql
     assert sql.count("bool_or(") == 5
     assert "(SELECT count(*) FROM filtered)" in sql and f"ORDER BY sort_key DESC, session_id {_C}" in sql
 
@@ -2929,7 +2943,7 @@ async def test_the_project_page_groups_orders_and_cuts_projects_in_one_statement
     assert len(recorder.statements) == 1
     # One build of the token groups for the cost key and the flags.
     assert sql.count("g AS MATERIALIZED (") == 1 and "normalized_model_name" not in sql
-    assert "FROM g LEFT JOIN unnest(" in sql and sql.count("bool_or(") == 5
+    assert f"FROM g {_EFFECTIVE_JOIN_HEAD}" in sql and sql.count("bool_or(") == 5
     assert "NOT IN (SELECT session_id FROM sel WHERE" not in sql  # Personal-paid sessions count too (EPMCDME-17260)
     assert "nullif(s.project_name, '') AS project_name" in sql
     assert "GROUP BY project_name" in sql
@@ -2938,7 +2952,7 @@ async def test_the_project_page_groups_orders_and_cuts_projects_in_one_statement
     assert "p.project_name IS NOT DISTINCT FROM m.project_name" in sql  # the unattributed project joins too
     # LEFT: a session without spend has no cost key and still counts, so a project without spend stays listed.
     assert "FROM sel s LEFT JOIN (" in sql and "coalesce(k.cost_key, 0::numeric) AS cost_key" in sql
-    assert "strpos(" not in sql and "NULL::text[] AS matched_session_ids" in sql
+    assert "strpos(" not in _without_effective_join(sql) and "NULL::text[] AS matched_session_ids" in sql
     assert "WHERE project_name IS NOT NULL" not in sql  # legacy: the unattributed project is ranked and counted
     assert "ARRAY[]::text[] AS unattributed_session_ids" in sql
     args = recorder.args[0]
@@ -2958,7 +2972,7 @@ async def test_the_drilldown_project_page_ranks_named_projects_only():
     assert "WHERE project_name IS NOT NULL" in sql  # ...nor paged nor counted
     assert "AS unattributed_session_ids" in sql and "m.project_name IS NULL" in sql
     assert "p.project_name = m.project_name" in sql
-    assert "strpos(" not in sql and "NULL::text[] AS matched_session_ids" in sql
+    assert "strpos(" not in _without_effective_join(sql) and "NULL::text[] AS matched_session_ids" in sql
 
 
 @pytest.mark.asyncio
@@ -3070,7 +3084,7 @@ async def test_the_stored_cost_models_come_from_the_stored_arrays_and_the_token_
 
     assert control == SORT_KEYS_ENABLED_SQL and "WHERE rates_version IS NULL LIMIT" in candidates
     assert "SELECT x.session_id, x.models_used FROM session_dims x" in sql  # the arrays ride in the index-only scan
-    assert "JOIN session_dims" not in sql
+    assert "JOIN session_dims" not in _without_effective_join(sql)  # only the price meta of the groups of `live`
     assert "unnest(g.models_used)" in sql and "GROUP BY s.models_used" in sql
     # the token rows are read for S, and for a session `sel` has no stored models of (the request's temp table can
     # be older than S: a session stamped in between is in neither): a probe per such session, not a scan of the window
@@ -3248,8 +3262,9 @@ async def test_funding_rows_read_the_spend_rows_scope(filters):
     f = _flt(**filters)
     sql, args = await _sql_and_args("get_session_funding_costs", f)
     spend_sql, spend_args = await _sql_and_args("get_session_model_costs", f)
-    # the spend rows read the shared token grouping (`SELECT g.* FROM (...)`), the bucket rows `c.session_id` directly
-    head, spend_head = sql.split(" SELECT c.session_id,")[0], spend_sql.split(" SELECT g.* FROM (")[0]
+    # the spend rows read the shared token grouping (`SELECT g.*, <stored cost> FROM (...)`), the bucket rows
+    # `c.session_id` directly
+    head, spend_head = sql.split(" SELECT c.session_id,")[0], spend_sql.split(" SELECT g.*, ")[0]
 
     # the same `sel` (viewer scope, window, filters) and parameters as the spend rows: no read is widened
     assert head.startswith("WITH sel AS (") and "SELECT * FROM (SELECT d.session_id" in head
@@ -3553,3 +3568,106 @@ async def test_the_tools_rollup_read_passes_the_rates_version_and_the_age(monkey
 
     assert await reader.rollup_tools(_flt(), lambda m: m, 60.0) == "served"
     assert seen == {"version": "v9", "max_age_s": 60.0}
+
+
+class _StoredModeRecorder(_ArgsRecorder):
+    """A database whose kill switch is on and whose S is empty, so a read opens the stored form."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        super().__init__()
+        self.enabled = enabled
+
+    async def fetchval(self, *_args):
+        return self.enabled
+
+
+async def _stored_cost_sql(call, enabled: bool = True) -> str:
+    recorder = _StoredModeRecorder(enabled)
+    await call(PostgresCliAnalyticsReader(recorder))  # type: ignore[arg-type]
+    return " ".join(recorder.statements[-1].split())
+
+
+_STORED_COST_READS = {
+    "model_costs": lambda r: r.get_session_model_costs(_flt()),
+    "funding_costs": lambda r: r.get_session_funding_costs(_flt()),
+    "detail_costs": lambda r: r.get_session_detail_model_costs("s1", scope=DETAIL_SCOPE),
+}
+
+
+@pytest.mark.parametrize("read", list(_STORED_COST_READS))
+@pytest.mark.asyncio
+async def test_the_python_priced_reads_select_the_stored_cost_and_status(read):
+    sql = await _stored_cost_sql(_STORED_COST_READS[read])
+
+    assert "m.priced_cost_usd AS stored_cost_usd, m.price_status" in sql
+    assert "session_model_groups" in sql and "NULL::numeric AS stored_cost_usd" not in sql
+    assert "session_model_groups) " not in sql and "IN (SELECT session_id FROM session_model_groups" not in sql
+
+
+@pytest.mark.parametrize("read", ["model_costs", "funding_costs"])
+@pytest.mark.asyncio
+async def test_the_windowed_reads_join_the_stored_groups_to_sel_and_skip_the_stale_sessions(read):
+    sql = await _stored_cost_sql(_STORED_COST_READS[read])
+
+    assert "JOIN sel x ON x.session_id = sm.session_id" in sql  # a join, never `IN (subselect)` (18 s)
+    assert "LEFT JOIN live l ON l.session_id = sm.session_id WHERE l.session_id IS NULL" in sql
+
+
+@pytest.mark.asyncio
+async def test_the_detail_read_skips_the_stored_row_of_a_stale_session():
+    sql = await _stored_cost_sql(_STORED_COST_READS["detail_costs"])
+
+    assert re.search(
+        r"m\.session_id = \$1::text AND m\.model_name = t\.model_name AND NOT \(\$1::text = ANY\(\$\d+::text\[\]\)\)",
+        sql,
+    )
+
+
+@pytest.mark.parametrize("read", list(_STORED_COST_READS))
+@pytest.mark.parametrize("mode", ["switch-off", "read-error"])
+@pytest.mark.asyncio
+async def test_the_python_priced_reads_yield_null_stored_columns_in_fallback_mode(read, mode):
+    if mode == "switch-off":
+        sql = await _stored_cost_sql(_STORED_COST_READS[read], enabled=False)
+    else:  # the plain recorder has no `fetchval`: reading the switch fails
+        recorder = _ArgsRecorder()
+        await _STORED_COST_READS[read](PostgresCliAnalyticsReader(recorder))  # type: ignore[arg-type]
+        sql = " ".join(recorder.statements[-1].split())
+
+    assert "NULL::numeric AS stored_cost_usd, NULL::text AS price_status" in sql
+    assert "session_model_groups" not in sql and "priced_cost_usd" not in sql.replace("AS stored_cost_usd", "")
+
+
+_RATES = [ModelRates(model="m", input=1e-6)]
+_STORED_MONEY_READS = {
+    "cost": lambda r: r.get_cost_money(_flt(), _RATES),
+    "users": lambda r: r.get_users_money_page(_flt(), _RATES, 10, 0),
+    "overview": lambda r: r.get_overview_money(_flt(), _RATES),
+    "efficiency": lambda r: r.get_efficiency_money(_flt(), _RATES),
+    "repositories": lambda r: r.get_repository_ranking(_flt(), False, None, _RATES, 0, 5),
+    "repository_branches": lambda r: r.get_repository_ranking(_flt(), True, None, _RATES),
+    "branches": lambda r: r.get_branch_ranking(_flt(), _RATES),
+    "repository_buckets": lambda r: r.get_repository_buckets(_flt(), None, _RATES, ["a"]),
+    "project_buckets": lambda r: r.get_project_buckets(_flt(), _RATES),
+}
+
+
+@pytest.mark.parametrize("read", list(_STORED_MONEY_READS))
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.asyncio
+async def test_every_money_statement_embeds_the_whole_stored_form_or_the_whole_live_one(read, enabled):
+    """CR-001: each SQL money page runs the exact `priced_groups_cte(stored=...)` text (no per-statement fork of the
+    per-row CASE, no leftover of the other form), and binds `$stale` only for the stored form."""
+    from codemie.repository.cli_analytics.postgres.grouped_cost_sql import priced_groups_cte
+
+    recorder = _StoredModeRecorder(enabled)
+    await _STORED_MONEY_READS[read](PostgresCliAnalyticsReader(recorder))  # type: ignore[arg-type]
+    bound = lambda text: re.sub(r"\$\w+", "$", " ".join(text.split()))  # noqa: E731 - `positional` numbers the names
+    sql = bound(recorder.statements[-1])
+    stored, live = (bound(priced_groups_cte(stored=s)) for s in (True, False))
+
+    assert (stored in sql) is enabled
+    assert (live in sql) is (not enabled)
+    assert ("price_status IN ('priced','partial')" in sql) is enabled
+    if enabled:
+        assert "unnest($::text[]) AS u(session_id)" in sql  # the stale ids are a bound parameter, never inlined

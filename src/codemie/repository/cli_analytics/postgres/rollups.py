@@ -41,6 +41,7 @@ late rows left would replace the totals it kept.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable
@@ -48,14 +49,25 @@ from datetime import date, timedelta
 
 import asyncpg
 
-from codemie.repository.cli_analytics.ports import RatesFor
+from codemie.repository.cli_analytics.ports import ModelRates, RatesFor
 from codemie.repository.cli_analytics.postgres.cost_key_sql import normalized_model_name
+from codemie.repository.cli_analytics.postgres.cost_row_sql import (
+    DAY_MODEL_NAMES_SQL,
+    DAY_PRICING_PARAMS,
+    DAY_PRICING_SQL,
+    PRICE_TOKEN_COLUMNS,
+    SESSION_USAGE_KEY_COLUMNS,
+)
+from codemie.repository.cli_analytics.postgres.cost_key_sql import rates_params
+from codemie.repository.cli_analytics.postgres.price_meta import MAX_BYTES as _PRICE_META_MAX_BYTES
+from codemie.repository.cli_analytics.postgres.session_rates import meta_params, price_meta_enabled, warn_bounded
 from codemie.repository.cli_analytics.postgres.dirty import (
     _CROSS_MIDNIGHT,
     _PROMPT_SUBMIT,
     _TURN_LOG_KINDS,
     USAGE_REQUEST_REACH,
     RollupFamily,
+    touch_user_rollup_days,
 )
 from codemie.repository.cli_analytics.postgres.engine import CLIENT_TIMEOUT_MARGIN_S, AnalyticsPgEngine
 from codemie.repository.cli_analytics.postgres.maintenance import TODAY_UTC_SQL
@@ -85,6 +97,14 @@ from codemie.repository.cli_analytics.postgres.fork_attribution import (
 from codemie.repository.cli_analytics.postgres.hook_row_sql import is_claude_code, names_subagent_session
 from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
 from codemie.repository.cli_analytics.postgres.session_derived import read_classifier_names
+from codemie.repository.cli_analytics.postgres.meta_reprice import (
+    META_LOCK_TIMEOUT_MS,
+    META_REPRICE_BATCH,
+    META_REPRICE_BUDGET_S,
+    META_STATEMENT_TIMEOUT_MS,
+    MetaRepriceResult,
+    MetaRepriceSweep,
+)
 from codemie.repository.cli_analytics.postgres.session_sort_keys import (
     derive_session_sort_keys,
     unstamp_session_sort_keys,
@@ -771,11 +791,57 @@ _TOTALS_ROWS = f"""SELECT k.session_id, k.day, {_bounded("e.item->>'model'")}, {
     WHERE k.kinds & {_USAGE} <> 0 AND jsonb_typeof(e.item) = 'object'
       AND {_totals_are_a_source("v.session_id", "v.agent_id")}"""
 
+# The stored day costs of the session_usage rows a recompute is about to replace (EPMCDME-17196, Stage B): the usage
+# keys' own days and the subagent totals rows of their sessions on any day. The rebuild INSERT joins them back, so a
+# row whose six price token columns come out unchanged keeps its cost and status. Transaction-scoped like _KEYS.
+_USAGE_OLD = "_cli_session_usage_old"
+_USAGE_KEY_COLUMNS = SESSION_USAGE_KEY_COLUMNS  # one list with the day pass (cost_row_sql), pinned to the migration
+_CREATE_USAGE_OLD = (
+    f"CREATE TEMP TABLE IF NOT EXISTS {_USAGE_OLD} (session_id text, day date, model text, speed text, "
+    "inference_geo text, scope_kind text, scope_name text, agent_id text, "
+    + ", ".join(f"{c} bigint" for c in PRICE_TOKEN_COLUMNS)
+    + ", priced_cost_usd numeric(20, 9), price_status text, "
+    f"PRIMARY KEY ({', '.join(_USAGE_KEY_COLUMNS)})) ON COMMIT DELETE ROWS"
+)
+_OLD_COLUMNS = (*_USAGE_KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status")
+_COPY_USAGE_OLD = f"""INSERT INTO {_USAGE_OLD} ({", ".join(_OLD_COLUMNS)})
+    SELECT {", ".join(f"u.{c}" for c in _OLD_COLUMNS)}
+    FROM session_usage u
+    WHERE u.session_id IN (SELECT session_id FROM {_KEYS} WHERE kinds & {_USAGE} <> 0)
+      AND (EXISTS (SELECT 1 FROM {_KEYS} k
+                   WHERE k.session_id = u.session_id AND k.day = u.day AND k.kinds & {_USAGE} <> 0)
+           OR u.attrs->>'token_source' = 'subagent_usage')"""
+_USAGE_COLUMNS = (
+    *_USAGE_KEY_COLUMNS,
+    "input_tokens",
+    "cache_creation_5m_tokens",
+    "cache_creation_1h_tokens",
+    "cache_read_tokens",
+    "output_tokens",
+    "api_calls",
+    "source_cost_usd",
+    "cache_creation_tokens",
+    "thinking_tokens",
+    "web_search_requests",
+    "web_fetch_requests",
+    "api_duration_ms",
+    "ttft_ms_sum",
+    "attrs",
+)
+# The key columns are all NOT NULL (the primary key; the rebuild stores an unknown value as ''), so they join with a
+# plain `=`: `IS NOT DISTINCT FROM` is neither hashable nor mergeable and would turn this join into a nested loop over
+# the whole batch. The token columns are nullable, hence null-safe. A test pins the key list to the migration.
+_KEEP_OLD_COST = " AND ".join(
+    [f"o.{c} = a.{c}" for c in _USAGE_KEY_COLUMNS] + [f"o.{c} IS NOT DISTINCT FROM a.{c}" for c in PRICE_TOKEN_COLUMNS]
+)
+
 # session_usage, per (day, session): the key day's rows are replaced from the
 # requests, plus the subagent totals that are a token source. `api_calls` counts request groups, or
 # takes usage[].api_calls; thinking_tokens is part of output_tokens and is never added to it. A sum
 # that does not fit its int column (api_calls, the two web request counts) is NULL, never an error.
 _SESSION_USAGE = [
+    # First: the old costs, before either DELETE below removes the rows that carry them.
+    _COPY_USAGE_OLD,
     # Totals rows that are no longer a token source, or whose agent's latest event with totals lies on
     # another day, are deleted on whatever day they are; nothing is ever inserted on another day.
     f"""DELETE FROM session_usage t USING (SELECT DISTINCT session_id FROM {_KEYS} WHERE kinds & {_USAGE} <> 0) k
@@ -785,10 +851,9 @@ _SESSION_USAGE = [
     *_replace_daily(
         "session_usage",
         _USAGE,
-        f"""(session_id, day, model, speed, inference_geo, scope_kind, scope_name, agent_id, input_tokens,
-             cache_creation_5m_tokens, cache_creation_1h_tokens, cache_read_tokens, output_tokens, api_calls,
-             source_cost_usd, cache_creation_tokens, thinking_tokens, web_search_requests, web_fetch_requests,
-             api_duration_ms, ttft_ms_sum, attrs)
+        f"""({", ".join(_USAGE_COLUMNS)}, priced_cost_usd, price_status)
+        SELECT {", ".join(f"a.{c}" for c in _USAGE_COLUMNS)}, o.priced_cost_usd, o.price_status
+        FROM (
         SELECT x.session_id, x.day, coalesce(x.model, ''), coalesce(x.speed, ''), coalesce(x.inference_geo, ''),
                coalesce(x.scope_kind, ''), coalesce(x.scope_name, ''), coalesce(x.agent_id, ''),
                sum(x.input_tokens), sum(x.cache_5m), sum(x.cache_1h), sum(x.cache_read_tokens), sum(x.output_tokens),
@@ -814,7 +879,9 @@ _SESSION_USAGE = [
              cache_1h, cache_read_tokens, output_tokens, api_calls, cost_usd, cache_creation_tokens, thinking_tokens,
              web_search_requests, web_fetch_requests, duration_ms, ttft_ms, totals, otel)
         GROUP BY x.session_id, x.day, coalesce(x.model, ''), coalesce(x.speed, ''), coalesce(x.inference_geo, ''),
-                 coalesce(x.scope_kind, ''), coalesce(x.scope_name, ''), coalesce(x.agent_id, '')""",
+                 coalesce(x.scope_kind, ''), coalesce(x.scope_name, ''), coalesce(x.agent_id, '')
+        ) a ({", ".join(_USAGE_COLUMNS)})
+        LEFT JOIN {_USAGE_OLD} o ON {_KEEP_OLD_COST}""",
     ),
 ]
 
@@ -895,6 +962,11 @@ _ENV_EVENT = "agent.session.env"
 _GIT_EVENT = "agent.git.snapshot"
 _SUMMARY_EVENT = "agent.session.summary"
 _USAGE_EVENT = "agent.usage.request"  # stored in usage_requests; its common fields are in its attrs
+# A `price_meta` stored by a pod without the ingest validation (or before it) is picked only when its text is not
+# oversized. jsonb prints a space after every `:` and `,`, so its text is longer than the compact JSON the ingest
+# check measures (`price_meta.MAX_BYTES`); the bound has twice that room, so no meta the ingest accepts is dropped
+# here. The prices themselves are not re-checked in SQL: the reader of the value validates it again.
+_PRICE_META_MAX_TEXT = 2 * _PRICE_META_MAX_BYTES
 
 # Latest-value columns filled from a field of the same name in the events' attrs, by the events that
 # carry it. Common fields come from any event; the typed hook columns (effort, permission_mode, ...)
@@ -906,7 +978,16 @@ _ENV_TEXT = ("provider", "api_host", "configured_model", "output_style", "os", "
              "hostname_hash")  # fmt: skip
 _GIT_EVENTS = (_SESSION_EVENT, _GIT_EVENT)
 _GIT_TEXT = ("git_email", "codemie_cli_email", "os_user", "git_head_start", "git_head_end")
-_VALUE_KEYS = (*_COMMON_TEXT, "schema_version", *_ENV_TEXT, "plugins", "mcp_servers", *_GIT_TEXT, "git_commits")
+_VALUE_KEYS = (
+    *_COMMON_TEXT,
+    "schema_version",
+    *_ENV_TEXT,
+    "plugins",
+    "mcp_servers",
+    *_GIT_TEXT,
+    "git_commits",
+    "price_meta",
+)
 
 # session_dims.attrs takes the column-less fields of these events (and the client's identity_source,
 # which does not decide the rank). A field named like a column of session_dims, an envelope field or a
@@ -926,6 +1007,7 @@ _SESSION_DIMS_COLUMNS = (
     "permission_mode", "git_head_start", "git_head_end", "organization_id", "account_uuid", "account_id",
     "otel_user_id", "terminal_type", "sources", "attrs", "client_versions", "compactions", "plugins", "mcp_servers",
     "git_commits", "tool_results", "schema_version", "activity_started_at", "summary_ts", "session_title",
+    "price_meta", "price_meta_key",
 )  # fmt: skip
 _NOT_ATTRS = (*_SESSION_DIMS_COLUMNS, "type", "timestamp", "session_id", "prompt_id", "event_id",
               "counters_source", "tool_counters", "summary_state", "summary_reported",
@@ -1009,6 +1091,9 @@ _LATEST_FIELD = f"""(e.key = ANY({_text_array((*_COMMON_TEXT, "identity_source")
                OR (r.event_type = ANY({_text_array(_GIT_EVENTS)})
                    AND ((e.key = ANY({_text_array(_GIT_TEXT)}) AND {_is_string("e.value")})
                         OR (e.key = 'git_commits' AND jsonb_typeof(e.value) = 'array')))
+               OR (e.key = 'price_meta' AND jsonb_typeof(e.value) = 'object'
+                   AND octet_length(e.value::text) <= {_PRICE_META_MAX_TEXT}
+                   AND r.event_type = ANY({_text_array((_SUMMARY_EVENT, _USAGE_EVENT))}))
                OR (r.event_type = ANY({_text_array(_ATTRS_EVENTS)}) AND e.key <> ALL({_text_array(_NOT_ATTRS)}))"""
 
 _LATEST_VALUES = f"""SELECT jsonb_object_agg(x.key, x.value) AS v
@@ -1508,6 +1593,16 @@ _SESSION_DIMS_VALUES: tuple[tuple[str, str], ...] = (
     ("plugins", "lv.v->'plugins'"),
     ("mcp_servers", "lv.v->'mcp_servers'"),
     ("git_commits", "lv.v->'git_commits'"),
+    ("price_meta", "lv.v->'price_meta'"),
+    # The version of the stored prices: only the models' prices count, not source_date. jsonb prints sorted keys and
+    # normalised numbers, so equal prices give an equal key. Written with the meta it comes from; NULL without one.
+    # A meta without `models` is a meta with no prices (`{}`), so it still gets a key of its own: a NULL would never
+    # overwrite the key of the meta it replaced.
+    (
+        "price_meta_key",
+        "CASE WHEN jsonb_exists(lv.v, 'price_meta') "
+        "THEN left(md5(coalesce(lv.v->'price_meta'->'models', '{}'::jsonb)::text), 16) END",
+    ),
     ("effort", _latest_typed("effort")),
     ("permission_mode", _latest_typed("permission_mode")),
     *((c, _otel_session_text(k)) for k, c in _OTEL_SESSION_COLUMNS),
@@ -2222,17 +2317,6 @@ _LOAD_KEYS = f"INSERT INTO {_KEYS} SELECT * FROM unnest($1::date[], $2::text[], 
 # Every claimed row is locked first, in (day, session_id) order: the order in which ingest
 # upserts them, so the two cannot deadlock. A row an open ingest has marked again is locked
 # once that ingest commits, and the next two statements see its new version.
-# One more recompute on the start day of each of the sessions (`$1`): the user rollup (`user_rollup`) rebuilds a day
-# whose `touched` differs from the `built_touched` its build recorded. A day without a state row gets one the rollup
-# job reads as never built (no rates version). In day order, so two transactions take the row locks the same way.
-_TOUCH_USER_ROLLUP_DAYS = """
-INSERT INTO user_rollup_day_state (start_day, sessions, active, last_sum, cost_sum, ident_sum, class_sum,
-                                   rates_version, touched)
-SELECT x.day, 0, 0, 0, 0, 0, 0, '', 1
-FROM (SELECT DISTINCT (started_at AT TIME ZONE 'UTC')::date AS day
-      FROM session_dims WHERE session_id = ANY($1::text[]) AND started_at IS NOT NULL) x
-ORDER BY x.day
-ON CONFLICT (start_day) DO UPDATE SET touched = user_rollup_day_state.touched + 1"""
 _MAX_UNTOUCHED = 10_000  # sessions kept for the next mark after a failed one
 
 _LOCK_CLAIMED_KEYS = f"""
@@ -2440,11 +2524,47 @@ GROUP BY 1, 2
 HAVING bit_or(kinds) & $3 <> 0
 ORDER BY 1, 2
 ON CONFLICT (day, session_id) DO UPDATE
-    SET kinds = r.kinds | EXCLUDED.kinds, version = r.version + 1"""
+    SET kinds = r.kinds | EXCLUDED.kinds, version = r.version + 1"""  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+
+
+async def _day_model_names(
+    conn: asyncpg.Connection, keys: list[asyncpg.Record], sessions: list[str]
+) -> list[str] | None:
+    """The raw model names of the day rows this batch rewrote, for the rates; None when there is none to price
+    or the read failed (then the day pass is skipped: with a name missing from the rates a row would be frozen
+    as unpriced). In a savepoint of its own: a failure must not abort the sort-key savepoint. The read is bounded by
+    the refresh's client timeout; when it runs out the savepoint is rolled back and the read counts as failed."""
+    if not any(k["kinds"] & _USAGE for k in keys):
+        return None
+    try:
+        async with asyncio.timeout(_REFRESH_CLIENT_TIMEOUT_S), conn.transaction():
+            rows = await conn.fetch(DAY_MODEL_NAMES_SQL, sessions)
+    except Exception as exc:  # noqa: BLE001 - nothing here may fail the rollup; the error is logged
+        logger.warning(f"cli_analytics: day rows not priced, their model names could not be read: {exc!r}")
+        return None
+    return [r["model_name"] for r in rows]
+
+
+async def _price_day_rows(conn: asyncpg.Connection, rates: dict[str, ModelRates], meta_enabled: bool) -> None:
+    """Store the cost of the day rows the batch rewrote (those still without a status), at the rates the group
+    write used (a session's price meta for the models it lists, with the batch's switch `meta_enabled`). A nested
+    savepoint, inside the sort-key one: a failure is logged and rolls back this statement only, so the group costs and
+    the sort keys of the batch stay and stay stamped; the rows keep a NULL status and are priced live as before. The
+    meta entries the bound sent back to the catalog are logged once for the batch, as counts."""
+    params = {**rates_params(list(rates.values())), **meta_params(meta_enabled)}
+    try:
+        async with asyncio.timeout(_REFRESH_CLIENT_TIMEOUT_S), conn.transaction():
+            row = await conn.fetchrow(DAY_PRICING_SQL, *(params[name] for name in DAY_PRICING_PARAMS))
+    except Exception as exc:  # noqa: BLE001 - nothing here may fail the rollup; the error is logged
+        logger.warning(f"cli_analytics: the cost of the rewritten day rows was not stored: {exc!r}")
+        return
+    if row is not None:
+        warn_bounded(int(row["bounded_rows"] or 0), int(row["bounded_sessions"] or 0))
 
 
 class RollupRefresher:
-    def __init__(
+    # The refresher's settings, the sweep's limits keyword-only.
+    def __init__(  # noqa: PLR0913
         self,
         engine: AnalyticsPgEngine,
         batch_size: int,
@@ -2453,8 +2573,16 @@ class RollupRefresher:
         clock: Callable[[], date] | None = None,
         lock_timeout_ms: int = _LOCK_TIMEOUT_MS,
         classify: Callable[[list[str]], str] | None = None,
+        *,
+        meta_reprice_budget_s: float = META_REPRICE_BUDGET_S,
+        meta_reprice_batch: int = META_REPRICE_BATCH,
+        meta_statement_timeout_ms: int = META_STATEMENT_TIMEOUT_MS,
+        meta_lock_timeout_ms: int = META_LOCK_TIMEOUT_MS,
     ) -> None:
         """`raw_retention_days` enables dropping keys past raw retention; `clock` defaults to the database's date.
+
+        `meta_reprice_*`, `meta_statement_timeout_ms`, `meta_lock_timeout_ms`: the price meta sweep's limits
+        (`meta_reprice.MetaRepriceSweep`), run after every `refresh`.
 
         `classify` labels a session's delivery framework from its skill names (the service layer's
         classify_delivery_framework); without it session_dims.delivery_framework is not written.
@@ -2471,6 +2599,12 @@ class RollupRefresher:
         self._rates_version: Callable[[], str] | None = None
         self._flagged = False  # the last step left keys to take one at a time
         self._drained = False  # the last step claimed a short batch: nothing else is due
+        self.meta_sweep = MetaRepriceSweep(
+            budget_s=meta_reprice_budget_s,
+            batch_size=meta_reprice_batch,
+            statement_timeout_ms=meta_statement_timeout_ms,
+            lock_timeout_ms=meta_lock_timeout_ms,
+        )
 
     def set_rates(self, current_version: Callable[[], str] | None, rates: RatesFor | None) -> None:
         """Hand in the current catalog rates version and the `RatesFor` callable the stored session sort keys are
@@ -2521,8 +2655,8 @@ class RollupRefresher:
         if not sessions:
             return
         try:
-            async with conn.transaction():
-                await conn.execute(_TOUCH_USER_ROLLUP_DAYS, sessions, timeout=timeout)
+            async with asyncio.timeout(timeout), conn.transaction():
+                await touch_user_rollup_days(conn, sessions)
             self._untouched = set()
         except Exception as exc:  # noqa: BLE001 - nothing here may fail the rollup; the error is logged
             self._untouched = set(sessions[:_MAX_UNTOUCHED])
@@ -2535,6 +2669,7 @@ class RollupRefresher:
             await conn.execute(self._lock_timeout, timeout=timeout)
             await conn.execute(_CREATE_KEYS, timeout=timeout)
             await conn.execute(_CREATE_REQUESTS, timeout=timeout)
+            await conn.execute(_CREATE_USAGE_OLD, timeout=timeout)
             await conn.execute(
                 _LOAD_KEYS,
                 [k["day"] for k in keys],
@@ -2605,7 +2740,28 @@ class RollupRefresher:
         already_read = {k["session_id"] for k in keys if k["kinds"] & _SESSION_KEY_BITS}
         rest = [s for s in sessions if s not in already_read]
         all_names = {**await read_classifier_names(conn, rest, timeout), **names}
-        await derive_session_sort_keys(conn, sessions, all_names, self._rates, version, timeout)
+        day_names = await _day_model_names(conn, keys, sessions)
+        async with asyncio.timeout(timeout):
+            meta_enabled = await price_meta_enabled(conn)  # once for the batch: the groups and the day rows
+        resolved: dict[str, ModelRates] = {}
+
+        def rates_of(model_names: list[str]) -> dict[str, ModelRates]:
+            resolved.update(self._rates(model_names))
+            return resolved
+
+        await derive_session_sort_keys(
+            conn,
+            sessions,
+            all_names,
+            rates_of,
+            version,
+            timeout,
+            price_now=True,
+            extra_names=day_names or (),
+            meta_enabled=meta_enabled,
+        )
+        if day_names is not None:
+            await _price_day_rows(conn, resolved, meta_enabled)
         return True
 
     async def _timed_out(self, conn: asyncpg.Connection, key: asyncpg.Record, error: Exception) -> None:
@@ -2674,7 +2830,19 @@ class RollupRefresher:
                 break
         if total:
             logger.debug("cli_analytics: refreshed %d rollup keys in %.2fs", total, time.monotonic() - started)
+        if self._rates is not None and self._rates_version is not None:
+            await self.meta_sweep.after_refresh(conn, self._rates, self._rates_version())
         return total
+
+    async def _reprice_meta_sessions(
+        self, conn: asyncpg.Connection, *, budget_s: float, batch_size: int
+    ) -> MetaRepriceResult:
+        """One run of the price meta sweep with the refresher's rates (`MetaRepriceSweep.run`)."""
+        if self._rates is None or self._rates_version is None:
+            return MetaRepriceResult()
+        return await self.meta_sweep.run(
+            conn, self._rates, self._rates_version(), budget_s=budget_s, batch_size=batch_size
+        )
 
     async def mark_dirty(
         self, first_day: date, last_day: date, conn: asyncpg.Connection | None = None, mask: int = _ALL_BITS
@@ -2729,6 +2897,7 @@ class RollupRefresher:
 _TRIGGER_BITS: dict[str, int] = {
     "_cli_requests": _LOG | _USAGE,  # the per-recompute requests of cost_daily and session_usage*
     "cost_daily": _LOG,
+    "_cli_session_usage_old": _USAGE,  # the copy of the old day costs before the session_usage rebuild
     "session_usage": _USAGE,
     "session_usage_hourly": _USAGE,
     "lines_daily": _METRICS | _SPANS,

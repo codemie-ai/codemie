@@ -358,7 +358,7 @@ def test_server_settings_pin_schema_memory_timeouts_and_turn_jit_off():
 
     assert s.server_settings() == {
         "search_path": "analytics_x",
-        "application_name": "codemie-cli-analytics/sort-keys",
+        "application_name": "codemie-cli-analytics/g3",
         "work_mem": "64MB",
         "statement_timeout": "1234",
         # Measured at x3: JIT compiled ~760 functions (one set per partition) for a 3 ms session

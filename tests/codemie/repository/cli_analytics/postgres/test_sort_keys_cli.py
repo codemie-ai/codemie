@@ -207,3 +207,25 @@ async def test_status_reports_the_sessions_switch_and_the_groups_line_without_th
 
     assert "sessions: enabled=True operator_disabled=False" in text
     assert "model groups: pending=12 never_valid=3 enabled=False operator_disabled=True" in text
+
+
+# ── mark-partial-reprice (EPMCDME-17196, AR-7) ───────────────────────────────────────────────────────────────────────
+
+
+def test_mark_partial_reprice_batches_5000_sessions_by_default_and_refuses_a_batch_of_zero(capsys) -> None:
+    assert _parse("mark-partial-reprice").batch == 5_000
+    assert _parse("mark-partial-reprice", "--batch", "10").batch == 10
+    with pytest.raises(SystemExit):
+        _parse("mark-partial-reprice", "--batch", "0")
+    assert "must be greater than 0" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_mark_partial_reprice_runs_under_the_lock_without_rates_and_reports_the_count() -> None:
+    work = AsyncMock(return_value=MagicMock(marked=4, batches=2, duration_s=0.5, wal_bytes=10))
+
+    with patch.object(sort_keys_cli.price_meta_switch, "mark_partial_reprice", work):
+        text = await sort_keys_cli.run(_engine_with_lock(), _parse("mark-partial-reprice", "--batch", "3"))
+
+    assert text.startswith("mark-partial-reprice: 4 sessions marked in 2 batches")
+    assert work.await_args.args[1] == 3

@@ -73,7 +73,8 @@ def _redraw_after_fork() -> None:
     _held = False
 
 
-os.register_at_fork(after_in_child=_redraw_after_fork)
+if hasattr(os, "register_at_fork"):  # absent on Windows, where a worker is never forked
+    os.register_at_fork(after_in_child=_redraw_after_fork)
 
 
 def holds_lock() -> bool:

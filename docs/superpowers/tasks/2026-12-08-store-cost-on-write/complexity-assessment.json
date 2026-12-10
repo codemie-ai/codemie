@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Store priced_cost_usd and price_status in session_usage and session_model_groups when the CLI-analytics rollup refresher recomputes a session, priced at the current catalog and frozen afterwards.",
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the _SESSION_USAGE day rebuild and RECOMPUTE list in rollups.py, mg_upsert in SORT_KEYS_SQL (session_sort_keys.py), new cost/status SQL builders next to cost_key_sql, and the delivery of rates to the day rebuild. Backfill, reprice and the CLI all share mg_upsert. A price_status mapping is a new abstraction." },
+    { "dimension": "requirements_clarity", "reason": "The freeze rule contradicts the whole-day delete and re-insert in _replace_daily. A recompute with unchanged tokens and a backfill.py re-run both rewrite the day, and the old cost is gone at the DELETE. Six open design questions remain: how rates reach the parameterless unguarded day statement, status vocabulary, the catalog used for new group rows from backfill, the NULL-vs-keep behaviour on failure, which model name prices a day row, and whether backfill.py counts as backfill." },
+    { "dimension": "technical_risk", "reason": "These are the first stored values that depend on the catalog, and they are money values with no price history. The closest pattern is the savepoint-isolated sort-key write, which does not cover the day-row INSERT in the main transaction, so a pricing failure there could reject or drop keys. Day rows and group rows can disagree: clamp scope, rounding, row set and route names. Failure and empty-catalog behaviour differs between the two tables. The ACs list specific edge cases (cache split, totals-only rows, Bedrock route, unpriced model, NULL tokens) and no existing test prices a session_usage row, so Technical Risk is bumped. Two pinned tests assert the opposite behaviour and must be rewritten. Old pods in a rolling deploy write NULL costs." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: the closest pattern (savepoint-isolated sort-key write) does not cover the day-row write, and the ACs enumerate edge cases with no existing test template",
+    "Requirements Clarity bumped: the freeze requirement conflicts with the delete and re-insert shape of the day rebuild, and the design is unmade",
+    "Touches the shared SORT_KEYS_SQL choke point used by the refresher, backfill, reprice and the CLI"
+  ],
+  "split_recommendation": null
+}

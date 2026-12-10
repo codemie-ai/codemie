@@ -89,6 +89,7 @@ from codemie.service.analytics.dashboard_cache import (
 )
 from codemie.service.analytics.handlers.coding_agent_pricing import (
     CatalogPricer,
+    MetaModels,
     model_rates_for,
     normalize_model,
     unpriced_display_names,
@@ -684,6 +685,34 @@ def _dashboard_buckets(route_rows: list[dict], billed_rows: list[dict]) -> dict[
         [group(row, "funding_route") for row in route_rows],
         [group(row, "personal_billed") for row in billed_rows],
     )
+
+
+async def _flagged_unpriced(
+    repo: CliAnalyticsReader,
+    f: LocalAnalyticsFilter,
+    flags: list[tuple[str, tuple[bool, ...]]] | None,
+    rates: list[ModelRates] | None = None,
+) -> list[str]:
+    """The window's unpriced spend models from the per-model kind `flags`, at the sessions' effective rates.
+
+    The flags carry no session, so `CatalogPricer.unpriced_from_flags` judges at the catalog alone. A model it lists
+    may still be priced by a session's price meta (a model the catalog lacks, or lacks a used kind's rate for), which
+    session detail, the money pages (`priced_groups.unpriced`) and the funding buckets all count as priced. Only those
+    candidates are settled: the models of the money statement's own unpriced rows (same rate join, AR-2 bound and
+    stored groups as the money pages) are kept. No candidate: no statement. With the price meta switch off the
+    statement prices at the catalog, so it keeps every candidate. `rates` are the window's catalog rates when the
+    caller already resolved them. Runs inside the caller's `bounded()` block."""
+    if not flags:
+        return []
+    candidates = CatalogPricer().unpriced_from_flags(flags)
+    if not candidates:
+        return []
+    if rates is None:
+        rates = [model_rates_for(model) for model in await repo.get_cost_models(f)]
+    money = await repo.get_cost_money(f, rates, buckets=False)
+    total = next(iter(money.groups.get(G_TOTAL, [])), None)
+    unpriced = set(total.unpriced_models) if total is not None else set()
+    return [model for model in candidates if model in unpriced]
 
 
 def _money(rows: list[dict]) -> tuple[dict, dict[str, Any], CatalogPricer]:
@@ -1752,9 +1781,9 @@ class LocalAnalyticsHandler:
             )
             pricer.record_unpriced(unpriced_display_names(rollup.unpriced_models))
         else:
-            read, model_flags = await self._projects_live(f, page, per_page, search)
+            read, window_unpriced = await self._projects_live(f, page, per_page, search)
             # metadata.unpriced_models covers the window's spend models, not only the page's.
-            pricer.record_unpriced_from_flags(model_flags)
+            pricer.record_unpriced(window_unpriced)
 
         page_rows = _project_page_rows(read, include_branches)
         window_buckets = _buckets_by_key(read.window_rows, lambda _b: "").get("", _empty_buckets())
@@ -1784,10 +1813,11 @@ class LocalAnalyticsHandler:
             # The window's buckets cover every matching session: the whole window without a search.
             window = f if result.matched_session_ids is None else f.restricted_to(result.matched_session_ids)
             window_rows = await repo.get_project_buckets(window, rates, by_project=False)
+            window_unpriced = await _flagged_unpriced(repo, f, result.model_flags, rates)
         read = _ProjectsRead(
             result.total, result.project_names, groups, project_buckets, repository_buckets, window_rows
         )
-        return read, result.model_flags
+        return read, window_unpriced
 
     @staticmethod
     def _drilldown_from_rollup(
@@ -1826,13 +1856,14 @@ class LocalAnalyticsHandler:
             page_session_ids = [*result.session_ids, *result.unattributed_session_ids]
             totals = await repo.get_project_totals(f.restricted_to(page_session_ids), rates) if page_session_ids else []
             funding_costs = await repo.get_session_funding_costs(window)
+            window_unpriced = await _flagged_unpriced(repo, f, result.model_flags, rates)
         pagination = _pagination(page, per_page, result.total)
         project_rows = [_project_total_row(row) for row in totals]
         position = {name: index for index, name in enumerate(result.project_names)}
         project_rows.sort(key=lambda p: position.get(p["project_name"], len(position)))
         # The pricer holds the window's unpriced spend models (the flags), not only the page's.
         pricer = CatalogPricer()
-        pricer.record_unpriced_from_flags(result.model_flags)
+        pricer.record_unpriced(window_unpriced)
         priced = price_bucket_rows(funding_costs)
         # Each project reads only its own sessions' rows through one index of the window's rows (as the estimates and
         # the project's own pricing: the page's sessions are the project's, so its amount is priced from them).
@@ -1996,14 +2027,15 @@ class LocalAnalyticsHandler:
             flags, total, page_ids = await self._read_window(
                 repo, f, page, per_page, sort_by, search, framework, is_unattributed
             )
+            # Whole filtered window, only where the request already read it (the cost sort, the framework filter),
+            # settled at the sessions' effective rates (a price meta can price a model the catalog does not).
+            window_unpriced = await _flagged_unpriced(repo, f, flags)
             details = None
             if page_ids:
                 # The window statements ran on the one connection; only the detail statements use a second one.
                 async with repo.widened() as wide:
                     details = await self._read_details(wide, f.restricted_to(page_ids), page_ids, is_unattributed)
-        if flags is not None:
-            # Whole filtered window, only where the request already read it (the cost sort, the framework filter).
-            pricer.record_unpriced_from_flags(flags)
+        pricer.record_unpriced(window_unpriced)
         if not page_ids:
             return {"sessions": [], "page": page, "per_page": per_page, "total": total}, pricer, None
         cost_facts, turns_rows, success_rows, lines_rows, session_model_rows, skill_rows = details
@@ -2083,10 +2115,12 @@ class LocalAnalyticsHandler:
                 }
             )
 
-        events = [self._session_event(r, pricer) for r in event_rows]
+        # the session's price meta (switch-gated in the statement): every money value of the detail prices with it
+        session_meta = meta.get("price_meta_models")
+        events = [self._session_event(r, pricer, session_meta) for r in event_rows]
 
-        dispatch_rows = [{**row, "cost_usd": dispatch_money(pricer, row)} for row in dispatch_rows]
-        money = price_session_models(model_cost_rows, pricer)
+        dispatch_rows = [{**row, "cost_usd": dispatch_money(pricer, row, session_meta)} for row in dispatch_rows]
+        money = price_session_models(model_cost_rows, pricer, session_meta)
         cost_usd = money.total
         crc = money.cache_read
 
@@ -2133,7 +2167,7 @@ class LocalAnalyticsHandler:
             "cache_read_tokens": cache_read,
             "cache_creation_tokens": cache_creation,
             "cost_usd": cost_usd,
-            "cost_available": cost_available(model_cost_rows, pricer),
+            "cost_available": cost_available(model_cost_rows, pricer, session_meta),
             **money.session_pricing(),  # the detail's rows are this one session's
             "net_lines": _nnet(lines_added, lines_removed),
             "bloat_pct": _pct(crc, cost_usd),
@@ -2156,9 +2190,10 @@ class LocalAnalyticsHandler:
         return detail, unpriced_display_names(pricer.unpriced), pricer.catalog_source
 
     @staticmethod
-    def _session_event(row: dict[str, Any], pricer: CatalogPricer) -> dict[str, Any]:
+    def _session_event(row: dict[str, Any], pricer: CatalogPricer, meta_models: MetaModels = None) -> dict[str, Any]:
         """One timeline event. An `api_request` and a `subagent_totals` event (the totals of a subagent that has no
-        request of its own) carry tokens and catalog money; a `tool_call` carries none."""
+        request of its own) carry tokens and money at the session's effective rates (`meta_models`, its price meta);
+        a `tool_call` carries none."""
         event_type = _s(row.get("event_type"))
         has_usage = event_type in ("api_request", "subagent_totals")
         return {
@@ -2170,7 +2205,7 @@ class LocalAnalyticsHandler:
             "cache_read_tokens": _i(row.get("cache_read_tokens")) if has_usage else None,
             "cache_creation_tokens": _i(row.get("cache_creation_tokens")) if has_usage else None,
             "reasoning_tokens": _i(row.get("reasoning_tokens")) if row.get("reasoning_tokens") is not None else None,
-            "cost_usd": pricer.price(_s(row.get("model_name")), token_counts(row)) if has_usage else None,
+            "cost_usd": pricer.price(_s(row.get("model_name")), token_counts(row), meta_models) if has_usage else None,
             "tool_name": _s(row.get("tool_name")) or None,
         }
 

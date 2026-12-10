@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 16,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Alembic migration adds five nullable columns to large session tables with guarded DO-block ALTERs under a 5s lock_timeout, and a new price_meta validator handles untrusted CLI input (type, finiteness, size cap 16 KiB, drop-with-count-only warning). No exact precedent for the validator; many enumerated edge cases covered by new parameterized tests." },
+    { "dimension": "file_change_estimate", "reason": "16 files per diffstat maps to XXL, but only 3 source files and 1 migration changed; 2 are guides and 10 are test files (mostly small updates to existing migration tests, 2 to 3 new test modules)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk scored L: schema change on production tables plus validation of untrusted input"
+  ],
+  "split_recommendation": null
+}
