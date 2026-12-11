@@ -21,6 +21,7 @@ from uuid import UUID
 import pytest
 
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.repository.application_repository import CliAnalyticsFilter, ProjectListFilters, ProjectListPage
 from codemie.service.project.project_visibility_service import ProjectVisibilityService
 
 
@@ -66,12 +67,17 @@ class TestProjectVisibilityService:
             chargeback_attribution="project",
         )
         cost_center = SimpleNamespace(name="Cost Center A")
+        filters = ProjectListFilters(
+            search="proj",
+            cli_analytics=CliAnalyticsFilter(enabled=False, global_view=False, project_names=frozenset({"proj-a"})),
+        )
+        paging = ProjectListPage(page=0, per_page=20, include_counters=True)
 
         with (
             patch(
                 "codemie.service.project.project_visibility_service.application_repository.list_visible_projects_paginated",
                 return_value=([project], 1),
-            ),
+            ) as repo_list,
             patch(
                 "codemie.service.project.project_visibility_service.application_repository.get_project_member_counts_bulk",
                 return_value={"proj-a": (2, 1)},
@@ -89,13 +95,12 @@ class TestProjectVisibilityService:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=False,
-                search="proj",
-                page=0,
-                per_page=20,
-                include_counters=True,
-                cost_center_ids=None,
+                filters=filters,
+                paging=paging,
             )
 
+        assert repo_list.call_args.kwargs["filters"] is filters
+        assert repo_list.call_args.kwargs["paging"] is paging
         assert total_count == 1
         assert result == [
             {

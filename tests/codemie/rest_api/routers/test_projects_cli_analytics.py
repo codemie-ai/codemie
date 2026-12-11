@@ -23,6 +23,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from codemie.rest_api.routers.projects._list_query import ProjectListQuery
 from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.project import (
@@ -144,16 +145,19 @@ async def test_list_exposes_value_only_to_viewers(label):
     }
     with patch("codemie.rest_api.routers.projects.crud._list_projects_sync", return_value=([row], 1)):
         result = await list_projects(
-            search=None,
-            page=0,
-            per_page=20,
-            include_counters=False,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order="asc",
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=20,
+                include_counters=False,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order="asc",
+            ),
             user=user,
         )
 
@@ -399,3 +403,39 @@ def test_create_with_field_by_ordinary_user_is_403_before_any_mutation(real_crea
     assert exc.value.code == 403
     real_create_service.create.assert_not_called()
     assert user.admin_project_names == []
+
+
+async def _call_list(user, **overrides):
+    query = ProjectListQuery(include_counters=False, **overrides)
+    with patch("codemie.rest_api.routers.projects.crud._list_projects_sync", return_value=([], 0)) as sync:
+        await list_projects(query=query, user=user)
+    return sync.call_args.kwargs
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", [True, False])
+async def test_list_forwards_the_filter_value_verbatim(value):
+    kwargs = await _call_list(make_user("admin"), cli_analytics_enabled=value)
+
+    assert kwargs["filters"].cli_analytics.enabled is value
+
+
+@pytest.mark.anyio
+async def test_list_without_the_param_passes_no_filter():
+    kwargs = await _call_list(make_user("admin"), cli_analytics_enabled=None)
+
+    assert kwargs["filters"].cli_analytics is None
+
+
+@pytest.mark.anyio
+async def test_list_passes_view_scope_not_folded_into_is_admin():
+    admin = await _call_list(make_user("admin"), cli_analytics_enabled=True)
+    auditor = await _call_list(make_user("auditor"), cli_analytics_enabled=True)
+    project_admin = await _call_list(make_user("project_admin"), cli_analytics_enabled=True)
+
+    assert admin["filters"].cli_analytics.global_view is True
+    assert auditor["filters"].cli_analytics.global_view is False
+    assert auditor["filters"].cli_analytics.project_names == frozenset()
+    assert auditor["is_admin"] is True
+    assert project_admin["filters"].cli_analytics.global_view is False
+    assert project_admin["filters"].cli_analytics.project_names == frozenset({"proj"})

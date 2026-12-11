@@ -14,11 +14,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Optional
 from uuid import UUID
 
-from sqlalchemy import literal, union_all, update
+from sqlalchemy import false, literal, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import BooleanClauseList, ColumnElement
@@ -31,6 +32,43 @@ from codemie.core.models import Application, CostCenter
 from codemie.rest_api.models.user_management import UserProject
 from codemie.service.budget.budget_models import ProjectBudgetAssignment
 from codemie.utils.shared_database_read import SharedDatabaseRead
+
+
+@dataclass(frozen=True)
+class CliAnalyticsFilter:
+    """Keep only projects whose CLI analytics setting is `enabled`, limited to the projects the viewer may see.
+
+    The scope (`global_view`, `project_names`) is part of the filter, so a filter without a scope cannot be built.
+    """
+
+    enabled: bool
+    global_view: bool
+    project_names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class ProjectListFilters:
+    """Which projects a listing returns."""
+
+    search: str | None = None
+    has_assigned_budgets: bool = False
+    budget_category: str | None = None
+    cost_center_ids: list[UUID] | None = None
+    cli_analytics: CliAnalyticsFilter | None = None
+
+
+@dataclass(frozen=True)
+class ProjectListPage:
+    """Which slice of a listing to return, in what order, and whether its rows carry resource counters.
+
+    The repository reads the slice and the order; `include_counters` is read by the service that enriches the rows.
+    """
+
+    page: int = 0
+    per_page: int = 20
+    sort_by: str | None = None
+    sort_order: str | None = None
+    include_counters: bool = True
 
 
 def _personal_projects_named(names: list[str]) -> tuple[ColumnElement[bool], ...]:
@@ -155,6 +193,23 @@ class ApplicationRepository:
         if not cost_center_ids:
             return statement
         return statement.where(Application.cost_center_id.in_(cost_center_ids))
+
+    @staticmethod
+    def _apply_cli_analytics_filter(
+        statement: Select[tuple[Application]], cli_analytics: CliAnalyticsFilter | None
+    ) -> Select[tuple[Application]]:
+        """Filter by the CLI analytics setting, limited to projects whose setting the viewer may see.
+
+        No-op only without a filter. A non-global scope with no projects matches nothing.
+        """
+        if cli_analytics is None:
+            return statement
+        statement = statement.where(Application.cli_analytics_enabled.is_(cli_analytics.enabled))
+        if cli_analytics.global_view:
+            return statement
+        if cli_analytics.project_names:
+            return statement.where(Application.name.in_(cli_analytics.project_names))
+        return statement.where(false())
 
     def get_by_name(self, session: Session, name: str) -> Optional[Application]:
         """Get application by name
@@ -364,19 +419,30 @@ class ApplicationRepository:
         "created_at": Application.date,
     }
 
+    def _visible_projects_statement(
+        self, user_id: str, is_admin: bool, filters: ProjectListFilters
+    ) -> Select[tuple[Application]]:
+        """The projects a user may see that match `filters`: no ordering, no paging."""
+        statement = self._apply_search_filters(select(Application), filters.search)
+        if is_admin:
+            statement = statement.where(Application.deleted_at.is_(None))
+        else:
+            statement = statement.where(self._build_visibility_condition(user_id))
+        statement = self._apply_assigned_budget_filter(
+            statement,
+            has_assigned_budgets=filters.has_assigned_budgets,
+            budget_category=filters.budget_category,
+        )
+        statement = self._apply_cost_center_filter(statement, filters.cost_center_ids)
+        return self._apply_cli_analytics_filter(statement, filters.cli_analytics)
+
     def list_visible_projects_paginated(
         self,
         session: Session,
         user_id: str,
         is_admin: bool,
-        search: Optional[str] = None,
-        page: int = 0,
-        per_page: int = 20,
-        has_assigned_budgets: bool = False,
-        budget_category: str | None = None,
-        cost_center_ids: list[UUID] | None = None,
-        sort_by: str | None = None,
-        sort_order: str | None = None,
+        filters: ProjectListFilters | None = None,
+        paging: ProjectListPage | None = None,
     ) -> tuple[list[Application], int]:
         """List projects visible to a user with pagination.
 
@@ -393,50 +459,24 @@ class ApplicationRepository:
             session: Database session
             user_id: Requesting user ID
             is_admin: Whether user is super admin
-            search: Optional search query (substring match on name)
-            page: Page number (0-indexed)
-            per_page: Items per page
-            sort_by: Column to sort by — 'name' or 'created_at'; ignored when search is active
-            sort_order: Sort direction — 'asc' or 'desc' (default 'asc')
+            filters: Which projects to return (search, budget, cost center, CLI analytics)
+            paging: Which slice to return and in what order; sort_by is 'name' or 'created_at' and is ignored
+                when a search is active, sort_order is 'asc' (default) or 'desc'
 
         Returns:
             Tuple of (projects, total_count) where total_count reflects filtered results
         """
-        # Build count statement: filters only, NO ordering (performance optimization)
-        count_base_statement = select(Application)
-        count_base_statement = self._apply_search_filters(count_base_statement, search)
+        filters = filters or ProjectListFilters()
+        paging = paging or ProjectListPage()
+        search, sort_by, sort_order = filters.search, paging.sort_by, paging.sort_order
+        statement = self._visible_projects_statement(user_id, is_admin, filters)
 
-        if is_admin:
-            count_base_statement = count_base_statement.where(Application.deleted_at.is_(None))
-        else:
-            visibility_condition = self._build_visibility_condition(user_id)
-            count_base_statement = count_base_statement.where(visibility_condition)
-        count_base_statement = self._apply_assigned_budget_filter(
-            count_base_statement,
-            has_assigned_budgets=has_assigned_budgets,
-            budget_category=budget_category,
-        )
-
-        count_base_statement = self._apply_cost_center_filter(count_base_statement, cost_center_ids)
         # Count total (with filters applied, without ANY ordering for performance)
-        count_statement = select(func.count()).select_from(count_base_statement.subquery())
+        count_statement = select(func.count()).select_from(statement.subquery())
         total_count = session.exec(count_statement).one()
 
-        # Build data statement: filters + ordering
-        data_statement = select(Application)
-        data_statement = self._apply_search_filters(data_statement, search)
-
-        if is_admin:
-            data_statement = data_statement.where(Application.deleted_at.is_(None))
-        else:
-            visibility_condition = self._build_visibility_condition(user_id)
-            data_statement = data_statement.where(visibility_condition)
-        data_statement = self._apply_assigned_budget_filter(
-            data_statement,
-            has_assigned_budgets=has_assigned_budgets,
-            budget_category=budget_category,
-        )
-        data_statement = self._apply_cost_center_filter(data_statement, cost_center_ids)
+        # Data statement: the same filters + ordering
+        data_statement = statement  # order_by/offset/limit return new statements; the count above is unaffected
 
         if sort_by and sort_by in self._SORT_COLUMN_MAP:
             col = self._SORT_COLUMN_MAP[sort_by]
@@ -456,8 +496,8 @@ class ApplicationRepository:
             data_statement = data_statement.order_by(Application.date.desc(), Application.name.asc())
 
         # Paginate results
-        offset = page * per_page
-        paginated_statement = data_statement.offset(offset).limit(per_page)
+        offset = paging.page * paging.per_page
+        paginated_statement = data_statement.offset(offset).limit(paging.per_page)
         projects = list(session.exec(paginated_statement).all())
 
         return projects, int(total_count)

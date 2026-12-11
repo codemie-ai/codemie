@@ -16,14 +16,17 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Optional
-from uuid import UUID
 
 from sqlmodel import Session
 
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
-from codemie.repository.application_repository import application_repository
+from codemie.repository.application_repository import (
+    ProjectListFilters,
+    ProjectListPage,
+    application_repository,
+)
 from codemie.repository.cost_center_repository import cost_center_repository
 
 
@@ -52,15 +55,8 @@ class ProjectVisibilityService:
         session: Session,
         user_id: str,
         is_admin: bool,
-        search: Optional[str] = None,
-        page: int = 0,
-        per_page: int = 20,
-        has_assigned_budgets: bool = False,
-        budget_category: str | None = None,
-        include_counters: bool = True,
-        cost_center_ids: list[UUID] | None = None,
-        sort_by: str | None = None,
-        sort_order: str | None = None,
+        filters: ProjectListFilters | None = None,
+        paging: ProjectListPage | None = None,
     ) -> tuple[list[dict], int]:
         """List projects visible to user with pagination and member counts.
 
@@ -72,18 +68,14 @@ class ProjectVisibilityService:
             - user_count, admin_count (aggregated from user_projects)
             - counters (dict with resource counts, or None if include_counters=False)
         """
+        paging = paging or ProjectListPage()
+        include_counters = paging.include_counters
         projects, total_count = application_repository.list_visible_projects_paginated(
             session=session,
             user_id=user_id,
             is_admin=is_admin,
-            search=search,
-            page=page,
-            per_page=per_page,
-            has_assigned_budgets=has_assigned_budgets,
-            budget_category=budget_category,
-            cost_center_ids=cost_center_ids,
-            sort_by=sort_by,
-            sort_order=sort_order,
+            filters=filters,
+            paging=paging,
         )
 
         if not projects:

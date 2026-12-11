@@ -22,6 +22,8 @@ from sqlmodel import Session, SQLModel
 
 from codemie.core.models import Application
 from codemie.rest_api.models.repository_project_registration import RepositoryProjectRegistration
+from codemie.rest_api.models.user_management import UserProject
+from codemie.service.budget.budget_models import ProjectBudgetAssignment
 
 
 @compiles(JSONB, "sqlite")
@@ -30,15 +32,24 @@ def _as_json(_type, compiler, **_kw):
     return "JSON"
 
 
-TABLES = [Application.__table__, RepositoryProjectRegistration.__table__]
+TABLES = [
+    Application.__table__,
+    RepositoryProjectRegistration.__table__,
+    UserProject.__table__,
+    ProjectBudgetAssignment.__table__,
+]
 
 
 def create(engine) -> list:
-    """Create both tables without their schema (a Postgres test creates it under the default schema too)."""
+    """Create the tables without their schema (a Postgres test creates it under the default schema too)."""
     saved = [(t, t.schema) for t in TABLES]
     for t in TABLES:
         t.schema = None
     SQLModel.metadata.create_all(engine, tables=TABLES)
+    if engine.dialect.name == "sqlite":
+        with engine.begin() as connection:
+            # SQLite ignores the partial predicate and would make it unique across every row of a user.
+            connection.exec_driver_sql("DROP INDEX IF EXISTS uix_user_projects_one_default")
     return saved
 
 
@@ -47,7 +58,14 @@ def restore(saved) -> None:
         t.schema = schema
 
 
-def add_project(session: Session, name: str, project_type: str = "shared", deleted: bool = False) -> None:
+def add_project(
+    session: Session,
+    name: str,
+    project_type: str = "shared",
+    deleted: bool = False,
+    cli_analytics_enabled: bool = False,
+    created_by: str | None = None,
+) -> None:
     now = datetime.now()
     session.add(
         Application(
@@ -57,6 +75,8 @@ def add_project(session: Session, name: str, project_type: str = "shared", delet
             date=now,
             update_date=now,
             deleted_at=now if deleted else None,
+            cli_analytics_enabled=cli_analytics_enabled,
+            created_by=created_by,
         )
     )
     session.commit()

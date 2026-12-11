@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18060_cli_analytics_enabled",
+  "head": "85065c1f09909419f0191b5df7161c3bd34f684c",
+  "runner": "poetry",
+  "started_at": "2026-11-30T15:36:35Z",
+  "completed_at": "2026-11-30T15:43:11Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8167,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "4068 files left unchanged; no tracked source modified"
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 50905,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 306449,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 30072,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2476120,
+      "command": "poetry run pytest tests/ -n 3 (scratch DB; run at bdad33138f, not re-run at head)",
+      "notes": "No regressions against origin/main. Pre-existing failures are out of scope (user rule). From C:/Epam/codemie-dev/branch-recheck-bdad33138f.log (not re-run): 23 failed, 41895 passed, 478 skipped, 7 xfailed. 21 also fail in C:/Epam/codemie-dev/main-baseline.log (origin/main, scratch DB; 21 failed, 3 errors), matched by test name. Of the other 2: test_developers_filter_keeps_sessions_named_by_fallback_email passed rerun alone with -n0, and the regression in test_openapi_matches_baseline was fixed by 85065c1f09 (changes only baselines/openapi.json), where it passes."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-harness",
+      "notes": "Outside the user-approved quick-gate scope for this run; not run. MR-only gate needing the docker stack and superadmin fixtures; still owed for the MR description."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "N/A",
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "notes": "Outside the user-approved quick-gate scope for this run; not run. Runs on every push (pre-push hook); runnable locally without a database."
+    },
+    {
+      "id": "pre-push-sonar-local",
+      "source": "hook",
+      "status": "N/A",
+      "command": "make sonar-local",
+      "notes": "Outside the user-approved quick-gate scope for this run; not run. Opt-in pre-push step; needs Sonar credentials and network."
+    },
+    {
+      "id": "ci",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml",
+      "notes": "Only pre-ci-guard template jobs (no-op, wait-ci-init); external ci-pipeline and compliance-report contexts cannot be run locally."
+    }
+  ],
+  "failures": {
+    "unit": "Run at bdad33138f: 23 failed, 41895 passed, 478 skipped, 7 xfailed.\nAlso failing on origin/main baseline (21, user-approved as pre-existing):\ntests/codemie/configs/test_customer_config.py::TestCustomerConfig::test_get_enabled_components\ntests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_disabled_runtime_features_excluded_like_yaml\ntests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_installed\ntests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_not_installed\ntests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_override_yaml\ntests/codemie/repository/cli_analytics/postgres/test_live_dashboard_aggregates.py::test_the_dashboard_statements_equal_the_python_aggregation_and_pricer\ntests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\ntests/codemie/repository/cli_analytics/postgres/test_live_ranking_perf.py::test_page_zero_statements_are_pinned_and_the_projects_payload_does_not_grow\ntests/codemie/repository/cli_analytics/postgres/test_live_route_pricing.py::test_live_a_slash_started_skill_is_listed_under_skills_only\ntests/codemie/repository/cli_analytics/postgres/test_live_session_reopen.py::test_a_session_started_at_2359_utc_with_next_day_activity_is_listed_for_both_days[derived]\ntests/codemie/repository/cli_analytics/postgres/test_live_session_reopen.py::test_a_session_started_at_2359_utc_with_next_day_activity_is_listed_for_both_days[underived]\ntests/codemie/repository/cli_analytics/postgres/test_live_session_stored_paths.py::test_the_stored_ctx_page_statement_uses_the_new_indexes_and_never_scans_session_dims_sequentially\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\ntests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\ntests/codemie/service/analytics/handlers/test_projects_parity.py::test_projects_equal_the_python_assembly_they_replaced\nNot in the baseline failures (2):\ntests/codemie/repository/cli_analytics/postgres/test_live_developer_filter.py::test_developers_filter_keeps_sessions_named_by_fallback_email (duplicate key in shared test data; passed alone with -n0, per caller)\ntests/codemie/rest_api/router_guards/test_openapi_snapshot.py::test_openapi_matches_baseline (fixed by 85065c1f09; passes at that commit, per caller)"
+  }
+}

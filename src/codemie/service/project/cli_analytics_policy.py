@@ -16,23 +16,62 @@
 
 Write is reserved for global admins/maintainers. Read adds Project Admins of that one project.
 ``is_applications_admin``, auditors and the ``platform_admin`` role label never grant either.
+
+``view_scope`` is the single source of that read rule: the response mask (``can_view``) and the list
+filter's SQL predicate both derive from it. Auditors never get a scope (``is_admin`` is not consulted).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.repository.application_repository import CliAnalyticsFilter
 from codemie.rest_api.security.user import User
 
 FIELD = "cli_analytics_enabled"
 
 
+@dataclass(frozen=True)
+class CliAnalyticsScope:
+    """Projects whose CLI analytics setting a viewer may see."""
+
+    global_view: bool
+    project_names: frozenset[str]
+
+    def allows(self, project_name: str) -> bool:
+        return self.global_view or project_name in self.project_names
+
+    def visible_value(self, project_name: str, value: bool) -> bool | None:
+        """The value for a viewer allowed to see it, else None (the response key is then omitted)."""
+        return value if self.allows(project_name) else None
+
+
+def view_scope(user: User) -> CliAnalyticsScope:
+    return CliAnalyticsScope(
+        global_view=user.is_admin_or_maintainer,
+        project_names=frozenset(user.admin_project_names or []),
+    )
+
+
+def list_filter(user: User, enabled: bool | None) -> CliAnalyticsFilter | None:
+    """The list filter for the ``cli_analytics_enabled`` query value: none when absent, else complete with the scope.
+
+    ``false`` is a real filter. The scope comes from ``view_scope``, so the filter and the response mask cannot diverge.
+    """
+    if enabled is None:
+        return None
+    scope = view_scope(user)
+    return CliAnalyticsFilter(enabled=enabled, global_view=scope.global_view, project_names=scope.project_names)
+
+
 def can_view(user: User, project_name: str) -> bool:
-    return user.is_admin_or_maintainer or user.is_application_admin(project_name)
+    return view_scope(user).allows(project_name)
 
 
 def visible_value(user: User, project_name: str, value: bool) -> bool | None:
     """The value for a viewer allowed to see it, else None (the response key is then omitted)."""
-    return value if can_view(user, project_name) else None
+    return view_scope(user).visible_value(project_name, value)
 
 
 def require_write(user: User, fields_set: set[str]) -> None:

@@ -1,0 +1,208 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001/003/004 resolved, CR-002 accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001/003/004 fix-now, CR-002 accept"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001/003/004 resolved, CR-002 accepted"
+    }
+  ],
+  "reviewed_head": "bdad33138fd2efea196ce1759a669b519fe744e8",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The one blocking finding (CR-001) is resolved: the repository now ORs administered-project scope into visibility when the filter is active, and a no-membership-row project admin test was added. Advisory CR-003 and CR-004 are resolved. Tests were not executed (Stage 7 owns execution).",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/repository/test_application_repository_cli_analytics_filter.py",
+      "title": "Non-member project admin case untested",
+      "problem": "The spec requires a DB test for a project admin who is not a member of a project they administer. test_project_admin_who_is_not_a_member_still_matches uses u-padmin, who has UserProject(A, is_project_admin=True) in the fixture, so it is a member. For non-admins filtered() ANDs _build_visibility_condition (membership in user_projects for shared projects) with Application.name IN scope.project_names, so an administered project without a membership row may be excluded; this is unverified.",
+      "impact": "AC9 and a required spec test are only partially met; if admin_project_names can include projects without a membership row, project admins would silently miss matching projects.",
+      "recommendation": "Add a project admin whose admin_project_names include a project with no UserProject row, assert the expected result, and fix the visibility/scope combination if that project is wrongly excluded.",
+      "status": "resolved",
+      "check_notes": "application_repository.py:435-444 ORs administered names into visibility; new no-row test asserts B for true and empty for false.",
+      "fix": {
+        "change": "Filtered list ORs administered-project names into visibility for non-admins, so a project admin without a membership row sees administered matches",
+        "test": "test_project_admin_without_any_membership_row_still_matches_administered_project"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/project/cli_analytics_policy.py",
+      "title": "can_view rewrite to admin_project_names membership",
+      "problem": "can_view was rewritten from user.is_application_admin(project_name) to membership in frozenset(user.admin_project_names or []). If is_application_admin has additional logic the behavior changes; reachability unconfirmed.",
+      "impact": "Only matters if is_application_admin differs from admin_project_names membership; tests cover a few names only.",
+      "recommendation": "Confirm the rewrite is intended and equivalent to is_application_admin.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/repository/test_application_repository_pagination.py",
+      "line": 1,
+      "title": "Loose constant-false assertion",
+      "problem": "test_missing_or_empty_scope_is_constant_false asserts endswith('false') or ' and false' in query or 'where false' in query, which passes for any compiled query containing ' and false'.",
+      "impact": "A test weakness only; the DB-backed fail-closed test also covers the behavior.",
+      "recommendation": "Assert the exact compiled WHERE clause for the constant false.",
+      "status": "resolved",
+      "check_notes": "assertion tightened to 'where false'.",
+      "fix": {
+        "change": "Constant-false assertion now requires 'where false' in the compiled query",
+        "test": "test_missing_or_empty_scope_is_constant_false"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/project/registration_db.py",
+      "line": 51,
+      "title": "Unconditional DROP INDEX in test helper",
+      "problem": "create() runs DROP INDEX IF EXISTS uix_user_projects_one_default for every dialect, though the comment says the problem is SQLite-only. On a Postgres test DB holding the real schema it would drop a production partial unique index.",
+      "impact": "Test-only helper; the trigger is a Postgres run against a database that already has the real schema.",
+      "recommendation": "Guard the statement with engine.dialect.name == 'sqlite'.",
+      "status": "resolved",
+      "check_notes": "DROP INDEX guarded by dialect == sqlite.",
+      "fix": {
+        "change": "DROP INDEX in registration_db.create guarded by sqlite dialect",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Tri-state cli_analytics_enabled query param, absent = no filter",
+      "status": "pass",
+      "notes": "crud.py Query(None); filter is a no-op only when None"
+    },
+    {
+      "kind": "spec",
+      "item": "Same predicate for count and data statements",
+      "status": "pass",
+      "notes": "filtered() closure used for both"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope passed as own parameter, not folded into is_admin",
+      "status": "pass",
+      "notes": "router -> service -> repository"
+    },
+    {
+      "kind": "spec",
+      "item": "false limited by same scope as true",
+      "status": "partial",
+      "notes": "scope is ANDed with membership visibility for non-admins; project admin without membership row unverified"
+    },
+    {
+      "kind": "spec",
+      "item": "Fail closed for empty or missing scope",
+      "status": "pass",
+      "notes": "constant false(), tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1-AC8, AC10-AC12",
+      "status": "pass",
+      "notes": "covered by DB, router, service and policy tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: project admin sees only administered matches",
+      "status": "partial",
+      "notes": "non-member project admin case untested"
+    },
+    {
+      "kind": "spec",
+      "item": "Test: project admin who is not a member of an administered project",
+      "status": "partial",
+      "notes": "u-padmin has a UserProject row in the fixture"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in the review range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new code is typed with modern unions, new module already carries the license header, policy concern stays in cli_analytics_policy.py; cohesion rule not broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "SQLAlchemy expressions only, scoped by view_scope, absent or empty scope matches nothing"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; AC9 and the required non-member project-admin test are only partial (the fixture admin has a membership row, so the filter's membership AND scope path is unverified). 3 advisory findings; 0 deferred; 6 dismissed as noise (see code-review-dismissed.local.md). Reachability checks used a handful of reads, none truncated.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

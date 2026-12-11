@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "task": "Add a server-side AI Attribution (cli_analytics_enabled) filter to the codemie GET /v1/projects list, applied to count and data statements before paging, matching only projects whose status the requester may see, with a separate visibility scope threaded router -> service -> repository to handle auditors.",
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope": {
+      "score": 4,
+      "label": "L"
+    },
+    "requirements_clarity": {
+      "score": 2,
+      "label": "S"
+    },
+    "technical_risk": {
+      "score": 3,
+      "label": "M"
+    },
+    "file_change_estimate": {
+      "score": 4,
+      "label": "L"
+    },
+    "dependencies": {
+      "score": 1,
+      "label": "XS"
+    },
+    "affected_layers": {
+      "score": 3,
+      "label": "M"
+    }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four components in one repo: projects router (crud.py), ProjectVisibilityService, ApplicationRepository, and cli_analytics_policy (new visibility-scope helper as the single source of truth). The auditor gap adds a new abstraction (scope object) threaded through three signatures, so this rises from M to L."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is the cost-center / assigned-budgets filter, which are plain row predicates. It does not cover the per-viewer visibility rule (global admin/maintainer or admin of that project), and the router's is_admin (which includes auditors) cannot be reused because auditors must not see the status. This security-sensitive divergence is the bump. A disposable-database test helper already exists (tests/codemie/service/project/registration_db.py, SQLite with the real Application table), so the edge cases can be proved by a test that always runs."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "About 4 source files modified (crud.py, project_visibility_service.py, application_repository.py, cli_analytics_policy.py) plus 4 existing test files (router, auditor router, visibility service, repository pagination) modified, and 1-2 new tests, e.g. DB-backed list test. Roughly 8 modified, 1-2 new, across src and tests directories."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from S to M: closest pattern (cost-center / assigned-budgets filters) does not cover the viewer-masked visibility rule or the auditor exclusion (security-sensitive divergence)",
+    "Component Scope bumped from M to L: auditor correction adds a new visibility-scope abstraction through router, service and repository"
+  ],
+  "split_recommendation": null,
+  "reassessed": "2026-11-27: Technical Risk 4 -> 3 after finding the SQLite test helper (second bump removed); total 18 -> 17, size stays M (band 15-20). Returns to 18 if the SQLite run fails and a real Postgres is needed."
+}

@@ -16,9 +16,15 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from sqlalchemy.dialects import postgresql
 
-from codemie.repository.application_repository import application_repository
+from codemie.repository.application_repository import (
+    CliAnalyticsFilter,
+    ProjectListFilters,
+    ProjectListPage,
+    application_repository,
+)
 from codemie.rest_api.models.user_management import UserProject
 
 
@@ -49,9 +55,8 @@ class TestApplicationRepositoryPagination:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=False,
-                search=None,
-                page=2,
-                per_page=10,
+                filters=ProjectListFilters(search=None),
+                paging=ProjectListPage(page=2, per_page=10),
             )
 
         # Verify data query (second call) includes offset/limit
@@ -74,9 +79,8 @@ class TestApplicationRepositoryPagination:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=False,
-                search="analytics",
-                page=0,
-                per_page=20,
+                filters=ProjectListFilters(search="analytics"),
+                paging=ProjectListPage(page=0, per_page=20),
             )
 
         assert total == 42
@@ -99,9 +103,8 @@ class TestApplicationRepositoryPagination:
                 session=mock_session,
                 user_id="admin-1",
                 is_admin=True,
-                search=None,
-                page=0,
-                per_page=20,
+                filters=ProjectListFilters(search=None),
+                paging=ProjectListPage(page=0, per_page=20),
             )
 
         # Should NOT call visibility filter for super admin
@@ -118,9 +121,8 @@ class TestApplicationRepositoryPagination:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=True,
-                search=None,
-                page=0,
-                per_page=20,
+                filters=ProjectListFilters(search=None),
+                paging=ProjectListPage(page=0, per_page=20),
             )
 
         data_query = mock_session.exec.call_args_list[1][0][0]
@@ -211,9 +213,8 @@ class TestApplicationRepositoryPaginationIntegration:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=False,
-                search="dashboard",
-                page=0,
-                per_page=20,
+                filters=ProjectListFilters(search="dashboard"),
+                paging=ProjectListPage(page=0, per_page=20),
             )
 
         assert total == 100
@@ -235,9 +236,8 @@ class TestApplicationRepositoryPaginationIntegration:
                 session=mock_session,
                 user_id="user-1",
                 is_admin=True,
-                search="analytics_%dashboard",  # Wildcard character
-                page=0,
-                per_page=20,
+                filters=ProjectListFilters(search="analytics_%dashboard"),  # Wildcard character
+                paging=ProjectListPage(page=0, per_page=20),
             )
 
         # Verify _apply_search_filters was called with search term (called twice: count + data)
@@ -263,7 +263,7 @@ class TestApplicationRepositoryPaginationIntegration:
                 session=mock_session,
                 user_id="admin-1",
                 is_admin=True,
-                cost_center_ids=selected_ids,
+                filters=ProjectListFilters(cost_center_ids=selected_ids),
             )
 
             for call in mock_session.exec.call_args_list:
@@ -280,10 +280,12 @@ class TestApplicationRepositoryPaginationIntegration:
             session=mock_session,
             user_id="user-1",
             is_admin=False,
-            search="cod",
-            has_assigned_budgets=True,
-            budget_category="premium_models",
-            cost_center_ids=["11111111-1111-4111-8111-111111111111"],
+            filters=ProjectListFilters(
+                search="cod",
+                has_assigned_budgets=True,
+                budget_category="premium_models",
+                cost_center_ids=["11111111-1111-4111-8111-111111111111"],
+            ),
         )
 
         assert mock_session.exec.call_count == 2
@@ -293,3 +295,47 @@ class TestApplicationRepositoryPaginationIntegration:
             assert "budget_category = 'premium_models'" in query
             assert "user_projects" in query
             assert "applications.cost_center_id in" in query
+
+
+class TestCliAnalyticsFilter:
+    """EPMCDME-18060: tri-state cli_analytics_enabled filter on both count and data statements."""
+
+    @staticmethod
+    def _run(cli_analytics):
+        mock_session = MagicMock()
+        mock_session.exec.return_value.one.return_value = 0
+        mock_session.exec.return_value.all.return_value = []
+        application_repository.list_visible_projects_paginated(
+            session=mock_session,
+            user_id="user-1",
+            is_admin=True,
+            filters=ProjectListFilters(cli_analytics=cli_analytics),
+        )
+        assert mock_session.exec.call_count == 2
+        return [_compile_sql(call.args[0]) for call in mock_session.exec.call_args_list]
+
+    def test_enabled_true_adds_clause_to_both_statements(self):
+        for query in self._run(CliAnalyticsFilter(enabled=True, global_view=True, project_names=frozenset())):
+            assert "applications.cli_analytics_enabled is true" in query
+
+    def test_enabled_false_adds_clause_to_both_statements(self):
+        for query in self._run(CliAnalyticsFilter(enabled=False, global_view=True, project_names=frozenset())):
+            assert "applications.cli_analytics_enabled is false" in query
+
+    def test_none_adds_no_clause(self):
+        for query in self._run(None):
+            assert "cli_analytics_enabled is" not in query
+
+    def test_project_scope_restricts_names(self):
+        for query in self._run(
+            CliAnalyticsFilter(enabled=True, global_view=False, project_names=frozenset({"proj-a"}))
+        ):
+            assert "applications.cli_analytics_enabled is true" in query
+            assert "applications.name in ('proj-a')" in query
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_empty_scope_is_constant_false(self, enabled):
+        for query in self._run(CliAnalyticsFilter(enabled=enabled, global_view=False, project_names=frozenset())):
+            assert "in ()" not in query
+            assert "applications.name in" not in query
+            assert "where false" in query

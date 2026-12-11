@@ -27,6 +27,8 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
 
+from codemie.repository.application_repository import ProjectListFilters, ProjectListPage
+from codemie.rest_api.routers.projects._list_query import ProjectListQuery
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.project import (
     BulkAssignmentRequest,
@@ -259,7 +261,7 @@ class TestProjectsVisibilityEndpoints:
             assert response.json()["pagination"]["total"] == 0
             assert client.get("/v1/projects?cost_center_ids=bad").status_code == 422
 
-        assert list_sync.call_args.kwargs["cost_center_ids"] == selected
+        assert list_sync.call_args.kwargs["filters"].cost_center_ids == selected
 
     def test_list_projects_treats_empty_cost_center_ids_as_no_filter(self):
         app = FastAPI()
@@ -274,7 +276,7 @@ class TestProjectsVisibilityEndpoints:
             response = client.get("/v1/projects?cost_center_ids=")
             assert response.status_code == 200
 
-        assert list_sync.call_args.kwargs["cost_center_ids"] is None
+        assert list_sync.call_args.kwargs["filters"].cost_center_ids is None
 
     @patch("codemie.rest_api.routers.projects.crud.get_session")
     @patch("codemie.rest_api.routers.projects.crud.project_visibility_service")
@@ -304,17 +306,20 @@ class TestProjectsVisibilityEndpoints:
         )
 
         result = await list_projects(
-            search="shared",
-            page=0,
-            per_page=20,
-            include_counters=True,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order="asc",
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search="shared",
+                page=0,
+                per_page=20,
+                include_counters=True,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order="asc",
+                cost_center_ids=None,
+            ),
             user=regular_user,
         )
 
@@ -330,15 +335,8 @@ class TestProjectsVisibilityEndpoints:
             session=mock_session,
             user_id="user-1",
             is_admin=False,
-            search="shared",
-            page=0,
-            per_page=20,
-            has_assigned_budgets=False,
-            budget_category=None,
-            include_counters=True,
-            sort_by=None,
-            sort_order="asc",
-            cost_center_ids=None,
+            filters=ProjectListFilters(search="shared"),
+            paging=ProjectListPage(page=0, per_page=20, sort_by=None, sort_order="asc", include_counters=True),
         )
 
     @patch("codemie.rest_api.routers.projects.crud.get_session")
@@ -550,14 +548,17 @@ class TestProjectsVisibilityEndpoints:
         )
 
         result = await list_projects(
-            search=None,
-            page=0,
-            per_page=10,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=10,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                cost_center_ids=None,
+            ),
             user=regular_user,
         )
 
@@ -581,14 +582,17 @@ class TestProjectsVisibilityEndpoints:
         mock_visibility_service.list_visible_projects_paginated.return_value = ([], 0)
 
         result = await list_projects(
-            search="nonexistent",
-            page=0,
-            per_page=20,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search="nonexistent",
+                page=0,
+                per_page=20,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                cost_center_ids=None,
+            ),
             user=regular_user,
         )
 
@@ -634,17 +638,20 @@ class TestProjectsVisibilityEndpoints:
         )
 
         result = await list_projects(
-            search=None,
-            page=0,
-            per_page=20,
-            include_counters=True,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order="asc",
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=20,
+                include_counters=True,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order="asc",
+                cost_center_ids=None,
+            ),
             user=super_admin_user,
         )
 
@@ -655,15 +662,8 @@ class TestProjectsVisibilityEndpoints:
             session=mock_session,
             user_id="admin-1",
             is_admin=True,
-            search=None,
-            page=0,
-            per_page=20,
-            has_assigned_budgets=False,
-            budget_category=None,
-            include_counters=True,
-            sort_by=None,
-            sort_order="asc",
-            cost_center_ids=None,
+            filters=ProjectListFilters(search=None),
+            paging=ProjectListPage(page=0, per_page=20, sort_by=None, sort_order="asc", include_counters=True),
         )
 
     @patch("codemie.service.budget.feature_gate.config")
@@ -749,18 +749,21 @@ class TestProjectsVisibilityEndpoints:
 
         with patch("codemie.rest_api.routers.projects.crud.is_budget_management_enabled", return_value=True):
             result = await list_projects(
-                search=None,
-                page=0,
-                per_page=20,
-                include_counters=True,
-                include_spending=False,
-                include_budgets=True,
-                has_assigned_budgets=False,
-                budget_category=None,
-                sort_by=None,
-                sort_order="asc",
+                query=ProjectListQuery(
+                    search=None,
+                    page=0,
+                    per_page=20,
+                    include_counters=True,
+                    include_spending=False,
+                    include_budgets=True,
+                    has_assigned_budgets=False,
+                    cli_analytics_enabled=None,
+                    budget_category=None,
+                    sort_by=None,
+                    sort_order="asc",
+                    cost_center_ids=None,
+                ),
                 user=regular_user,
-                cost_center_ids=None,
             )
 
         assert len(result.data[0].budgets) == 1
@@ -806,16 +809,19 @@ class TestProjectsVisibilityEndpoints:
             ) as mock_attach,
         ):
             result = await list_projects(
-                search=None,
-                page=0,
-                per_page=20,
-                include_counters=True,
-                include_spending=False,
-                include_budgets=True,
-                has_assigned_budgets=False,
-                budget_category=None,
-                sort_by=None,
-                sort_order="asc",
+                query=ProjectListQuery(
+                    search=None,
+                    page=0,
+                    per_page=20,
+                    include_counters=True,
+                    include_spending=False,
+                    include_budgets=True,
+                    has_assigned_budgets=False,
+                    cli_analytics_enabled=None,
+                    budget_category=None,
+                    sort_by=None,
+                    sort_order="asc",
+                ),
                 user=regular_user,
             )
 
@@ -3038,17 +3044,20 @@ class TestPersonalProjectSpending:
         mock_spend_service.consumed_for_holders = AsyncMock(return_value={holder: SpendResult(figure=Decimal('3.50'))})
 
         result = await list_projects(
-            search=None,
-            page=0,
-            per_page=20,
-            include_counters=False,
-            include_spending=True,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order='asc',
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=20,
+                include_counters=False,
+                include_spending=True,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order='asc',
+                cost_center_ids=None,
+            ),
             user=regular_user,
         )
 

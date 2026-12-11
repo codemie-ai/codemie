@@ -22,6 +22,7 @@ from uuid import UUID
 
 import pytest
 
+from codemie.rest_api.routers.projects._list_query import ProjectListQuery
 from codemie.configs import config
 from codemie.rest_api.security.user import User
 from codemie.service.budget.budget_enums import BudgetCategory
@@ -111,17 +112,20 @@ class TestProjectsRouterAuditorRouteLevel:
         mock_visibility_service.list_visible_projects_paginated.return_value = ([], 0)
 
         await list_projects(
-            search=None,
-            page=0,
-            per_page=20,
-            include_counters=True,
-            include_spending=False,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order="asc",
-            cost_center_ids=None,
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=20,
+                include_counters=True,
+                include_spending=False,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order="asc",
+                cost_center_ids=None,
+            ),
             user=_make_auditor(),
         )
 

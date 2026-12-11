@@ -83842,6 +83842,24 @@
             }
           },
           {
+            "description": "Filter by the CLI analytics setting: true returns only projects with it enabled, false only projects with it disabled. Limited to projects whose setting the requester may see (global admins and maintainers, and project admins of their own projects). Omit for no filter.",
+            "in": "query",
+            "name": "cli_analytics_enabled",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by the CLI analytics setting: true returns only projects with it enabled, false only projects with it disabled. Limited to projects whose setting the requester may see (global admins and maintainers, and project admins of their own projects). Omit for no filter.",
+              "title": "Cli Analytics Enabled"
+            }
+          },
+          {
             "description": "Filter assigned project budgets by category",
             "in": "query",
             "name": "budget_category",

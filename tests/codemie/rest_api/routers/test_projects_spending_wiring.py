@@ -28,6 +28,7 @@ from uuid import UUID
 
 import pytest
 
+from codemie.rest_api.routers.projects._list_query import ProjectListQuery
 from codemie.configs import config
 from codemie.rest_api.security.user import User
 from codemie.service.spend.coverage import SpendResult
@@ -154,16 +155,19 @@ async def _list_projects(projects: list[dict], user: User):
         patch("codemie.rest_api.routers.projects.crud._list_projects_sync", return_value=(projects, len(projects))),
     ):
         return await list_projects(
-            search=None,
-            page=0,
-            per_page=20,
-            include_counters=True,
-            include_spending=True,
-            include_budgets=False,
-            has_assigned_budgets=False,
-            budget_category=None,
-            sort_by=None,
-            sort_order="asc",
+            query=ProjectListQuery(
+                search=None,
+                page=0,
+                per_page=20,
+                include_counters=True,
+                include_spending=True,
+                include_budgets=False,
+                has_assigned_budgets=False,
+                cli_analytics_enabled=None,
+                budget_category=None,
+                sort_by=None,
+                sort_order="asc",
+            ),
             user=user,
         )
 
