@@ -18,6 +18,7 @@ poll of its events (plan s1-3 task 8)."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -511,12 +512,15 @@ class _Reports:
         return self.reports.pop(0) if len(self.reports) > 1 else self.reports[0]
 
 
+_WAKE_DEADLINE = "codemie.service.codeminions_chat.sleep_answer.config.CODEMINIONS_CHAT_WAKE_ANSWER_DEADLINE_S"
+
+
 @pytest.fixture
 def woken(world, monkeypatch):
+    # Polls run back to back; the deadline is generous so a busy runner never cuts a host that does report short.
+    # Only the silent-host test, which waits the deadline out, shortens it.
     monkeypatch.setattr("codemie.service.codeminions_chat.sleep_answer.WAKE_POLL_S", 0.0)
-    monkeypatch.setattr(
-        "codemie.service.codeminions_chat.sleep_answer.config.CODEMINIONS_CHAT_WAKE_ANSWER_DEADLINE_S", 0.05
-    )
+    monkeypatch.setattr(_WAKE_DEADLINE, 30.0)
     return world
 
 
@@ -543,7 +547,8 @@ async def test_a_question_the_woken_host_does_not_ask_falls_back_to_the_message(
     assert woken.messages.calls == [("message", row.id, fallback, True)]
 
 
-async def test_a_host_that_stays_silent_past_the_deadline_falls_back_to_the_message(woken, engine):
+async def test_a_host_that_stays_silent_past_the_deadline_falls_back_to_the_message(woken, engine, monkeypatch):
+    monkeypatch.setattr(_WAKE_DEADLINE, 0.05)
     row = _session(engine, SessionState.SUSPENDED)
 
     _, fallback = await _answer_asleep(woken, row, None)
@@ -577,15 +582,26 @@ async def test_a_session_already_waking_is_not_resumed_again(woken, engine):
 
 async def test_a_second_answer_while_the_first_is_waking_the_session_is_refused_and_sends_nothing(woken, engine):
     from codemie.service.codeminions.sessions.refusals import QuestionClosed
+    from codemie.service.codeminions_chat import sleep_answer
+
+    # The host reports the question only once the second answer has been refused, so the first answer is still
+    # waking the session while the second one arrives: the gate, not the clock, decides.
+    second_refused = threading.Event()
+    woken.service._question_state = lambda session_id, question_id: True if second_refused.is_set() else None
 
     row = _session(engine, SessionState.SUSPENDED)
-    woken.service._question_state = _Reports(None, None, None, True)
     fallback = MessageContent.of_text("Yes")
 
     first = asyncio.create_task(woken.service.answer_after_sleep(USER, row.id, "q-1", "Yes", fallback))
-    await asyncio.sleep(0)
-    with pytest.raises(QuestionClosed):
-        await woken.service.answer_after_sleep(USER, row.id, "q-1", "Yes", fallback)
+    try:
+        # The first answer reads the session in a worker thread before it marks it as waking: wait for the mark
+        async with asyncio.timeout(10):
+            while row.id not in sleep_answer._WAKING:
+                await asyncio.sleep(0.001)
+        with pytest.raises(QuestionClosed):
+            await woken.service.answer_after_sleep(USER, row.id, "q-1", "Yes", fallback)
+    finally:
+        second_refused.set()
     await first
 
     assert [call[0] for call in woken.messages.calls] == ["answer"]

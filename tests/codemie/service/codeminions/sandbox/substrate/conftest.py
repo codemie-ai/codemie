@@ -43,6 +43,9 @@ from codemie.service.codeminions.sandbox.substrate.ateapi.v1 import ateapi_pb2, 
 from codemie.service.codeminions.sandbox.substrate.settings import SubstrateSettings
 
 TEST_SERVER_NAME = "substrate.test"
+# grpc rounds the grpc-timeout header up and the server rebuilds the deadline on its own clock: the time a handler sees
+# left may exceed the deadline the client sent by a little
+DEADLINE_SLACK_S = 1.0
 CONTROL_METHODS = tuple(m.name for m in ateapi_pb2.DESCRIPTOR.services_by_name["Control"].methods)
 
 

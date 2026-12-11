@@ -34,7 +34,7 @@ from codemie.service.codeminions.sandbox.errors import (
 )
 from codemie.service.codeminions.sessions.egress import EgressPolicy, EgressRule
 from codemie.service.codeminions.sandbox.values import Actor, Readiness, SandboxState
-from tests.codemie.service.codeminions.sandbox.substrate.conftest import FakeStatus
+from tests.codemie.service.codeminions.sandbox.substrate.conftest import DEADLINE_SLACK_S, FakeStatus
 
 ATESPACE = "cm-test"
 NAME = "cm-11111111-1111-4111-8111-111111111111"
@@ -253,7 +253,12 @@ async def test_mutation_uses_mutation_deadline(adapter, substrate_fake, substrat
 
     await adapter.suspend(NAME)
 
-    assert substrate_settings.read_deadline_s < seen[0] <= substrate_settings.mutation_deadline_s
+    assert seen[0] is not None
+    assert (
+        substrate_settings.read_deadline_s + DEADLINE_SLACK_S
+        < seen[0]
+        <= (substrate_settings.mutation_deadline_s + DEADLINE_SLACK_S)
+    )
 
 
 @pytest.mark.asyncio
