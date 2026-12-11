@@ -758,6 +758,35 @@
         "title": "AdminPasswordChangeRequest",
         "type": "object"
       },
+      "AdminProjectEnablement": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "updated_by": {
+            "title": "Updated By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "enabled",
+          "updated_by",
+          "updated_at"
+        ],
+        "title": "AdminProjectEnablement",
+        "type": "object"
+      },
       "AdminUserListItem": {
         "description": "Subset of user fields for list view",
         "properties": {
@@ -1907,6 +1936,120 @@
         "title": "ApplicationsResponse",
         "type": "object"
       },
+      "ApprovalView": {
+        "description": "An approval as the admin API returns it, with its card in the chat ``ToolCallPendingEvent`` shape.",
+        "properties": {
+          "caller": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller"
+          },
+          "card": {
+            "$ref": "#/components/schemas/ToolCallPendingEvent"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "title": "Scope",
+            "type": "object"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "caller",
+          "route",
+          "kind",
+          "state",
+          "scope",
+          "created_at",
+          "decided_by",
+          "decided_at",
+          "expires_at",
+          "card"
+        ],
+        "title": "ApprovalView",
+        "type": "object"
+      },
       "ArgType": {
         "enum": [
           "String",
@@ -1988,6 +2131,16 @@
             ],
             "default": 0,
             "title": "Clone Count"
+          },
+          "codeminion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeMinionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context": {
             "items": {
@@ -4065,6 +4218,16 @@
             "title": "Categories",
             "type": "array"
           },
+          "codeminion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeMinionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "context": {
             "items": {
               "$ref": "#/components/schemas/Context"
@@ -4478,7 +4641,8 @@
           "codemie",
           "A2A",
           "bedrock_agent",
-          "bedrock_agentcore_runtime"
+          "bedrock_agentcore_runtime",
+          "codeminion"
         ],
         "title": "AssistantType",
         "type": "string"
@@ -6432,6 +6596,153 @@
         "title": "CodeMieUserDetail",
         "type": "object"
       },
+      "CodeMinionConfig": {
+        "description": "Configuration of a CodeMinion assistant; ``setup_integrations`` None means \"same as integrations\".",
+        "properties": {
+          "agent": {
+            "const": "claude-code",
+            "default": "claude-code",
+            "title": "Agent",
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Integrations",
+            "type": "array"
+          },
+          "plugins": {
+            "items": {
+              "$ref": "#/components/schemas/CodeMinionPlugin"
+            },
+            "maxItems": 20,
+            "title": "Plugins",
+            "type": "array"
+          },
+          "public_hosts": {
+            "$ref": "#/components/schemas/CodeMinionPublicHosts"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/CodeMinionRepository"
+            },
+            "maxItems": 20,
+            "title": "Repositories",
+            "type": "array"
+          },
+          "setup_integrations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setup Integrations"
+          },
+          "setup_script": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setup Script"
+          }
+        },
+        "title": "CodeMinionConfig",
+        "type": "object"
+      },
+      "CodeMinionPlugin": {
+        "additionalProperties": false,
+        "description": "A Claude Code plugin to install from a marketplace; patterns are enforced by ``CodeMinionConfig``.",
+        "properties": {
+          "marketplace": {
+            "title": "Marketplace",
+            "type": "string"
+          },
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "marketplace",
+          "plugin"
+        ],
+        "title": "CodeMinionPlugin",
+        "type": "object"
+      },
+      "CodeMinionPublicHosts": {
+        "additionalProperties": false,
+        "description": "The public host group ids (customer config ``public_host_groups``) a CodeMinion may read in each phase.\n\nIds the config does not hold (any more) are kept as given: the gateway resolves them to no host, and the form\nshows them as unavailable.",
+        "properties": {
+          "setup": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Setup",
+            "type": "array"
+          },
+          "work": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Work",
+            "type": "array"
+          }
+        },
+        "title": "CodeMinionPublicHosts",
+        "type": "object"
+      },
+      "CodeMinionRepository": {
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "CodeMinionRepository",
+        "type": "object"
+      },
       "ColumnDefinition": {
         "description": "Column definition for tabular data.",
         "properties": {
@@ -7543,6 +7854,20 @@
               }
             ],
             "title": "Thoughts"
+          },
+          "turnIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turnids"
           },
           "userMark": {
             "anyOf": [
@@ -8729,6 +9054,21 @@
             "default": {},
             "title": "Sources",
             "type": "object"
+          },
+          "stop_phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "after_step",
+                  "stopping"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Phase"
           }
         },
         "title": "ConversationState",
@@ -10687,6 +11027,18 @@
         "title": "DecideRequest",
         "type": "object"
       },
+      "DecisionState": {
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "expired",
+          "cancelled",
+          "consumed"
+        ],
+        "title": "DecisionState",
+        "type": "string"
+      },
       "DeploymentVersionItem": {
         "properties": {
           "deployedAt": {
@@ -11175,6 +11527,78 @@
           "experimentName"
         ],
         "title": "EvaluationResponse",
+        "type": "object"
+      },
+      "EventPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EventRow"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "EventPage",
+        "type": "object"
+      },
+      "EventRow": {
+        "description": "One stored event as the events pages return it (``sessions.messages`` re-exports it).",
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin",
+          "generation",
+          "seq",
+          "time",
+          "kind",
+          "source",
+          "payload"
+        ],
+        "title": "EventRow",
         "type": "object"
       },
       "ExecuteWorkspaceScriptRequest": {
@@ -12543,6 +12967,20 @@
             ],
             "title": "Thoughts"
           },
+          "turnIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turnids"
+          },
           "userMark": {
             "anyOf": [
               {
@@ -12893,6 +13331,20 @@
               }
             ],
             "title": "Thoughts"
+          },
+          "turnIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turnids"
           },
           "userMark": {
             "anyOf": [
@@ -23284,6 +23736,20 @@
         "title": "PatchSchedulerRequest",
         "type": "object"
       },
+      "PendingCallLocation": {
+        "description": "Where a waiting call of a sub-assistant sits: the step of the delegation into it.",
+        "properties": {
+          "parent_thought_id": {
+            "title": "Parent Thought Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_thought_id"
+        ],
+        "title": "PendingCallLocation",
+        "type": "object"
+      },
       "Permission": {
         "description": "Model for storing permissions for resources, e.x. datasources or assistants",
         "properties": {
@@ -23538,6 +24004,16 @@
             ],
             "default": 0,
             "title": "Clone Count"
+          },
+          "codeminion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeMinionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context": {
             "items": {
@@ -25462,6 +25938,24 @@
         "title": "ProjectDetailResponse",
         "type": "object"
       },
+      "ProjectEnablement": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "enabled"
+        ],
+        "title": "ProjectEnablement",
+        "type": "object"
+      },
       "ProjectInfo": {
         "description": "Project access information for user responses",
         "properties": {
@@ -26854,6 +27348,38 @@
           "error"
         ],
         "title": "ProvisioningValidationErrorResponse",
+        "type": "object"
+      },
+      "PublicHostGroupView": {
+        "description": "One public host group. `available` False marks an id a CodeMinion references that the config no longer holds:\nits `label` is the id and it has no hosts.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "hosts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hosts",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "hosts",
+          "available"
+        ],
+        "title": "PublicHostGroupView",
         "type": "object"
       },
       "PublishRequest": {
@@ -28659,6 +29185,207 @@
           }
         },
         "title": "SecurityScheme",
+        "type": "object"
+      },
+      "SessionView": {
+        "description": "A session as get and list return it, with its latest snapshot's reason and state.",
+        "properties": {
+          "actor_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Name"
+          },
+          "configuration": {
+            "additionalProperties": true,
+            "title": "Configuration",
+            "type": "object"
+          },
+          "configuration_version": {
+            "title": "Configuration Version",
+            "type": "integer"
+          },
+          "continue_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continue Until"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "latest_snapshot_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Snapshot Reason"
+          },
+          "latest_snapshot_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Snapshot State"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "setting_ids": {
+            "additionalProperties": true,
+            "title": "Setting Ids",
+            "type": "object"
+          },
+          "snapshot_step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Step"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template"
+          },
+          "tool_call_policy": {
+            "title": "Tool Call Policy",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "task",
+          "configuration",
+          "configuration_version",
+          "template",
+          "state",
+          "phase",
+          "version",
+          "created_at",
+          "updated_at",
+          "stop_reason",
+          "snapshot_step",
+          "continue_until",
+          "actor_name",
+          "latest_snapshot_reason",
+          "latest_snapshot_state",
+          "revoked",
+          "revoked_at",
+          "project",
+          "setting_ids",
+          "tool_call_policy"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "SetEnabledRequest": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SetEnabledRequest",
         "type": "object"
       },
       "SetUserModelOverrideRequest": {
@@ -30732,6 +31459,70 @@
         "title": "SkillVisibility",
         "type": "string"
       },
+      "SnapshotView": {
+        "description": "A snapshot row as the admin endpoints return it.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "tag_name": {
+            "title": "Tag Name",
+            "type": "string"
+          },
+          "taken_at": {
+            "format": "date-time",
+            "title": "Taken At",
+            "type": "string"
+          },
+          "template_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Name"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "tag_name",
+          "uid",
+          "template_name",
+          "reason",
+          "state",
+          "taken_at"
+        ],
+        "title": "SnapshotView",
+        "type": "object"
+      },
       "SortKey": {
         "enum": [
           "date",
@@ -30749,7 +31540,7 @@
         "type": "string"
       },
       "SourceState": {
-        "description": "What one source says about the conversation now. ``reply``: a turn is generating (``running``), paused on a\nperson (``waiting``) or neither. ``can_stop``: a stop would stop something. ``input``: what the next message is\n(``answer`` to an open question, ``continue`` of a stopped run, ``closed`` when nothing can be sent), None for no\nopinion. ``status`` is the source's own word for its state (shown as a badge) and ``detail`` its extra fields\n(a failure, a continue deadline); both are display only.",
+        "description": "What one source says about the conversation now. ``reply``: a turn is generating (``running``), paused on a\nperson (``waiting``) or neither. ``can_stop``: a stop would stop something. ``input``: what the next message is\n(``answer`` to an open question, ``continue`` of a stopped run, ``closed`` when nothing can be sent), None for no\nopinion. ``status`` is the source's own word for its state (shown as a badge) and ``detail`` its extra fields\n(a failure, a continue deadline); both are display only. ``stop_phase``: None when no stop is pending,\n``after_step`` when a Stop was accepted and runs when the current step ends, ``stopping`` while a stop is in\nprogress; ``can_stop`` is False whenever it is set.",
         "properties": {
           "can_stop": {
             "default": false,
@@ -30805,6 +31596,21 @@
               }
             ],
             "title": "Status"
+          },
+          "stop_phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "after_step",
+                  "stopping"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Phase"
           }
         },
         "title": "SourceState",
@@ -31003,6 +31809,25 @@
           "component"
         ],
         "title": "StepConfigEntry",
+        "type": "object"
+      },
+      "StopRequest": {
+        "description": "Optional audit note of an admin stop or revoke; written to the log line only.",
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "StopRequest",
         "type": "object"
       },
       "StringList": {
@@ -31564,6 +32389,17 @@
               }
             ]
           },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
           "truncated": {
             "anyOf": [
               {
@@ -31739,6 +32575,17 @@
                 "type": "null"
               }
             ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           },
           "truncated": {
             "anyOf": [
@@ -32003,6 +32850,75 @@
           "action"
         ],
         "title": "ToolCallDecision",
+        "type": "object"
+      },
+      "ToolCallPendingEvent": {
+        "properties": {
+          "all_tool_call_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "All Tool Call Ids",
+            "type": "array"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "history_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Index"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingCallLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "original_user_message": {
+            "default": "",
+            "title": "Original User Message",
+            "type": "string"
+          },
+          "pending_tool_call_id": {
+            "title": "Pending Tool Call Id",
+            "type": "string"
+          },
+          "tool_args": {
+            "additionalProperties": true,
+            "title": "Tool Args",
+            "type": "object"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pending_tool_call_id",
+          "tool_name",
+          "tool_args"
+        ],
+        "title": "ToolCallPendingEvent",
         "type": "object"
       },
       "ToolCallPolicy": {
@@ -42936,6 +43852,636 @@
         "summary": "Update Budget",
         "tags": [
           "Budgets"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/projects": {
+      "get": {
+        "operationId": "list_projects_v1_admin_codeminions_projects_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminProjectEnablement"
+                  },
+                  "title": "Response List Projects V1 Admin Codeminions Projects Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Projects",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/projects/{project}": {
+      "put": {
+        "operationId": "set_project_enabled_v1_admin_codeminions_projects__project__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetEnabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProjectEnablement"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Set Project Enabled",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions": {
+      "get": {
+        "operationId": "list_sessions_v1_admin_codeminions_sessions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SessionView"
+                  },
+                  "title": "Response List Sessions V1 Admin Codeminions Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Sessions",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/{session_id}": {
+      "get": {
+        "operationId": "get_session_v1_admin_codeminions_sessions__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Session",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/{session_id}/approvals": {
+      "get": {
+        "operationId": "list_approvals_v1_admin_codeminions_sessions__session_id__approvals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DecisionState",
+              "default": "pending"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ApprovalView"
+                  },
+                  "title": "Response List Approvals V1 Admin Codeminions Sessions  Session Id  Approvals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Approvals",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/{session_id}/events": {
+      "get": {
+        "operationId": "list_events_v1_admin_codeminions_sessions__session_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Events",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/{session_id}/revoke": {
+      "post": {
+        "operationId": "revoke_session_v1_admin_codeminions_sessions__session_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StopRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Revoke Session",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/{session_id}/stop": {
+      "post": {
+        "operationId": "stop_session_v1_admin_codeminions_sessions__session_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StopRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Stop Session",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/snapshots": {
+      "get": {
+        "operationId": "list_snapshots_v1_admin_codeminions_snapshots_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SnapshotView"
+                  },
+                  "title": "Response List Snapshots V1 Admin Codeminions Snapshots Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Snapshots",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/snapshots/{snapshot_id}": {
+      "delete": {
+        "operationId": "delete_snapshot_v1_admin_codeminions_snapshots__snapshot_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Delete Snapshot",
+        "tags": [
+          "CodeMinions"
+        ]
+      },
+      "get": {
+        "operationId": "get_snapshot_v1_admin_codeminions_snapshots__snapshot_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Snapshot",
+        "tags": [
+          "CodeMinions"
         ]
       }
     },
@@ -68633,6 +70179,118 @@
         "summary": "Llm Proxy V1 Chat Completions",
         "tags": [
           "LLM Proxy"
+        ]
+      }
+    },
+    "/v1/codeminions/projects/{project}": {
+      "get": {
+        "operationId": "get_project_enablement_v1_codeminions_projects__project__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectEnablement"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Project Enablement",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/codeminions/public-host-groups": {
+      "get": {
+        "description": "Every configured group with `available: true`. With `assistant_id` (a CodeMinion the caller can read), also each\ngroup id it references that the config no longer holds, with `available: false`.",
+        "operationId": "list_public_host_groups_v1_codeminions_public_host_groups_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "assistant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Assistant Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PublicHostGroupView"
+                  },
+                  "title": "Response List Public Host Groups V1 Codeminions Public Host Groups Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Public Host Groups",
+        "tags": [
+          "CodeMinions"
         ]
       }
     },

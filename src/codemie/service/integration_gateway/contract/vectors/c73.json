@@ -1,0 +1,422 @@
+{
+  "cases": [
+    {
+      "name": "get is read",
+      "method": "GET",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "head is read",
+      "method": "HEAD",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "options is read",
+      "method": "OPTIONS",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "lower-case get is not a read (fail closed)",
+      "method": "get",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "git post upload-pack is read",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "git post receive-pack is push",
+      "method": "POST",
+      "rest": "g/r.git/git-receive-pack",
+      "integration_type": "gitlab",
+      "expected": "push"
+    },
+    {
+      "name": "git post info/refs is write",
+      "method": "POST",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "git put upload-pack is write",
+      "method": "PUT",
+      "rest": "g/r.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "api path post ending in git-upload-pack is write",
+      "method": "POST",
+      "rest": "api/v4/projects/1/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "api path post ending in git-receive-pack is write",
+      "method": "POST",
+      "rest": "api/v4/projects/1/git-receive-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "encoded slash in project path is write",
+      "method": "POST",
+      "rest": "g%2Fr.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "encoded question mark is write",
+      "method": "POST",
+      "rest": "g%3Fr.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "encoded hash is write",
+      "method": "POST",
+      "rest": "g%23r.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "encoded question mark in final segment is bad_path (no rule path matches)",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pack%3F",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "semicolon in final segment is bad_path (no rule path matches)",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pack;x",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "trailing slash is bad_path (no rule path matches)",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pack/",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "case-variant segment is bad_path (no rule path matches)",
+      "method": "POST",
+      "rest": "g/r.git/Git-Upload-Pack",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "override read for matching method and path",
+      "method": "POST",
+      "rest": "api/graphql",
+      "rule": {
+        "integration_type": "vector",
+        "kind": "credential",
+        "credential_class": "Git",
+        "paths": [
+          {
+            "glob": "api/**",
+            "class": "api"
+          }
+        ],
+        "classification_overrides": [
+          {
+            "method": "POST",
+            "path_pattern": "api/graphql",
+            "classification": "read"
+          }
+        ]
+      },
+      "expected": "read"
+    },
+    {
+      "name": "override does not apply to another method",
+      "method": "PUT",
+      "rest": "api/graphql",
+      "rule": {
+        "integration_type": "vector",
+        "kind": "credential",
+        "credential_class": "Git",
+        "paths": [
+          {
+            "glob": "api/**",
+            "class": "api"
+          }
+        ],
+        "classification_overrides": [
+          {
+            "method": "POST",
+            "path_pattern": "api/graphql",
+            "classification": "read"
+          }
+        ]
+      },
+      "expected": "write"
+    },
+    {
+      "name": "override does not apply to another path",
+      "method": "POST",
+      "rest": "api/graphql/x",
+      "rule": {
+        "integration_type": "vector",
+        "kind": "credential",
+        "credential_class": "Git",
+        "paths": [
+          {
+            "glob": "api/**",
+            "class": "api"
+          }
+        ],
+        "classification_overrides": [
+          {
+            "method": "POST",
+            "path_pattern": "api/graphql",
+            "classification": "read"
+          }
+        ]
+      },
+      "expected": "write"
+    },
+    {
+      "name": "path no rule entry serves is bad_path",
+      "method": "POST",
+      "rest": "other/git-upload-pack/x",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "subgroup info/refs is a read",
+      "method": "GET",
+      "rest": "group/sub/repo.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "subgroup git-upload-pack post is a git read",
+      "method": "POST",
+      "rest": "group/sub/repo.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "subgroup git-receive-pack post is a push",
+      "method": "POST",
+      "rest": "group/sub/repo.git/git-receive-pack",
+      "integration_type": "gitlab",
+      "expected": "push"
+    },
+    {
+      "name": "receive-pack ref advertisement (get info/refs) is a read",
+      "method": "GET",
+      "rest": "group/sub/repo.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "read"
+    },
+    {
+      "name": "git delete info/refs is write",
+      "method": "DELETE",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "api files path ending in git-upload-pack is an api write",
+      "method": "POST",
+      "rest": "api/v4/projects/1/repository/files/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "gitlab git setting under a base path serves a subgroup clone",
+      "method": "POST",
+      "rest": "group/sub/repo.git/git-upload-pack",
+      "setting": {
+        "credential_type": "Git",
+        "url": "https://gitlab.example.com/gl/"
+      },
+      "expected": "read"
+    },
+    {
+      "name": "github url git setting without provider is read",
+      "method": "GET",
+      "rest": "org/repo.git/info/refs",
+      "setting": {
+        "credential_type": "Git",
+        "url": "https://github.com/org"
+      },
+      "expected": "read"
+    },
+    {
+      "name": "git setting with no gitlab identifier is no_integration",
+      "method": "GET",
+      "rest": "org/repo.git/info/refs",
+      "setting": {
+        "credential_type": "Git",
+        "url": "https://git.example.com/"
+      },
+      "expected": "no_integration"
+    },
+    {
+      "name": "jira get rest api is read",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "read"
+    },
+    {
+      "name": "jira head rest api is read",
+      "method": "HEAD",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "read"
+    },
+    {
+      "name": "jira options rest api is read",
+      "method": "OPTIONS",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "read"
+    },
+    {
+      "name": "jira search post is a read (exact canonical path)",
+      "method": "POST",
+      "rest": "rest/api/2/search",
+      "integration_type": "jira",
+      "expected": "read"
+    },
+    {
+      "name": "jira search jql post is a read (exact canonical path)",
+      "method": "POST",
+      "rest": "rest/api/3/search/jql",
+      "integration_type": "jira",
+      "expected": "read"
+    },
+    {
+      "name": "jira post rest api issue is a write",
+      "method": "POST",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira put rest api issue is a write",
+      "method": "PUT",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira delete rest api issue is a write",
+      "method": "DELETE",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira post outside rest is bad_path",
+      "method": "POST",
+      "rest": "secure/x",
+      "integration_type": "jira",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira get outside rest is bad_path",
+      "method": "GET",
+      "rest": "secure/x",
+      "integration_type": "jira",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira-cloud get rest api is read",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud head rest api is read",
+      "method": "HEAD",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud options rest api is read",
+      "method": "OPTIONS",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud search post is a read (exact canonical path)",
+      "method": "POST",
+      "rest": "rest/api/2/search",
+      "integration_type": "jira-cloud",
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud search jql post is a read (exact canonical path)",
+      "method": "POST",
+      "rest": "rest/api/3/search/jql",
+      "integration_type": "jira-cloud",
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud post rest api issue is a write",
+      "method": "POST",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "write"
+    },
+    {
+      "name": "jira-cloud put rest api issue is a write",
+      "method": "PUT",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "write"
+    },
+    {
+      "name": "jira-cloud delete rest api issue is a write",
+      "method": "DELETE",
+      "rest": "rest/api/2/issue/X-1",
+      "integration_type": "jira-cloud",
+      "expected": "write"
+    },
+    {
+      "name": "jira-cloud post outside rest is bad_path",
+      "method": "POST",
+      "rest": "secure/x",
+      "integration_type": "jira-cloud",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira-cloud get outside rest is bad_path",
+      "method": "GET",
+      "rest": "secure/x",
+      "integration_type": "jira-cloud",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira get with a private_token query parameter is read",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X",
+      "integration_type": "jira",
+      "raw_query": "private_token=x",
+      "expected": "read"
+    }
+  ]
+}

@@ -15,6 +15,7 @@
 import pytest
 
 from codemie.service.customer_config_declarations import (
+    CODEMINIONS,
     DECLARATIONS,
     HOSTED_APPLICATIONS,
     MCP_CUSTOM_SERVERS_DISABLED,
@@ -245,3 +246,34 @@ def test_hosted_applications_is_declared_with_an_enabled_switch():
     assert HOSTED_APPLICATIONS.key == "CUSTOMER_CONFIG__FEATURES__HOSTED_APPLICATIONS"
     [field] = HOSTED_APPLICATIONS.fields
     assert (field.name, field.type) == ("enabled", FieldType.SWITCH)
+
+
+def test_codeminions_is_one_block_with_the_switch_and_the_public_host_groups():
+    assert by_component_id("features:codeminions") is CODEMINIONS
+    assert CODEMINIONS.key == "CUSTOMER_CONFIG__FEATURES__CODEMINIONS"
+    switch, groups = CODEMINIONS.fields
+    assert (switch.name, switch.type) == ("enabled", FieldType.SWITCH)
+    assert (groups.name, groups.type) == ("groups", FieldType.TEXTAREA)
+    assert groups.default == ""
+    assert groups.max_length == 10000
+    assert CODEMINIONS.empty_value() == {"enabled": False, "groups": ""}
+
+
+def test_the_public_host_groups_have_no_declaration_of_their_own():
+    assert by_component_id("features:codeminionsPublicHostGroups") is None
+
+
+def test_public_host_groups_ids_equal_the_reader_constants():
+    from codemie.configs.public_hosts import PUBLIC_HOST_GROUPS_COMPONENT_ID, PUBLIC_HOST_GROUPS_FIELD
+
+    assert CODEMINIONS.component_id == PUBLIC_HOST_GROUPS_COMPONENT_ID
+    assert PUBLIC_HOST_GROUPS_FIELD in CODEMINIONS.field_names
+
+
+def test_public_host_groups_field_states_the_format_and_the_empty_rule():
+    groups = next(field for field in CODEMINIONS.fields if field.name == "groups")
+    text = f"{groups.label} {groups.description}"
+
+    assert "Public host groups" in text
+    assert "id | label | host1, host2" in text
+    assert "Empty means use the file" in text

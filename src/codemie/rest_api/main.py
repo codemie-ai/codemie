@@ -18,7 +18,7 @@ import uuid
 import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from elasticsearch import ApiError
@@ -145,6 +145,11 @@ from codemie.rest_api.routers import user_preferences_router
 from codemie.rest_api.routers import user_profile_settings_router
 from codemie.rest_api.routers import activity_events_router
 from codemie.rest_api.routers import project_activity_events_router
+from codemie.rest_api.routers import codeminions_admin_projects as codeminions_admin_projects_router
+from codemie.rest_api.routers import codeminions_projects as codeminions_projects_router
+from codemie.rest_api.routers import codeminions_public_hosts as codeminions_public_hosts_router
+from codemie.rest_api.routers import codeminions_admin_sessions as codeminions_admin_sessions_router
+from codemie.rest_api.routers import codeminions_snapshots as codeminions_snapshots_router
 from codemie.rest_api.routers.internal import integrations as internal_integrations_router
 from codemie.rest_api.utils.state_import import StateImportService
 from codemie.rest_api.utils.default_applications import create_default_applications
@@ -157,6 +162,9 @@ from codemie.clients.postgres import alembic_upgrade_enterprise_postgres, alembi
 from codemie.service.analytics.cli_analytics_jobs import start_cli_analytics_runtime, stop_cli_analytics_runtime
 from codemie.service.budget.startup_reconciliation_service import budget_startup_reconciliation_service
 from codemie.service.customer_config_service import override_cache, refresh_overrides
+from codemie.service.integration_audit.retention import (
+    setup_retention_scheduler as setup_integration_gateway_audit_retention_scheduler,
+)
 
 # Rate limiting imports (EPMCDME-10160)
 from slowapi.middleware import SlowAPIMiddleware
@@ -171,16 +179,21 @@ from codemie.rest_api.litellm_models_recovery import (
     initialize_litellm_models as _initialize_litellm_models,
     schedule_litellm_models_recovery as _schedule_litellm_models_recovery,
 )
+from codemie.service.codeminions_chat.registration import register as register_codeminions_chat
 from codemie.service.conversation.assistant_decisions import register as register_assistant_decisions
 from codemie.service.conversation.assistant_turns import ASSISTANT_SOURCE, register as register_assistant_turns
 from codemie.service.conversation import turn_owner
 
-# The assistant decision source is always on (spec Part 3, AR-11).
+# The assistant decision source is always on, outside the CodeMinions wiring (spec Part 3, AR-11).
 register_assistant_decisions()
 # The assistant chat is the default turn sender and an always-on live source of the conversation stream (AR-3).
 register_assistant_turns()
 # The owner pod aborts its turns flagged to stop or taken over: re-checked after every listener connect (AC5, AC6).
 turn_owner.register(ASSISTANT_SOURCE)
+
+# The bridge plugs the CodeMinion assistant kind into the registry whatever the feature flag says: stored CodeMinion
+# rows must keep their refusals and checks even while the feature is off.
+register_codeminions_chat()
 
 
 def _setup_litellm_cache_cleanup_scheduler():
@@ -1166,7 +1179,7 @@ async def _shutdown_project_member_sync_executor() -> None:
         logger.error(f"Error shutting down project member sync executors: {e}", exc_info=True)
 
 
-async def _shutdown_services(app: FastAPI, tasks: list):
+async def _shutdown_services(app: FastAPI, tasks: list):  # noqa: PLR0915  # one ordered shutdown sequence
     """Shutdown all services and background tasks."""
     from codemie.service.llm_proxy.provider_registry import get_active_llm_proxy_provider
 
@@ -1198,6 +1211,12 @@ async def _shutdown_services(app: FastAPI, tasks: list):
     _stop_scheduler(app, 'stale_datasource_scheduler', 'Stale datasource scheduler')
     _stop_scheduler(
         app, 'activity_events_retention_scheduler', 'Activity events retention scheduler', method='shutdown'
+    )
+    _stop_scheduler(
+        app,
+        'integration_gateway_audit_retention_scheduler',
+        'Integration gateway audit retention scheduler',
+        method='shutdown',
     )
     _stop_scheduler(
         app, 'marketplace_audit_retention_scheduler', 'Marketplace audit retention scheduler', method='shutdown'
@@ -1391,6 +1410,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
     _setup_leaderboard_scheduler(app)
     _setup_stale_datasource_scheduler(app)
     _setup_activity_events_retention_scheduler(app)
+    setup_integration_gateway_audit_retention_scheduler(app)
     _setup_marketplace_audit_retention_scheduler(app)
     _setup_marketplace_moderation_purge_scheduler(app)
     _setup_marketplace_audit_reaper_scheduler(app)
@@ -1442,13 +1462,19 @@ async def _start_hosted_applications(app: FastAPI) -> None:
 
 
 async def _start_sandbox_runtimes(app: FastAPI) -> None:
-    """The feed wake, then hosted applications; none blocks platform startup."""
+    """The feed wake, hosted applications, then CodeMinions, then the integration gateway listener; none blocks platform
+    startup."""
     await _start_feed_wake()
     await _start_hosted_applications(app)
+    await _start_codeminions(app)
+    await _start_integration_gateway_listener(app)
 
 
 async def _stop_sandbox_runtimes(app: FastAPI) -> None:
-    """Reverse of ``_start_sandbox_runtimes``: hosted applications, then the feed wake."""
+    """Reverse of ``_start_sandbox_runtimes``: the gateway listener, then CodeMinions, then hosted applications, then
+    the feed wake."""
+    await _stop_integration_gateway_listener(app)
+    await _stop_codeminions(app)
     await _stop_hosted_applications(app)
     await _stop_feed_wake()
 
@@ -1474,6 +1500,159 @@ async def _stop_feed_wake() -> None:
         await feed_wake_runtime.stop()
     except Exception as exc:
         logger.warning(f"Feed wake stop failed: {type(exc).__name__}")
+
+
+async def _start_integration_gateway_listener(app: FastAPI) -> None:
+    """The internal mTLS listener; any failure is logged and leaves it stopped."""
+    app.state.integration_gateway_listener = None
+    try:
+        from codemie.rest_api import integration_gateway_listener
+
+        app.state.integration_gateway_listener = await integration_gateway_listener.start_gateway_listener(config)
+    except Exception as exc:
+        logger.error(f"Integration gateway listener failed to start: {type(exc).__name__}")
+
+
+async def _stop_integration_gateway_listener(app: FastAPI) -> None:
+    listener = getattr(app.state, "integration_gateway_listener", None)
+    app.state.integration_gateway_listener = None
+    if listener is None:
+        return
+    try:
+        await listener.stop()
+    except Exception as exc:
+        logger.warning(f"Integration gateway listener stop failed: {type(exc).__name__}")
+
+
+async def _stop_codeminions(app: FastAPI) -> None:
+    """The owner supervisor first (its poll tasks use the channel and the port), then the reconcile task, then the
+    background steps, then the shared channel, then the runtime. One deadline, CODEMINIONS_SHUTDOWN_DRAIN_S from the
+    start, covers it all: the senders' decision notice tasks and the core's tracked steps (the chat Stop ones too) are
+    awaited before the channel and the runtime close (they use both), the senders' leftovers are cancelled, and the
+    channel drain gets what is left of the budget (its own leftovers cancelled, then its transport closed)."""
+    from codemie.service.codeminions import wiring
+    from codemie.service.codeminions_chat import wiring as chat_wiring
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + config.CODEMINIONS_SHUTDOWN_DRAIN_S
+    owner = getattr(app.state, "codeminions_owner", None)
+    app.state.codeminions_owner = None
+    if owner is not None:
+        try:
+            await owner.stop()
+        except Exception as exc:
+            logger.warning(f"CodeMinions owner stop failed: {type(exc).__name__}")
+    task = getattr(app.state, "codeminions_reconcile", None)
+    app.state.codeminions_reconcile = None
+    if task is not None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    try:
+        await chat_wiring.stop_pairs()
+    except Exception as exc:
+        logger.warning(f"CodeMinions history pair schedule stop failed: {type(exc).__name__}")
+    await _drain_codeminions_steps(deadline)
+    try:
+        await wiring.close_wiring(max(0.0, deadline - loop.time()))
+    except Exception as exc:
+        logger.warning(f"CodeMinions channel close failed: {type(exc).__name__}")
+    runtime = getattr(app.state, "codeminions", None)
+    if runtime is None:
+        return
+    try:
+        await runtime.close()
+    except Exception as exc:
+        logger.warning(f"CodeMinions runtime close failed: {type(exc).__name__}")
+
+
+async def _drain_codeminions_steps(deadline: float) -> None:
+    """Await, until ``deadline`` (loop time), the tasks each turn sender holds (``drain``: the decision notice steps)
+    together with the core's tracked steps (``SnapshotEngine.drain``: the chat Stop steps among them), then cancel the
+    senders' leftovers. The core's leftovers are ``close_wiring``'s to cancel. A failure is logged by type name."""
+    from codemie.service.codeminions import wiring
+    from codemie.service.conversation import turn_senders
+
+    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+    senders = [sender for sender in turn_senders.all_senders() if callable(getattr(sender, "drain", None))]
+    drains = [sender.drain(remaining) for sender in senders]
+    core = wiring.current()
+    if core is not None:
+        drains.append(core.snapshots.drain(remaining))
+    results = await asyncio.gather(*drains, return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            logger.warning(f"CodeMinions shutdown drain failed: {type(result).__name__}")
+    pending = sum(result for result in results[: len(senders)] if isinstance(result, int))
+    if pending:
+        logger.warning(f"CodeMinions shutdown drain: {pending} sender tasks still pending, cancelling")
+    for sender in senders:
+        try:
+            await sender.cancel_pending()
+        except Exception as exc:
+            logger.warning(f"CodeMinions shutdown cancel of sender tasks failed: {type(exc).__name__}")
+
+
+async def _start_codeminions(app: FastAPI) -> None:
+    """CodeMinions never blocks platform startup; an unavailable provider is logged by setting name only."""
+    from codemie.service.codeminions import feature, wiring
+    from codemie.service.codeminions.runtime import CodeMinionsRuntime
+
+    app.state.codeminions = None
+    app.state.codeminions_reconcile = None
+    app.state.codeminions_owner = None
+    configured = False
+    try:
+        runtime = CodeMinionsRuntime(config)
+        app.state.codeminions = runtime
+        configured = runtime.configured
+        verdict = runtime.availability_nowait()
+        if configured:
+            verdict = await runtime.availability()
+        if not verdict.available:
+            logger.warning(f"CodeMinions unavailable: {verdict.reason}")
+        app.state.codeminions_reconcile = asyncio.create_task(wiring.reconcile_forever(runtime))
+    except Exception as exc:
+        logger.error(f"CodeMinions failed to start and stays unavailable: {type(exc).__name__}")
+        return
+    if not configured:
+        return
+    if not feature.codeminions_enabled():
+        logger.info("CodeMinions feature is off; the owner is not started and nothing is claimed, renewed or polled")
+        return
+    await _start_codeminions_pairs(runtime)
+    await _start_codeminions_owner(app, runtime)
+
+
+if TYPE_CHECKING:
+    from codemie.service.codeminions.runtime import CodeMinionsRuntime
+
+
+async def _start_codeminions_pairs(runtime: "CodeMinionsRuntime") -> None:
+    """Hand the commits that stored events to the history pair writer (the feed wake's commit hook calls it); a
+    failure is logged by type name only and leaves the pairs to the reconcile repair."""
+    from codemie.service.codeminions_chat import wiring as chat_wiring
+
+    try:
+        await chat_wiring.chat_wiring_for(runtime).start_pairs()
+    except Exception as exc:
+        logger.warning(f"CodeMinions history pair schedule failed to start: {type(exc).__name__}")
+
+
+async def _start_codeminions_owner(app: FastAPI, runtime: "CodeMinionsRuntime") -> None:
+    """The owner supervisor beside the reconcile task, on the process's shared channel; a failure leaves the
+    sessions unpolled (logged) and never blocks startup."""
+    from codemie.service.codeminions import wiring
+    from codemie.service.codeminions.channel import tokens
+
+    try:
+        tokens.warn_if_weak()
+        owner = wiring.wiring_for(runtime).owner()
+        await owner.start()
+    except Exception as exc:
+        logger.error(f"CodeMinions owner failed to start; sessions are not polled: {type(exc).__name__}")
+        return
+    app.state.codeminions_owner = owner
 
 
 def custom_openapi():
@@ -1636,6 +1815,11 @@ app.include_router(jira_oauth.router)
 app.include_router(confluence_oauth.router)
 app.include_router(user_preferences_router.router)
 app.include_router(user_profile_settings_router.router)
+app.include_router(codeminions_admin_sessions_router.router)
+app.include_router(codeminions_snapshots_router.router)
+app.include_router(codeminions_projects_router.router)
+app.include_router(codeminions_public_hosts_router.router)
+app.include_router(codeminions_admin_projects_router.router)
 
 # User management routers (EPMCDME-10160)
 app.include_router(user_management_router.router)
@@ -1879,6 +2063,9 @@ def _json_safe(value: Any) -> Any:
 
 
 def _sanitize_error(error: dict) -> dict:
+    if "codeminion" in error.get("loc", ()):
+        # A CodeMinion repository URL may carry credentials: the 422 names the field, never echoes the value.
+        error = {key: value for key, value in error.items() if key != "input"}
     ctx = error.get("ctx")
     if ctx and isinstance(ctx, dict):
         sanitized_ctx = {

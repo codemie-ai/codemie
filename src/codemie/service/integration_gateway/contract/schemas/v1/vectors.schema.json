@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vectors.schema.json",
+  "title": "Gateway vector files",
+  "$defs": {
+    "c73_setting": {
+      "type": "object",
+      "required": ["credential_type", "url"],
+      "properties": {"credential_type": {"type": "string"}, "url": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "c73_case": {
+      "type": "object",
+      "required": ["name", "method", "rest", "expected"],
+      "properties": {
+        "name": {"type": "string"},
+        "method": {"type": "string"},
+        "rest": {"type": "string"},
+        "integration_type": {"type": "string"},
+        "setting": {"$ref": "#/$defs/c73_setting"},
+        "rule": {"$ref": "e8.schema.json#/$defs/rule"},
+        "body_complete": {"type": "boolean"},
+        "raw_query": {"type": ["string", "null"]},
+        "header_names": {"type": "array", "items": {"type": "string"}},
+        "expected": {"enum": ["read", "write", "push", "bad_path", "no_integration"]}
+      },
+      "oneOf": [{"required": ["integration_type"]}, {"required": ["setting"]}, {"required": ["rule"]}],
+      "additionalProperties": false
+    },
+    "c73": {
+      "type": "object",
+      "required": ["cases"],
+      "properties": {"cases": {"type": "array", "items": {"$ref": "#/$defs/c73_case"}}}
+    },
+    "url_setting": {
+      "type": "object",
+      "required": ["integration_type", "scheme", "host", "port", "base_path"],
+      "properties": {
+        "integration_type": {"type": "string"},
+        "scheme": {"enum": ["http", "https"]},
+        "host": {"type": "string"},
+        "port": {"type": "integer"},
+        "base_path": {"type": "string", "pattern": "^(/.*[^/])?$"},
+        "prefixed": {
+          "type": "object",
+          "required": ["segment", "scheme", "host", "port", "base_path"],
+          "properties": {
+            "segment": {"type": "string"},
+            "scheme": {"enum": ["http", "https"]},
+            "host": {"type": "string"},
+            "port": {"type": "integer"},
+            "base_path": {"type": "string", "pattern": "^(/.*[^/])?$"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "url_case": {
+      "type": "object",
+      "required": ["name", "raw_path", "setting", "expected"],
+      "properties": {
+        "name": {"type": "string"},
+        "raw_path": {"type": "string"},
+        "raw_query": {"type": ["string", "null"]},
+        "setting": {"$ref": "#/$defs/url_setting"},
+        "rest": {"type": "string"},
+        "expected": {
+          "oneOf": [
+            {"type": "object", "required": ["url"], "properties": {"url": {"type": "string"}}},
+            {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "url": {
+      "type": "object",
+      "required": ["cases"],
+      "properties": {"cases": {"type": "array", "items": {"$ref": "#/$defs/url_case"}}}
+    },
+    "caller_credentials_case": {
+      "type": "object",
+      "required": ["name", "integration_type", "expected"],
+      "properties": {
+        "name": {"type": "string"},
+        "integration_type": {"type": "string"},
+        "raw_query": {"type": ["string", "null"]},
+        "content_type": {"type": ["string", "null"]},
+        "body": {"type": "string"},
+        "body_base64": {"type": "string"},
+        "body_complete": {"type": "boolean"},
+        "header_names": {"type": "array", "items": {"type": "string"}},
+        "expected": {"enum": ["refused", "pass"]}
+      },
+      "not": {"required": ["body", "body_base64"]},
+      "additionalProperties": false
+    },
+    "caller_credentials": {
+      "type": "object",
+      "required": ["cases"],
+      "properties": {"cases": {"type": "array", "items": {"$ref": "#/$defs/caller_credentials_case"}}}
+    }
+  }
+}

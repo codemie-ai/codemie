@@ -501,6 +501,35 @@ def test_a_live_turn_is_409_turn_running_before_anything_is_recorded(as_user, so
     assert assistant.decided == []
 
 
+def test_a_decision_of_the_running_turns_own_flagged_source_is_no_409(as_user, sources, turn_columns, monkeypatch):
+    _, minion = sources
+    turn_columns.rows[CONV_A] = TurnRow(CONV_A, "conv-id", "codeminion", None, False)
+    monkeypatch.setattr(decisions_router.turn_senders, "decides_during_own_turn", lambda source: source == "codeminion")
+    as_user(OWNER)
+
+    assert _post(CONV_A, "m-1").status_code == 200
+    assert minion.decided == [("m-1", "allow", OWNER.id)]
+
+
+def test_a_decision_of_another_source_during_a_flagged_turn_is_still_409(as_user, sources, turn_columns, monkeypatch):
+    assistant, _ = sources
+    turn_columns.rows[CONV_A] = TurnRow(CONV_A, "conv-id", "codeminion", None, False)
+    monkeypatch.setattr(decisions_router.turn_senders, "decides_during_own_turn", lambda source: source == "codeminion")
+    as_user(OWNER)
+
+    assert _post(CONV_A, "a-1").status_code == 409
+    assert assistant.decided == []
+
+
+def test_a_decision_of_the_running_turns_own_unflagged_source_is_409(as_user, sources, turn_columns):
+    assistant, _ = sources
+    turn_columns.rows[CONV_A] = TurnRow(CONV_A, "r-1", "assistant", None, False)
+    as_user(OWNER)
+
+    assert _post(CONV_A, "a-1").status_code == 409
+    assert assistant.decided == []
+
+
 def test_a_dead_turn_is_no_409(as_user, sources, turn_columns):
     assistant, _ = sources
     turn_columns.rows[CONV_A] = TurnRow(CONV_A, "r-1", "assistant", 7, False)

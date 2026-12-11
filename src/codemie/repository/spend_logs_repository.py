@@ -56,6 +56,7 @@ from itertools import batched
 
 from sqlalchemy import (
     ColumnElement,
+    DateTime,
     Integer,
     Result,
     Text,
@@ -63,11 +64,13 @@ from sqlalchemy import (
     any_,
     bindparam,
     cast,
+    column,
     false,
     func,
     null,
     or_,
     select,
+    table,
     text,
     true,
     union_all,
@@ -95,6 +98,7 @@ from codemie.service.spend.ledger import (
     CliSpendRow,
     ComposedScope,
     DimensionScope,
+    LedgerUsage,
     PersonalHolder,
     PersonTotalHolder,
     ProjectGroupHolder,
@@ -113,6 +117,35 @@ from codemie.repository.spend_projection import (
     read_statement,
     within,
 )
+
+# The uploader's position table, read-only and only its `feed` row. These three mirror
+# codemie_enterprise.spend_uploader: runner.FEED_STREAM, sink.POSITION_TABLE and
+# config.DEFAULT_END_MARGIN (seconds). tests/codemie/repository/test_upload_state_constants.py pins them.
+UPLOAD_STATE_TABLE = "litellm_spend_upload_state"
+FEED_STREAM = "feed"
+UPLOADER_END_MARGIN_S = 180
+
+# A lightweight construct, not a model: the backend owns no SQLModel for this table, so metadata and
+# autogenerate stay unchanged. Same (default) schema as the ledger's `Row` table.
+_UPLOAD_STATE = table(
+    UPLOAD_STATE_TABLE,
+    column("stream", Text),
+    column("updated_at", DateTime(timezone=True)),
+    column("watermark", DateTime(timezone=True)),
+)
+
+
+async def read_copy_mark(session: AsyncSession) -> tuple[datetime, datetime] | None:
+    """`(updated_at, watermark)` of the uploader's `feed` row, or `None` when it has not written one.
+
+    Values are returned as the driver gives them; the caller normalises naive ones to UTC.
+    """
+    result = await session.execute(
+        select(_UPLOAD_STATE.c.updated_at, _UPLOAD_STATE.c.watermark).where(_UPLOAD_STATE.c.stream == FEED_STREAM)
+    )
+    row = result.one_or_none()
+    return None if row is None else (row[0], row[1])
+
 
 #: The provenance value that means "the fallback parser attributed this row". A consumer never
 #: branches on `attr_source` for meaning - the `attr_*` columns mean the same thing either way -
@@ -1250,8 +1283,8 @@ class SpendLogsRepository:
         *,
         run_id: str | None = None,
         request_id: str | None = None,
-    ) -> Decimal | None:
-        """What one CodeMie unit of work cost. **No time bound, deliberately.**
+    ) -> tuple[Decimal, LedgerUsage] | None:
+        """What one CodeMie unit of work cost, with its tokens. **No time bound, deliberately.**
 
         Two reasons, and the second is the sharper one. The bound exists elsewhere to stop an
         unbounded scan and an id is already a bounded selector - one call resolves to a handful of
@@ -1267,11 +1300,31 @@ class SpendLogsRepository:
         Returns `None` when no row matched, which is **not** zero: it means the cost is unsettled,
         and whether that is *pending* or *unavailable* is decided by ledger readiness above this
         layer. A failure row, by contrast, is a matched row carrying a real zero.
+
+        The token sums come from the same statement as the money, so the two describe the same set
+        of rows. The cache sums stay `None` when every matched row left the column NULL.
         """
         predicate = self._correlation_predicate(run_id=run_id, request_id=request_id)
         # Deliberately not coalesced: SUM over no rows is NULL, and NULL is the signal here.
-        result = await session.execute(select(func.sum(Row.spend)).where(predicate))
-        return result.scalar_one_or_none()
+        result = await session.execute(
+            select(
+                func.sum(Row.spend),
+                func.sum(Row.prompt_tokens),
+                func.sum(Row.completion_tokens),
+                func.sum(Row.cache_read_input_tokens),
+                func.sum(Row.cache_creation_input_tokens),
+            ).where(predicate)
+        )
+        spend, prompt, completion, cache_read, cache_creation = result.one()
+        if spend is None:
+            return None
+        usage = LedgerUsage(
+            input_tokens=int(prompt or 0),
+            output_tokens=int(completion or 0),
+            cache_read_input_tokens=None if cache_read is None else int(cache_read),
+            cache_creation_input_tokens=None if cache_creation is None else int(cache_creation),
+        )
+        return spend, usage
 
     async def sum_for_request_ids(self, session: AsyncSession, request_ids: Sequence[str]) -> dict[str, Decimal]:
         """`sum_for_correlation_id(request_id=...)` for many ids in one statement, and unbounded in time for its reason.
@@ -1285,6 +1338,39 @@ class SpendLogsRepository:
         )
         result = await session.execute(statement)
         return dict(result.tuples().all())
+
+    async def sums_with_usage_for_request_ids(
+        self, session: AsyncSession, request_ids: Sequence[str]
+    ) -> dict[str, tuple[Decimal, LedgerUsage]]:
+        """`sum_for_correlation_id(request_id=...)`'s five sums for many ids in one grouped statement.
+
+        An id with no row is absent from the result, which is the `None` of the single-id read.
+        """
+        statement = (
+            select(
+                Row.codemie_request_id,
+                func.sum(Row.spend),
+                func.sum(Row.prompt_tokens),
+                func.sum(Row.completion_tokens),
+                func.sum(Row.cache_read_input_tokens),
+                func.sum(Row.cache_creation_input_tokens),
+            )
+            .where(request_resolved(tuple(request_ids)))
+            .group_by(Row.codemie_request_id)
+        )
+        result = await session.execute(statement)
+        return {
+            request_id: (
+                spend,
+                LedgerUsage(
+                    input_tokens=int(prompt or 0),
+                    output_tokens=int(completion or 0),
+                    cache_read_input_tokens=None if cache_read is None else int(cache_read),
+                    cache_creation_input_tokens=None if cache_creation is None else int(cache_creation),
+                ),
+            )
+            for request_id, spend, prompt, completion, cache_read, cache_creation in result.tuples().all()
+        }
 
     @staticmethod
     def _unnest_ids(ids: Sequence[str]):

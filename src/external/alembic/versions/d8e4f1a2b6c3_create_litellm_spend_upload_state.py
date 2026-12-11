@@ -56,7 +56,8 @@ group: an empty ledger seeds nothing and the first run performs the historical l
 
 **No GRANT, like the ledger's own migration.** The uploader's role is a deployment fact - the DSN it
 connects with - not a migration constant; it needs `SELECT`, `INSERT` and `UPDATE` on this table and on the
-ledger, and no DDL on either. **No model** under `codemie/repository`: the backend never reads this table.
+ledger, and no DDL on either. **No model** under `codemie/repository`: the backend reads only the `feed` row's `updated_at` and
+`watermark`, read-only, through `SpendLogsLedger`, to settle CodeMinion turns.
 """
 
 from typing import Sequence, Union

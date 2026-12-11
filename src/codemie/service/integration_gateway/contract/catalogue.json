@@ -1,0 +1,22 @@
+{
+  "routes": [
+    {
+      "route_id": "i",
+      "listener": "a-int",
+      "prefix": "/i/",
+      "class": "integration"
+    },
+    {
+      "route_id": "llm",
+      "listener": "a-llm",
+      "prefix": "/llm/",
+      "upstream_base": "https://codemie.codemie.svc.cluster.local:8443/v1/integration-gateway/llm/",
+      "class": "llm"
+    }
+  ],
+  "method_overrides": {
+    "headers": ["x-http-method-override", "x-http-method", "x-method-override"],
+    "params": ["_method"]
+  },
+  "rules": []
+}

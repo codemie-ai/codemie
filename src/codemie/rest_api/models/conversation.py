@@ -45,7 +45,7 @@ from codemie.rest_api.models.base import (
 from codemie.rest_api.models.feedback import MarkEnum
 from codemie.rest_api.security.user import User
 from sqlmodel import Field as SQLField, Session, delete, select, Column, text
-from sqlalchemy import BigInteger, Boolean, func, String
+from sqlalchemy import BigInteger, Boolean, bindparam, func, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.mutable import MutableList
@@ -210,7 +210,8 @@ class HistoryRef(BaseModel):
 
 #: Fields a `history_ref` entry keeps in the JSONB history. The rest is expanded from the referenced
 #: source on read, so persisting it would store a stale copy. The User text is kept: the writer stores it;
-#: so are the Assistant's `file_names` when the turn published files (the turn-end step records them).
+#: so are the Assistant's `file_names` when the turn published files and its `turn_ids` once a turn ended in it (the
+#: turn-end step records both).
 _HISTORY_REF_PERSISTED_FIELDS = frozenset({"role", "history_index", "date", "request_id", "history_ref"})
 
 
@@ -237,6 +238,10 @@ class GeneratedMessage(ChatMessage):
     #: `money_spent` above hydrates by (AD-28 rule 7). None on user messages and on every turn
     #: persisted before it was recorded - those can never settle and are presented as unavailable.
     request_id: Optional[str] = None
+    #: A CodeMinion reference entry only: the ids of every runtime turn whose boundary falls in the entry, in order
+    #: (the turn-end step appends them; `request_id` keeps the first). The entry is billed as the sum of these turns,
+    #: each once. None everywhere else: the entry is billed by `request_id` alone (`billed_request_ids`).
+    turn_ids: list[str] | None = None
     #: The key the entry is shown under (`with_entry_keys`) when it is not `request_id`: a resumed turn saves under
     #: its own request id but keeps the paused entry's key, so the client's entry and the live frames still match.
     #: Never a fence or ledger key; those stay on `request_id`.
@@ -279,6 +284,12 @@ class GeneratedMessage(ChatMessage):
                 values["file_names"] = [file_name]
         return values
 
+    def billed_request_ids(self) -> list[str]:
+        """The request ids this entry's cost is the sum of: its `turn_ids`, else its `request_id`, else none."""
+        if self.turn_ids:
+            return list(dict.fromkeys(self.turn_ids))
+        return [self.request_id] if self.request_id is not None else []
+
     def is_empty_answer_failure(self) -> bool:
         """True for a stored assistant message recorded as an empty-answer failure (EPMCDME-17344)."""
         return self.role == ChatRole.ASSISTANT.value and is_empty_answer_failure(self.status, self.message)
@@ -299,6 +310,8 @@ class GeneratedMessage(ChatMessage):
         kept = _HISTORY_REF_PERSISTED_FIELDS | ({"message"} if self.role == ChatRole.USER else set())
         if self.role == ChatRole.ASSISTANT and self.file_names:
             kept |= {"file_names"}
+        if self.role == ChatRole.ASSISTANT and self.turn_ids:
+            kept |= {"turn_ids"}
         return {key: value for key, value in data.items() if key in kept}
 
 
@@ -471,6 +484,13 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         exclude=True,
         sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
+    #: The references of reference entries the user deleted (`HistoryRef` dumps): the writer of a kind never puts
+    #: a deleted reference back, and the repair of a dropped entry skips it. Not part of the API.
+    history_tombstones: list[dict[str, str]] = SQLField(
+        default_factory=list,
+        exclude=True,
+        sa_column=Column(MutableList.as_mutable(JSONB), nullable=False, server_default=text("'[]'")),
+    )
     user_id: Optional[str] = SQLField(default=None, index=True)
     user_name: Optional[str] = None
     assistant_ids: Optional[List[str]] = SQLField(default_factory=list, sa_column=Column(MutableList.as_mutable(JSONB)))
@@ -518,9 +538,10 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
 
     tool_call_policy: Optional[ToolCallPolicy] = SQLField(default=None, sa_column=Column(String))
 
-    #: `update()` never writes the turn columns from this object: a save made from an older read would put a
-    #: finished turn back or drop a running one. Only targeted UPDATEs write them.
-    _MERGE_EXCLUDED_COLUMNS: ClassVar[tuple[str, ...]] = TURN_COLUMNS
+    #: `update()` never writes the turn columns or `history_tombstones` from this object: a save made from an older
+    #: read would put a finished turn back, drop a running one or put a deleted entry's tombstone list back. Only
+    #: targeted UPDATEs write them (tombstones are only appended, in one statement: `add_history_tombstones`).
+    _MERGE_EXCLUDED_COLUMNS: ClassVar[tuple[str, ...]] = (*TURN_COLUMNS, "history_tombstones")
 
     def expect_turn(self, turn_id: str | None) -> None:
         """Bind this instance's next ``update()`` to the turn ``turn_id``: it locks the row and commits only while the
@@ -533,7 +554,31 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         expected = getattr(self, "_expected_turn_id", None)
         if expected is not None and existing.active_turn_id != expected:
             raise TurnFenced(f"Conversation {self.id} no longer holds turn {expected}")
+        if expected is not None:
+            self._own_entry_onto(existing.history)
         return super()._columns_kept_on_merge(existing)
+
+    def _own_entry_onto(self, stored: list[GeneratedMessage] | None) -> None:
+        """A turn-bound save writes the history read under its row lock with only its own entry applied, so an entry
+        another writer (the CodeMinion pair writer, the turn-end step) put there after this save's load survives. The
+        loaded history is put back on the instance after the write (`update`), so callers see what they built."""
+        own = getattr(self, "_own_entry", None)
+        if own is None:
+            return
+        history_index, replace_latest_variant, user_message, assistant_message = own
+        retained = self._build_retained_history(list(stored or []), history_index, replace_latest_variant)
+        object.__setattr__(self, "_loaded_history", self.history)
+        self.history = [*retained, user_message, assistant_message]
+
+    def update(self, refresh=False, validate=True, touch_timestamp=True):
+        try:
+            return super().update(refresh=refresh, validate=validate, touch_timestamp=touch_timestamp)
+        finally:
+            object.__setattr__(self, "_own_entry", None)  # written (or refused): a later save re-applies nothing
+            loaded = getattr(self, "_loaded_history", None)
+            if loaded is not None:
+                self.history = loaded
+                object.__setattr__(self, "_loaded_history", None)
 
     def _merge_row_lock(self) -> dict[str, bool] | None:
         # A turn-bound write reads the turn under the row lock, so no claim can commit between its check and its commit.
@@ -549,6 +594,29 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         """
         indexes = [message.history_index for message in history or [] if message.history_index is not None]
         return max(indexes, default=-1) + 1
+
+    @classmethod
+    def add_history_tombstones(cls, id_: str, refs: Sequence[dict[str, str]]) -> list[dict[str, str]] | None:
+        """Append the references `refs` the chat's tombstones lack, in one UPDATE, and return the whole list (None:
+        no such chat).
+
+        The append is computed in SQL from the row as it stands when the UPDATE takes its lock, so a concurrent
+        append or a save from an older read never drops a tombstone.
+        """
+        unique: list[dict[str, str]] = []
+        for ref in refs:
+            if ref not in unique:
+                unique.append(ref)
+        statement = text(
+            "UPDATE conversations SET history_tombstones = conversations.history_tombstones || COALESCE("
+            "(SELECT jsonb_agg(item) FROM jsonb_array_elements(:refs) AS item"
+            " WHERE NOT conversations.history_tombstones @> jsonb_build_array(item)), '[]'::jsonb)"
+            " WHERE id = :id RETURNING history_tombstones"
+        ).bindparams(bindparam("refs", type_=JSONB))
+        with get_session(cls.get_engine()) as session:
+            row = session.execute(statement, {"refs": unique, "id": id_}).first()
+            session.commit()
+        return None if row is None else list(row[0])
 
     def get_average_user_rating(self):
         user_ratings = []
@@ -765,6 +833,10 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
 
         self.history = [*retained_history, user_message, assistant_message]
         self.project = project
+        # What a turn-bound `update()` re-applies onto the row's history as read under its lock (`_own_entry_onto`).
+        object.__setattr__(
+            self, "_own_entry", (turn.history_index, replace_latest_variant, user_message, assistant_message)
+        )
 
     def update_conversation_assistants(self, active_assistant_id: str = None):
         # Make active_assistant_id to be the first in the list

@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-failures.schema.json",
+  "title": "E2 failure answer bodies (v1)",
+  "description": "One $defs entry per failure code. Every body carries code, equal to its $defs name. 401 and 413 have no body; a 500 from the host carries state_not_saved. A refused request changes nothing on the host.",
+  "$defs": {
+    "invalid_request": {
+      "type": "object",
+      "required": [
+        "code",
+        "detail"
+      ],
+      "description": "400: the envelope fails its E2 schema",
+      "properties": {
+        "code": {
+          "const": "invalid_request"
+        },
+        "detail": {
+          "type": "string",
+          "description": "Human-readable reason"
+        }
+      }
+    },
+    "contract_unsupported": {
+      "type": "object",
+      "required": [
+        "code",
+        "versions"
+      ],
+      "description": "400: the header version is outside N/N-1, or the hello body contract differs from it",
+      "properties": {
+        "code": {
+          "const": "contract_unsupported"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Versions the host serves"
+        }
+      }
+    },
+    "seq_gap": {
+      "type": "object",
+      "required": [
+        "code",
+        "oldest_seq",
+        "latest_seq"
+      ],
+      "description": "409: hello after_seq < oldest_seq - 1; events in between are gone",
+      "properties": {
+        "code": {
+          "const": "seq_gap"
+        },
+        "oldest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "latest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        }
+      }
+    },
+    "seq_ahead": {
+      "type": "object",
+      "required": [
+        "code",
+        "latest_seq",
+        "stream"
+      ],
+      "description": "409: hello after_seq or ack seq above latest_seq",
+      "properties": {
+        "code": {
+          "const": "seq_ahead"
+        },
+        "latest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "stream": {
+          "$ref": "common.schema.json#/$defs/stream"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Informational"
+        }
+      }
+    },
+    "stream_mismatch": {
+      "type": "object",
+      "required": [
+        "code",
+        "stream",
+        "latest_seq"
+      ],
+      "description": "409: an ack or message names another stream; stream is the host's",
+      "properties": {
+        "code": {
+          "const": "stream_mismatch"
+        },
+        "stream": {
+          "$ref": "common.schema.json#/$defs/stream"
+        },
+        "latest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        }
+      }
+    },
+    "stale_lease": {
+      "type": "object",
+      "required": [
+        "code",
+        "lease_epoch"
+      ],
+      "description": "409: a hello or message whose lease_epoch is below the highest the host has accepted; the sender lost the owner lease. Not a Host moved trigger. Not a session failure when the backend's lease row confirms it; one the lease row makes impossible (the sender still holds a lease at or above lease_epoch) is a session failure with an alarm",
+      "properties": {
+        "code": {
+          "const": "stale_lease"
+        },
+        "lease_epoch": {
+          "$ref": "common.schema.json#/$defs/lease_epoch",
+          "description": "The highest lease_epoch the host has accepted"
+        }
+      }
+    },
+    "state_not_saved": {
+      "type": "object",
+      "required": [
+        "code",
+        "detail"
+      ],
+      "description": "500: the host could not save what an accepted hello or message must make durable first (the first session binding, a raised lease threshold) to its state file; nothing changed, the same request may be sent again",
+      "properties": {
+        "code": {
+          "const": "state_not_saved"
+        },
+        "detail": {
+          "type": "string",
+          "description": "Human-readable reason"
+        }
+      }
+    },
+    "fenced": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "description": "409: a message while fenced after checkpoint.done; a 200 hello lifts the fence",
+      "properties": {
+        "code": {
+          "const": "fenced"
+        }
+      }
+    }
+  }
+}

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """The four turn columns belong to targeted UPDATEs: `Conversation.update()` never writes them (AC8) and the API
-never shows them; the removed tombstone list is gone (AC13)."""
+never shows them. The CodeMinion history tombstones are excluded from that write the same way."""
 
 from unittest.mock import patch
 
@@ -42,7 +42,7 @@ def engine():
 
 def test_turn_columns_constant_names_the_four_columns():
     assert TURN_COLUMNS == TURN
-    assert Conversation._MERGE_EXCLUDED_COLUMNS == TURN
+    assert (*TURN, "history_tombstones") == Conversation._MERGE_EXCLUDED_COLUMNS
 
 
 def test_turn_columns_are_not_part_of_the_api():
@@ -89,8 +89,6 @@ def test_update_from_a_stale_instance_leaves_the_turn_columns_as_a_raw_update_wr
     assert (conversation.active_turn_id, conversation.active_turn_owner) == ("t1", 42)
 
 
-def test_the_tombstone_list_no_longer_exists():
-    name = "history_" + "tombstones"
-    assert not hasattr(Conversation, name)
-    assert name not in Conversation.__table__.c
-    assert not hasattr(Conversation, "add_" + name)
+def test_the_minion_tombstone_list_is_a_column_update_never_writes():
+    assert "history_tombstones" in Conversation.__table__.c
+    assert "history_tombstones" in Conversation._MERGE_EXCLUDED_COLUMNS

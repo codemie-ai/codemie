@@ -390,6 +390,15 @@ components:
       name: "Custom Applications"
       description: "Upload, share and open custom static web applications on the Applications page"
 
+  # CodeMinions sessions: admin session endpoints over the sandbox substrate. Off by default; while off the
+  # endpoints answer 404. FEATURE_CODEMINIONS=true|false overrides `enabled` where this component exists,
+  # so a customer ConfigMap that replaces this file must add it.
+  - id: "features:codeminions"
+    settings:
+      enabled: false
+      name: "CodeMinions"
+      description: "CodeMinions sessions on the sandbox substrate"
+
 preconfigured_assistants:
   # Optional settings.llm_model_type overrides the assistant model on creation and every deployment.
   # Use a model ID available in this deployment; omit it to keep the existing model fallback behavior.
@@ -502,3 +511,22 @@ tool_defaults:
     # auth_type: "basic"                 # basic = Basic Auth, oauth_azure = Microsoft Entra ID OAuth
     # oauth_authority: "https://login.microsoftonline.com/<tenant-id>"
     # oauth_scope: "https://outlook.office365.com/.default"
+
+# Public host groups a CodeMinion may pick per phase (setup, work): GET and HEAD only, no credential, an audit row per
+# request. `id` is stable (settings reference it), `label` is display only, a host may be in two groups. Hosts are
+# lower-case names with an optional :port, no scheme or path. List a host only where a GET with an arbitrary path and
+# query neither stores nor forwards requester-controlled data (no search, no logging endpoint, no redirect or proxy to
+# a third party); a CodeMinion controls both and the request reaches the host as sent. Edits apply without a restart: every backend process
+# re-reads this file within 30 seconds of it changing on disk, so a removed group is closed within 30 s (a mounted
+# ConfigMap reaches the disk only after the kubelet syncs it, and never when mounted with subPath). An edit that does
+# not parse keeps the last good groups and is logged. An admin can instead set the groups in the customer config form
+# (CodeMinion public host groups); a non-empty value there replaces this list, and reaches other pods within
+# CUSTOMER_CONFIG_CACHE_TTL_SECONDS (60 s) plus load time, only while the snapshot refresh succeeds. Empty means this
+# file. Example:
+#   - id: npm
+#     label: npm
+#     hosts: [registry.npmjs.org]
+#   - id: pip
+#     label: Python packages (pip)
+#     hosts: [pypi.org, files.pythonhosted.org]
+public_host_groups: []

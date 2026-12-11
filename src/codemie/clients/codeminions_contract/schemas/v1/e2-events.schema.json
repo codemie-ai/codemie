@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-events.schema.json",
+  "title": "E2 GET /v1/events answer (v1)",
+  "description": "Events answer. It stops at max events or the answer budget and carries at least one event when one is available. after above latest_seq is answered at once with no events. Each event is an E3 event.",
+  "type": "object",
+  "required": [
+    "events",
+    "latest_seq",
+    "stream"
+  ],
+  "properties": {
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "latest_seq": {
+      "$ref": "common.schema.json#/$defs/seq"
+    },
+    "stream": {
+      "$ref": "common.schema.json#/$defs/stream"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-health.schema.json",
+  "title": "E2 GET /v1/health answer (v1)",
+  "type": "object",
+  "required": [
+    "state",
+    "version",
+    "image_version"
+  ],
+  "properties": {
+    "state": {
+      "type": "string",
+      "description": "Documented values: starting, ready, fenced, stopping; readers accept others"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Current contract version of the host"
+    },
+    "image_version": {
+      "type": "string",
+      "description": "Sandbox image version"
+    }
+  }
+}

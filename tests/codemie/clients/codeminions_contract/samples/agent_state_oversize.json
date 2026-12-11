@@ -1,0 +1,7 @@
+{
+  "state": "work",
+  "turn": "awaiting_reply",
+  "input_message_id": "m-42",
+  "open_question_ids": ["q-7", "q-8"],
+  "open_questions": {"omitted": "oversize", "bytes": 70000}
+}

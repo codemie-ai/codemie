@@ -1,0 +1,44 @@
+{
+  "current": 1,
+  "versions": {
+    "1": {
+      "e2": [
+        "e2-hello.schema.json",
+        "e2-messages.schema.json",
+        "e2-messages-answer.schema.json",
+        "e2-events.schema.json",
+        "e2-events-query.schema.json",
+        "e2-ack.schema.json",
+        "e2-health.schema.json",
+        "e2-failures.schema.json"
+      ],
+      "e3": ["e3-events.schema.json"],
+      "e4": ["e4-settings.schema.json"],
+      "limits": {
+        "message_max_bytes": 1048576,
+        "wait_max_s": 25,
+        "max_events": 1000,
+        "answer_max_bytes": 4194304
+      }
+    }
+  },
+  "host": {
+    "acp": {"protocol": 1, "adapter": "@agentclientprotocol/claude-agent-acp@0.108.0"},
+    "turn_input_kinds": ["session.agent", "session.message", "session.approval"],
+    "a_int_headers": {
+      "tool_call": {
+        "name": "X-Tool-Call-Id",
+        "value": "ACP toolCallId",
+        "optional": true,
+        "trusted": false,
+        "pattern": "^[A-Za-z0-9_-]{1,128}$",
+        "max_len": 128
+      }
+    },
+    "limits": {
+      "event_max_bytes": 1048576,
+      "retain_events": 10000,
+      "retain_bytes": 67108864
+    }
+  }
+}

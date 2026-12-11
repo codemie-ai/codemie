@@ -52,6 +52,7 @@ en-core-web-sm = {url = "https://github.com/explosion/spacy-models/releases/down
 deepdiff = "^8.6.2"
 nats-py = "2.10.0"
 protobuf = ">=5.29.6,<6.0"
+grpcio = ">=1.80.0,<2.0"  # Substrate gRPC client (EPMCDME-17375); same version already locked transitively
 pathspec = "^0.12.1"
 openhands_aci = "0.1.2"
 codemie-enterprise = {version = "2.3.50", source = "codemie-artifact-registry-gcp", optional = true}
@@ -218,6 +219,7 @@ pytest-httpx = "^0.35.0"
 pre-commit = "^3.8.0"
 pip-licenses = "^5.5.0"
 pytest-xdist = "^3.6.1"
+grpcio-tools = ">=1.71.0,<1.72"  # Substrate stub generation (make substrate-stubs); 1.71 is the last line built for protobuf 5
 import-linter = "^2.17"  # import contracts (.importlinter), run by make ruff
 
 [[tool.poetry.source]]
@@ -232,7 +234,7 @@ build-backend = "poetry.core.masonry.api"
 [tool.ruff]
 indent-width = 4
 line-length = 120
-exclude = [".agents", ".claude"]
+exclude = [".agents", ".claude", "src/codemie/service/codeminions/sandbox/substrate/ateapi", "src/codemie/clients/codeminions_contract/contract.py"]
 
 [tool.ruff.format]
 quote-style = "preserve"
@@ -262,7 +264,7 @@ ignore = [
 unfixable = ["B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["codemie", "codemie_tools", "codemie_acs"]
+known-first-party = ["codemie", "codemie_tools", "codemie_acs", "codemie_integrations"]
 
 [tool.ruff.lint.mccabe]
 # Flag errors (`C901`) whenever the complexity level exceeds the value below.
@@ -274,6 +276,8 @@ max-complexity = 16
 "*plugin/generated/*" = ["ALL"]
 "src/external/*" = ["ALL"]
 "src/codemie/clients/provider/client/*" = ["ALL"]
+"src/codemie/service/codeminions/sandbox/substrate/ateapi/*" = ["ALL"]
+"src/codemie/clients/codeminions_contract/contract.py" = ["ALL"]
 "src/codemie_tools/*" = ["B007", "B010", "B020", "B905", "N802", "G201", "F401"]
 
 "tests/*" = ["E501", "SIM117", "B905"]

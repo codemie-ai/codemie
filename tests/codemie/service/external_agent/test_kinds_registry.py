@@ -63,12 +63,12 @@ def _configured(name: str = "test_kind", reason: str = "test_reason") -> Externa
     )
 
 
-def test_every_assistant_type_is_assistant_owned():
-    assert set(ASSISTANT_OWNED_TYPES) == set(AssistantType)
+def test_every_assistant_type_but_codeminion_is_assistant_owned():
+    assert set(ASSISTANT_OWNED_TYPES) == set(AssistantType) - {AssistantType.CODEMINION}
 
 
-def test_no_config_field_is_reserved():
-    assert RESERVED_CONFIG_FIELDS == ()
+def test_only_the_codeminion_config_field_is_reserved():
+    assert RESERVED_CONFIG_FIELDS == ("codeminion",)
 
 
 def test_register_refuses_a_config_field_that_is_not_reserved(kind_registry):

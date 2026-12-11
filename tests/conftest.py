@@ -46,6 +46,12 @@ for _missing_pkg in (
 # is imported and Config() is instantiated (pydantic-settings reads env at init time).
 load_dotenv(Path(__file__).parent / ".env.test", override=True)
 
+# The single wiring point of the CodeMinion bridge, as rest_api/main.py calls it: tests that build assistants without
+# importing the app still see the CodeMinion kind registered.
+from codemie.service.codeminions_chat.registration import register as _register_codeminions_chat  # noqa: E402
+
+_register_codeminions_chat()
+
 
 _ENTERPRISE_TESTS_DIR = Path(__file__).parent / "enterprise"
 

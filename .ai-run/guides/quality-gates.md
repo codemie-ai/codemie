@@ -10,7 +10,7 @@ Use Makefile targets when available; they are the command source of truth for th
 
 **Run**: `make ruff`
 
-**Import contracts**: `make lint-imports` checks the import boundaries declared in `.importlinter` (the pure `codemie_integrations` core); `make ruff` runs it first.
+**Import contracts**: `make lint-imports` checks the import boundaries declared in `.importlinter` (the pure `codemie_integrations` core and the CodeMinion / assistant boundary); `make ruff` runs it first.
 
 **Pass**: Ruff format completes, `ruff check --fix` applies safe fixes, and final `ruff check` exits successfully. See the `ruff` target.
 

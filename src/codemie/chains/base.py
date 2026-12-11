@@ -55,6 +55,10 @@ class Thought(BaseModel):
     truncated: Optional[bool] = False  # EPMCDME-14145: True when the terminal message was truncated
     children: List['Thought'] = Field(default_factory=list)
     routing: Optional[RoutingInfo] = None
+    # Who produced the thought (the origin of the frame that made it: agent, gateway, host...); set by the
+    # CodeMinion turn fold, None for every other thought
+    # (left out of the wire form while unset, so no other flow's frames change)
+    source: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 Thought.model_rebuild()
@@ -150,7 +154,7 @@ class StreamedGenerationResult(BaseModel):
         default=None, description="Emitted when agent is interrupted awaiting tool call confirmation"
     )
     money_spent: Optional[float] = Field(default=None, description="Actual cost for this response")
-    routing: Optional[RoutingInfo] = Field(default=None, description="Routing metadata for this response")
+    routing: RoutingInfo | None = Field(default=None, description="Routing metadata for this response")
 
 
 class BaseChain:

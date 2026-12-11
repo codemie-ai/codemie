@@ -1,0 +1,78 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The content of a user message, from the CodeMinion turn sender down to the runtime payload (contract 257a937).
+
+One ``MessageContent`` travels the whole path: typed parts and options, so a new part type (a file) or an option (a
+model) is added here and in the sender's ``refuse_unsupported`` set, not in every signature on the way. Text is the one
+part type today. ``payload`` is the ``session.agent``/``session.message`` payload, ``{content: [{type, text}],
+options: {}}``; ``stored`` is the ``user.message`` event payload: ``text`` (what every reader of the event takes) plus
+the same ``content`` parts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+PART_TYPE_TEXT = "text"
+
+
+@dataclass(frozen=True)
+class TextPart:
+    text: str
+    type: Literal["text"] = PART_TYPE_TEXT
+
+    def wire(self) -> dict[str, Any]:
+        return {"type": self.type, "text": self.text}
+
+
+@dataclass(frozen=True)
+class MessageContent:
+    """A user message's typed parts and options."""
+
+    parts: tuple[TextPart, ...]
+    options: dict[str, Any] = field(default_factory=dict)
+    # What the journal and the chat keep when it differs from what the agent is told (the answer of a question form:
+    # the agent gets the structured text, the user's history shows the chosen options), and the form's own fields.
+    display: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def of_text(cls, text: str) -> MessageContent:
+        """``text`` as the one text part, with no option."""
+        return cls(parts=(TextPart(text),))
+
+    @property
+    def text(self) -> str:
+        """The text parts joined by a blank line (the one part's text today)."""
+        return "\n\n".join(part.text for part in self.parts if part.type == PART_TYPE_TEXT)
+
+    def payload(self) -> dict[str, Any]:
+        """The runtime payload of ``session.agent`` and ``session.message``."""
+        return {"content": [part.wire() for part in self.parts], "options": dict(self.options)}
+
+    def shown_as(self, display: str, extra: dict[str, Any] | None = None) -> MessageContent:
+        """The same message, stored as ``display`` (plus the ``extra`` fields) while the agent still gets the text."""
+        return MessageContent(parts=self.parts, options=self.options, display=display, extra=dict(extra or {}))
+
+    def stored(self) -> dict[str, Any]:
+        """The ``user.message`` event payload: ``text`` and the same ``content`` parts; the displayed text and the
+        extra fields when the message has them (never the text only the agent is told)."""
+        if self.display is None:
+            return {"text": self.text, "content": [part.wire() for part in self.parts]}
+        extra = {
+            key: value for key, value in self.extra.items() if value is not None and key not in ("text", "content")
+        }
+        return {"text": self.display, "content": [TextPart(self.display).wire()], **extra}

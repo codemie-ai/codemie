@@ -20,7 +20,8 @@ import html
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, BinaryIO, List, Mapping, TYPE_CHECKING, NoReturn
 
 from codemie_tools.base.utils import get_encoding
@@ -83,9 +84,9 @@ from codemie.service.monitoring.headroom_monitoring_service import HeadroomMonit
 from codemie.service.monitoring.routing_monitoring_service import RoutingMonitoringService
 from codemie.service.spend.coverage import SpendDimension, SpendResult, TimeRange
 from codemie.service.spend.hydration import Hydrated, hydrate_request_cost
-from codemie.service.spend.ledger import ComposedScope, DimensionScope, UserTerm
+from codemie.service.spend.ledger import ComposedScope, DimensionScope, LedgerUsage, UsageSoFar, UsageState, UserTerm
 from codemie.service.spend.rendering import RenderedSpend, render_composed_spend, render_spend, spend_fields
-from codemie.service.spend.spend_service import spend_service
+from codemie.service.spend.spend_service import MarkRead, spend_service
 
 if TYPE_CHECKING:
     from codemie.service.stt_service import SttResult
@@ -93,6 +94,20 @@ if TYPE_CHECKING:
     from codemie.service.request_summary_manager import LLMRun
 else:
     Assistant = Any
+
+
+def _tombstone(conversation: Conversation, removed: list[GeneratedMessage]) -> None:
+    """Add the references of the removed reference entries to `history_tombstones` (once each).
+
+    Committed in one UPDATE before the history without them is saved (`update()` leaves the column out), so a writer
+    of the kind sees the tombstone before the entry is gone and a save from an older read never drops it.
+    """
+    refs = [message.history_ref.model_dump() for message in removed if message.history_ref is not None]
+    if not refs:
+        return
+    tombstones = Conversation.add_history_tombstones(conversation.id, refs)
+    if tombstones is not None:
+        conversation.history_tombstones = tombstones
 
 
 def with_entry_keys(history: Sequence[GeneratedMessage]) -> list[ConversationHistoryEntry]:
@@ -344,6 +359,49 @@ class UpsertChatHistoryParams:
             self.tokens_usage = TokensUsage(input_tokens=0, output_tokens=0, money_spent=0.0)
         if self.thoughts is None:
             self.thoughts = []
+
+
+def _summed_ledger_usage(usages: Sequence[LedgerUsage]) -> LedgerUsage:
+    """Token sums across ledger usages; a cache figure stays None only when every usage left it None."""
+
+    def cache(values: list[int | None]) -> int | None:
+        known = [value for value in values if value is not None]
+        return sum(known) if known else None
+
+    return LedgerUsage(
+        input_tokens=sum(usage.input_tokens for usage in usages),
+        output_tokens=sum(usage.output_tokens for usage in usages),
+        cache_read_input_tokens=cache([usage.cache_read_input_tokens for usage in usages]),
+        cache_creation_input_tokens=cache([usage.cache_creation_input_tokens for usage in usages]),
+    )
+
+
+def _summed_turns(parts: Sequence[Hydrated], money_spent: float | None) -> Hydrated:
+    """One entry's money from the hydrations of its turn ids, each counted once: settled (the sum) when every id
+    settled, unchanged while one is still pending, else presented unavailable with the settled part."""
+    if all(part.settled_now for part in parts):
+        usages = [part.usage for part in parts]
+        usage = _summed_ledger_usage(usages) if all(u is not None for u in usages) else None
+        return Hydrated.settled(sum((Decimal(str(part.money_spent)) for part in parts), Decimal(0)), usage)
+    if any(part.pending for part in parts):
+        return Hydrated.unchanged(money_spent, pending=True, unavailable=False)
+    return Hydrated.presented_unavailable(sum(part.money_spent or 0.0 for part in parts if part.settled_now))
+
+
+def _summed_usage_so_far(answers: Sequence[UsageSoFar | None]) -> UsageSoFar | None:
+    """One entry's provisional usage from the answers for its request ids: unavailable when one is, the rows summed
+    otherwise, None when no id has rows."""
+    if any(answer is not None and answer.state is UsageState.UNAVAILABLE for answer in answers):
+        return UsageSoFar.unavailable()
+    rows = [answer for answer in answers if answer is not None and answer.state is UsageState.ROWS]
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return rows[0]
+    return UsageSoFar.rows(
+        sum((answer.figure for answer in rows), Decimal(0)),
+        _summed_ledger_usage([answer.usage for answer in rows]),
+    )
 
 
 class ConversationService:
@@ -1014,21 +1072,61 @@ class ConversationService:
         if not metrics.money_spent_pending:
             return metrics
 
-        outcomes = [(message, await cls._hydrate_turn(message)) for message in cls._pending_turns(conversation)]
-        settled = cls._settle_turns(outcomes)
-        if settled:
-            cls._write_settled_turns(conversation.id, settled)
+        outcomes, not_final_ledger_turns = await cls._settle_from_ledger(conversation)
+        if any(hydrated.settled_now for _, hydrated in outcomes):
             metrics.calculate_metrics(conversation)
             metrics.save()
         cls._present_unavailable_turns(outcomes)
-        # Recomputed in memory only: the presented flags are for this response, not for the row.
+        if not_final_ledger_turns:
+            provisional = await spend_service.usage_so_far(
+                [request_id for message in not_final_ledger_turns for request_id in message.billed_request_ids()]
+            )
+            cls._present_provisional_turns(not_final_ledger_turns, provisional)
+        # Recomputed in memory only: the presented figures and flags are for this response, not for the row.
         metrics.calculate_metrics(conversation)
         return metrics
+
+    @classmethod
+    async def settle_pending_turns(cls, conversation: Conversation) -> None:
+        """Settle, in memory, the pending turns of `conversation` the ledger has final figures for; turns without a
+        history reference are also written back. Nothing is presented and no metrics row is touched: the caller
+        recomputes its row from `conversation` (the CodeMinion turn-end step, so the row keeps settled reference
+        turns settled)."""
+        await cls._settle_from_ledger(conversation)
+
+    @classmethod
+    async def _settle_from_ledger(
+        cls, conversation: Conversation
+    ) -> tuple[list[tuple[GeneratedMessage, Hydrated]], list[GeneratedMessage]]:
+        """Settle the pending turns the ledger can answer for: onto the messages, and into the stored history for
+        those without a `history_ref`. A reference entry persists reference fields only (its money comes from the
+        ledger on every read), so writing it would store nothing and a read would lock the row for no write.
+        Returns the hydration outcomes and the ledger turns not final yet."""
+        pending = cls._pending_turns(conversation)
+        ledger_turns = [message for message in pending if message.input_tokens is None]
+        final_ledger_turns: list[GeneratedMessage] = []
+        not_final_ledger_turns: list[GeneratedMessage] = []
+        if ledger_turns:
+            mark_read = await spend_service.copied_through()
+            now = datetime.now(UTC)
+            cls._warn_if_feed_row_stale(mark_read, now)
+            for message in ledger_turns:
+                bucket = final_ledger_turns if cls._is_final(message, mark_read, now) else not_final_ledger_turns
+                bucket.append(message)
+        final_ids = {id(message) for message in final_ledger_turns}
+        to_settle = [message for message in pending if message.input_tokens is not None or id(message) in final_ids]
+
+        outcomes = [(message, await cls._hydrate_turn(message)) for message in to_settle]
+        settled, usage = cls._settle_turns(outcomes)
+        if settled:
+            cls._write_settled_turns(conversation.id, settled, usage)
+        return outcomes, not_final_ledger_turns
 
     @staticmethod
     def _pending_turns(conversation: Conversation) -> list[GeneratedMessage]:
         """Pending turns the ledger may settle; one still generating is left to the upsert completing it,
-        since a ledger answer now would settle a partial cost or write over the turn mid-generation."""
+        since a ledger answer now would settle a partial cost or write over the turn mid-generation.
+        """
         return [
             message
             for message in conversation.history
@@ -1039,32 +1137,93 @@ class ConversationService:
         ]
 
     @staticmethod
-    async def _hydrate_turn(message: GeneratedMessage) -> Hydrated:
-        return await hydrate_request_cost(
-            request_id=message.request_id,
-            money_spent=message.money_spent,
-            pending=bool(message.money_spent_pending),
-            unavailable=bool(message.money_spent_unavailable),
-        )
+    def _is_final(message: GeneratedMessage, mark_read: MarkRead, now: datetime) -> bool:
+        """Whether a turn saved with unset tokens has all its ledger rows copied, so settling it fixes the full sum.
+
+        A present `feed` row decides alone: the turn is final once the uploader has run a settle margin past
+        it and its watermark is within the lag of the turn; a stuck row never makes it final, however old.
+        With no row the turn waits out the ingest allowance; a mark that could not be read settles nothing.
+        A naive `date` is UTC.
+        """
+        if message.date is None:
+            return True
+        date = message.date if message.date.tzinfo is not None else message.date.replace(tzinfo=UTC)
+        if mark_read.state == "present" and mark_read.mark is not None:
+            margin = timedelta(seconds=config.SPEND_LEDGER_TURN_SETTLE_MARGIN_S)
+            lag = timedelta(seconds=config.SPEND_LEDGER_TURN_WATERMARK_LAG_S)
+            return mark_read.mark.updated_at >= date + margin and mark_read.mark.watermark >= date - lag
+        if mark_read.state == "absent":
+            return (now - date).total_seconds() >= config.SPEND_LEDGER_TURN_INGEST_ALLOWANCE_S
+        return False
 
     @staticmethod
-    def _settle_turns(outcomes: list[tuple[GeneratedMessage, Hydrated]]) -> dict[str, float]:
-        """Write the figures the ledger settled onto their turns; returns them by request id."""
+    def _warn_if_feed_row_stale(mark_read: MarkRead, now: datetime) -> None:
+        if mark_read.state != "present" or mark_read.mark is None:
+            return
+        age_s = (now - mark_read.mark.updated_at).total_seconds()
+        if age_s > 3 * config.SPEND_LEDGER_TURN_SETTLE_MARGIN_S:
+            logger.warning(
+                f"Spend uploader feed row is stale: updated_at={mark_read.mark.updated_at.isoformat()}, "
+                f"{int(age_s)} s old; external agent turns stay provisional until it moves"
+            )
+
+    @staticmethod
+    async def _hydrate_turn(message: GeneratedMessage) -> Hydrated:
+        """The entry's money from the ledger; an entry billed for several turns (a CodeMinion entry's `turn_ids`)
+        settles each turn id once and is the sum of them: settled when every id is, pending while one is."""
+        pending = bool(message.money_spent_pending)
+        unavailable = bool(message.money_spent_unavailable)
+        request_ids = message.billed_request_ids()
+        if len(request_ids) <= 1 or not pending or unavailable:
+            return await hydrate_request_cost(
+                request_id=message.request_id,
+                money_spent=message.money_spent,
+                pending=pending,
+                unavailable=unavailable,
+            )
+        parts = [
+            await hydrate_request_cost(request_id=request_id, money_spent=0.0, pending=True, unavailable=False)
+            for request_id in request_ids
+        ]
+        return _summed_turns(parts, message.money_spent)
+
+    @staticmethod
+    def _settle_turns(
+        outcomes: list[tuple[GeneratedMessage, Hydrated]],
+    ) -> tuple[dict[str, float], dict[str, LedgerUsage]]:
+        """Write the figures the ledger settled onto their turns; returns the money and the token sums by request id
+        of the settled turns to store (none of a `history_ref` entry, which persists reference fields only).
+
+        Tokens are filled only on a turn whose tokens are unset: a measured count is never overwritten.
+        """
         settled = [(message, hydrated) for message, hydrated in outcomes if hydrated.settled_now]
+        usage: dict[str, LedgerUsage] = {}
         for message, hydrated in settled:
+            if hydrated.usage is not None and message.input_tokens is None:
+                message.input_tokens = hydrated.usage.input_tokens
+                message.output_tokens = hydrated.usage.output_tokens
+                message.cache_read_input_tokens = hydrated.usage.cache_read_input_tokens
+                message.cache_creation_input_tokens = hydrated.usage.cache_creation_input_tokens
+                if message.history_ref is None:
+                    usage[message.request_id] = hydrated.usage
             message.money_spent = hydrated.money_spent
             message.money_spent_pending = False
             message.money_spent_unavailable = False
-        return {message.request_id: message.money_spent for message, _ in settled}
+        stored = {message.request_id: message.money_spent for message, _ in settled if message.history_ref is None}
+        return stored, usage
 
     @staticmethod
-    def _write_settled_turns(conversation_id: str, settled: Mapping[str, float]) -> None:
+    def _write_settled_turns(
+        conversation_id: str, settled: Mapping[str, float], usage: Mapping[str, LedgerUsage] | None = None
+    ) -> None:
         """Persist settled figures onto the stored history, re-read under a row lock.
 
         Saving the history loaded before the ledger read would overwrite a turn a chat request saved
         meanwhile. `update_date` is left alone: a read settling a cost is not usage, and bumping it would
-        reorder the recency-sorted conversation list.
+        reorder the recency-sorted conversation list. Token sums go only onto a stored turn whose tokens
+        are still unset.
         """
+        usage = usage or {}
         with get_session() as session:
             history = session.exec(
                 select(Conversation.history).where(Conversation.id == conversation_id).with_for_update()
@@ -1073,10 +1232,17 @@ class ConversationService:
             for message in history or []:
                 if (
                     isinstance(message, GeneratedMessage)
+                    and message.history_ref is None
                     and message.money_spent_pending
                     and not message.in_progress
                     and message.request_id in settled
                 ):
+                    if message.request_id in usage and message.input_tokens is None:
+                        ledger_usage = usage[message.request_id]
+                        message.input_tokens = ledger_usage.input_tokens
+                        message.output_tokens = ledger_usage.output_tokens
+                        message.cache_read_input_tokens = ledger_usage.cache_read_input_tokens
+                        message.cache_creation_input_tokens = ledger_usage.cache_creation_input_tokens
                     message.money_spent = settled[message.request_id]
                     message.money_spent_pending = False
                     message.money_spent_unavailable = False
@@ -1094,6 +1260,26 @@ class ConversationService:
             if not hydrated.settled_now and hydrated.unavailable:
                 message.money_spent_pending = False
                 message.money_spent_unavailable = True
+
+    @staticmethod
+    def _present_provisional_turns(not_final: list[GeneratedMessage], answers: Mapping[str, UsageSoFar]) -> None:
+        """Show, for this read only, the ledger rows copied so far for turns the copy mark has not passed.
+
+        The money stays pending: the figure may still grow. Nothing here is stored.
+        """
+        for message in not_final:
+            answer = _summed_usage_so_far([answers.get(request_id) for request_id in message.billed_request_ids()])
+            if answer is None or answer.state is UsageState.NO_ROWS:
+                continue
+            if answer.state is UsageState.UNAVAILABLE or answer.usage is None or answer.figure is None:
+                message.money_spent_pending = False
+                message.money_spent_unavailable = True
+                continue
+            message.money_spent = float(answer.figure)
+            message.input_tokens = answer.usage.input_tokens
+            message.output_tokens = answer.usage.output_tokens
+            message.cache_read_input_tokens = answer.usage.cache_read_input_tokens
+            message.cache_creation_input_tokens = answer.usage.cache_creation_input_tokens
 
     @classmethod
     def _handle_conversation_folder(cls, folder: str, user_id: str) -> None:
@@ -1676,8 +1862,10 @@ class ConversationService:
 
     @classmethod
     def remove_conversation_history_index(cls, conversation: Conversation, history_index: int):
-        """Remove the exchange at `history_index` and renumber the later ones."""
+        """Remove the exchange at `history_index` and renumber the later ones. A removed reference entry leaves its
+        reference in `history_tombstones`, so the writer of its kind never puts it back."""
         _guard_finished(conversation)
+        _tombstone(conversation, [m for m in conversation.history if m.history_index == history_index])
         conversation.history = [
             history_message
             for history_message in conversation.history
@@ -1698,6 +1886,7 @@ class ConversationService:
         from codemie.core.workflow_models.workflow_execution import WorkflowExecution  # noqa: PLC0415 — deferred to break circular import
 
         _guard_finished(conversation)
+        _tombstone(conversation, conversation.history)
         conversation.history = []
         conversation.legacy_ide_model_selection_pending = False
         conversation.update_conversation_assistants()

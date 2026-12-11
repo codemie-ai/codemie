@@ -1,0 +1,146 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""One list of event kinds: the names in ``event_kinds``, the partial-index kinds in the model, the boundary, opener and
+activity sets, and the kinds the vendored schema defines move together; a change to one without the others fails here."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from codemie.clients.codeminions_contract.contract import ROOT
+from codemie.repository import codeminions_turn_boundaries as boundaries
+from codemie.repository.codeminions_session_repository import ACTIVITY_KINDS, QUIET_KINDS
+from codemie.rest_api.models import codeminions as model
+from codemie.rest_api.models.codeminions import CodeMinionsSessionEvent
+from codemie.service.codeminions import event_kinds
+from codemie.service.codeminions_chat.codeminion_turn_materializer import MARKER_KINDS
+
+# Kinds only the backend writes; the vendored schema does not define them.
+BACKEND_ONLY = {event_kinds.USER_MESSAGE, event_kinds.USER_ANSWER, event_kinds.SESSION_STATUS, event_kinds.LLM_REFUSED}
+
+
+def _named_kinds() -> list[str]:
+    return [value for name, value in vars(event_kinds).items() if name.isupper() and isinstance(value, str)]
+
+
+def _sql_kinds(sql: str) -> set[str]:
+    return set(re.findall(r"'([^']+)'", sql))
+
+
+def _schema_kinds() -> set[str]:
+    index = json.loads((ROOT / "index.json").read_text())
+    path = ROOT / "schemas" / f"v{index['current']}" / "e3-events.schema.json"
+    return set(json.loads(path.read_text())["$defs"])
+
+
+# The runtime inputs each paired input kind reaches the host as (``turn_boundaries`` module docstring): a user message
+# as the first task (``session.agent``) or a follow-up (``session.message``), a decided approval as its note.
+_RUNTIME_INPUTS = {
+    event_kinds.USER_MESSAGE: {"session.agent", "session.message"},
+    event_kinds.APPROVAL_DECIDED: {"session.approval"},
+}
+
+
+def _published_input_kinds() -> list[str]:
+    return json.loads((ROOT / "index.json").read_text())["host"]["turn_input_kinds"]
+
+
+def test_the_paired_input_kinds_map_onto_the_published_turn_input_kinds():
+    """AC10 (AR-3): the inputs the pairing pairs are the inputs the pinned runtime gives a turn end."""
+    published = _published_input_kinds()
+    mapped = set().union(*(_RUNTIME_INPUTS[kind] for kind in boundaries.PAIRED_INPUT_KINDS))
+
+    assert mapped == set(published)
+    assert "session.answer" not in published
+
+
+def test_the_pinned_runtime_defines_agent_state_and_it_is_named():
+    first = (ROOT / "PIN").read_text().splitlines()[0]
+
+    assert first == "commit 38ab3b8edec1e87c9f277a3f5f9137452f9e7cc0"
+    assert event_kinds.AGENT_STATE == "agent.state"
+    assert event_kinds.AGENT_STATE in _schema_kinds()
+
+
+def _index_where(name: str) -> str:
+    [index] = [i for i in CodeMinionsSessionEvent.__table__.indexes if i.name == name]
+    return str(index.dialect_options["postgresql"]["where"])
+
+
+def test_every_kind_name_holds_a_distinct_value():
+    kinds = _named_kinds()
+    assert kinds and len(kinds) == len(set(kinds))
+
+
+def test_the_vendored_schema_defines_every_kind_but_the_backend_only_ones():
+    named = set(_named_kinds())
+    assert named - BACKEND_ONLY <= _schema_kinds()
+    assert not BACKEND_ONLY & _schema_kinds()
+
+
+@pytest.mark.parametrize(
+    ("index_name", "sql", "expected"),
+    [
+        (model.SESSION_EVENT_TURN_KINDS_INDEX_NAME, model.SESSION_EVENT_TURN_KINDS_SQL, None),
+        (
+            model.SESSION_EVENT_OPENER_KINDS_INDEX_NAME,
+            model.SESSION_EVENT_OPENER_KINDS_SQL,
+            boundaries.OPENER_RULE_KINDS,
+        ),
+        (model.SESSION_EVENT_ACTIVITY_KINDS_INDEX_NAME, model.SESSION_EVENT_ACTIVITY_KINDS_SQL, ACTIVITY_KINDS),
+    ],
+)
+def test_a_partial_index_is_declared_with_its_sql_and_names_known_kinds(index_name, sql, expected):
+    assert _index_where(index_name) == sql
+    assert _sql_kinds(sql) <= set(_named_kinds())
+    if expected is not None:
+        assert _sql_kinds(sql) >= set(expected)
+
+
+def test_the_turn_kinds_index_covers_the_turn_boundaries_and_setup_done():
+    expected = {*boundaries.TURN_BOUNDARY_KINDS, event_kinds.SETUP_DONE}
+    assert _sql_kinds(model.SESSION_EVENT_TURN_KINDS_SQL) == expected
+
+
+def test_the_activity_index_covers_exactly_its_kinds():
+    assert _sql_kinds(model.SESSION_EVENT_ACTIVITY_KINDS_SQL) == set(ACTIVITY_KINDS)
+
+
+def test_the_opener_and_boundary_sets_nest():
+    paired = set(boundaries.PAIRED_INPUT_KINDS)
+    assert paired <= set(boundaries.OPENER_RULE_KINDS)
+    assert set(boundaries.ENTRY_OPENING_KINDS) - paired == {event_kinds.USER_ANSWER}
+    assert boundaries.TURN_END in boundaries.OPENER_RULE_KINDS
+    assert set(boundaries.TURN_BOUNDARY_KINDS) <= set(boundaries.OPENER_RULE_KINDS)
+    assert set(QUIET_KINDS) <= set(ACTIVITY_KINDS)
+    assert set(boundaries.ENTRY_OPENING_KINDS) <= set(MARKER_KINDS)
+    assert set(boundaries.TURN_BOUNDARY_KINDS) <= set(MARKER_KINDS)
+
+
+def test_every_set_names_only_known_kinds():
+    named = set(_named_kinds())
+    for kinds in (
+        boundaries.ENTRY_OPENING_KINDS,
+        boundaries.PAIRED_INPUT_KINDS,
+        boundaries.OPENER_RULE_KINDS,
+        boundaries.TURN_BOUNDARY_KINDS,
+        ACTIVITY_KINDS,
+        QUIET_KINDS,
+        MARKER_KINDS,
+    ):
+        assert set(kinds) <= named

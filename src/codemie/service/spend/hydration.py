@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from codemie.service.spend.ledger import LedgerUsage
 from codemie.service.spend.spend_service import spend_service
 
 __all__ = ["Hydrated", "hydrate_request_cost"]
@@ -49,6 +50,8 @@ class Hydrated:
     pending: bool
     unavailable: bool
     settled_now: bool
+    #: The token sums of the ledger rows behind a figure settled on this read; `None` for every other outcome.
+    usage: LedgerUsage | None = None
 
     @classmethod
     def unchanged(cls, money_spent: float | None, *, pending: bool, unavailable: bool) -> Hydrated:
@@ -60,9 +63,9 @@ class Hydrated:
         return cls(money_spent=money_spent, pending=False, unavailable=True, settled_now=False)
 
     @classmethod
-    def settled(cls, figure: Decimal) -> Hydrated:
+    def settled(cls, figure: Decimal, usage: LedgerUsage | None = None) -> Hydrated:
         """The ledger's own figure replaces the stored subtotal - including a measured zero."""
-        return cls(money_spent=float(figure), pending=False, unavailable=False, settled_now=True)
+        return cls(money_spent=float(figure), pending=False, unavailable=False, settled_now=True, usage=usage)
 
 
 async def hydrate_request_cost(
@@ -85,7 +88,7 @@ async def hydrate_request_cost(
 
     cost = await spend_service.cost_for_request(request_id=request_id)
     if cost.is_settled:
-        return Hydrated.settled(cost.figure)
+        return Hydrated.settled(cost.figure, cost.usage)
     if cost.is_unavailable:
         return Hydrated.presented_unavailable(money_spent)
     return Hydrated.unchanged(money_spent, pending=pending, unavailable=unavailable)

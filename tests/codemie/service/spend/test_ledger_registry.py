@@ -36,6 +36,7 @@ from codemie.service.spend.ledger import (
     ReportFilter,
     RequestCost,
     SpendLedger,
+    UsageSoFar,
     UserTerm,
     bucket_starts,
 )
@@ -160,6 +161,16 @@ class TestTheUnregisteredCase:
         costs = await ledger.costs_for_requests(["q-1"])
 
         assert costs == {"q-1": RequestCost.unavailable()}
+
+    @pytest.mark.asyncio
+    async def test_with_nothing_registered_there_is_no_copy_mark(self):
+        assert await get_spend_ledger(LLMCallClass.CHAT).copied_through() is None
+
+    @pytest.mark.asyncio
+    async def test_with_nothing_registered_usage_so_far_is_unavailable(self):
+        answers = await get_spend_ledger(LLMCallClass.CHAT).usage_so_far(["q-1", "q-2"])
+
+        assert answers == {"q-1": UsageSoFar.unavailable(), "q-2": UsageSoFar.unavailable()}
 
     def test_the_noop_satisfies_the_port(self):
         assert isinstance(get_spend_ledger(LLMCallClass.CHAT), SpendLedger)

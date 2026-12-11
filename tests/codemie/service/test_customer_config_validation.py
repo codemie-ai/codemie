@@ -18,9 +18,11 @@ from codemie.core.exceptions import ExtendedHTTPException
 from codemie.service.customer_config_declarations import (
     BANNER,
     CHAT_DISCLAIMER,
+    CODEMINIONS,
     RELEASE_NOTES_RECENT_COUNT,
     FieldDeclaration,
     FieldType,
+    Markup,
     SettingDeclaration,
 )
 from codemie.service.customer_config_service import validate_and_sanitize
@@ -287,3 +289,82 @@ def test_rejects_a_recent_release_count_longer_than_its_max_length():
 
     assert error.value.code == 400
     assert "exceeds its limit" in str(error.value.details)
+
+
+def _declaration_with(validator):
+    return SettingDeclaration(
+        component_id="validated",
+        label="Validated",
+        fields=[FieldDeclaration(name="text", type=FieldType.TEXTAREA, label="Text", validator=validator)],
+    )
+
+
+def test_a_validator_message_is_a_400():
+    declaration = _declaration_with(lambda value: "no good")
+
+    with pytest.raises(ExtendedHTTPException) as error:
+        validate_and_sanitize(declaration, {"text": "x"})
+
+    assert error.value.code == 400
+    assert "no good" in str(error.value.details)
+
+
+def test_a_validator_returning_none_passes():
+    assert validate_and_sanitize(_declaration_with(lambda value: None), {"text": "x"}) == {"text": "x"}
+
+
+def test_the_validator_is_skipped_for_an_empty_value():
+    seen = []
+    declaration = _declaration_with(lambda value: seen.append(value))
+
+    assert validate_and_sanitize(declaration, {"text": ""}) == {"text": ""}
+    assert seen == []
+
+
+def test_the_validator_gets_the_string_that_is_stored():
+    seen = []
+    declaration = SettingDeclaration(
+        component_id="validated",
+        label="Validated",
+        fields=[
+            FieldDeclaration(
+                name="text",
+                type=FieldType.TEXTAREA,
+                label="Text",
+                markup=Markup.MARKDOWN,
+                validator=lambda value: seen.append(value),
+            )
+        ],
+    )
+
+    stored = validate_and_sanitize(declaration, {"text": "a <b>bold</b> &amp; text"})
+
+    assert seen == [stored["text"]]
+
+
+def test_a_declaration_without_a_validator_is_unchanged():
+    assert FieldDeclaration(name="x", type=FieldType.INPUT, label="X").validator is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bad Id | L | a.example",
+        "npm | L | Bad_Host",
+        "npm | A | a.example\nnpm | B | b.example",
+        "npm | only two",
+        "npm | L | localhost",
+        "npm | L | x.internal",
+        "npm | L | " + "a.example, " * 1000,
+    ],
+)
+def test_public_host_groups_refuses_bad_text(text):
+    with pytest.raises(ExtendedHTTPException) as error:
+        validate_and_sanitize(CODEMINIONS, {"enabled": True, "groups": text})
+
+    assert error.value.code == 400
+
+
+@pytest.mark.parametrize("text", ["npm | NPM | registry.npmjs.org", "\n  \n", ""])
+def test_public_host_groups_accepts_good_or_blank_text(text):
+    assert validate_and_sanitize(CODEMINIONS, {"enabled": True, "groups": text}) == {"enabled": True, "groups": text}

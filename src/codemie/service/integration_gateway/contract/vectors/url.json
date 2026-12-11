@@ -1,0 +1,889 @@
+{
+  "cases": [
+    {
+      "name": "gitlab api path keeps %2F",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects/group%2Frepo/merge_requests",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "api/v4/projects/group%2Frepo/merge_requests",
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects/group%2Frepo/merge_requests"
+      }
+    },
+    {
+      "name": "lower-case %2f kept encoded with upper-case hex",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects/group%2frepo",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects/group%2Frepo"
+      }
+    },
+    {
+      "name": "query passthrough",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "page=2&per_page=50",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects?page=2&per_page=50"
+      }
+    },
+    {
+      "name": "null query adds no question mark",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": null,
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects"
+      }
+    },
+    {
+      "name": "unreserved escape %67 decoded",
+      "raw_path": "/%69/gitlab.example.com/x",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "x",
+      "expected": {
+        "url": "https://gitlab.example.com/x"
+      }
+    },
+    {
+      "name": "unreserved escape %7E decoded",
+      "raw_path": "/i/gitlab.example.com/%7Euser/repo.git/info/refs",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/~user/repo.git/info/refs"
+      }
+    },
+    {
+      "name": "duplicate slashes collapsed",
+      "raw_path": "//i///gitlab.example.com//a//b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "a/b",
+      "expected": {
+        "url": "https://gitlab.example.com/a/b"
+      }
+    },
+    {
+      "name": "semicolon allowed",
+      "raw_path": "/i/gitlab.example.com/a;b=c/x",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/a;b=c/x"
+      }
+    },
+    {
+      "name": "address host matched case-insensitively",
+      "raw_path": "/i/GitLab.Example.COM/api/v4/projects",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "api/v4/projects",
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects"
+      }
+    },
+    {
+      "name": "address with the scheme default port given",
+      "raw_path": "/i/gitlab.example.com:443/api/v4/projects",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "api/v4/projects",
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects"
+      }
+    },
+    {
+      "name": "setting id is not an address",
+      "raw_path": "/i/42/api/v4/projects",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "no_integration"
+      }
+    },
+    {
+      "name": "address outside the setting base path",
+      "raw_path": "/i/gitlab.example.com/other/api/v4/projects",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": "/gl"
+      },
+      "expected": {
+        "reason": "no_integration"
+      }
+    },
+    {
+      "name": "base path matched on a segment boundary",
+      "raw_path": "/i/gitlab.example.com/glx/api/v4/projects",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": "/gl"
+      },
+      "expected": {
+        "reason": "no_integration"
+      }
+    },
+    {
+      "name": "path outside the /i/ prefix",
+      "raw_path": "/other/x",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "unknown_route"
+      }
+    },
+    {
+      "name": "prefix without trailing slash is outside",
+      "raw_path": "/i",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "unknown_route"
+      }
+    },
+    {
+      "name": "relative path",
+      "raw_path": "i/gitlab.example.com/x",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "plain dot-dot",
+      "raw_path": "/i/gitlab.example.com/a/../b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "plain dot",
+      "raw_path": "/i/gitlab.example.com/./b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "trailing dot-dot",
+      "raw_path": "/i/gitlab.example.com/a/..",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "encoded %2e%2e",
+      "raw_path": "/i/gitlab.example.com/%2e%2e/b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "encoded mixed case %2E%2e",
+      "raw_path": "/i/gitlab.example.com/%2E%2e/b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "half encoded .%2E",
+      "raw_path": "/i/gitlab.example.com/.%2E/b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "encoded single dot %2E",
+      "raw_path": "/i/gitlab.example.com/%2E/b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "dot-dot inside %2F",
+      "raw_path": "/i/gitlab.example.com/a%2F..%2Fb",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "NUL byte",
+      "raw_path": "/i/gitlab.example.com/a\u0000b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "control byte",
+      "raw_path": "/i/gitlab.example.com/a\u001fb",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "DEL byte",
+      "raw_path": "/i/gitlab.example.com/a\u007fb",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "space",
+      "raw_path": "/i/gitlab.example.com/a b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "raw comma",
+      "raw_path": "/i/gitlab.example.com/a,b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "joined pack paths with space",
+      "raw_path": "/i/gitlab.example.com/git-receive-pack, /i/gitlab.example.com/git-upload-pack",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "joined pack paths without space",
+      "raw_path": "/i/gitlab.example.com/git-receive-pack,/i/gitlab.example.com/git-upload-pack",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "non-ASCII",
+      "raw_path": "/i/gitlab.example.com/café",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "double quote",
+      "raw_path": "/i/gitlab.example.com/a\"b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "less-than",
+      "raw_path": "/i/gitlab.example.com/a<b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "greater-than",
+      "raw_path": "/i/gitlab.example.com/a>b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "backslash",
+      "raw_path": "/i/gitlab.example.com/a\\b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "braces",
+      "raw_path": "/i/gitlab.example.com/{a}",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "pipe",
+      "raw_path": "/i/gitlab.example.com/a|b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "caret",
+      "raw_path": "/i/gitlab.example.com/a^b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "backtick",
+      "raw_path": "/i/gitlab.example.com/a`b",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "malformed escape",
+      "raw_path": "/i/gitlab.example.com/a%zzb",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "truncated escape",
+      "raw_path": "/i/gitlab.example.com/a%2",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with fragment marker",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "a=1#frag",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with NUL byte",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "a=1\u0000",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with space",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "a=b c",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with malformed escape",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "a=%zz",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with non-ASCII character",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "a=é",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "query with brackets and sub-delims kept",
+      "raw_path": "/i/gitlab.example.com/api/v4/projects",
+      "raw_query": "labels[]=a,b&x=%2F",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "expected": {
+        "url": "https://gitlab.example.com/api/v4/projects?labels[]=a,b&x=%2F"
+      }
+    },
+    {
+      "name": "setting base path and explicit port",
+      "raw_path": "/i/gitlab.example.com:8443/gl/api/v4/projects",
+      "raw_query": "a=1",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 8443,
+        "base_path": "/gl"
+      },
+      "rest": "api/v4/projects",
+      "expected": {
+        "url": "https://gitlab.example.com:8443/gl/api/v4/projects?a=1"
+      }
+    },
+    {
+      "name": "http default port left out",
+      "raw_path": "/i/gitlab.example.com/gitlab/group/sub/repo.git/info/refs",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "http",
+        "host": "gitlab.example.com",
+        "port": 80,
+        "base_path": "/gitlab"
+      },
+      "rest": "group/sub/repo.git/info/refs",
+      "expected": {
+        "url": "http://gitlab.example.com/gitlab/group/sub/repo.git/info/refs"
+      }
+    },
+    {
+      "name": "address only, no rest",
+      "raw_path": "/i/gitlab.example.com/",
+      "setting": {
+        "integration_type": "gitlab",
+        "scheme": "https",
+        "host": "gitlab.example.com",
+        "port": 443,
+        "base_path": ""
+      },
+      "rest": "",
+      "expected": {
+        "url": "https://gitlab.example.com/"
+      }
+    },
+    {
+      "name": "github api on api.github.com",
+      "raw_path": "/i/api.github.com/repos/o/r",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "rest": "api/repos/o/r",
+      "expected": {
+        "url": "https://api.github.com/repos/o/r"
+      }
+    },
+    {
+      "name": "github api on a GHE host",
+      "raw_path": "/i/ghe.corp.example/api/v3/repos/o/r",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "ghe.corp.example",
+        "port": 443,
+        "base_path": "",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "ghe.corp.example",
+          "port": 443,
+          "base_path": "/api/v3"
+        }
+      },
+      "rest": "api/repos/o/r",
+      "expected": {
+        "url": "https://ghe.corp.example/api/v3/repos/o/r"
+      }
+    },
+    {
+      "name": "github api path at the git address is not served",
+      "raw_path": "/i/github.com/api/repos/o/r",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "expected": {
+        "reason": "bad_path"
+      }
+    },
+    {
+      "name": "github api path ending in info/refs at the api address reaches the api upstream",
+      "raw_path": "/i/api.github.com/repos/o/r/info/refs",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "rest": "api/repos/o/r/info/refs",
+      "expected": {
+        "url": "https://api.github.com/repos/o/r/info/refs"
+      }
+    },
+    {
+      "name": "github org-scoped api/info/refs stays on the git host",
+      "raw_path": "/i/github.com/acme/api/info/refs",
+      "raw_query": "service=git-upload-pack",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "/acme",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "rest": "api/info/refs",
+      "expected": {
+        "url": "https://github.com/acme/api/info/refs?service=git-upload-pack"
+      }
+    },
+    {
+      "name": "github api/x/git-upload-pack stays on the git host",
+      "raw_path": "/i/github.com/acme/api/x/git-upload-pack",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "/acme",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "rest": "api/x/git-upload-pack",
+      "expected": {
+        "url": "https://github.com/acme/api/x/git-upload-pack"
+      }
+    },
+    {
+      "name": "github repos/o/r.git/git-receive-pack stays on the git host",
+      "raw_path": "/i/github.com/acme/repos/o/r.git/git-receive-pack",
+      "setting": {
+        "integration_type": "github",
+        "scheme": "https",
+        "host": "github.com",
+        "port": 443,
+        "base_path": "/acme",
+        "prefixed": {
+          "segment": "api",
+          "scheme": "https",
+          "host": "api.github.com",
+          "port": 443,
+          "base_path": ""
+        }
+      },
+      "rest": "repos/o/r.git/git-receive-pack",
+      "expected": {
+        "url": "https://github.com/acme/repos/o/r.git/git-receive-pack"
+      }
+    }
+  ]
+}

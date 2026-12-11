@@ -1,0 +1,105 @@
+{
+  "about": "Recorded by tests/test_setup.py (test_the_userinfo_url_fixture_is_what_the_host_records). The session host's events and setup.done result for a FAKE userinfo URL, as sent: the host does not redact. A redaction check must remove the credential wherever credential_in_* is true.",
+  "credential": "fake-token",
+  "samples": [
+    {
+      "name": "clone",
+      "session_start": {
+        "repositories": [
+          {
+            "name": "proj",
+            "url": "https://cm-user:fake-token@127.0.0.1:9/none.git"
+          }
+        ]
+      },
+      "events": [
+        [
+          "setup.phase",
+          {
+            "phase": "clone",
+            "name": "proj",
+            "state": "started",
+            "command": "git clone --progress -- https://cm-user:fake-token@127.0.0.1:9/none.git <workspace>/proj"
+          }
+        ],
+        [
+          "setup.log",
+          {
+            "line": "$ git clone --progress -- https://cm-user:fake-token@127.0.0.1:9/none.git <workspace>/proj",
+            "phase": "clone",
+            "name": "proj"
+          }
+        ],
+        [
+          "setup.log",
+          {
+            "line": "Cloning into '<workspace>/proj'...",
+            "phase": "clone",
+            "name": "proj"
+          }
+        ],
+        [
+          "setup.log",
+          {
+            "line": "fatal: unable to access 'https://127.0.0.1:9/none.git/': Failed to connect to 127.0.0.1 port 9 after <n> ms: Couldn't connect to server",
+            "phase": "clone",
+            "name": "proj"
+          }
+        ],
+        [
+          "setup.phase",
+          {
+            "phase": "clone",
+            "name": "proj",
+            "state": "failed"
+          }
+        ]
+      ],
+      "result": "failed: git clone failed (128): Cloning into '<workspace>/proj'...\nfatal: unable to access 'https://127.0.0.1:9/none.git/': Failed to connect to 127.0.0.1 port 9 after <n> ms: Couldn't connect to server",
+      "credential_in_lines": true,
+      "credential_in_command": true,
+      "credential_in_result": false
+    },
+    {
+      "name": "script",
+      "session_start": {
+        "setup": "echo 'cloning https://cm-user:fake-token@127.0.0.1:9/none.git'"
+      },
+      "events": [
+        [
+          "setup.phase",
+          {
+            "phase": "script",
+            "state": "started",
+            "command": "bash -lc <setup script>"
+          }
+        ],
+        [
+          "setup.log",
+          {
+            "line": "$ bash -lc <setup script>",
+            "phase": "script"
+          }
+        ],
+        [
+          "setup.log",
+          {
+            "line": "cloning https://cm-user:fake-token@127.0.0.1:9/none.git",
+            "phase": "script"
+          }
+        ],
+        [
+          "setup.phase",
+          {
+            "phase": "script",
+            "state": "done"
+          }
+        ]
+      ],
+      "result": "ok",
+      "credential_in_lines": true,
+      "credential_in_command": false,
+      "credential_in_result": false
+    }
+  ]
+}

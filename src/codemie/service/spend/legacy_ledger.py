@@ -112,10 +112,12 @@ from codemie.service.spend.ledger import (
     BudgetHolder,
     CliSpendRow,
     ComposedScope,
+    CopyMark,
     DimensionScope,
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    UsageSoFar,
 )
 from codemie.service.spend.routing import LLMCallClass
 from codemie.service.spend.spend_group import SpendGroup
@@ -484,6 +486,16 @@ class LegacySpendLedger:
 
     async def costs_for_requests(self, request_ids: Sequence[str]) -> dict[str, RequestCost]:
         return await self._es.costs_for_requests(request_ids)
+
+    # SpendLedger Protocol: async without await, signature fixed by the Protocol it implements
+    async def copied_through(self) -> CopyMark | None:  # NOSONAR(S7503)
+        """No copy mark: the pre-floor store has no uploader copy."""
+        return None
+
+    # SpendLedger Protocol: async without await, signature fixed by the Protocol it implements
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:  # NOSONAR(S7503)
+        """Unavailable for every id: this store has no per-request rows."""
+        return dict.fromkeys(request_ids, UsageSoFar.unavailable())
 
     async def request_count(
         self,

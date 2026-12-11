@@ -93,6 +93,9 @@ class Config(BaseSettings):
 
     PG_URL: str = ""
     PG_POOL_SIZE: int = 10
+    # Connections the application pool may open above PG_POOL_SIZE (SQLAlchemy's default, now set explicitly so the
+    # integration gateway's pool budget reads the same value).
+    PG_MAX_OVERFLOW: int = Field(default=10, ge=0)
     DEFAULT_DB_SCHEMA: str = "codemie"
 
     # Hosted applications (EPMCDME-16001): static web apps that users upload and open from a separate
@@ -122,6 +125,110 @@ class Config(BaseSettings):
     HOSTED_APPS_CLAMAV_UPSTREAM_RECORD: str = "current.cvd.clamav.net"
     # Storage per owner: every retained version, covers and uploads in progress.
     HOSTED_APPS_QUOTA_BYTES: int = Field(default=2147483648, ge=1048576)
+
+    # CodeMinions sessions (EPMCDME-17375). The sandbox provider reads its own settings, not Config.
+    # Sandbox provider that runs the sessions; empty means the default provider. An unknown name keeps CodeMinions
+    # unavailable with a reason naming this setting.
+    CODEMINIONS_SANDBOX_PROVIDER: str = ""
+
+    # Integration gateway internal listener (EPMCDME-17376): mTLS ext_authz endpoint for agentgateway.
+    # An empty host or port 0 keeps the listener stopped.
+    INTEGRATION_GATEWAY_LISTENER_HOST: str = ""
+    INTEGRATION_GATEWAY_LISTENER_PORT: int = Field(default=0, ge=0, le=65535)
+    # Server certificate and key bundle (PEM) and the CA that signs the gateway's client certificate.
+    INTEGRATION_GATEWAY_TLS_BUNDLE_PATH: str = ""
+    INTEGRATION_GATEWAY_CLIENT_CA_PATH: str = ""
+    # JSON list of {kind, issuer, jwks_uri|discovery_url} caller issuers; must not overlap JWKS_TRUSTED_ISSUERS.
+    INTEGRATION_GATEWAY_CALLER_ISSUERS: str = ""
+    # PEM CA bundle for the caller issuers' discovery and JWKS fetches. It replaces the default roots, so public roots
+    # must be in the file if any issuer needs them. Read once at gateway start; empty means the default trust store.
+    INTEGRATION_GATEWAY_CALLER_CA_PATH: str = ""
+    # Concurrent decisions allowed. A decision uses at most one application-pool connection at a time (an approved
+    # write: one app-pool plus one audit-pool connection). The gateway's app-pool budget (decisions, decision notes
+    # and the fast lane's database workers) is `integration_gateway_app.app_pool_budget`; the listener warns when it
+    # is not below PG_POOL_SIZE plus the pool's overflow.
+    INTEGRATION_GATEWAY_MAX_IN_FLIGHT: int = Field(default=8, ge=1)
+    # Concurrent fast-lane decisions (requests on a public host, customer config `public_host_groups`), a bound of their
+    # own. A request finding the lane full waits up to INTEGRATION_GATEWAY_FAST_WAIT_MS for a slot, counted in the
+    # decision budget, then gets 503; 0 refuses at once.
+    INTEGRATION_GATEWAY_FAST_MAX_IN_FLIGHT: int = Field(default=64, ge=1)
+    INTEGRATION_GATEWAY_FAST_WAIT_MS: int = Field(default=200, ge=0)
+    # Concurrent LLM calls on the gateway listener, streams included. The default is the LiteLLM proxy HTTP client's
+    # own connection limit (httpx default max_connections=100, `enterprise.litellm.client`). An LLM call uses the app
+    # pool only for short pre-stream checks, never during the stream, so this is not part of the app-pool budget. The
+    # 503 a call gets past the bound is overload protection only, not a working limit.
+    INTEGRATION_GATEWAY_LLM_MAX_IN_FLIGHT: int = Field(default=100, ge=1)
+    # Days to keep gateway audit rows; 0 keeps them forever.
+    INTEGRATION_GATEWAY_AUDIT_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)
+    # Days to keep fast-lane audit rows; 0 keeps them forever. It may not keep them longer than a non-zero
+    # INTEGRATION_GATEWAY_AUDIT_RETENTION_DAYS; left unset, it is lowered to that value when that one is shorter.
+    INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS: int = Field(default=30, ge=0, le=36500)
+    # Deadline in seconds for one snapshot step before another caller may take it over.
+    CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S: int = 300
+    # Seconds a snapshot is kept for restore, continue and fork after it is taken (7 days).
+    CODEMINIONS_RETENTION_S: int = 604800
+    # Seconds a session may stay starting before it is failed (provisional).
+    CODEMINIONS_START_DEADLINE_S: int = 1800
+    # Seconds the host may take to load the agent (start it and have it answer) before the start fails; sent as
+    # ``agent_load_timeout_s`` in ``session.start``. 1 to 3600; another value is replaced by 900 with a warning.
+    CODEMINIONS_AGENT_LOAD_TIMEOUT_S: int = 900
+    # Seconds a session may stay resuming before it is failed.
+    CODEMINIONS_RESUME_DEADLINE_S: int = Field(default=900, ge=1)
+    # Seconds a session in work may see no user or agent activity before it is suspended; 0 or less disables it.
+    CODEMINIONS_IDLE_S: int = 900
+    # Seconds between passes of the reconciliation loop.
+    CODEMINIONS_RECONCILE_INTERVAL_S: int = 60
+    # Seconds an actor or snapshot tag without a record is left alone before it counts as an orphan.
+    CODEMINIONS_ORPHAN_GRACE_S: int = 600
+    # Delete orphans (True) or only report them (False, the default).
+    # Precondition for True: exactly one CodeMie database owns the sandbox scope. Actor names carry no installation
+    # identity, so the brake does not protect a second installation sharing it: that installation's actors would
+    # look like orphans and be deleted. Single-database installations must set CODEMINIONS_ORPHAN_DELETE=true
+    # to keep orphan cleanup.
+    CODEMINIONS_ORPHAN_DELETE: bool = False
+    # Most orphans one pass may delete; more than this stops the pass as suspicious.
+    CODEMINIONS_ORPHAN_BRAKE: int = 10
+    # Seconds an owner lease lives without renewal, and the seconds between renewals and supervisor passes.
+    CODEMINIONS_OWNER_TTL_S: int = 15
+    CODEMINIONS_OWNER_RENEW_S: int = 5
+    # Seconds shutdown waits for background snapshot steps before cancelling them. The whole stop budget (this drain
+    # + 2 x CODEMINIONS_OWNER_RENEW_S + hosted-apps stop + uvicorn drain + the default-executor join of cancelled
+    # steps' writes, each up to the pool timeout) must fit the pod grace period (~30 s by default); lower this
+    # (15 is safer) until the real budget is measured.
+    CODEMINIONS_SHUTDOWN_DRAIN_S: float = 20
+    # Seconds the chat Stop (POST /v1/conversations/{id}/stop) waits for the session stop, its admission settle and
+    # any sandbox delete or replace they start. Past it the request answers success (the stop intent is recorded) and
+    # the stop finishes as a tracked background snapshot step.
+    CODEMINIONS_CHAT_STOP_DEADLINE_S: float = 10
+    # How long the answer to a question a session fell asleep on waits for the woken host to ask it again; past it the
+    # answer goes as a message (the host's queue then runs it after the turn).
+    CODEMINIONS_CHAT_WAKE_ANSWER_DEADLINE_S: float = 30
+    CODEMINIONS_OWNER_SUPERVISOR_PERIOD_S: int = 5
+    # Most sessions one process owns at once (measured polls stay below this; the router pool is 200).
+    CODEMINIONS_OWNER_MAX_SESSIONS: int = 40
+    # Attempts to route one stored event to its hook before it is parked.
+    CODEMINIONS_OWNER_ROUTE_MAX_ATTEMPTS: int = 5
+    # Most events requested in one page from the channel.
+    CODEMINIONS_EVENTS_PAGE_MAX: int = 200
+    # Most live (non-terminal) sessions one user may hold at once through the user API.
+    CODEMINIONS_USER_LIVE_MAX: int = 3
+    # Seconds between polls of the stored events by the user event stream.
+    CODEMINIONS_EVENTS_POLL_S: float = 0.5
+    # Most stored events one user event-stream scan reads.
+    CODEMINIONS_EVENTS_SCAN_MAX: int = 1000
+    # E4 egress of session.start: the gateway base URL (listener A-int) and the LLM base URL (listener A-llm).
+    # Both are required; a session start is refused (503) while either is unset. `https` in production.
+    # Changing either URL or its scheme strands sessions continued or restored within CODEMINIONS_RETENTION_S; start
+    # them anew.
+    CODEMINIONS_GATEWAY_BASE_URL: str = ""
+    # `https` in production. Changing either URL or its scheme strands sessions continued or restored within
+    # CODEMINIONS_RETENTION_S; start them anew.
+    CODEMINIONS_LLM_BASE_URL: str = ""
+    # `http` egress URLs only on a stand whose sandbox-to-gateway network is private; production keeps it off. With it
+    # off, start, continue and restore answer 503 for an `http` URL and an error is logged at startup.
+    # Release note: the stand sets the new allow-http setting before this build reaches it, and only where the
+    # sandbox-to-gateway network is private to the stand; production leaves it off and uses `https` URLs.
+    CODEMINIONS_ALLOW_HTTP_EGRESS: bool = False
 
     # Database batch operation limits
     # PostgreSQL has two relevant limits:
@@ -868,6 +975,16 @@ class Config(BaseSettings):
     # a narrowed report answers a smaller question than the one asked.
     SPEND_LEDGER_MAX_METRIC_IDS: int = 50_000
     SPEND_LEDGER_REQUEST_COST_BATCH_SIZE: int = 1_000
+    # Settle margin for a CodeMinion turn: seconds past the uploader's watermark that must pass before
+    # the turn is final. It covers LiteLLM's async spend-log write (60 s) plus the longest uploader cycle
+    # (from its source read to its last page's commit). The floor of 180 is the uploader's `end_margin`.
+    SPEND_LEDGER_TURN_SETTLE_MARGIN_S: int = Field(default=240, ge=180)
+    # G: longest LLM call of a turn plus the copy lag.
+    SPEND_LEDGER_TURN_WATERMARK_LAG_S: int = Field(default=600, gt=0)
+    # Seconds after a turn is saved with unset (None) tokens before its ledger rows are read. Applies ONLY
+    # when there is no `feed` row in litellm_spend_upload_state. Otherwise the backend reads
+    # `feed.updated_at` and `watermark` (in `ConversationService`) to decide when a CodeMinion turn is final.
+    SPEND_LEDGER_TURN_INGEST_ALLOWANCE_S: int = 600
     # Below F: reported absent, or served by the LEGACY engine. False - the default - keeps current
     # behaviour, where a period reaching below F is reported unavailable. True routes that portion to
     # the legacy Elasticsearch engine (attributes.money_spent), which is what production shows today
@@ -1291,6 +1408,23 @@ class Config(BaseSettings):
         # Dashboard windows reach as far back as the raw rows: rollups dropped earlier read as zero.
         if self.CLI_ANALYTICS_ROLLUP_RETENTION_DAYS < self.CLI_ANALYTICS_RAW_RETENTION_DAYS:
             raise ValueError("CLI_ANALYTICS_ROLLUP_RETENTION_DAYS must be at least CLI_ANALYTICS_RAW_RETENTION_DAYS")
+        return self
+
+    @model_validator(mode="after")
+    def _check_integration_gateway_audit_retention(self) -> Self:
+        integration_days = self.INTEGRATION_GATEWAY_AUDIT_RETENTION_DAYS
+        if integration_days == 0:
+            return self
+        if "INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS" not in self.model_fields_set:
+            # A deployment that only shortened the integration retention must still load.
+            self.INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS = min(
+                self.INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS, integration_days
+            )
+        elif not 0 < self.INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS <= integration_days:
+            raise ValueError(
+                "INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS must be between 1 and "
+                "INTEGRATION_GATEWAY_AUDIT_RETENTION_DAYS unless the latter is 0"
+            )
         return self
 
     @model_validator(mode="after")

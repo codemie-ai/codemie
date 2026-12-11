@@ -133,6 +133,9 @@ def _idp_sync_guard_report(app: Any) -> dict[str, Any]:
         patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=_Provider()),
         patch.object(authentication.IdpFactory, "create", return_value=MagicMock()),
         patch.object(authentication, "enforce_provisioning_scope"),
+        # CodeMinions routes answer 404 before authenticate while features:codeminions is off; the flag has
+        # to be on for the probe to reach the identity rule on those routes.
+        patch("codemie.service.codeminions.feature.codeminions_enabled", return_value=True),
     ):
         client = TestClient(app, raise_server_exceptions=False)
         for route in app.routes:

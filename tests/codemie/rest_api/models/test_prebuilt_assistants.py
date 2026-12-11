@@ -36,6 +36,12 @@ class TestPrebuiltAssistant(unittest.TestCase):
         "CodeMie Back-end Local Developer",
     ]
 
+    def setUp(self):
+        # ENV=local makes every user an admin; pin a non-local ENV for each test and restore it after,
+        # so no later test inherits it (a non-local ENV makes the log record factory JSON-encode messages).
+        self.addCleanup(setattr, config, "ENV", config.ENV)
+        config.ENV = "tests"
+
     def test_prebuilt_assistants_returns_list_for_regular_user(self):
         user = User(id="test_user")
         self.assertFalse(user.is_admin)  # Ensure the user is not an admin
@@ -75,7 +81,6 @@ class TestPrebuiltAssistant(unittest.TestCase):
             self.assertIsNotNone(assistant.project)
 
     def test_prebuilt_assistants_admin_only_assistants_excluded_for_regular_user(self):
-        config.ENV = "tests"
         user = User(id="test_user", roles=[""])
         self.assertFalse(user.is_admin)
         expected_prebuilt_admin_assistants_count = 27

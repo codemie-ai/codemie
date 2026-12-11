@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e6.schema.json",
+  "title": "E6 verified caller identity",
+  "type": "object",
+  "required": ["kind", "iss", "sub", "aud", "exp", "claims"],
+  "properties": {
+    "kind": {"type": "string"},
+    "iss": {"type": "string"},
+    "sub": {"type": "string"},
+    "aud": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+    "exp": {"type": "integer"},
+    "claims": {"type": "object"}
+  }
+}

@@ -1,6 +1,8 @@
 # Import contracts, checked by `make ruff` (via `make lint-imports`).
 #
-# Boundary (EPMCDME-17754):
+# Two boundaries (EPMCDME-17754):
+# - CodeMinion / assistant: neither side imports the other; chat-facing minion code lives in codeminions_chat.
+#   Wildcards match whole segments only, so every assistant_*, conversation_* and codeminions_* module is listed.
 # - codemie_integrations is the pure integration core. It ships in the same distribution as the backend but
 #   must stay free of I/O, ORM, LangChain and platform code. Gateway and tool adapters live outside it and import it.
 [importlinter]
@@ -9,6 +11,91 @@ root_packages =
     codemie_tools
     codemie_integrations
 include_external_packages = True
+
+[importlinter:contract:codeminions-core-independent]
+name = codeminions-core-independent
+type = forbidden
+allow_indirect_imports = true
+source_modules =
+    codemie.service.codeminions
+    codemie.service.integration_gateway
+    codemie.service.integration_credentials
+    codemie.service.integration_audit
+    codemie.service.integration_llm
+    codemie.repository.codeminions_approval_repository
+    codemie.repository.codeminions_event_repository
+    codemie.repository.codeminions_lease_repository
+    codemie.repository.codeminions_outbox_repository
+    codemie.repository.codeminions_project_repository
+    codemie.repository.codeminions_agent_contexts
+    codemie.repository.codeminions_session_repository
+    codemie.repository.codeminions_turn_boundaries
+    codemie.rest_api.routers.codeminions_admin_projects
+    codemie.rest_api.routers.codeminions_admin_sessions
+    codemie.rest_api.routers.codeminions_projects
+    codemie.rest_api.routers.codeminions_snapshots
+    codemie.rest_api.routers.integration_gateway_alerts
+    codemie.rest_api.routers.integration_gateway_authz
+    codemie.rest_api.routers.integration_gateway_llm
+    codemie.rest_api.routers.integration_gateway_llm_attribution
+forbidden_modules =
+    codemie.agents
+    codemie.workflows
+    codemie.chains
+    codemie.service.external_agent
+    codemie.service.assistant
+    codemie.service.assistant_evaluation_service
+    codemie.service.assistant_generator_service
+    codemie.service.assistant_service
+    codemie.service.conversation
+    codemie.service.conversation_analysis
+    codemie.service.conversation_checkpoint_service
+    codemie.service.conversation_hooks
+    codemie.service.conversation_service
+    codemie.rest_api.models.assistant
+    codemie.rest_api.models.conversation
+    codemie.service.codeminions_chat
+
+[importlinter:contract:assistants-without-codeminions]
+name = assistants-without-codeminions
+type = forbidden
+allow_indirect_imports = true
+source_modules =
+    codemie.agents
+    codemie.workflows
+    codemie.chains
+    codemie.service.assistant
+    codemie.service.assistant_evaluation_service
+    codemie.service.assistant_generator_service
+    codemie.service.assistant_service
+    codemie.service.conversation
+    codemie.service.conversation_analysis
+    codemie.service.conversation_checkpoint_service
+    codemie.service.conversation_hooks
+    codemie.service.conversation_service
+    codemie.service.external_agent
+    codemie.service.iac_export
+    codemie.rest_api.models.assistant
+    codemie.rest_api.handlers
+    codemie.rest_api.models.conversation
+    codemie.rest_api.routers.assistant
+    codemie.rest_api.routers.conversation
+    codemie.rest_api.models.conversation_decision
+    codemie.service.feed_wake
+    codemie.service.live_wake
+    codemie_tools
+forbidden_modules =
+    codemie.service.codeminions
+    codemie.service.codeminions_chat
+    codemie.rest_api.models.codeminions
+    codemie.repository.codeminions_approval_repository
+    codemie.repository.codeminions_event_repository
+    codemie.repository.codeminions_lease_repository
+    codemie.repository.codeminions_outbox_repository
+    codemie.repository.codeminions_project_repository
+    codemie.repository.codeminions_agent_contexts
+    codemie.repository.codeminions_session_repository
+    codemie.repository.codeminions_turn_boundaries
 
 # import-linter accepts no partial wildcards (langchain*, psycopg*), so every installed member of
 # those families is listed; add new ones here when a dependency brings one in. The same goes for

@@ -160,6 +160,7 @@ docker build -t codemie:latest .
 - **Build**: `make build`
 - **Run unit tests**: `make test`
 - **Lint/format (ruff)**: `make ruff`
+- **Substrate gRPC stubs**: `make substrate-stubs` - Regenerates `src/codemie/service/codeminions/sandbox/substrate/ateapi/v1/` from the vendored `ateapi.proto`; generated files are exempt from ruff, license headers, Sonar and coverage and are never edited by hand
 - **License headers**: `make license` - Fix and verify Apache 2.0 license headers
 - **Check license headers**: `make license-check` - Check for missing headers (CI mode)
 - **Fix license headers**: `make license-fix` - Add missing license headers

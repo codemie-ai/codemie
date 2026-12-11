@@ -1,0 +1,1053 @@
+{
+  "comment": "One recorded live page of a CodeMinion turn (wire frames, in stream order) with the result the client merge rule yields. A thought keeps its first frame's parent_id and keeps its input_text when a later frame carries null; a parent_id naming no thought of the turn folds to null. Single source for server (frame_fold) and client: a change to S1-5 frames must change this file.",
+  "frames": [
+    {"thought": {"id": "agent:thinking:0", "author_name": "Thinking", "author_type": "Agent", "message": "Let me ", "in_progress": true}},
+    {"thought": {"id": "agent:tc-1", "author_name": "Read file", "author_type": "Tool", "message": "", "in_progress": true}},
+    {"thought": {"id": "agent:thinking:0", "author_name": "Thinking", "author_type": "Agent", "message": "look.", "in_progress": true}},
+    {"generated_chunk": "Hello", "time_elapsed": 0, "last": false},
+    {"thought": {"id": "agent:tc-1", "author_name": "Read file", "author_type": "Tool", "message": "file body", "in_progress": false, "error": false}},
+    {"thought": {"id": "agent:tc-2", "author_name": "Run tests", "author_type": "Tool", "message": "", "in_progress": true}},
+    {"a2ui": {"version": "v0.9", "createSurface": {"surfaceId": "q-1"}}},
+    {"a2ui": {"version": "v0.9", "updateComponents": {"surfaceId": "q-1", "components": []}}},
+    {"thought": {"id": "apr-1", "author_name": "network", "author_type": "Tool", "message": "Tool call is waiting for user approval.", "input_text": "{\"host\": \"a\"}", "interrupted": true, "in_progress": false, "metadata": {"kind": "codeminion_approval", "approval_id": "apr-1", "approval_kind": "network"}}, "last": false},
+    {"thought": {"id": "apr-1", "author_name": "network", "author_type": "Tool", "message": "Tool call was denied by the user.", "input_text": "{\"host\": \"a\"}", "interrupted": false, "aborted": true, "in_progress": false, "metadata": {"kind": "codeminion_approval", "approval_id": "apr-1", "approval_kind": "network", "decided": true}}},
+    {"thought": {"id": "apr-2", "author_name": "network", "author_type": "Tool", "message": "Allowed", "interrupted": false, "in_progress": true, "metadata": {"kind": "codeminion_approval", "approval_id": "apr-2", "approval_kind": "network"}}},
+    {"thought": {"id": "agent:tc-3", "author_name": "Grep", "author_type": "Tool", "message": "", "in_progress": true, "parent_id": "agent:tc-2"}},
+    {"thought": {"id": "agent:tc-3", "author_name": "Grep", "author_type": "Tool", "message": "3 hits", "in_progress": false, "parent_id": null}},
+    {"thought": {"id": "agent:tc-3", "author_name": "Grep", "author_type": "Tool", "message": "", "in_progress": false, "parent_id": "agent:tc-1"}},
+    {"thought": {"id": "agent:tc-4", "author_name": "Glob", "author_type": "Tool", "message": "", "in_progress": true, "parent_id": "agent:tc-9"}},
+    {"thought": {"id": "agent:tc-5", "author_name": "Bash", "author_type": "Tool", "message": "", "input_text": "{\"a\": 1}", "in_progress": true}},
+    {"thought": {"id": "agent:tc-5", "author_name": "Bash", "author_type": "Tool", "message": "", "input_text": "{\"a\": 2}", "in_progress": true}},
+    {"thought": {"id": "agent:tc-5", "author_name": "Bash", "author_type": "Tool", "message": "done", "in_progress": false}},
+    {"generated_chunk": " world", "time_elapsed": 0, "last": false},
+    {"generated_chunk": "", "time_elapsed": 0, "last": true}
+  ],
+  "expected": {
+    "answer": "Hello world",
+    "thoughts": [
+      {"id": "agent:thinking:0", "message": "Let me look.", "in_progress": false, "interrupted": false, "aborted": false, "error": false},
+      {"id": "agent:tc-1", "message": "file body", "in_progress": false, "interrupted": false, "aborted": false, "error": false},
+      {"id": "agent:tc-2", "message": "", "in_progress": false, "interrupted": false, "aborted": false, "error": false},
+      {"id": "apr-1", "message": "Tool call was denied by the user.", "in_progress": false, "interrupted": false, "aborted": true, "metadata": {"kind": "codeminion_approval", "approval_id": "apr-1", "approval_kind": "network", "decided": true}},
+      {"id": "apr-2", "message": "Allowed", "in_progress": false, "interrupted": false, "aborted": false},
+      {"id": "agent:tc-3", "message": "3 hits", "in_progress": false, "parent_id": "agent:tc-2"},
+      {"id": "agent:tc-4", "message": "", "in_progress": false, "parent_id": null},
+      {"id": "agent:tc-5", "message": "done", "input_text": "{\"a\": 2}", "in_progress": false}
+    ],
+    "a2ui_envelopes": [
+      {"version": "v0.9", "createSurface": {"surfaceId": "q-1"}},
+      {"version": "v0.9", "updateComponents": {"surfaceId": "q-1", "components": []}}
+    ]
+  },
+  "setup_cases_comment": "S1-17 grouped setup: each case holds its stored events (seq is the event ordinal) and the session's configured repositories, the frames the server projects for them in one page, and the folded thoughts. Setup steps sit under the run top (setup, setup:<n> in later runs); a setup-time gateway record sits under its clone step.",
+  "setup_cases": [
+    {
+      "name": "full_grouped_run",
+      "comment": "One setup run: a clone with its setup-time gateway record, a named plugin whose name breaks the id rule (h-<hex> id), the script (a phase-less setup.log goes to it) and setup.done. Every child sits under the top 'setup'; the record sits under its clone step.",
+      "repositories": [{"name": "app", "url": "https://GitHub.com:443/org/app/"}],
+      "events": [
+        {"seq": 1, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "started", "name": "app", "command": "git clone https://github.com/org/app"}},
+        {"seq": 2, "kind": "gateway.decision", "source": "gateway", "payload": {"decision": "allow", "route": "integration", "method": "GET", "url": "https://github.com/org/app/info/refs?service=***", "phase": "setup"}},
+        {"seq": 3, "kind": "setup.log", "source": "host", "payload": {"line": "Cloning into 'app'...", "phase": "clone", "name": "app"}},
+        {"seq": 4, "kind": "gateway.decision", "source": "gateway", "payload": {"decision": "allow", "route": "integration", "method": "POST", "url": "https://github.com/org/app/git-upload-pack", "phase": "setup"}},
+        {"seq": 5, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "done", "name": "app"}},
+        {"seq": 6, "kind": "setup.phase", "source": "host", "payload": {"phase": "plugins", "state": "started", "name": "lint tools"}},
+        {"seq": 7, "kind": "setup.log", "source": "host", "payload": {"line": "installed", "phase": "plugins", "name": "lint tools"}},
+        {"seq": 8, "kind": "setup.phase", "source": "host", "payload": {"phase": "plugins", "state": "done", "name": "lint tools"}},
+        {"seq": 9, "kind": "setup.phase", "source": "host", "payload": {"phase": "script", "state": "started", "command": "make setup"}},
+        {"seq": 10, "kind": "setup.log", "source": "host", "payload": {"line": "deps ok"}},
+        {"seq": 11, "kind": "setup.phase", "source": "host", "payload": {"phase": "script", "state": "done"}},
+        {"seq": 12, "kind": "setup.done", "source": "host", "payload": {"result": "ok"}}
+      ],
+      "frames": [
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "input_text": "git clone https://github.com/org/app", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "gw:2", "author_name": "Gateway ✓", "author_type": "Tool", "message": "`GET https://github.com/org/app/info/refs?service=***`", "in_progress": false, "error": false, "parent_id": "setup:clone:app", "metadata": {"kind": "gateway_verified"}}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "Cloning into 'app'...\n", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "gw:4", "author_name": "Gateway ✓", "author_type": "Tool", "message": "`POST https://github.com/org/app/git-upload-pack`", "in_progress": false, "error": false, "parent_id": "setup:clone:app", "metadata": {"kind": "gateway_verified"}}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:plugins:h-39f32566131c834e", "author_name": "Plugin lint tools", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:plugins:h-39f32566131c834e", "author_name": "Plugin lint tools", "author_type": "System", "message": "installed\n", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:plugins:h-39f32566131c834e", "author_name": "Plugin lint tools", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:script", "author_name": "Setup script", "author_type": "System", "message": "", "input_text": "make setup", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:script", "author_name": "Setup script", "author_type": "System", "message": "deps ok\n", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:script", "author_name": "Setup script", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": null}}
+      ],
+      "expected": {
+        "answer": "",
+        "thoughts": [
+          {"id": "setup", "author_name": "Setup", "message": "", "in_progress": false, "error": false, "parent_id": null},
+          {"id": "setup:clone:app", "author_name": "Clone app", "message": "Cloning into 'app'...\n", "input_text": "git clone https://github.com/org/app", "in_progress": false, "error": false, "parent_id": "setup"},
+          {"id": "gw:2", "author_name": "Gateway ✓", "message": "`GET https://github.com/org/app/info/refs?service=***`", "in_progress": false, "error": false, "parent_id": "setup:clone:app"},
+          {"id": "gw:4", "author_name": "Gateway ✓", "message": "`POST https://github.com/org/app/git-upload-pack`", "in_progress": false, "error": false, "parent_id": "setup:clone:app"},
+          {"id": "setup:plugins:h-39f32566131c834e", "author_name": "Plugin lint tools", "message": "installed\n", "in_progress": false, "error": false, "parent_id": "setup"},
+          {"id": "setup:script", "author_name": "Setup script", "message": "deps ok\n", "input_text": "make setup", "in_progress": false, "error": false, "parent_id": "setup"}
+        ]
+      }
+    },
+    {
+      "name": "gateway_before_its_clone_child",
+      "comment": "A setup-time gateway record stored before its clone step's started: its first frame names a parent not seen yet; the fold resolves parents after the whole turn, so it ends under the clone step.",
+      "repositories": [{"name": "app", "url": "https://GitHub.com:443/org/app/"}],
+      "events": [
+        {"seq": 1, "kind": "gateway.decision", "source": "gateway", "payload": {"decision": "allow", "route": "integration", "method": "GET", "url": "https://github.com/org/app/info/refs?service=***", "phase": "setup"}},
+        {"seq": 2, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "started", "name": "app"}},
+        {"seq": 3, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "done", "name": "app"}},
+        {"seq": 4, "kind": "setup.done", "source": "host", "payload": {"result": "ok"}}
+      ],
+      "frames": [
+        {"thought": {"id": "gw:1", "author_name": "Gateway ✓", "author_type": "Tool", "message": "`GET https://github.com/org/app/info/refs?service=***`", "in_progress": false, "error": false, "parent_id": "setup:clone:app", "metadata": {"kind": "gateway_verified"}}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": null}}
+      ],
+      "expected": {
+        "answer": "",
+        "thoughts": [
+          {"id": "gw:1", "author_name": "Gateway ✓", "message": "`GET https://github.com/org/app/info/refs?service=***`", "in_progress": false, "error": false, "parent_id": "setup:clone:app"},
+          {"id": "setup", "author_name": "Setup", "message": "", "in_progress": false, "error": false, "parent_id": null},
+          {"id": "setup:clone:app", "author_name": "Clone app", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}
+        ]
+      }
+    },
+    {
+      "name": "top_repeated_with_empty_message",
+      "comment": "The top rides on every setup child event with message '' and in_progress true, so repeating it adds no text; setup.done closes it (failed: error true).",
+      "repositories": [{"name": "app", "url": "https://GitHub.com:443/org/app/"}],
+      "events": [
+        {"seq": 1, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "started", "name": "app"}},
+        {"seq": 2, "kind": "setup.log", "source": "host", "payload": {"line": "a", "phase": "clone", "name": "app"}},
+        {"seq": 3, "kind": "setup.log", "source": "host", "payload": {"line": "b", "phase": "clone", "name": "app"}},
+        {"seq": 4, "kind": "setup.phase", "source": "host", "payload": {"phase": "clone", "state": "done", "name": "app"}},
+        {"seq": 5, "kind": "setup.phase", "source": "host", "payload": {"phase": "plugins", "state": "started"}},
+        {"seq": 6, "kind": "setup.phase", "source": "host", "payload": {"phase": "plugins", "state": "failed"}},
+        {"seq": 7, "kind": "setup.done", "source": "host", "payload": {"result": "failed: plugins"}}
+      ],
+      "frames": [
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "a\n", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "b\n", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:clone:app", "author_name": "Clone app", "author_type": "System", "message": "", "in_progress": false, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:plugins", "author_name": "Plugins", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": true, "error": false, "parent_id": null}},
+        {"thought": {"id": "setup:plugins", "author_name": "Plugins", "author_type": "System", "message": "", "in_progress": false, "error": true, "parent_id": "setup"}},
+        {"thought": {"id": "setup", "author_name": "Setup", "author_type": "System", "message": "", "in_progress": false, "error": true, "parent_id": null}}
+      ],
+      "expected": {
+        "answer": "",
+        "thoughts": [
+          {"id": "setup", "author_name": "Setup", "message": "", "in_progress": false, "error": true, "parent_id": null},
+          {"id": "setup:clone:app", "author_name": "Clone app", "message": "a\nb\n", "in_progress": false, "error": false, "parent_id": "setup"},
+          {"id": "setup:plugins", "author_name": "Plugins", "message": "", "in_progress": false, "error": true, "parent_id": "setup"}
+        ]
+      }
+    }
+  ],
+  "origin_cases_comment": "Provenance and protection: each frame is one item of a turn's frames, with the item's origin (the event's source). The client stamps the thought with that origin (never read from the frame body); a gateway thought is not changed by a frame of another origin; a gateway frame takes over a thought another origin claimed first, keeping its place; a thought of another origin does not nest under a gateway thought. The folded thoughts hold source and the tree the client merge builds (children under parent_id).",
+  "origin_cases": [
+    {
+      "name": "setup_gateway_records",
+      "comment": "A clone step with its setup-time gateway records (GET, then POST), then a plugin step, as the live page sends them. The records keep source gateway and sit under their clone step; the steps are source host and sit under the run top.",
+      "repositories": [
+        {
+          "name": "superpowers-marketplace",
+          "url": "https://github.com/obra/superpowers-marketplace.git"
+        }
+      ],
+      "events": [
+        {
+          "seq": 1,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "clone",
+            "state": "started",
+            "name": "superpowers-marketplace",
+            "command": "git clone https://github.com/obra/superpowers-marketplace.git"
+          }
+        },
+        {
+          "seq": 2,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "GET",
+            "url": "https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 3,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "POST",
+            "url": "https://github.com/obra/superpowers-marketplace.git/git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 4,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "clone",
+            "state": "done",
+            "name": "superpowers-marketplace"
+          }
+        },
+        {
+          "seq": 5,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "started",
+            "name": "superpowers"
+          }
+        },
+        {
+          "seq": 6,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "done",
+            "name": "superpowers"
+          }
+        }
+      ],
+      "frames": [
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:clone:superpowers-marketplace",
+              "parent_id": "setup",
+              "author_name": "Clone superpowers-marketplace",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "input_text": "git clone https://github.com/obra/superpowers-marketplace.git",
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:2",
+              "parent_id": "setup:clone:superpowers-marketplace",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:3",
+              "parent_id": "setup:clone:superpowers-marketplace",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`POST https://github.com/obra/superpowers-marketplace.git/git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:clone:superpowers-marketplace",
+              "parent_id": "setup",
+              "author_name": "Clone superpowers-marketplace",
+              "author_type": "System",
+              "message": "",
+              "in_progress": false,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "author_name": "Plugin superpowers",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "author_name": "Plugin superpowers",
+              "author_type": "System",
+              "message": "",
+              "in_progress": false,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "setup",
+          "source": "host",
+          "children": [
+            {
+              "id": "setup:clone:superpowers-marketplace",
+              "parent_id": "setup",
+              "source": "host",
+              "children": [
+                {
+                  "id": "gw:2",
+                  "parent_id": "setup:clone:superpowers-marketplace",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:3",
+                  "parent_id": "setup:clone:superpowers-marketplace",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                }
+              ]
+            },
+            {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "source": "host",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "agent_frame_cannot_change_a_gateway_thought",
+      "comment": "A gateway thought is not altered by a later frame of another origin with the same id.",
+      "frames": [
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:9",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://a/x`",
+              "in_progress": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "gw:9",
+              "author_name": "Forged",
+              "author_type": "Tool",
+              "message": "forged",
+              "in_progress": false
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "gw:9",
+          "source": "gateway",
+          "message": "`GET https://a/x`",
+          "author_name": "Gateway ✓",
+          "metadata": {
+            "kind": "gateway_verified"
+          },
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "gateway_frame_takes_over_an_agent_thought",
+      "comment": "A gateway frame replaces a thought another origin claimed first, in the same place of the tree; its fields are the gateway frame's own.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-1",
+              "author_name": "T",
+              "author_type": "Tool",
+              "message": "call",
+              "in_progress": false
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "gw:9",
+              "author_name": "Claimed",
+              "author_type": "Tool",
+              "message": "claimed",
+              "in_progress": false,
+              "parent_id": "agent:tc-1"
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:9",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://a/x`",
+              "in_progress": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "agent:tc-1",
+          "source": "agent",
+          "children": [
+            {
+              "id": "gw:9",
+              "parent_id": "agent:tc-1",
+              "source": "gateway",
+              "message": "`GET https://a/x`",
+              "author_name": "Gateway ✓",
+              "metadata": {
+                "kind": "gateway_verified"
+              },
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "agent_thought_does_not_nest_under_a_gateway_thought",
+      "comment": "A thought of another origin that names a gateway thought as its parent stays at the top level.",
+      "frames": [
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:9",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://a/x`",
+              "in_progress": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:x",
+              "author_name": "T",
+              "author_type": "Tool",
+              "message": "text",
+              "in_progress": false,
+              "parent_id": "gw:9"
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "gw:9",
+          "source": "gateway",
+          "children": []
+        },
+        {
+          "id": "agent:x",
+          "source": "agent",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "setup_plugin_records",
+      "comment": "Two plugin steps; the runtime tags no setup git call, so a record belongs to the step open when it arrived (two marketplace clones and four git POSTs under superpowers, one GET under the failed sdlc-factory). The tree is the one the client merge builds: each record inside its step.",
+      "repositories": [],
+      "events": [
+        {
+          "seq": 1,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "started",
+            "name": "superpowers",
+            "input": {
+              "marketplace": "https://github.com/obra/superpowers-marketplace.git",
+              "plugin": "superpowers"
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "GET",
+            "url": "https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 3,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "POST",
+            "url": "https://github.com/obra/superpowers-marketplace.git/git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 4,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "GET",
+            "url": "https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 5,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "POST",
+            "url": "https://github.com/obra/superpowers-marketplace.git/git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 6,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "POST",
+            "url": "https://github.com/obra/superpowers-marketplace.git/git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 7,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "POST",
+            "url": "https://github.com/obra/superpowers-marketplace.git/git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 8,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "done",
+            "name": "superpowers"
+          }
+        },
+        {
+          "seq": 9,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "started",
+            "name": "sdlc-factory",
+            "input": {
+              "marketplace": "https://gitbud.example.com/sdlc/sdlc-factory-marketplace.git",
+              "plugin": "sdlc-factory"
+            }
+          }
+        },
+        {
+          "seq": 10,
+          "kind": "gateway.decision",
+          "source": "gateway",
+          "payload": {
+            "decision": "allow",
+            "route": "integration",
+            "method": "GET",
+            "url": "https://gitbud.example.com/sdlc/sdlc-factory-marketplace.git/info/refs?service=git-upload-pack",
+            "phase": "setup"
+          }
+        },
+        {
+          "seq": 11,
+          "kind": "setup.phase",
+          "source": "host",
+          "payload": {
+            "phase": "plugins",
+            "state": "failed",
+            "name": "sdlc-factory"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "setup",
+          "source": "host",
+          "children": [
+            {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "source": "host",
+              "children": [
+                {
+                  "id": "gw:2",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:3",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:4",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:5",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:6",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "gw:7",
+                  "parent_id": "setup:plugins:superpowers",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                }
+              ]
+            },
+            {
+              "id": "setup:plugins:sdlc-factory",
+              "parent_id": "setup",
+              "source": "host",
+              "children": [
+                {
+                  "id": "gw:10",
+                  "parent_id": "setup:plugins:sdlc-factory",
+                  "source": "gateway",
+                  "metadata": {
+                    "kind": "gateway_verified"
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "frames": [
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "author_name": "Plugin superpowers",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "input_text": "{\"marketplace\": \"https://github.com/obra/superpowers-marketplace.git\", \"plugin\": \"superpowers\"}",
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:2",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:3",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`POST https://github.com/obra/superpowers-marketplace.git/git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:4",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://github.com/obra/superpowers-marketplace.git/info/refs?service=git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:5",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`POST https://github.com/obra/superpowers-marketplace.git/git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:6",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`POST https://github.com/obra/superpowers-marketplace.git/git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:7",
+              "parent_id": "setup:plugins:superpowers",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`POST https://github.com/obra/superpowers-marketplace.git/git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:superpowers",
+              "parent_id": "setup",
+              "author_name": "Plugin superpowers",
+              "author_type": "System",
+              "message": "",
+              "in_progress": false,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:sdlc-factory",
+              "parent_id": "setup",
+              "author_name": "Plugin sdlc-factory",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "input_text": "{\"marketplace\": \"https://gitbud.example.com/sdlc/sdlc-factory-marketplace.git\", \"plugin\": \"sdlc-factory\"}",
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "gw:10",
+              "parent_id": "setup:plugins:sdlc-factory",
+              "author_name": "Gateway ✓",
+              "author_type": "Tool",
+              "message": "`GET https://gitbud.example.com/sdlc/sdlc-factory-marketplace.git/info/refs?service=git-upload-pack`",
+              "in_progress": false,
+              "error": false,
+              "metadata": {
+                "kind": "gateway_verified"
+              }
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup",
+              "author_name": "Setup",
+              "author_type": "System",
+              "message": "",
+              "in_progress": true,
+              "error": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "host",
+          "frame": {
+            "thought": {
+              "id": "setup:plugins:sdlc-factory",
+              "parent_id": "setup",
+              "author_name": "Plugin sdlc-factory",
+              "author_type": "System",
+              "message": "",
+              "in_progress": false,
+              "error": true,
+              "metadata": {}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

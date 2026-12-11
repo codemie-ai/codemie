@@ -44,6 +44,7 @@ from codemie.core.models import (
     ToolConfig,
 )
 from codemie.rest_api.a2a.types import AgentCard
+from codemie.core.codeminion_config import CodeMinionConfig, CodeMinionRepository  # noqa: F401
 from codemie.rest_api.models.base import (
     CommonBaseModel,
     BaseModelWithSQLSupport,
@@ -91,14 +92,15 @@ class AssistantType(str, Enum):
     A2A = "A2A"
     BEDROCK_AGENT = "bedrock_agent"
     BEDROCK_AGENTCORE_RUNTIME = "bedrock_agentcore_runtime"
+    CODEMINION = "codeminion"
 
 
 # The types the assistant side runs itself; any other type belongs to a kind registered in
 # ``service.external_agent.kinds``.
-ASSISTANT_OWNED_TYPES: frozenset[AssistantType] = frozenset(AssistantType)
+ASSISTANT_OWNED_TYPES: frozenset[AssistantType] = frozenset(AssistantType) - {AssistantType.CODEMINION}
 
 # Assistant fields that hold a registered kind's config; each is owned by the kind whose ``config_field`` names it.
-RESERVED_CONFIG_FIELDS: tuple[str, ...] = ()
+RESERVED_CONFIG_FIELDS: tuple[str, ...] = ("codeminion",)
 
 
 class AssistantOrigin(str, Enum):
@@ -447,6 +449,7 @@ class AssistantRequest(BaseModel):
     bedrock_agentcore_runtime: Optional[BedrockAgentcoreRuntimeData] = None
     type: AssistantType = Field(default=AssistantType.CODEMIE)
     agent_card: Optional[AgentCard] = Field(default=None)
+    codeminion: CodeMinionConfig | None = None
     categories: list[str] = Field(default_factory=list, max_length=3)
     prompt_variables: Optional[list[PromptVariable]] = Field(
         default_factory=list, description="Optional list of variables that can be used in the system prompt"
@@ -875,6 +878,7 @@ class AssistantBase(CommonBaseModel, Owned):
         default=AssistantType.CODEMIE, sa_column_kwargs={"server_default": AssistantType.CODEMIE.name}
     )
     agent_card: Optional[AgentCard] = SQLField(None, sa_column=Column(PydanticType(AgentCard)))
+    codeminion: CodeMinionConfig | None = SQLField(None, sa_column=Column(PydanticType(CodeMinionConfig)))
     prompt_variables: list[PromptVariable] = SQLField(
         default_factory=list, sa_column=Column(PydanticListType(PromptVariable))
     )
@@ -1641,6 +1645,7 @@ class AssistantConfiguration(BaseModelWithSQLSupport, table=True):
         default=None, sa_column=Column(PydanticType(BedrockAgentcoreRuntimeData))
     )
     agent_card: Optional[AgentCard] = SQLField(default=None, sa_column=Column(PydanticType(AgentCard)))
+    codeminion: CodeMinionConfig | None = SQLField(default=None, sa_column=Column(PydanticType(CodeMinionConfig)))
     custom_metadata: Optional[dict[str, Any]] = SQLField(default=None, sa_column=Column(JSONB))
 
     # Change tracking

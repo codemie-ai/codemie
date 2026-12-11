@@ -47,7 +47,9 @@ def _owner(user_id="owner-1"):
     return u
 
 
-def _assistant(owner_id="owner-1", toolkits=None, mcp_servers=None, bedrock=None, bedrock_agentcore_runtime=None):
+def _assistant(
+    owner_id="owner-1", toolkits=None, mcp_servers=None, bedrock=None, bedrock_agentcore_runtime=None, codeminion=None
+):
     a = MagicMock()
     a.id = ASSISTANT_ID
     a.project = "proj"
@@ -56,6 +58,7 @@ def _assistant(owner_id="owner-1", toolkits=None, mcp_servers=None, bedrock=None
     a.mcp_servers = mcp_servers or []
     a.bedrock = bedrock
     a.bedrock_agentcore_runtime = bedrock_agentcore_runtime
+    a.codeminion = codeminion
     a.is_owned_by = lambda u: u.id == owner_id
     a.is_global = False
     a.shared = False
@@ -349,6 +352,36 @@ def test_personal_integration_detected_on_bedrock_settings(kwargs):
     ) as get_settings:
         assert AssistantShareService.assistant_uses_personal_integration(asst) is True
     assert get_settings.call_args.args[0] == ["aws1"]
+
+
+@pytest.mark.parametrize("field", ["integrations", "setup_integrations"])
+def test_personal_integration_detected_on_codeminion_lists(field):
+    cm = SimpleNamespace(integrations=[], setup_integrations=None)
+    setattr(cm, field, ["cm1"])
+    asst = _assistant(codeminion=cm)
+    with patch(
+        f"{MODULE}.Settings.get_by_ids", return_value=[MagicMock(id="cm1", setting_type=SettingType.USER)]
+    ) as get_settings:
+        assert AssistantShareService.assistant_uses_personal_integration(asst) is True
+    assert get_settings.call_args.args[0] == ["cm1"]
+
+
+def test_codeminion_with_only_project_settings_is_not_personal():
+    cm = SimpleNamespace(integrations=["cm1"], setup_integrations=["cm2"])
+    stored = [
+        MagicMock(id="cm1", setting_type=SettingType.PROJECT),
+        MagicMock(id="cm2", setting_type=SettingType.PROJECT),
+    ]
+    with patch(f"{MODULE}.Settings.get_by_ids", return_value=stored) as get_settings:
+        assert AssistantShareService.assistant_uses_personal_integration(_assistant(codeminion=cm)) is False
+    assert get_settings.call_args.args[0] == ["cm1", "cm2"]
+
+
+@pytest.mark.parametrize("cm", [SimpleNamespace(integrations=[], setup_integrations=None), None])
+def test_codeminion_without_settings_skips_lookup(cm):
+    with patch(f"{MODULE}.Settings.get_by_ids") as get_settings:
+        assert AssistantShareService.assistant_uses_personal_integration(_assistant(codeminion=cm)) is False
+    get_settings.assert_not_called()
 
 
 def test_personal_integration_without_settings_skips_lookup():

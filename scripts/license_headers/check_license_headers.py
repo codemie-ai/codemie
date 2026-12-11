@@ -13,6 +13,7 @@ Scope:
     - Excludes: Auto-generated files and test data
       - src/external/alembic/versions/: Auto-generated DB migrations ✗
       - src/codemie/clients/provider/client/: OpenAPI generated client ✗
+      - src/codemie/service/codeminions/sandbox/substrate/ateapi/: protoc generated gRPC stubs ✗
 
 Usage:
     python check_license_headers.py --check  # Check for missing headers (CI mode)
@@ -179,6 +180,8 @@ EXCLUDE_DIR_PREFIXES = (
     # Auto-generated code (Apache guideline: lacks creative content)
     "src/external/alembic/versions/",  # Alembic DB migrations (auto-generated, checksummed)
     "src/codemie/clients/provider/client/",  # OpenAPI generated client code
+    "src/codemie/service/codeminions/sandbox/substrate/ateapi/",  # protoc Substrate gRPC stubs
+    "src/codemie/clients/codeminions_contract/contract.py",  # vendored runtime contract (make codeminions-contract)
     # Documentation and infrastructure (not source code)
     "docs/",  # Documentation files
     "deploy-templates/",  # Deployment templates/infrastructure

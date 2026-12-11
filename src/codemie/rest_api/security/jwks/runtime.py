@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from codemie.configs import config
 from codemie.configs.logger import logger
@@ -25,6 +25,62 @@ if TYPE_CHECKING:
     from codemie_enterprise.idp.jwks import JwksClient, TokenSignatureValidator
 
 
+def parse_trusted_issuers(
+    raw: str | None,
+    setting_name: str,
+    *,
+    allowed_keys: frozenset[str] | set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Parse a JSON list of trusted-issuer objects from a setting value.
+
+    allowed_keys=None keeps the open key set (user-auth JWKS); a set restricts each
+    entry to those keys. Every ValueError names `setting_name` and never echoes the raw value.
+    """
+    items = _load_items(raw, setting_name)
+    seen_issuers: set[str] = set()
+    for i, item in enumerate(items):
+        _check_entry(setting_name, i, item, allowed_keys, seen_issuers)
+    return items
+
+
+def _load_items(raw: str | None, setting_name: str) -> list[Any]:
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError(
+            f"{setting_name} is empty. Set it to a JSON list of {{issuer, jwks_uri|discovery_url, ...}} entries."
+        )
+    try:
+        items = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{setting_name} is not valid JSON: {e}") from e
+    if not isinstance(items, list):
+        raise ValueError(f"{setting_name} must be a JSON list")
+    if not items:
+        raise ValueError(f"{setting_name} parsed to an empty list.")
+    return items
+
+
+def _check_entry(
+    setting_name: str,
+    i: int,
+    item: Any,
+    allowed_keys: frozenset[str] | set[str] | None,
+    seen_issuers: set[str],
+) -> None:
+    if not isinstance(item, dict):
+        raise ValueError(f"{setting_name} entry {i} must be a JSON object, got {type(item).__name__}")
+    if allowed_keys is not None:
+        extra = sorted(str(k) for k in item if k not in allowed_keys)
+        if extra:
+            raise ValueError(f"{setting_name} entry {i} has unsupported keys: {extra}")
+    issuer = item.get("issuer")
+    if not isinstance(issuer, str) or not issuer:
+        raise ValueError(f"{setting_name} entry {i} needs a non-empty string issuer")
+    if issuer in seen_issuers:
+        raise ValueError(f"{setting_name} contains duplicate issuer: {issuer!r}")
+    seen_issuers.add(issuer)
+
+
 def _build() -> tuple[JwksClient, TokenSignatureValidator]:
     if not HAS_IDP:
         raise RuntimeError(
@@ -32,33 +88,8 @@ def _build() -> tuple[JwksClient, TokenSignatureValidator]:
         )
     from codemie_enterprise.idp.jwks import JwksClient, TokenSignatureValidator, TrustedIssuer
 
-    raw = (config.JWKS_TRUSTED_ISSUERS or "").strip()
-    if not raw:
-        raise ValueError(
-            "JWKS validation is enabled but JWKS_TRUSTED_ISSUERS is empty. "
-            "Set JWKS_TRUSTED_ISSUERS to a JSON list of {issuer, audience, "
-            "jwks_uri|discovery_url} entries."
-        )
-    try:
-        items = json.loads(raw)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"JWKS_TRUSTED_ISSUERS is not valid JSON: {e}") from e
-    if not isinstance(items, list):
-        raise ValueError("JWKS_TRUSTED_ISSUERS must be a JSON list")
-
-    seen_issuers: set[str] = set()
-    issuers: list[TrustedIssuer] = []
-    for i, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise ValueError(f"JWKS_TRUSTED_ISSUERS entry {i} must be a JSON object, got {type(item).__name__}")
-        trusted = TrustedIssuer(**item)
-        if trusted.issuer in seen_issuers:
-            raise ValueError(f"JWKS_TRUSTED_ISSUERS contains duplicate issuer: {trusted.issuer!r}")
-        seen_issuers.add(trusted.issuer)
-        issuers.append(trusted)
-
-    if not issuers:
-        raise ValueError("JWKS validation is enabled but JWKS_TRUSTED_ISSUERS parsed to an empty list.")
+    items = parse_trusted_issuers(config.JWKS_TRUSTED_ISSUERS, "JWKS_TRUSTED_ISSUERS")
+    issuers = [TrustedIssuer(**item) for item in items]
 
     client = JwksClient(
         issuers=issuers,

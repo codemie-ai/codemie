@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-ack.schema.json",
+  "title": "E2 POST /v1/ack (v1)",
+  "description": "Cumulative ack, answered 204. A seq above latest_seq is 409 seq_ahead; another stream is 409 stream_mismatch.",
+  "type": "object",
+  "required": [
+    "seq",
+    "stream"
+  ],
+  "properties": {
+    "seq": {
+      "$ref": "common.schema.json#/$defs/seq"
+    },
+    "stream": {
+      "$ref": "common.schema.json#/$defs/stream"
+    }
+  }
+}

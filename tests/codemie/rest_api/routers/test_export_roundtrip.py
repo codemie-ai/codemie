@@ -661,7 +661,8 @@ ASSISTANT_NOT_EXPORTED = {
     "guardrail_assignments",  # per-entity assignment table, not assistant state
     "skip_integration_validation",  # request-time flag
     "source_assistant_id",  # clone bookkeeping
-    "type",  # codemie / bedrock / agentcore discriminator: remote assistants are not exportable
+    "type",  # codemie / bedrock / agentcore discriminator: remote assistants are not exportable; exported for CodeMinion
+    "codeminion",  # exported only for a CodeMinion (covered by test_export_of_a_codeminion_carries_type_and_config)
     "bedrock",
     "bedrock_agentcore_runtime",
     "agent_card",
@@ -685,6 +686,39 @@ def test_assistant_spec_covers_every_update_field():
     with _assistant_persistence(assistant):
         spec = _spec(AssistantExporter(resolver=_assistant_resolver()).export(assistant.id, _admin()))
     _assert_covers(spec, AssistantRequest, not_exported=ASSISTANT_NOT_EXPORTED)
+
+
+def test_export_of_a_codeminion_carries_type_and_config():
+    from codemie.rest_api.models.assistant import AssistantType, CodeMinionConfig, CodeMinionRepository
+    from codemie.service.iac_export.exporters.assistant import AssistantExporter
+
+    assistant = _assistant()
+    assistant.type = AssistantType.CODEMINION
+    assistant.codeminion = CodeMinionConfig(
+        repositories=[CodeMinionRepository(url="https://git.example/team/repo.git")]
+    )
+    with _assistant_persistence(assistant):
+        spec = _spec(AssistantExporter(resolver=_assistant_resolver()).export(assistant.id, _admin()))
+    assert spec["type"] == "codeminion"
+    assert spec["codeminion"]["repositories"][0]["url"] == "https://git.example/team/repo.git"
+
+
+def test_zero_repository_codeminion_with_plugins_round_trips():
+    from codemie.rest_api.models.assistant import AssistantType, CodeMinionConfig
+    from codemie.rest_api.models.codeminion_config import CodeMinionPlugin
+
+    assistant = _assistant()
+    assistant.type = AssistantType.CODEMINION
+    assistant.codeminion = CodeMinionConfig(
+        plugins=[CodeMinionPlugin(marketplace="https://git.example/acme/market", plugin="tool")]
+    )
+    with _assistant_persistence(assistant):
+        from codemie.service.iac_export.exporters.assistant import AssistantExporter
+
+        spec = _spec(AssistantExporter(resolver=_assistant_resolver()).export(assistant.id, _admin()))
+    assert spec["codeminion"]["repositories"] == []
+    assert spec["codeminion"]["plugins"] == [{"marketplace": "https://git.example/acme/market", "plugin": "tool"}]
+    CodeMinionConfig(**spec["codeminion"])
 
 
 def test_guard_assistant_round_trip_fails_when_a_field_is_omitted():

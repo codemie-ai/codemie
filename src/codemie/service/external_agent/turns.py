@@ -68,6 +68,7 @@ def filter_thoughts(thoughts: list[dict[str, Any]], replay_v2: bool) -> list[Tho
                 aborted=thought.get('aborted', False),
                 interrupted=thought.get('interrupted', False),
                 routing=build_routing(thought),
+                source=thought.get('source'),
             )
             for thought in thoughts
             if thought.get('message', '') or thought.get('aborted', False) or thought.get('interrupted', False)
@@ -89,6 +90,7 @@ def filter_thoughts(thoughts: list[dict[str, Any]], replay_v2: bool) -> list[Tho
             output_format=thought.get('output_format'),
             in_progress=thought.get('in_progress', False),
             routing=build_routing(thought),
+            source=thought.get('source'),
         )
         for thought in thoughts
         if (

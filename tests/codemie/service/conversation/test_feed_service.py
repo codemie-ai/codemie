@@ -1136,3 +1136,89 @@ async def test_follow_turn_yields_the_turns_frames_with_their_ids_until_it_ends(
     ]
     assert gen._subscribers == {}
     assert hub._waiters == {}
+
+
+@pytest.mark.parametrize(
+    ("phases", "merged"),
+    [
+        (("stopping", "after_step"), "stopping"),
+        (("after_step", "stopping"), "stopping"),
+        (("after_step", None), "after_step"),
+        ((None, "after_step"), "after_step"),
+        ((None, "stopping"), "stopping"),
+        ((None, None), None),
+    ],
+)
+def test_the_merged_stop_phase_is_the_strongest_of_the_sources(phases, merged):
+    states = {
+        f"s{index}": SourceState(reply="running", can_stop=phase is None, stop_phase=phase)
+        for index, phase in enumerate(phases)
+    }
+
+    assert merge_state(states).stop_phase == merged
+
+
+class _ScannedSource(FakeSource):
+    """A source whose scan read ``limit`` rows of which only some became items (the rest were hidden or empty)."""
+
+    def __init__(self, more: bool) -> None:
+        super().__init__()
+        self.ready = True
+        self.more = more
+
+    def page(self, conversation, reader, position, limit):
+        page = super().page(conversation, reader, position, limit)
+        return replace(page, more=self.more)
+
+
+async def test_a_page_whose_scan_hit_its_row_limit_keeps_no_waiters_and_the_next_call_scans_at_once():
+    """A scan of ``limit`` rows that folded to fewer items is not the end of the events: no wake would come for the
+    rest of a quiet session, so the next call must not wait on a wake."""
+    hub = WakeHub()
+    source = _ScannedSource(more=True)
+    service = _service(source, hub, coalesce=True)
+
+    first = await service.page(CONVERSATION, READER, QUIET, limit=100, wait=5)
+
+    assert len(first.items) == 1  # fewer than the limit
+    assert hub._waiters == {}  # nothing kept
+    second = await asyncio.wait_for(service.page(CONVERSATION, READER, first.cursor, limit=100, wait=5), 1)
+    assert source.scans == 2 and len(second.items) == 1
+    service.close()
+
+
+async def test_a_page_that_reached_the_end_of_the_events_still_waits_for_a_wake():
+    hub = WakeHub()
+    source = _ScannedSource(more=False)
+    service = _service(source, hub, coalesce=True)
+
+    first = await service.page(CONVERSATION, READER, QUIET, limit=100, wait=5)
+    waiting = asyncio.create_task(service.page(CONVERSATION, READER, first.cursor, limit=100, wait=5))
+    await asyncio.sleep(0.1)
+
+    assert not waiting.done()
+    assert source.scans == 1
+    hub.wake("session:s-1")
+    assert len((await asyncio.wait_for(waiting, 1)).items) == 1
+    service.close()
+
+
+class _HiddenRunSource(FakeSource):
+    """The first scan read only hidden rows (no items, the position moved, ``more``); the next one has the item."""
+
+    def page(self, conversation, reader, position, limit):
+        page = super().page(conversation, reader, position, limit)
+        first = self.scans == 1
+        return replace(page, items=[] if first else page.items, more=first)
+
+
+async def test_a_scan_of_hidden_rows_only_that_stopped_at_its_limit_is_followed_by_a_scan_at_once():
+    source = _HiddenRunSource()
+    source.ready = True
+    service = _service(source, WakeHub(), coalesce=True)
+
+    page = await asyncio.wait_for(service.page(CONVERSATION, READER, QUIET, limit=100, wait=5), 1)
+
+    assert source.scans == 2
+    assert len(page.items) == 1
+    service.close()

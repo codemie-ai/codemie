@@ -116,6 +116,26 @@ class ToolPermissionsSpec(BaseModel):
     allow_override: bool = True
 
 
+class CodeMinionRepositorySpec(BaseModel):
+    url: str
+    branch: str | None = None
+    name: str | None = None
+
+
+class CodeMinionPluginSpec(BaseModel):
+    marketplace: str
+    plugin: str
+
+
+class CodeMinionSpec(BaseModel):
+    agent: str
+    repositories: list[CodeMinionRepositorySpec] = Field(default_factory=list)
+    plugins: list[CodeMinionPluginSpec] = Field(default_factory=list)
+    integrations: list[str] = Field(default_factory=list)  # integration aliases
+    setup_integrations: list[str] | None = None  # integration aliases; None means "same as integrations"
+    setup_script: str | None = None
+
+
 class AssistantSpec(BaseModel):
     name: str
     description: str
@@ -145,7 +165,8 @@ class AssistantSpec(BaseModel):
     file_attachment_enabled: bool | None = None
     prompt_variables: list[PromptVariableSpec] = Field(default_factory=list)
     tool_permissions: ToolPermissionsSpec | None = None
-    type: str | None = None  # only for a registered kind
+    type: str | None = None  # only for a CodeMinion
+    codeminion: CodeMinionSpec | None = None
 
 
 def _setting_id(setting: SettingsBase | None) -> str | None:

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Common definitions (v1)",
+  "$defs": {
+    "url": {
+      "type": "string",
+      "pattern": "^https?://[^/@?#\\s\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\x00-\\x1f\\x7f]*)?(?![\\s\\S])",
+      "description": "http or https URL without userinfo (no @ in the authority) and without whitespace or control characters anywhere, CR and LF included. The pattern ends in (?![\\s\\S]) rather than $, which in Python also matches before a trailing newline"
+    },
+    "omitted": {
+      "type": "object",
+      "required": ["omitted", "bytes"],
+      "properties": {
+        "omitted": {"const": "oversize"},
+        "bytes": {"type": "integer", "minimum": 0}
+      },
+      "description": "Marker that replaces a value over the size cap; bytes is the size of what was dropped"
+    },
+    "seq": {"type": "integer", "minimum": 0},
+    "message_id": {"type": "string", "minLength": 1},
+    "stream": {"type": "string", "minLength": 1},
+    "session_id": {"type": "string", "minLength": 1},
+    "lease_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The epoch of the backend owner lease the sender holds. The host refuses a value below the highest it has accepted with 409 stale_lease; the threshold rises only on an accepted request (hello 200, message 202), is kept in the host's state file and survives a sandbox-instance change"
+    },
+    "parent_id": {
+      "type": ["string", "null"],
+      "description": "The ACP toolCallId of the agent tool call this item nests under (for a gateway call, the X-Tool-Call-Id header the request carried: untrusted, it labels and never authorizes); null when there is none"
+    },
+    "content": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/content_part"},
+      "description": "A user message as typed parts, in order. The receiver honours every part or refuses the whole message (message.refused unsupported); it never drops a part"
+    },
+    "content_part": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Documented values: \"text\". Later part types (files) are new values; a receiver refuses a type it cannot honour"
+        },
+        "text": {"type": "string", "description": "The text of a \"text\" part"}
+      },
+      "if": {"properties": {"type": {"const": "text"}}},
+      "then": {"required": ["text"]},
+      "description": "One typed part of a user message: {type: \"text\", text}"
+    },
+    "options": {
+      "type": "object",
+      "description": "Options of one user message. None is defined yet (the model choice will be one); a receiver refuses an option it cannot honour (message.refused unsupported), so today only an empty object is accepted by the host"
+    }
+  }
+}

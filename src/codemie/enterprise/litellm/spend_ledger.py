@@ -30,7 +30,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from cachetools import TTLCache
@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from codemie.configs import config, logger
 from codemie.repository.spend_group_batch import SpendGroupBatch
-from codemie.repository.spend_logs_repository import SpendLogsRepository, spend_logs_repository
+from codemie.repository.spend_logs_repository import SpendLogsRepository, read_copy_mark, spend_logs_repository
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.monitoring.metrics_constants import SPEND_LEDGER_CONNECTION_WAIT_METRIC
 from codemie.service.spend.coverage import (
@@ -54,6 +54,7 @@ from codemie.service.spend.ledger import (
     BudgetHolder,
     CliSpendRow,
     ComposedScope,
+    CopyMark,
     DimensionScope,
     PersonalHolder,
     PersonTotalHolder,
@@ -62,6 +63,7 @@ from codemie.service.spend.ledger import (
     ProjectMemberHolder,
     ReportFilter,
     RequestCost,
+    UsageSoFar,
     bucket_starts,
 )
 from codemie.service.spend.spend_group import SpendGroup
@@ -72,6 +74,12 @@ LEDGER_NAME = "litellm_spend_logs"
 
 _PROJECT_RESIDUE_CACHE_TTL_S = 30
 _PROJECT_RESIDUE_CACHE_MAX_SIZE = 4096
+
+
+def _as_utc(value: datetime) -> datetime:
+    """A driver value as aware UTC; a naive one is read as UTC, the zone the ledger stores in."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
 
 #: Holders whose figure depends on the project dimension, and therefore carry the label below the
 #: identity floor. **Deliberately excludes the personal, global and person-total holders**:
@@ -702,9 +710,12 @@ class SpendLogsLedger:
             return RequestCost.unavailable()
 
         async with self._session_factory() as session:
-            total = await self._repository.sum_for_correlation_id(session, run_id=run_id, request_id=request_id)
+            found = await self._repository.sum_for_correlation_id(session, run_id=run_id, request_id=request_id)
 
-        return RequestCost.pending() if total is None else RequestCost.settled(total)
+        if found is None:
+            return RequestCost.pending()
+        total, usage = found
+        return RequestCost.settled(total, usage=usage)
 
     async def costs_for_requests(self, request_ids: Sequence[str]) -> dict[str, RequestCost]:
         """`cost_for_request(request_id=...)` for every id, from one statement."""
@@ -718,6 +729,37 @@ class SpendLogsLedger:
 
         return {
             request_id: RequestCost.settled(totals[request_id]) if request_id in totals else RequestCost.pending()
+            for request_id in request_ids
+        }
+
+    async def copied_through(self) -> CopyMark | None:
+        """The uploader's `feed` position, or `None` when it has not written one or the ledger is not activated.
+
+        A failed read raises: the caller must tell "absent" from "could not read".
+        """
+        if not self._coverage.activated:
+            return None
+
+        async with self._session_factory() as session:
+            found = await read_copy_mark(session)
+
+        if found is None:
+            return None
+        updated_at, watermark = found
+        return CopyMark(updated_at=_as_utc(updated_at), watermark=_as_utc(watermark))
+
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:
+        """What has landed so far for every id, from one grouped statement: provisional, never settled."""
+        if not request_ids:
+            return {}
+        if not self._coverage.activated:
+            return dict.fromkeys(request_ids, UsageSoFar.unavailable())
+
+        async with self._session_factory() as session:
+            sums = await self._repository.sums_with_usage_for_request_ids(session, request_ids)
+
+        return {
+            request_id: UsageSoFar.rows(*sums[request_id]) if request_id in sums else UsageSoFar.no_rows()
             for request_id in request_ids
         }
 

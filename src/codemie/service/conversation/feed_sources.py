@@ -119,6 +119,7 @@ def _identified(frame: Any, identity: str) -> Any:
 
 Reply = Literal["running", "waiting", "idle"]
 InputMode = Literal["message", "answer", "continue", "closed"]
+StopPhase = Literal["after_step", "stopping"]
 
 
 class SourceState(BaseModel):
@@ -126,10 +127,13 @@ class SourceState(BaseModel):
     person (``waiting``) or neither. ``can_stop``: a stop would stop something. ``input``: what the next message is
     (``answer`` to an open question, ``continue`` of a stopped run, ``closed`` when nothing can be sent), None for no
     opinion. ``status`` is the source's own word for its state (shown as a badge) and ``detail`` its extra fields
-    (a failure, a continue deadline); both are display only."""
+    (a failure, a continue deadline); both are display only. ``stop_phase``: None when no stop is pending,
+    ``after_step`` when a Stop was accepted and runs when the current step ends, ``stopping`` while a stop is in
+    progress; ``can_stop`` is False whenever it is set."""
 
     reply: Reply = "idle"
     can_stop: bool = False
+    stop_phase: StopPhase | None = None
     input: InputMode | None = None
     status: str | None = None
     detail: dict[str, Any] | None = None
@@ -140,6 +144,7 @@ class ConversationState(BaseModel):
 
     reply: Reply = "idle"
     can_stop: bool = False
+    stop_phase: StopPhase | None = None
     input: InputMode = "message"
     sources: dict[str, SourceState] = {}
 
@@ -152,12 +157,14 @@ class ConversationStateItem(BaseModel):
 
 
 _REPLY_RANK = {"running": 2, "waiting": 1, "idle": 0}
+_STOP_RANK = {"stopping": 2, "after_step": 1}
 _INPUT_RANK = {"closed": 3, "answer": 2, "continue": 1, "message": 0}
 
 
 def merge_state(states: Mapping[str, SourceState], *, waiting: bool = False) -> ConversationState:
     """The conversation's state: ``running`` when any source runs, else ``waiting`` when any waits or an open
-    decision is pending (``waiting``), else ``idle``; ``can_stop`` when any can; the most restrictive input mode."""
+    decision is pending (``waiting``), else ``idle``; ``can_stop`` when any can;
+    the strongest ``stop_phase`` (``stopping`` over ``after_step`` over none); the most restrictive input mode."""
     reply = max((state.reply for state in states.values()), key=_REPLY_RANK.__getitem__, default="idle")
     if reply == "idle" and waiting:
         reply = "waiting"
@@ -165,6 +172,9 @@ def merge_state(states: Mapping[str, SourceState], *, waiting: bool = False) -> 
     return ConversationState(
         reply=reply,
         can_stop=any(state.can_stop for state in states.values()),
+        stop_phase=max(
+            (state.stop_phase for state in states.values()), key=lambda p: _STOP_RANK.get(p, 0), default=None
+        ),
         input=max(modes, key=_INPUT_RANK.__getitem__, default="message"),
         sources=dict(states),
     )
@@ -181,11 +191,14 @@ FeedItem = TurnFramesItem | ConversationStateItem
 @dataclass
 class SourcePage:
     """One source's part of a feed page: its frames after the position, the position to continue from (it may advance
-    with no items), and its state (None: nothing of this source in the conversation)."""
+    with no items), and its state (None: nothing of this source in the conversation). ``more`` is true when the scan
+    stopped at its row limit, so rows may follow however few items it gave (hidden or empty rows are not items): the
+    feed then scans again at once and does not wait for a wake that a quiet session never sends."""
 
     items: list[TurnFramesItem] = field(default_factory=list)
     position: int | None = None
     state: SourceState | None = None
+    more: bool = False
 
 
 class LiveSource(Protocol):

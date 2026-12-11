@@ -61,9 +61,11 @@ from codemie.service.spend.coverage import (
 from codemie.service.spend.cutover import CutoverSpendLedger
 from codemie.service.spend.ledger import (
     AccessScope,
+    CopyMark,
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    UsageSoFar,
     UserTerm,
     bucket_starts,
 )
@@ -125,6 +127,8 @@ class _RecordingLedger:
         buckets: dict | None = None,
         count: int = 0,
         cost: RequestCost | None = None,
+        copy_mark: CopyMark | None = None,
+        usage_so_far: UsageSoFar | None = None,
     ) -> None:
         self.ledger_name = name
         self._result = result if result is not None else _money("0")
@@ -135,6 +139,10 @@ class _RecordingLedger:
         self._cost = cost or RequestCost.unavailable()
         self.periods: list[TimeRange] = []
         self.cost_calls = 0
+        self._copy_mark = copy_mark
+        self._usage_so_far = usage_so_far or UsageSoFar.unavailable()
+        self.mark_calls = 0
+        self.usage_asked: list[list[str]] = []
         #: What the whole-window reads and the holder batch were handed. `_UNSET` distinguishes an argument that never
         #: arrived from one that arrived as `None`, which is a real value meaning *no caller*.
         self.access_seen: list = []
@@ -205,6 +213,14 @@ class _RecordingLedger:
     async def costs_for_requests(self, request_ids):
         self.cost_calls += 1
         return {request_id: self._cost for request_id in request_ids}
+
+    async def copied_through(self):
+        self.mark_calls += 1
+        return self._copy_mark
+
+    async def usage_so_far(self, request_ids):
+        self.usage_asked.append(list(request_ids))
+        return {request_id: self._usage_so_far for request_id in request_ids}
 
 
 def _pair(legacy_result: SpendResult | None = None, current_result: SpendResult | None = None, **kwargs):
@@ -686,6 +702,37 @@ class TestAnIdLookupHasNoPeriodToRouteOn:
         assert costs == {"q-1": RequestCost.settled(Decimal("0.42")), "q-2": RequestCost.settled(Decimal("0.42"))}
         assert current.cost_calls == 1
         assert legacy.cost_calls == 0
+        assert legacy.periods == []
+
+
+class TestTheCopyMarkAndUsageSoFarComeFromTheCurrentHalf:
+    """Neither read has a period, so the cutover forwards both to the current half and asks no other."""
+
+    def test_the_copy_mark_is_the_current_halfs_answer(self):
+        mark = CopyMark(updated_at=_utc(20, 1), watermark=_utc(20))
+        legacy = _RecordingLedger("legacy", copy_mark=CopyMark(updated_at=_utc(1), watermark=_utc(1)))
+        current = _RecordingLedger("current", copy_mark=mark)
+        cutover = CutoverSpendLedger(legacy, current, FLOOR)
+
+        assert asyncio.run(cutover.copied_through()) is mark
+        assert current.mark_calls == 1
+        assert legacy.mark_calls == 0
+
+    def test_an_absent_mark_stays_absent(self):
+        legacy, current, cutover = _pair()
+
+        assert asyncio.run(cutover.copied_through()) is None
+        assert current.mark_calls == 1
+
+    def test_usage_so_far_is_the_current_halfs_answer(self):
+        answer = UsageSoFar.no_rows()
+        legacy = _RecordingLedger("legacy")
+        current = _RecordingLedger("current", usage_so_far=answer)
+        cutover = CutoverSpendLedger(legacy, current, FLOOR)
+
+        assert asyncio.run(cutover.usage_so_far(["q-1", "q-2"])) == {"q-1": answer, "q-2": answer}
+        assert current.usage_asked == [["q-1", "q-2"]]
+        assert legacy.usage_asked == []
         assert legacy.periods == []
 
 

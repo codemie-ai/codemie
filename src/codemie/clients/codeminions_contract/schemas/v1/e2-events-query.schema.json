@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-events-query.schema.json",
+  "title": "E2 GET /v1/events query (v1)",
+  "description": "Types of the parsed query parameters (they arrive as strings over HTTP). wait and max are clamped to versions.<N>.limits wait_max_s and max_events, not refused, so no maximum is set here.",
+  "type": "object",
+  "properties": {
+    "after": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Answer events with seq above this"
+    },
+    "wait": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Long-poll seconds; clamped to wait_max_s"
+    },
+    "max": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Most events in the answer; clamped to max_events"
+    }
+  }
+}

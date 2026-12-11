@@ -76,6 +76,7 @@ from codemie.service.spend.ledger import (
     BudgetHolder,
     CliSpendRow,
     ComposedScope,
+    CopyMark,
     DimensionScope,
     PersonalHolder,
     PersonTotalHolder,
@@ -84,6 +85,7 @@ from codemie.service.spend.ledger import (
     ProjectMemberHolder,
     ReportFilter,
     RequestCost,
+    UsageSoFar,
     bucket_origin,
     bucket_starts,
     bucket_step,
@@ -1024,6 +1026,16 @@ class DefaultSpendLedger:
     async def costs_for_requests(self, request_ids: Sequence[str]) -> dict[str, RequestCost]:
         """Unavailable for every id, for the reason `cost_for_request` gives."""
         return dict.fromkeys(request_ids, RequestCost.unavailable())
+
+    # SpendLedger Protocol: async without await, signature fixed by the Protocol it implements
+    async def copied_through(self) -> CopyMark | None:  # NOSONAR(S7503)
+        """No copy mark: the metric store has no uploader copy."""
+        return None
+
+    # SpendLedger Protocol: async without await, signature fixed by the Protocol it implements
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:  # NOSONAR(S7503)
+        """Unavailable for every id: this store has no per-request rows."""
+        return dict.fromkeys(request_ids, UsageSoFar.unavailable())
 
     async def request_count(
         self,

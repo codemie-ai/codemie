@@ -127,7 +127,7 @@ async def decide(
         _decision_not_found(body.item_id)
     if not Ability(user).can(Action.READ, assistant):
         raise_forbidden("view")
-    if await asyncio.to_thread(_turn_running, conversation.id):
+    if await asyncio.to_thread(_turn_running, conversation.id, item.source):
         raise ExtendedHTTPException(
             code=status.HTTP_409_CONFLICT, message=TURN_RUNNING_MSG, details={"reason": TURN_RUNNING_REASON}
         )
@@ -146,9 +146,13 @@ async def decide(
     )
 
 
-def _turn_running(conversation_id: str) -> bool:
+def _turn_running(conversation_id: str, item_source: str) -> bool:
+    """Whether a live turn refuses the decision: not when it is the item's own source's turn and that source decides
+    during its own turn."""
     row = turns.read(conversation_id)
-    return row.turn_id is not None and turns.alive(row)
+    if row.turn_id is None or not turns.alive(row):
+        return False
+    return not (row.source == item_source and turn_senders.decides_during_own_turn(item_source))
 
 
 async def _continue(

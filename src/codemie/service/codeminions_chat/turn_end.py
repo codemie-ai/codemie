@@ -1,0 +1,319 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What a CodeMinion turn reports when it ends, as a saved assistant turn does on completion.
+
+``TurnEndStep.handle(session_id, boundary)`` (sync; a worker thread) runs once per turn boundary (``is_boundary``):
+the event repository marks the boundaries a commit inserted (a re-sent boundary is not inserted), the commit hook hands
+them to the pair schedule (``history_pairs.PairScheduler``), which runs this step after the session's pair write.
+
+A turn whose step has run to the end has a done marker (``codeminions_turn_ends``, one row per (session, turn index)),
+written only after every part succeeded: the file names, the cost settlement and the metrics. A turn with no marker
+(the step failed, stayed held, was given up, or its commit never reached a schedule) is re-run by the reconciler's
+history pairs step (``history_repair.HistoryPairRepair``, through ``repair``). The marker is checked again under the
+conversation lock every runner of the turn (the schedule, the reconciler, any process) takes, so a turn whose step ran
+is never settled or reported again; a run that failed part way leaves no marker and runs whole again, which the parts
+allow: the file names and the metrics row are rewritten to the same value and the settlement is keyed by the turn id
+(a turn the ledger settled is no longer pending). A finished chat, one that is not the session owner's, a gone chat
+or a gone owner reports nothing and is marked done: there is nothing to retry.
+
+Under the conversation lock (held elsewhere: nothing is done, the schedule retries) the chat row is re-read raw and the
+turn's id is appended to the ``turn_ids`` of the Assistant reference entry of the history entry that holds the turn's
+boundary (``request_id`` keeps the entry's first turn; the entry is billed as the sum of its turns, each turn on that
+entry only, whatever number of entries the turn spans), with the names of the files the
+turn's tools published into the workspace (``file_names``). Then the chat is loaded without expanding its references
+(``content=False``: only the cost fields), the pending turns the ledger has final figures for are settled in memory
+(a reference entry's money is never stored, so the metrics row would otherwise lose a settled CodeMinion turn on every
+recompute), and the conversation service sends the conversation,
+routing and Headroom metrics and upserts the ``ConversationMetrics`` row, as for a saved turn. A finished chat, or one
+that is not the session owner's chat of its assistant, reports nothing (``history_pairs.chat_refusal``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import Engine, select
+from sqlmodel import Session
+
+from codemie.configs.logger import logger
+from codemie.core.constants import ChatRole
+from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_BOUNDARY_KINDS
+from codemie.repository.codeminions_turn_end_repository import CodeMinionsTurnEndRepository
+from codemie.service.codeminions_chat.codeminion_turn_materializer import (
+    CODEMINION_REF_KIND,
+    entry_extents,
+    input_ref,
+    span_of,
+)
+from codemie.service.codeminions_chat.history_pairs import ConversationLockPort, chat_refusal
+from codemie.service.codeminions_chat.history_repair import missing_turn_ids
+
+if TYPE_CHECKING:
+    from codemie.repository.codeminions_turn_boundaries import Boundary
+    from codemie.rest_api.models.codeminions import CodeMinionsSession
+    from codemie.rest_api.models.conversation import Conversation
+    from codemie.rest_api.security.user import User
+
+
+class TurnEndOutcome(StrEnum):
+    SENT = "sent"
+    ALREADY_SENT = "already_sent"
+    NO_CHAT = "no_chat"  # no session, no chat id, or the chat is gone
+    NO_TURN = "no_turn"  # the boundary is not among the session's finished turns
+    NO_OWNER = "no_owner"  # the session's user or assistant is gone
+    FINISHED = "finished"
+    NOT_OWNER = "not_owner"
+    HELD_ELSEWHERE = "held_elsewhere"
+
+
+def _load_user(user_id: str) -> User | None:
+    from codemie.clients.postgres import get_session  # noqa: PLC0415
+    from codemie.service.user.user_by_id_loader import load_user_by_id  # noqa: PLC0415
+
+    with get_session() as db:
+        return load_user_by_id(db, user_id).user
+
+
+def _load_assistant(assistant_id: str) -> Any | None:
+    # heavy, lazy
+    from codemie.rest_api.models.assistant import Assistant  # noqa: PLC0415
+
+    return Assistant.find_by_id(assistant_id)
+
+
+def _load_chat(conversation_id: str) -> Conversation | None:
+    from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
+
+    return Conversation.find_by_id(conversation_id, content=False)
+
+
+def _settle(conversation: Conversation) -> None:
+    from codemie.core.event_loop import run_coroutine_blocking  # noqa: PLC0415
+
+    # heavy, lazy
+    from codemie.service.conversation_service import ConversationService  # noqa: PLC0415
+
+    run_coroutine_blocking(
+        ConversationService.settle_pending_turns(conversation), on_timeout="CodeMinion turn-end cost settlement"
+    )
+
+
+class TurnEndStep:
+    """Reports one ended turn; ``engine`` is the events' engine (None: the application engine), which also holds the
+    done markers (``markers``)."""
+
+    # the repositories, the lock and the injectable loaders
+    def __init__(  # noqa: PLR0913
+        self,
+        events: Any,
+        sessions: Callable[[str], CodeMinionsSession | None],
+        lock: ConversationLockPort,
+        *,
+        users: Callable[[str], User | None] = _load_user,
+        assistants: Callable[[str], Any | None] = _load_assistant,
+        chats: Callable[[str], Conversation | None] = _load_chat,
+        settle: Callable[[Conversation], None] = _settle,
+        markers: CodeMinionsTurnEndRepository | None = None,
+        engine: Engine | None = None,
+    ) -> None:
+        self._events = events
+        self._sessions = sessions
+        self._lock = lock
+        self._users = users
+        self._assistants = assistants
+        self._chats = chats
+        self._settle = settle
+        self._markers = markers or CodeMinionsTurnEndRepository(engine)
+        self._engine = engine
+
+    def handle(self, session_id: str, boundary: Boundary) -> TurnEndOutcome:  # noqa: PLR0911  # one early return per distinct outcome
+        session = self._sessions(session_id)
+        if session is None or not session.conversation_id:
+            return TurnEndOutcome.NO_CHAT
+        turns = self._events.finished_turns(session_id)
+        turn_index = next((index for index, turn in enumerate(turns) if turn.ordinal == boundary.ordinal), None)
+        if turn_index is None:
+            return TurnEndOutcome.NO_TURN
+        if self._markers.is_done(session_id, turn_index):
+            return TurnEndOutcome.ALREADY_SENT
+        user = self._users(session.user_id) if session.user_id else None
+        assistant = self._assistants(session.assistant_id) if session.assistant_id else None
+        if user is None or assistant is None:
+            logger.info(f"CodeMinion turn end not reported, owner gone: session={session_id}")
+            self._markers.mark(session_id, turn_index)
+            return TurnEndOutcome.NO_OWNER
+        with self._lock.acquire(session.conversation_id) as held:
+            if not held:
+                return TurnEndOutcome.HELD_ELSEWHERE
+            # Again under the lock: another runner may have finished the turn since the first look.
+            if self._markers.is_done(session_id, turn_index):
+                return TurnEndOutcome.ALREADY_SENT
+            outcome = self._report(session, user, assistant, boundary)
+            self._markers.mark(session_id, turn_index)
+        return outcome
+
+    def repair(self, session_id: str) -> list[TurnEndOutcome | None]:
+        """Run the step for every finished turn of the session that has no done marker (the reconciler); a turn whose
+        step fails (None) is logged and left for the next pass without holding up the later turns."""
+        done = self._markers.done_turns(session_id)
+        outcomes: list[TurnEndOutcome | None] = []
+        for index, turn in enumerate(self._events.finished_turns(session_id)):
+            if index in done:
+                continue
+            try:
+                outcomes.append(self.handle(session_id, turn))
+            except Exception as exc:
+                failure = type(exc).__name__
+                logger.warning(f"CodeMinion turn end repair failed: session={session_id} turn={index} {failure}")
+                outcomes.append(None)
+        return outcomes
+
+    def restore_turn_ids(self, session_id: str) -> bool:
+        """Record again, on the Assistant reference entry holding its turn end, every turn id a whole-history write
+        dropped (``history_repair.missing_turn_ids``), done marker or not; under the conversation lock, on a raw
+        re-read under ``FOR UPDATE``. Idempotent (``_turn_ids_update``). Whether the chat changed."""
+        from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
+
+        session = self._sessions(session_id)
+        if session is None or not session.conversation_id:
+            return False
+        markers = self._events.markers([session_id], (*ENTRY_OPENING_KINDS, *TURN_BOUNDARY_KINDS))
+        pairing = self._events.pairings([session_id])[session_id]
+        with self._lock.acquire(session.conversation_id) as held, Session(Conversation.get_engine()) as db:
+            if not held:
+                return False
+            statement = select(Conversation).where(Conversation.id == session.conversation_id).with_for_update()
+            conversation = db.exec(statement).scalars().first()
+            if chat_refusal(conversation, session) is not None:
+                return False
+            history = list(conversation.history or [])
+            missing = missing_turn_ids(history, conversation.history_tombstones, session_id, markers, pairing)
+            refs = {input_ref(session_id, key): turn_ids for key, turn_ids in missing.items()}
+            changed = False
+            for position, message in enumerate(history):
+                held_ref = message.history_ref
+                if not (held_ref is not None and held_ref.kind == CODEMINION_REF_KIND and held_ref.ref in refs):
+                    continue
+                if message.role != ChatRole.ASSISTANT:
+                    continue
+                restored = message
+                for turn_id in refs[held_ref.ref]:
+                    restored = restored.model_copy(update=_turn_ids_update(restored, turn_id))
+                # A new entry, not an in-place edit: the row compares the old and new history to see a change.
+                history[position] = restored
+                changed = True
+            if changed:
+                conversation.history = history
+                db.add(conversation)
+                db.commit()
+        return changed
+
+    def done_counts(self, session_ids: Collection[str]) -> dict[str, int]:
+        """How many turns of each session have their turn end done (absent: none)."""
+        return self._markers.done_counts(session_ids)
+
+    def _report(self, session: CodeMinionsSession, user: User, assistant: Any, boundary: Boundary) -> TurnEndOutcome:
+        """Every part of the turn end, under the conversation lock; raises when one fails."""
+        turn_id = boundary.turn_id
+        refused = self._record_turn(session, user, boundary)
+        if refused is not None:
+            return refused
+        conversation = self._chats(session.conversation_id)
+        if conversation is None:
+            return TurnEndOutcome.NO_CHAT
+        self._settle(conversation)
+        _send_metrics(user, assistant, conversation, turn_id)
+        return TurnEndOutcome.SENT
+
+    def _record_turn(self, session: CodeMinionsSession, user: User, boundary: Boundary) -> TurnEndOutcome | None:
+        """Append the turn's id to, and put the published file names on, the Assistant reference entry of the history
+        entry that holds the boundary (a raw re-read under ``FOR UPDATE``); returns why the chat takes nothing, or
+        None."""
+        from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
+
+        # heavy, lazy
+        from codemie.service.conversation_service import ConversationService  # noqa: PLC0415
+
+        markers = self._events.markers([session.id], (*ENTRY_OPENING_KINDS, *TURN_BOUNDARY_KINDS))
+        pairing = self._events.pairings([session.id])[session.id]
+        span = span_of(entry_extents(markers, pairing), boundary.ordinal)
+        if span is None:
+            return None
+        ref = input_ref(session.id, span.key)
+        with Session(Conversation.get_engine()) as db:
+            statement = select(Conversation).where(Conversation.id == session.conversation_id).with_for_update()
+            conversation = db.exec(statement).scalars().first()
+            refused = chat_refusal(conversation, session)
+            if refused is not None:
+                return TurnEndOutcome(refused.value)
+            names = ConversationService.turn_generated_file_names(conversation.id, user.id, boundary.turn_id)
+            history = list(conversation.history or [])
+            for position, message in enumerate(history):
+                held = message.history_ref
+                if (
+                    held is not None
+                    and held.kind == CODEMINION_REF_KIND
+                    and held.ref == ref
+                    and message.role == ChatRole.ASSISTANT
+                ):
+                    update = _turn_ids_update(message, boundary.turn_id)
+                    if names:
+                        update["file_names"] = sorted({*(message.file_names or []), *names})
+                    if all(getattr(message, key) == value for key, value in update.items()):
+                        break
+                    # A new entry, not an in-place edit: the row compares the old and new history to see a change.
+                    history[position] = message.model_copy(update=update)
+                    conversation.history = history
+                    db.add(conversation)
+                    db.commit()
+                    break
+        return None
+
+
+def _turn_ids_update(message: Any, turn_id: str | None) -> dict[str, Any]:
+    """The entry's billing fields with ``turn_id`` added once to its ``turn_ids`` (an entry stored before the list
+    starts it from its ``request_id``); ``request_id`` keeps the entry's first turn. A boundary stored before turn
+    ids adds nothing."""
+    turn_ids = list(message.turn_ids or ([message.request_id] if message.request_id else []))
+    if turn_id is not None and turn_id not in turn_ids:
+        turn_ids.append(turn_id)
+    return {"request_id": turn_ids[0] if turn_ids else None, "turn_ids": turn_ids or None}
+
+
+def _send_metrics(user: User, assistant: Any, conversation: Conversation, turn_id: str | None) -> None:
+    """The metrics a completed turn sends: pending money under the turn id (the ledger fills it), else the default
+    usage, as the turn copier saved a turn."""
+    from codemie.core.models import TokensUsage  # noqa: PLC0415
+    from codemie.rest_api.models.base import ConversationStatus  # noqa: PLC0415
+
+    # heavy, lazy
+    from codemie.service.conversation_service import ConversationService  # noqa: PLC0415
+
+    if turn_id is not None:
+        usage = TokensUsage(input_tokens=None, output_tokens=None, money_spent=0.0, money_spent_pending=True)
+    else:
+        usage = TokensUsage(input_tokens=0, output_tokens=0, money_spent=0)
+    ConversationService.send_turn_end_metrics(
+        user=user,
+        assistant=assistant,
+        conversation=conversation,
+        tokens_usage=usage,
+        time_elapsed=0.0,
+        llm_model=assistant.llm_model_type,
+        status=ConversationStatus.SUCCESS,
+        request_id=turn_id,
+    )

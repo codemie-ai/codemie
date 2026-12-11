@@ -406,10 +406,22 @@ def _validate_text(field: FieldDeclaration, value: str) -> str:
 
     _reject_scripting_scheme(field, value)
 
-    if field.markup is Markup.MARKDOWN:
-        return _sanitize_markdown(field, value)
+    stored = _sanitize_markdown(field, value) if field.markup is Markup.MARKDOWN else value
+    _run_field_validator(field, stored)
+    return stored
 
-    return value
+
+def _run_field_validator(field: FieldDeclaration, stored: str) -> None:
+    """Apply the declaration's own check to the value that will be stored; an empty value has nothing to check."""
+    if field.validator is None or not stored:
+        return
+    message = field.validator(stored)
+    if message is not None:
+        raise ExtendedHTTPException(
+            code=400,
+            message=_INVALID_VALUE_MESSAGE,
+            details=message,
+        )
 
 
 def _has_scripting_scheme(value: str) -> bool:
@@ -454,12 +466,22 @@ def _sanitize_markdown(field: FieldDeclaration, value: str) -> str:
     return html.unescape(stripped)
 
 
+def _settings_to_store(declaration: SettingDeclaration, payload: dict, previous: dict | None) -> dict:
+    """What a save stores: a payload with every declared field replaces the override. A payload with some of them
+    (one switch or one text of a block) stores just those, over the stored override: a field it does not carry keeps
+    its stored value, or, with none stored, keeps following YAML (and its ``FEATURE_*`` override)."""
+    carried = [field for field in declaration.fields if field.name in payload]
+    if not carried or len(carried) == len(declaration.fields):
+        return validate_and_sanitize(declaration, payload)
+    _reject_undeclared_fields(declaration, payload)
+    return (previous or {}) | {field.name: _validate_field(field, payload) for field in carried}
+
+
 async def save_setting(component_id: str, payload: dict, actor: User) -> dict:
     """Validate, sanitise and store an override for one declared component."""
     declaration = _require_declaration(component_id)
-    settings = validate_and_sanitize(declaration, payload)
-
     previous = await _read_stored_settings(declaration)
+    settings = _settings_to_store(declaration, payload, previous)
 
     await DynamicConfigService.aset(
         key=declaration.key,
@@ -566,7 +588,7 @@ async def list_settings() -> list[dict]:
                 "description": declaration.description,
                 "overridden": override is not None,
                 "value": resolved,
-                "fields": [field.model_dump() for field in declaration.fields],
+                "fields": [field.model_dump(exclude={"validator"}) for field in declaration.fields],
             }
         )
 

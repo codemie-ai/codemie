@@ -67,7 +67,7 @@ class DecisionState(StrEnum):
 
 class DecisionSource(StrEnum):
     ASSISTANT = "assistant"
-    # Other sources (a registered agent kind) store their own name: `source` is a free string.
+    CODEMINION = "codeminion"
 
 
 class DecisionAccess(StrEnum):

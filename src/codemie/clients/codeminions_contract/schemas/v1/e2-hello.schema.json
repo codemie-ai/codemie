@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-hello.schema.json",
+  "title": "E2 POST /v1/hello (v1)",
+  "description": "The hello request body ($defs/request) and its 200 answer ($defs/answer). The body contract must equal the Codeminions-Contract header, otherwise 400 contract_unsupported; lease_epoch below the host's threshold is 409 stale_lease; after_seq below oldest_seq - 1 is 409 seq_gap, above latest_seq is 409 seq_ahead.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": [
+        "contract",
+        "session_id",
+        "token",
+        "after_seq",
+        "lease_epoch"
+      ],
+      "properties": {
+        "contract": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Contract version; equals the Codeminions-Contract header"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Channel token; equals the Codeminions-Channel header"
+        },
+        "after_seq": {
+          "$ref": "common.schema.json#/$defs/seq",
+          "description": "Last seq the backend holds; acknowledges nothing"
+        },
+        "lease_epoch": {
+          "$ref": "common.schema.json#/$defs/lease_epoch",
+          "description": "The sender's owner lease epoch; checked after the envelope and before the seq, below the host's threshold is 409 stale_lease"
+        },
+        "reclaim": {
+          "type": "object",
+          "required": [
+            "current",
+            "new"
+          ],
+          "description": "Re-claim after a fork: current is the token claimed at the snapshot, new equals the header",
+          "properties": {
+            "current": {
+              "type": "string",
+              "minLength": 1
+            },
+            "new": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "required": [
+        "version",
+        "accepts",
+        "epoch",
+        "latest_seq",
+        "oldest_seq",
+        "stream",
+        "acp",
+        "event_max_bytes"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Contract version the host serves for this channel"
+        },
+        "accepts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Message and event kinds of that version"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Generation of the claim and the fence; raised by every 200 hello"
+        },
+        "latest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "oldest_seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "stream": {
+          "$ref": "common.schema.json#/$defs/stream",
+          "description": "Random id drawn at host process start, never reused"
+        },
+        "acp": {
+          "type": [
+            "null",
+            "string",
+            "object"
+          ],
+          "description": "ACP version of the running host (index.json host.acp); null until pinned"
+        },
+        "event_max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Host-wide event cap (index.json host.limits.event_max_bytes)"
+        }
+      }
+    }
+  }
+}

@@ -22,9 +22,16 @@ declaration here — no API, schema or frontend change is required.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
+
+from codemie.configs.public_hosts import (
+    PUBLIC_HOST_GROUPS_COMPONENT_ID,
+    PUBLIC_HOST_GROUPS_FIELD,
+    parse_public_host_groups_text,
+)
 
 KEY_PREFIX = "CUSTOMER_CONFIG__"
 
@@ -82,6 +89,8 @@ class FieldDeclaration(BaseModel):
     # Fallback value when neither YAML nor an override supplies one (e.g. a
     # component with no YAML entry, whose real default lives in Python code).
     default: str | bool | None = None
+    # Checks the value that will be stored (non-empty only): an error message to refuse it, None to accept.
+    validator: Callable[[str], str | None] | None = None
 
     @field_validator("pattern")
     @classmethod
@@ -235,6 +244,40 @@ HOSTED_APPLICATIONS = SettingDeclaration(
             name="enabled",
             type=FieldType.SWITCH,
             label="Enable custom applications",
+        ),
+    ],
+)
+
+_PUBLIC_HOST_GROUPS_MAX_LENGTH = 10000
+
+
+def _public_host_groups_error(value: str) -> str | None:
+    """Why the text is not a list of public host groups, or None when it is one."""
+    try:
+        parse_public_host_groups_text(value)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+CODEMINIONS = SettingDeclaration(
+    component_id=PUBLIC_HOST_GROUPS_COMPONENT_ID,
+    label="CodeMinions",
+    description=("CodeMinions sessions on the sandbox platform and the public hosts a CodeMinion may read."),
+    fields=[
+        FieldDeclaration(
+            name="enabled",
+            type=FieldType.SWITCH,
+            label="Enable CodeMinions",
+        ),
+        FieldDeclaration(
+            name=PUBLIC_HOST_GROUPS_FIELD,
+            type=FieldType.TEXTAREA,
+            label="Public host groups (npm and others)",
+            description="One group per line: id | label | host1, host2. Empty means use the file.",
+            max_length=_PUBLIC_HOST_GROUPS_MAX_LENGTH,
+            default="",
+            validator=_public_host_groups_error,
         ),
     ],
 )
@@ -492,6 +535,7 @@ DECLARATIONS: tuple[SettingDeclaration, ...] = (
     WEB_SEARCH,
     SCHEDULERS,
     HOSTED_APPLICATIONS,
+    CODEMINIONS,
     MCP_CUSTOM_SERVERS_DISABLED,
     WORKSPACE_SCRIPT_BRIDGE,
     CLI_ANALYTICS,

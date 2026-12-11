@@ -1268,6 +1268,7 @@ class TestShippedWorkspaceScriptToolCalls(unittest.TestCase):
                 "features:headroom",
                 "features:mcpServerInstructions",
                 "features:hostedApplications",
+                "features:codeminions",
             ],
         )
 
@@ -1469,6 +1470,27 @@ class TestShippedHostedApplications(unittest.TestCase):
         with patch.dict("os.environ", {"FEATURE_HOSTED_APPLICATIONS": "true"}):
             config = CustomerConfig(config_path=SHIPPED_CUSTOMER_CONFIG)
         self.assertTrue(config.is_feature_enabled("hostedApplications"))
+
+
+class TestShippedCodeminions(unittest.TestCase):
+    """The shipped default carries the CodeMinions switch, turned off."""
+
+    def _load_shipped(self) -> CustomerConfig:
+        with patch.dict("os.environ"):
+            os.environ.pop("FEATURE_CODEMINIONS", None)
+            return CustomerConfig(config_path=SHIPPED_CUSTOMER_CONFIG)
+
+    def test_component_present_and_disabled(self) -> None:
+        config = self._load_shipped()
+        component = next((c for c in config.components if c.id == "features:codeminions"), None)
+        assert component is not None
+        self.assertFalse(component.settings.enabled)
+        self.assertFalse(config.is_feature_enabled("codeminions"))
+
+    def test_environment_override_turns_it_on(self) -> None:
+        with patch.dict("os.environ", {"FEATURE_CODEMINIONS": "true"}):
+            config = CustomerConfig(config_path=SHIPPED_CUSTOMER_CONFIG)
+        self.assertTrue(config.is_feature_enabled("codeminions"))
 
 
 class TestCoreRuntimeComponent(unittest.TestCase):

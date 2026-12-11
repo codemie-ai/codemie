@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "alerts.schema.json",
+  "title": "Platform alerts forwarded to the backend (POST /v1/integration-gateway/alerts)",
+  "type": "object",
+  "required": [
+    "alerts"
+  ],
+  "properties": {
+    "alerts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/alert"
+      }
+    }
+  },
+  "$defs": {
+    "alert": {
+      "type": "object",
+      "required": [
+        "time",
+        "platform",
+        "kind",
+        "destination"
+      ],
+      "properties": {
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sandbox_provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 253
+        },
+        "sandbox_scope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 253
+        },
+        "sandbox_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 253
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        },
+        "destination": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "caller_kind": {
+          "description": "The caller kind; absent means the backend's alerts default kind. A kind the backend does not know is still recorded, flagged caller_kind_registered=false.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      }
+    }
+  }
+}

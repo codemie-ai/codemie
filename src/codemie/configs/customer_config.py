@@ -17,7 +17,7 @@ import logging
 import yaml
 from functools import reduce
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Optional
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from codemie.configs.config import config
 from codemie.configs.component_resolution import (  # re-exported: five modules import these from here
@@ -26,6 +26,7 @@ from codemie.configs.component_resolution import (  # re-exported: five modules 
     resolve as _resolve_component,
     resolve_all as _resolve_all_components,
 )
+from codemie.configs.public_hosts import PublicHostGroup, PublicHostGroupsReader, parse_public_host_groups
 
 CONFIG_IDS = {
     "enterpriseEdition": "features:enterpriseEdition",
@@ -84,14 +85,18 @@ class PreconfiguredAssistant(BaseModel):
 
 
 class CustomerConfig(BaseModel):
-    components: List[Component] = Field(default_factory=list)
-    preconfigured_assistants: List[PreconfiguredAssistant] = Field(default_factory=list)
-    tool_defaults: Dict[str, Dict[str, Union[str, bool]]] = Field(default_factory=dict)
+    components: list[Component] = Field(default_factory=list)
+    preconfigured_assistants: list[PreconfiguredAssistant] = Field(default_factory=list)
+    tool_defaults: dict[str, dict[str, str | bool]] = Field(default_factory=dict)
+    # Admin-defined public host groups a CodeMinion may pick per phase; none by default. As loaded at start: read the
+    # current ones through `public_host_groups_reader`, which re-reads the file (a removed group closes within 30 s;
+    # a value set in the admin form reaches pods within the 60 s snapshot TTL).
+    public_host_groups: list[PublicHostGroup] = Field(default_factory=list)
     config_path: Path = Field(default=Path(f'{config.CUSTOMER_CONFIG_DIR}/customer-config.yaml'))
 
     @staticmethod
     @field_validator("components")
-    def _validate_components(cls, v: List[Component]) -> List[Component]:
+    def _validate_components(cls, v: list[Component]) -> list[Component]:
         if not v:
             raise FileNotFoundError(f"Customer config file not found at: {v}")
         return v
@@ -132,6 +137,7 @@ class CustomerConfig(BaseModel):
                 self.preconfigured_assistants = []
 
             self.tool_defaults = config_data.get("tool_defaults", {})
+            self.public_host_groups = parse_public_host_groups(config_data.get("public_host_groups"))
 
             logging.debug(f"Successfully loaded {len(self.components)} components")
         except yaml.YAMLError as exc:
@@ -172,7 +178,7 @@ class CustomerConfig(BaseModel):
         component = _resolve_component(component_id, self.components, [], set())
         return component is not None and component.settings.enabled
 
-    def _get_runtime_config(self) -> List[Component]:  # noqa: PLR0915  # one flat append per runtime feature flag
+    def _get_runtime_config(self) -> list[Component]:  # noqa: PLR0915  # one flat append per runtime feature flag
         """Generate runtime-computed configuration components.
 
         These components are determined by actual system state rather than YAML configuration.
@@ -473,11 +479,11 @@ class CustomerConfig(BaseModel):
         component = _resolve_component(f"features:{feature_key}", self.components, [], set())
         return component is not None and component.settings.enabled
 
-    def get_runtime_components(self) -> List[Component]:
+    def get_runtime_components(self) -> list[Component]:
         """Runtime-computed components, which are never overridable from YAML or the database."""
         return self._get_runtime_config()
 
-    def get_enabled_components(self) -> List[Component]:
+    def get_enabled_components(self) -> list[Component]:
         """Get enabled components including runtime-computed config"""
         runtime_config_ids = set(CONFIG_IDS.values())
 
@@ -507,7 +513,7 @@ class CustomerConfig(BaseModel):
             True,
         )
 
-    def get_all_configured_assistant_slugs(self) -> List[str]:
+    def get_all_configured_assistant_slugs(self) -> list[str]:
         """
         Get all assistant slugs that are configured (both enabled and disabled).
         """
@@ -516,7 +522,7 @@ class CustomerConfig(BaseModel):
     def has_assistant_config(self, assistant_slug: str) -> bool:
         return any(assistant.id == assistant_slug for assistant in self.preconfigured_assistants)
 
-    def get_assistant_config(self, assistant_slug: str) -> Optional[Dict]:
+    def get_assistant_config(self, assistant_slug: str) -> Optional[dict]:
         return next(
             (
                 assistant.settings.model_dump()
@@ -553,7 +559,7 @@ class CustomerConfig(BaseModel):
         runtime = self._get_runtime_config() if component_id in runtime_ids else []
         return _resolve_component(component_id, self.components, runtime, runtime_ids)
 
-    def resolve_all(self) -> List[Component]:
+    def resolve_all(self) -> list[Component]:
         """Every known component, resolved through the shared rule."""
         return _resolve_all_components(
             self.components,
@@ -583,7 +589,7 @@ class CustomerConfig(BaseModel):
         component_id = f"features:{feature_key}"
         return self.is_component_enabled(component_id)
 
-    def get_tool_default(self, tool: str, field: str) -> Optional[Union[str, bool]]:
+    def get_tool_default(self, tool: str, field: str) -> str | bool | None:
         return (self.tool_defaults.get(tool) or {}).get(field)
 
     def get_feature_setting(self, feature_key: str, setting_name: str, default=None):
@@ -599,3 +605,5 @@ class CustomerConfig(BaseModel):
 
 
 customer_config = CustomerConfig()
+# The public host groups, re-read from the file without a restart (see `codemie.configs.public_hosts`).
+public_host_groups_reader = PublicHostGroupsReader(customer_config.config_path, customer_config.public_host_groups)

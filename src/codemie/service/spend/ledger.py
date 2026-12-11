@@ -176,6 +176,67 @@ class CostState(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class LedgerUsage:
+    """Token sums of the ledger rows a cost was summed from, read in the same statement as the money.
+
+    The cache figures are subsets of `input_tokens`, not additions to it, and `None` means every
+    row left the column NULL (the provider did not report it), which is not a measured zero.
+    """
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int | None
+    cache_creation_input_tokens: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class CopyMark:
+    """The ledger's live copy ceiling: the uploader's `feed` row, both instants aware UTC.
+
+    Not `LedgerCoverage`, which is the activation floor and never moves with the copy.
+    """
+
+    updated_at: datetime
+    watermark: datetime
+
+
+class UsageState(str, Enum):
+    """What a read of a request's rows so far found."""
+
+    ROWS = "rows"
+    NO_ROWS = "no_rows"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class UsageSoFar:
+    """Provisional sums of a request's rows so far. Never settles anything."""
+
+    state: UsageState
+    figure: Decimal | None = None
+    usage: LedgerUsage | None = None
+
+    def __post_init__(self) -> None:
+        has_rows = self.state is UsageState.ROWS
+        if has_rows != (self.figure is not None and self.usage is not None):
+            raise ValueError("figure and usage are both set exactly when the state is rows")
+        if not has_rows and (self.figure is not None or self.usage is not None):
+            raise ValueError(f"a {self.state.value} answer carries no figure and no usage")
+
+    @classmethod
+    def rows(cls, figure: Decimal, usage: LedgerUsage) -> UsageSoFar:
+        return cls(state=UsageState.ROWS, figure=figure, usage=usage)
+
+    @classmethod
+    def no_rows(cls) -> UsageSoFar:
+        return cls(state=UsageState.NO_ROWS)
+
+    @classmethod
+    def unavailable(cls) -> UsageSoFar:
+        return cls(state=UsageState.UNAVAILABLE)
+
+
+@dataclass(frozen=True, slots=True)
 class RequestCost:
     """What one CodeMie unit of work cost.
 
@@ -191,16 +252,19 @@ class RequestCost:
 
     figure: Decimal | None
     state: CostState
+    usage: LedgerUsage | None = None
 
     def __post_init__(self) -> None:
         if self.state is CostState.SETTLED and self.figure is None:
             raise ValueError("a settled cost must carry a figure")
         if self.state is not CostState.SETTLED and self.figure is not None:
             raise ValueError(f"an unsettled cost carries no figure, got {self.figure!r} for {self.state.value}")
+        if self.state is not CostState.SETTLED and self.usage is not None:
+            raise ValueError(f"an unsettled cost carries no usage, got {self.usage!r} for {self.state.value}")
 
     @classmethod
-    def settled(cls, figure: Decimal) -> RequestCost:
-        return cls(figure=figure, state=CostState.SETTLED)
+    def settled(cls, figure: Decimal, usage: LedgerUsage | None = None) -> RequestCost:
+        return cls(figure=figure, state=CostState.SETTLED, usage=usage)
 
     @classmethod
     def pending(cls) -> RequestCost:
@@ -1030,6 +1094,20 @@ class SpendLedger(Protocol):
 
         Each answer is the one `cost_for_request` gives for that id. An id left out of the mapping is
         read by the caller as this ledger having no figure for it.
+        """
+        ...
+
+    async def copied_through(self) -> CopyMark | None:
+        """The live copy ceiling, or `None` when this ledger has no copy mark to report.
+
+        A failed read raises; only a genuinely absent mark is `None`.
+        """
+        ...
+
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:
+        """Provisional sums of each request's rows so far, one read for the whole group.
+
+        Never settles anything; it is what to show until the copy mark passes the request.
         """
         ...
 

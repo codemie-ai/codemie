@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-messages-answer.schema.json",
+  "title": "E2 POST /v1/messages 202 answer (v1)",
+  "description": "Sent before the message takes effect. received is the message_id of the accepted message; a repeat of an id gets the same answer and has no effect.",
+  "type": "object",
+  "required": [
+    "received"
+  ],
+  "properties": {
+    "received": {
+      "$ref": "common.schema.json#/$defs/message_id",
+      "description": "The accepted message's message_id"
+    }
+  }
+}

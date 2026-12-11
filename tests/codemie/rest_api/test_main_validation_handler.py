@@ -24,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from codemie.core.models import AssistantChatRequest
+from codemie.rest_api.models.assistant import AssistantRequest
 from codemie.rest_api.main import _sanitize_error, validation_exception_handler
 
 SURROGATE = "\ud800"
@@ -72,3 +73,26 @@ def test_sanitize_error_escapes_surrogates_in_strings_and_keys_and_stringifies_c
     assert sanitized["input"] == {"\\ud800": "\\ud800"}
     assert sanitized["ctx"] == {"error": "boom", "limit": 3}
     json.dumps(sanitized).encode("utf-8")
+
+
+def test_codeminion_repository_refusal_never_echoes_the_url_in_the_422_body():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+
+    @app.post("/assistants")
+    def create(request: AssistantRequest) -> dict:
+        return {}
+
+    body = {
+        "name": "Minion",
+        "llm_model_type": "gpt-4o",
+        "codeminion": {"repositories": [{"url": "https://user:s3cr3t-tok@host/org/app.git"}]},
+    }
+    response = TestClient(app).post("/assistants", json=body)
+
+    assert response.status_code == 422
+    assert "codeminion.repositories[0].url" in response.text
+    assert "s3cr3t-tok" not in response.text

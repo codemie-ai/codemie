@@ -398,3 +398,40 @@ def test_a_fenced_held_turn_stays_fenced_once_released(engine, marks):
     turns.release("r-1")
 
     assert turns.owned("r-1") == OwnedTurn("c-1", "assistant", TurnState.RUNNING, fenced=True)
+
+
+def test_claim_row_only_sets_the_columns_and_records_no_owned_turn(engine, marks):
+    turns.claim_row_only("c-1", "conv-id", "codeminion")
+
+    assert _columns(engine, "c-1") == ("conv-id", "codeminion", None, 0)
+    assert turns.owned_here() == {}
+    assert marks == [conversation_key("c-1")]
+
+
+def test_claim_row_only_with_the_same_id_again_is_a_no_op(engine, marks):
+    turns.claim_row_only("c-1", "conv-id", "codeminion")
+
+    turns.claim_row_only("c-1", "conv-id", "codeminion")
+
+    assert _columns(engine, "c-1") == ("conv-id", "codeminion", None, 0)
+    assert marks == [conversation_key("c-1")]
+
+
+def test_claim_row_only_takes_over_a_holder_whose_liveness_is_dead(engine, marks):
+    _set(engine, "c-1", "r-dead", "assistant", 7)
+    turns.register_liveness("assistant", lambda _row: False)
+
+    turns.claim_row_only("c-1", "conv-id", "codeminion")
+
+    assert _columns(engine, "c-1") == ("conv-id", "codeminion", None, 0)
+    assert turns.owned_here() == {}
+    assert marks == [conversation_key("c-1"), turn_stop_key("c-1"), conversation_key("c-1")]
+
+
+def test_claim_row_only_over_a_live_holder_raises_turn_running(engine, marks):
+    _set(engine, "c-1", "r-live", "assistant", 7)
+
+    with pytest.raises(TurnRunning):
+        turns.claim_row_only("c-1", "conv-id", "codeminion")
+
+    assert _columns(engine, "c-1") == ("r-live", "assistant", 7, 0)

@@ -1,0 +1,663 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e3-events.schema.json",
+  "title": "E3 events (v1)",
+  "description": "The event envelope. Each payload is checked against $defs/<kind> when the kind is known (contract.py dispatches by name; no allOf, oneOf or if over kind); an unknown kind passes. source, session and the gateway kinds (approval.requested, approval.decided, gateway.decision, gateway.summary, event.rejected; each carries parent_id) are written by the backend. The oversize marker (common.schema.json#/$defs/omitted) is allowed only where a kind's own $defs says so, through an anyOf.",
+  "type": "object",
+  "required": [
+    "session",
+    "seq",
+    "time",
+    "kind",
+    "source",
+    "payload"
+  ],
+  "properties": {
+    "session": {
+      "$ref": "common.schema.json#/$defs/session_id"
+    },
+    "seq": {
+      "$ref": "common.schema.json#/$defs/seq"
+    },
+    "time": {
+      "type": "string",
+      "description": "RFC 3339 timestamp, for example 2026-11-17T10:00:00Z"
+    },
+    "kind": {
+      "type": "string",
+      "description": "A $defs name of this schema, or an unknown kind that readers ignore"
+    },
+    "source": {
+      "enum": [
+        "agent",
+        "gateway"
+      ],
+      "description": "agent: from the session host, untrusted; gateway: verified, written by the backend. The only closed set in v1"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "agent.update": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "description": "ACP session/update params, unchanged except that a display prefix the agent driver declares is removed from tool_call/tool_call_update text; only an object is required. Over the event cap the marker replaces the whole payload"
+    },
+    "agent.elicitation": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "description": "ACP elicitation/create params, unchanged; only an object is required. Over the event cap the marker replaces the whole payload"
+    },
+    "agent.turn_end": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "input_message_id": {
+              "$ref": "common.schema.json#/$defs/message_id",
+              "description": "E2 message_id of the input this turn served: session.agent, session.message or session.approval (the approval note); session.answer is not an input. The host always sends it; readers fall back to FIFO when absent (older hosts)"
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "description": "ACP session/prompt result plus input_message_id (the E2 message_id of the input the turn ended); only an object is required. Over the event cap the marker replaces the whole payload and input_message_id stays beside it. An input that is not re-sent after a host restart gets no turn end."
+    },
+    "agent.question": {
+      "type": "object",
+      "required": [
+        "question_id",
+        "questions"
+      ],
+      "description": "A question to the user (as Claude Code's AskUserQuestion); E2 session.answer carries the same question_id. Over the event cap the marker replaces questions only",
+      "properties": {
+        "question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "questions": {
+          "anyOf": [
+            {
+              "type": "array"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
+        }
+      }
+    },
+    "agent.state": {
+      "type": "object",
+      "required": [
+        "state",
+        "turn",
+        "open_question_ids"
+      ],
+      "description": "The session's agent state, a level-triggered snapshot the host publishes on hello, on every change and before session.stopped; a newer one replaces the older. state is the host state (idle, setup, setup_done, setup_failed, work, stopping, stopped); turn is none, running or awaiting_reply. An open object. Over the event cap the marker replaces open_questions only; open_question_ids never carries it",
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "The host state; documented values: idle, setup, setup_done, setup_failed, work, stopping, stopped"
+        },
+        "turn": {
+          "type": "string",
+          "description": "The agent's turn; documented values: none (no turn), running (a turn is running), awaiting_reply (the turn waits for an answer to an open question)"
+        },
+        "input_message_id": {
+          "type": "string",
+          "description": "E2 message_id of the input the current turn serves, when there is one"
+        },
+        "open_question_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The question_id of every open question; never carries the marker"
+        },
+        "open_questions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "question_id",
+                  "questions"
+                ],
+                "properties": {
+                  "question_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "questions": {
+                    "type": "array"
+                  }
+                }
+              }
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ],
+          "description": "The open questions, each as the agent.question payload"
+        }
+      }
+    },
+    "session.transcript": {
+      "type": "object",
+      "required": [
+        "agent_session_id",
+        "part",
+        "parts",
+        "data"
+      ],
+      "description": "One part of the agent's transcript; parts are cut to fit the event cap, so it never carries the marker",
+      "properties": {
+        "agent_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based index of this part"
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "data": {
+          "type": "string",
+          "description": "This chunk of the base64 of the gzip transcript"
+        }
+      }
+    },
+    "session.phase": {
+      "type": "object",
+      "required": [
+        "phase"
+      ],
+      "description": "The session's phase (C109); never carries the marker",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "description": "Documented values: setup (setup runs), work (the agent session is up or loading), setup_done (the agent is gone: it failed to start, exited or a load failed; the session is back in setup done and session.agent or a resume may follow). Readers ignore other values"
+        }
+      }
+    },
+    "message.refused": {
+      "type": "object",
+      "required": [
+        "message_id",
+        "error"
+      ],
+      "description": "A message answered 202 that could not take effect. Over the event cap the marker replaces error.message only",
+      "properties": {
+        "message_id": {
+          "$ref": "common.schema.json#/$defs/message_id"
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "Refusal reason. Documented values: message.invalid (a payload that fails its $defs; also agent input before setup.done ok and an invalid session.resume), capability.missing (a kind unknown to the request's version), session.unavailable, internal; from the session host also busy (a checkpoint that did not quiesce in time), unknown_question (no pending question with that id), stopped (the session is stopping or stopped), unsupported (a kind the host does not handle, or a session.agent or session.message content part type or option it cannot honour), already_started (a second session.start, or session.agent with an agent session already started or recorded) and handler_error (the host failed handling the message). retryable says whether to send the message again (true only for busy and session.unavailable); readers key on retryable and ignore other values"
+            },
+            "message": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "common.schema.json#/$defs/omitted"
+                }
+              ]
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "event.rejected": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "parent_id"
+          ],
+          "properties": {
+            "parent_id": {
+              "$ref": "common.schema.json#/$defs/parent_id"
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "x-writer": "gateway",
+      "description": "Gateway kind, written by the backend when it refuses a host event; parent_id is null unless the refused event belongs to a tool call; otherwise an open object"
+    },
+    "buffer.full": {
+      "type": "object",
+      "required": [
+        "retained_events",
+        "retained_bytes"
+      ],
+      "description": "The host's retention is full and waits for an ack; never carries the marker",
+      "properties": {
+        "retained_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retained_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "sandbox.probe": {
+      "type": "object",
+      "required": [
+        "probe_id",
+        "target",
+        "result"
+      ],
+      "description": "Result of one reachability check from inside the sandbox; probe_id is the E2 sandbox.probe.run probe_id (the host picks one for its boot probes). Over the event cap the marker replaces detail only",
+      "properties": {
+        "probe_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "description": "Documented values: edge, metadata. Readers ignore other values"
+        },
+        "result": {
+          "type": "string",
+          "description": "Documented values: pass (reachable as expected), fail (not as expected), error (the check could not run). Readers ignore other values"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
+        }
+      }
+    },
+    "checkpoint.done": {
+      "type": "object",
+      "required": [
+        "repositories"
+      ],
+      "description": "The checkpoint is complete and the host is fenced; never carries the marker",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "result"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string",
+                "description": "Free text in one of two documented forms: \"saved to <branch>\" or \"not saved: <reason>\". Readers match on the prefix and ignore other values"
+              }
+            }
+          }
+        }
+      }
+    },
+    "approval.requested": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "parent_id"
+          ],
+          "properties": {
+            "parent_id": {
+              "$ref": "common.schema.json#/$defs/parent_id"
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "x-writer": "gateway",
+      "description": "Gateway kind, written by the backend; parent_id is the tool call that made the gateway call (null: none); otherwise an open object"
+    },
+    "approval.decided": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "parent_id"
+          ],
+          "properties": {
+            "parent_id": {
+              "$ref": "common.schema.json#/$defs/parent_id"
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "x-writer": "gateway",
+      "description": "Gateway kind, written by the backend; parent_id is the tool call that made the gateway call (null: none); otherwise an open object"
+    },
+    "gateway.decision": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "parent_id"
+          ],
+          "properties": {
+            "parent_id": {
+              "$ref": "common.schema.json#/$defs/parent_id"
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "x-writer": "gateway",
+      "description": "Gateway kind, written by the backend; parent_id is the tool call that made the gateway call (null: none); otherwise an open object"
+    },
+    "gateway.summary": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "parent_id",
+            "host",
+            "requests",
+            "allowed",
+            "denied"
+          ],
+          "properties": {
+            "parent_id": {
+              "$ref": "common.schema.json#/$defs/parent_id"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "description": "host[:port] as in the gateway address /i/<host[:port]>: lower case, default port dropped"
+            },
+            "requests": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Gateway calls of this tool call to this host, fast lane included"
+            },
+            "allowed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "denied": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "$ref": "common.schema.json#/$defs/omitted"
+        }
+      ],
+      "x-writer": "gateway",
+      "description": "Gateway kind, written by the backend: one per (tool call, host), once the tool call ends or at the turn end for a call still open. A call ends at its tool_call_update completed or failed, except a call process.started announced: it ends at its process.ended (its background command still calls the gateway until then), and its summary is written then; parent_id null groups the turn's untagged calls. requests = allowed + denied, counting every decision, the fast lane's included"
+    },
+    "agent.start": {
+      "type": "object",
+      "required": [
+        "state",
+        "mode",
+        "agent",
+        "model"
+      ],
+      "description": "For display only (session.phase is the session's state; nothing keys on agent.start): the agent session starting and coming up: started (the host starts the adapter and opens or loads the session), then ready (it takes prompts; session.phase work follows) or failed (session.phase setup_done and an error agent.turn_end per accepted input follow). A stop during the start emits neither ready nor failed. Never carries the marker",
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Documented values: \"started\", \"ready\", \"failed\". Readers ignore other values"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Documented values: \"new\" (session.agent: a new agent session), \"load\" (a recorded agent session loaded by session.resume or a session.message). Readers ignore other values"
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent the host runs; documented value: claude-code"
+        },
+        "model": {
+          "type": ["string", "null"],
+          "description": "session.start model; null: the agent's default"
+        },
+        "agent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "On ready; also on started when mode is load (the recorded session)"
+        },
+        "error": {
+          "type": "string",
+          "description": "On failed: why the agent did not come up, at most 2000 characters"
+        }
+      }
+    },
+    "process.started": {
+      "type": "object",
+      "required": [
+        "process_id",
+        "parent_id",
+        "command"
+      ],
+      "description": "A command an agent tool call left running in the background (a Bash call with run_in_background) is running: sent when that tool call completes. At most one process.ended follows each process.started: a new stream (a sandbox-instance change) ends the event generation, and readers close every command still open in the previous one themselves. Never carries the marker",
+      "properties": {
+        "process_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The background command's id: its tool call's ACP toolCallId"
+        },
+        "parent_id": {
+          "$ref": "common.schema.json#/$defs/parent_id",
+          "description": "The tool call that started it (its ACP toolCallId)"
+        },
+        "command": {
+          "type": "string",
+          "description": "The command as shown to the user (the host's tool-call tag removed), at most 1 KB (UTF-8 bytes) with a trailing \"…\" when cut; readers show it as text"
+        }
+      }
+    },
+    "process.ended": {
+      "type": "object",
+      "required": [
+        "process_id",
+        "parent_id",
+        "reason"
+      ],
+      "description": "A background command announced by process.started is no longer running: exited after two scans in a row (about a second apart) found none of its processes; no exit code (the host does not own the process). At most one per process.started. Never carries the marker",
+      "properties": {
+        "process_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent_id": {
+          "$ref": "common.schema.json#/$defs/parent_id"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Documented values: \"exited\" (none of its processes is left), \"stopped\" (session.stop or the host shutting down ended it). Readers ignore other values"
+        }
+      }
+    },
+    "setup.phase": {
+      "type": "object",
+      "required": [
+        "phase",
+        "state"
+      ],
+      "description": "A step of setup starts or ends: per repository, per plugin, then the script; never carries the marker",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "description": "Documented values: \"clone\" (a repository), \"plugins\" (a plugin), \"script\" (the setup script). Readers ignore other values"
+        },
+        "name": {
+          "type": "string",
+          "description": "For \"clone\" the repository's name from session.start, for \"plugins\" the plugin's plugin name; absent for \"script\""
+        },
+        "state": {
+          "type": "string",
+          "description": "Documented values: \"started\", \"done\", \"failed\". Readers ignore other values"
+        },
+        "command": {
+          "type": "string",
+          "description": "Sent only on \"started\", when the item runs one command known before it starts: a repository's git clone or fetch (the one that runs), the setup script as \"bash -lc <setup script>\" (the script text never goes into an event); never for a plugin. It repeats the item's single command for its header; the $ setup.log lines are the complete list of commands a step ran. Shell-quoted, control characters escaped (always one line), at most 1 KB (UTF-8 bytes) with a trailing \"…\" when cut. No fixed grammar: readers show it as text"
+        },
+        "input": {
+          "type": "object",
+          "description": "For display only (nothing keys on it). Sent only on \"started\": what the item works on, as session.start gave it. For \"clone\" {name, url, branch?} (the repositories entry), for \"plugins\" {marketplace, plugin} (the plugins entry); never for \"script\" (the script text never goes into an event). The backend redacts its URLs on ingest as it does command"
+        }
+      }
+    },
+    "setup.log": {
+      "type": "object",
+      "required": [
+        "line"
+      ],
+      "description": "One line of setup output (stdout and stderr together), in order: git output when a repository is cloned (git runs with progress on), plugin install output, or the setup script's. With phase (and name) it belongs to that step; no phase: script output from an older host. A line never contains \\r: a line rewritten in place is sent once, as its last state. A step sends at most 2000 lines (the host's limit, which may change): the first 1800, then one line with the exact text \"… cut: output skipped until this step's last lines\", then up to 200 of the last lines, just before its done or failed. Just before the host starts a command (every git clone or fetch, the setup script) it sends the command as a line starting with \"$ \" (shell-quoted, one line, at most 1 KB with a trailing \"…\"), with that step's phase and name; these lines count toward the step's limit. Script and git output can also start with \"$ \", so readers show such lines as text. The \"$ \" lines are the complete list of commands a step ran, and setup.phase command, when present, repeats the item's single command for its header. Over the event cap the marker replaces line only",
+      "properties": {
+        "line": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
+        },
+        "phase": {
+          "type": "string",
+          "description": "The step this line belongs to, the same values as setup.phase phase. Readers ignore other values"
+        },
+        "name": {
+          "type": "string",
+          "description": "The repository or plugin this line belongs to, as in setup.phase name"
+        }
+      }
+    },
+    "setup.done": {
+      "type": "object",
+      "required": [
+        "result"
+      ],
+      "description": "Setup has ended, once per session.start (and once for a setup the host restarted during); never carries the marker",
+      "properties": {
+        "result": {
+          "type": "string",
+          "description": "Free text: \"ok\", or \"failed: <reason>\". Fixed reasons: \"failed: timeout\" (setup ran past its deadline, its processes were ended), \"failed: host restarted during setup\". Readers match on the \"ok\" value and the \"failed: \" prefix"
+        }
+      }
+    },
+    "session.stopped": {
+      "type": "object",
+      "description": "The session is stopped after session.stop: the turn cancelled, the agent's processes ended and the transcript parts emitted before it; an open object, never carries the marker"
+    },
+    "session.diag": {
+      "type": "object",
+      "required": [
+        "sandbox",
+        "state",
+        "image_version"
+      ],
+      "description": "The answer to E2 session.diag; never carries the marker",
+      "properties": {
+        "sandbox": {
+          "type": "object",
+          "required": [
+            "provider",
+            "scope",
+            "name",
+            "uid"
+          ],
+          "description": "The sandbox the host runs in, read from its platform provider: provider is the provider id (\"substrate\"); scope, name and uid are null when the platform does not give the value",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "description": "The sandbox platform provider id; documented value: substrate"
+            },
+            "scope": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The sandbox's scope on the platform (Substrate: the atespace)"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The sandbox's name on the platform (Substrate: the actor name)"
+            },
+            "uid": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The sandbox's unique id on the platform (Substrate: the actor uid)"
+            }
+          }
+        },
+        "state": {
+          "type": "string",
+          "description": "The handler's lifecycle state. Documented values: idle, setup, setup_done, setup_failed, work, stopping, stopped. Readers ignore other values"
+        },
+        "image_version": {
+          "type": "string",
+          "description": "The sandbox image version, \"unknown\" when the image does not set it"
+        },
+        "oom_score_adj": {
+          "type": ["integer", "null"],
+          "description": "The host process's effective oom_score_adj read back from /proc (the host asks for -900, which holds only with CAP_SYS_RESOURCE); null when it cannot be read"
+        }
+      }
+    }
+  }
+}

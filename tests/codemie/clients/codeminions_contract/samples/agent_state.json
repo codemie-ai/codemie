@@ -1,0 +1,14 @@
+{
+  "state": "work",
+  "turn": "awaiting_reply",
+  "input_message_id": "m-42",
+  "open_question_ids": ["q-7"],
+  "open_questions": [
+    {
+      "question_id": "q-7",
+      "questions": [
+        {"question": "Which branch?", "header": "Branch", "options": [{"label": "main"}, {"label": "dev"}], "multiSelect": false}
+      ]
+    }
+  ]
+}

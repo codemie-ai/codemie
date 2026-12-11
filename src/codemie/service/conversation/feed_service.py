@@ -134,6 +134,7 @@ class _Round:
     opened: OpenItems
     live_count: int
     tap_closed: bool
+    more: bool = False
 
 
 def _page_is_due(
@@ -209,6 +210,8 @@ class FeedService:
                 carried = []
                 cursor = rnd.cursor
                 page, kept = self._due_page(hub, armed, rnd, limit, deadline, shutdown)
+                if page is None and rnd.more:
+                    continue  # the scan stopped at its row limit with nothing to show: more rows may follow, scan on
                 if page is None and not rnd.tap_closed:  # a closed tap: one full scan shows its end state, no wait
                     kept = True  # only a shutdown scans with no live hub, and a due page returned above
                     page, carried = await self._wait_page(
@@ -233,7 +236,7 @@ class FeedService:
         remaining = deadline - time.monotonic()
         if not _page_is_due(rnd.items, rnd.changed, remaining, shutdown):
             return None, False
-        kept = self._should_keep(hub, rnd.live_count, limit, rnd.tap_closed)
+        kept = self._should_keep(hub, rnd.live_count, limit, rnd.tap_closed, rnd.more)
         if kept:
             self._kept = (cast(WakeHub, hub), armed, rnd.opened)  # a closed tap: the next call scans at once
         return FeedPage([*rnd.items, *rnd.decided], rnd.cursor), kept
@@ -266,7 +269,7 @@ class FeedService:
         """One scan: assemble the sources, drain the taps, read the decisions and add the state item. It does not
         touch the armed waiters or the kept ones."""
         streams = list(self._streams.values())
-        items, states, cursor = await asyncio.to_thread(
+        items, states, cursor, more = await asyncio.to_thread(
             self._assemble, live, conversation, reader, cursor, limit, streams
         )
         live_count = len(items)
@@ -277,17 +280,22 @@ class FeedService:
             state_item, cursor = _state_item(states, opened, cursor)
             if state_item is not None:
                 items.insert(0, state_item)
-        return _Round(items, decided, cursor, changed, opened, live_count, tap_closed)
+        return _Round(items, decided, cursor, changed, opened, live_count, tap_closed, more)
 
-    def _should_keep(self, hub: WakeHub | None, live_count: int, limit: int, tap_closed: bool) -> bool:
-        """Whether a page with items hands its waiters to the next call (coalescing; not after a closed tap)."""
-        return self._coalesce and hub is not None and live_count < limit and not tap_closed
+    def _should_keep(  # noqa: PLR0913 - the facts of one scan
+        self, hub: WakeHub | None, live_count: int, limit: int, tap_closed: bool, more: bool = False
+    ) -> bool:
+        """Whether a page with items hands its waiters to the next call (coalescing; not after a closed tap, and not
+        when a source's scan stopped at its row limit: the full page of events folded to fewer items)."""
+        return self._coalesce and hub is not None and live_count < limit and not tap_closed and not more
 
     async def current_state(self, conversation: FeedConversation, reader: FeedReader) -> ConversationStateItem:
         """The conversation state item as of now, built as a page builds it (same sources, same open decisions, same
         ``_state_item``) on a cursor with no marker, so it is always produced, ``idle`` included."""
         live = dict(self._sources())
-        _items, states, cursor = await asyncio.to_thread(self._assemble, live, conversation, reader, FeedCursor(), 0)
+        _items, states, cursor, _more = await asyncio.to_thread(
+            self._assemble, live, conversation, reader, FeedCursor(), 0
+        )
         opened, _decided, cursor, _changed = await _decision_items(self._decisions(), conversation, reader, cursor)
         item, _cursor = _state_item(states, opened, cursor)
         return cast(ConversationStateItem, item)  # a cursor with no marker always gets the item
@@ -411,15 +419,17 @@ class FeedService:
         cursor: FeedCursor,
         limit: int,
         streams: Collection[LiveTextStream] = (),
-    ) -> tuple[list[FeedItem], dict[str, SourceState], FeedCursor]:
+    ) -> tuple[list[FeedItem], dict[str, SourceState], FeedCursor, bool]:
         """Each source's page after its own position, then each attached tap's snapshot (once per tap): the items, the
-        sources' states and the advanced cursor."""
+        sources' states, the advanced cursor and whether a source's scan stopped at its row limit."""
         items: list[FeedItem] = []
         states: dict[str, SourceState] = {}
         positions = dict(cursor.positions)
+        more = False
         for name, source in live.items():
             page = source.page(conversation, reader, positions.get(name), max(limit - len(items), 0))
             items.extend(page.items)
+            more = more or page.more
             if page.position is not None:
                 positions[name] = page.position
             if page.state is not None:
@@ -428,7 +438,7 @@ class FeedService:
             snapshot = stream.snapshot()
             if snapshot is not None:
                 items.append(snapshot)
-        return items, states, replace(cursor, positions=positions)
+        return items, states, replace(cursor, positions=positions), more
 
 
 def _state_item(

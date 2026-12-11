@@ -97,10 +97,12 @@ from codemie.service.spend.ledger import (
     BudgetHolder,
     CliSpendRow,
     ComposedScope,
+    CopyMark,
     DimensionScope,
     ReportFilter,
     RequestCost,
     SpendLedger,
+    UsageSoFar,
     bucket_starts,
 )
 from codemie.service.spend.spend_group import SpendGroup
@@ -551,6 +553,14 @@ class CutoverSpendLedger:
     async def costs_for_requests(self, request_ids: Sequence[str]) -> dict[str, RequestCost]:
         """The current ledger's answer alone, for the reason `cost_for_request` gives."""
         return await self._current.costs_for_requests(request_ids)
+
+    async def copied_through(self) -> CopyMark | None:
+        """The current ledger's copy mark alone: it has no period to route on, like an id lookup."""
+        return await self._current.copied_through()
+
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:
+        """The current ledger's answer alone, for the reason `cost_for_request` gives."""
+        return await self._current.usage_so_far(request_ids)
 
     async def request_count(
         self,

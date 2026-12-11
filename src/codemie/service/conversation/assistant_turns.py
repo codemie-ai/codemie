@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     from codemie.service.generation_manager import GenerationManager
 
 _RUNNING = SourceState(reply="running", can_stop=True, status="running")
-_STOPPING = SourceState(reply="running", can_stop=False, status="stopping")
+_STOPPING = SourceState(reply="running", can_stop=False, stop_phase="stopping", status="stopping")
 
 _FAILED_MESSAGE = "The assistant could not complete the request."
 StartGeneration = Callable[[], Awaitable[Any]]

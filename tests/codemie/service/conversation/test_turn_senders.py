@@ -23,7 +23,7 @@ import pytest
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.routers.assistant import execution
-from codemie.service.conversation import assistant_turns
+from codemie.service.conversation import assistant_turns, turn_senders
 from codemie.service.conversation.turn_senders import PART_TEXT, TurnMessage, message_parts, refuse_unsupported
 
 
@@ -112,3 +112,14 @@ def test_the_turn_sender_continues_a_completed_decision_group():
 
     assert callable(getattr(TurnSender, "continue_after", None))
     assert callable(getattr(assistant_turns.AssistantTurnSender, "continue_after", None))
+
+
+def test_decides_during_own_turn_is_off_by_default_and_on_for_a_flagged_source(monkeypatch):
+    monkeypatch.setattr(turn_senders, "_SENDERS", {})
+    monkeypatch.setattr(turn_senders, "_DECIDES_DURING_OWN_TURN", set())
+    turn_senders.register("plain", object())
+    turn_senders.register("flagged", object(), decides_during_own_turn=True)
+
+    assert turn_senders.decides_during_own_turn("plain") is False
+    assert turn_senders.decides_during_own_turn("flagged") is True
+    assert turn_senders.decides_during_own_turn("unknown") is False

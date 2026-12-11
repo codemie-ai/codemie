@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from codemie.service.spend.hydration import hydrate_request_cost
-from codemie.service.spend.ledger import RequestCost
+from codemie.service.spend.ledger import LedgerUsage, RequestCost
 
 
 @pytest.fixture
@@ -70,6 +70,24 @@ class TestASettledAnswerIsWrittenBack:
         ledger.return_value = RequestCost.settled(Decimal("1.5"))
 
         assert hydrate(money_spent=0.4).money_spent == 1.5
+
+
+class TestUsagePassesThroughFromTheLedger:
+    def test_a_settled_answer_hands_its_usage_on(self, ledger):
+        usage = LedgerUsage(600, 60, 100, None)
+        ledger.return_value = RequestCost.settled(Decimal("0.85"), usage=usage)
+
+        assert hydrate().usage == usage
+
+    def test_every_other_outcome_has_no_usage(self, ledger):
+        ledger.return_value = RequestCost.settled(Decimal("0.85"))
+        assert hydrate().usage is None
+        ledger.return_value = RequestCost.pending()
+        assert hydrate().usage is None
+        ledger.return_value = RequestCost.unavailable()
+        assert hydrate().usage is None
+        assert hydrate(pending=False).usage is None
+        assert hydrate(request_id=None).usage is None
 
 
 class TestAnUnsettledAnswerChangesNothingStored:

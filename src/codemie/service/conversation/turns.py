@@ -199,7 +199,16 @@ def claim(conversation_id: str, turn_id: str, source: str, owner: int | None, *,
         release(turn_id)
 
 
-def _claim(conversation_id: str, turn_id: str, source: str, owner: int | None) -> None:
+def claim_row_only(conversation_id: str, turn_id: str, source: str) -> None:
+    """Take the conversation's turn columns for ``turn_id`` with no entry in this process's turn registry (no owner,
+    no held state): the claim of a holder that lives outside the request, released by its liveness (``clear``).
+    The same id again is a no-op. Otherwise as ``claim``: ``TurnRunning`` when a live turn holds the row, a dead one
+    is cleared by its id (with the takeover NOTIFY) and the claim retried once; ``LookupError`` for an unknown
+    conversation."""
+    _claim(conversation_id, turn_id, source, None, same_id_ok=True)
+
+
+def _claim(conversation_id: str, turn_id: str, source: str, owner: int | None, *, same_id_ok: bool = False) -> None:
     for attempt in range(2):
         with get_session() as db:
             claimed = db.exec(
@@ -214,6 +223,8 @@ def _claim(conversation_id: str, turn_id: str, source: str, owner: int | None) -
             running = _read(db, conversation_id)
         if running is None:
             raise LookupError(f"Conversation {conversation_id} not found")
+        if same_id_ok and running.turn_id == turn_id:
+            return
         if attempt == 0 and running.turn_id is not None and not alive(running):
             clear(conversation_id, running.turn_id, notify=True)
         elif attempt == 0 and running.turn_id is None:
@@ -234,7 +245,12 @@ def clear(conversation_id: str, turn_id: str, *, notify: bool = False, lock_time
     """End the turn ``turn_id`` of the conversation; whether the row still held it. This process forgets it either way
     once the write commits; a failed write raises and keeps it here, so the owner's next settle clears it again.
     ``notify`` (a takeover by ``claim``) also sends ``turn-stop:<id>`` in the same transaction, as ``request_stop``.
-    ``lock_timeout_ms`` runs the UPDATE under ``SET LOCAL lock_timeout`` on PostgreSQL: a locked row fails it then."""
+    ``lock_timeout_ms`` runs the UPDATE under ``SET LOCAL lock_timeout`` on PostgreSQL: a locked row fails it then.
+
+    The row is matched by turn id only. A holder that claims one constant id per conversation (``claim_row_only``,
+    where the same id again is a no-op) must therefore not clear at a turn's end: the clear could not tell that turn
+    from the next one already claimed under the same id, and would empty the row while work is still owed, so another
+    source could claim in that window. Such a holder leaves the row to its liveness (``alive``) instead."""
     with get_session() as db:
         if lock_timeout_ms is not None and db.get_bind().dialect.name == "postgresql":
             db.execute(text(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'"))

@@ -21,6 +21,18 @@ install-enterprise:
 install-oss:
 	poetry install --sync
 
+# Regenerates the Substrate gRPC stubs from the vendored proto (Substrate v1.0.0). Run after changing ateapi.proto
+# or the grpcio-tools pin; tests/codemie/service/codeminions/sandbox/substrate/test_stub_regeneration.py fails when the stubs are stale.
+substrate-stubs:
+	poetry run python -m grpc_tools.protoc -I src \
+	    --python_out=src --pyi_out=src --grpc_python_out=src \
+	    src/codemie/service/codeminions/sandbox/substrate/ateapi/v1/ateapi.proto
+
+# Vendors the CodeMinions runtime contract from a runtime checkout (CONTRACT_SRC = its contract/ folder) and rewrites PIN.
+# tests/codemie/clients/codeminions_contract/test_contract_pin.py fails when the vendored files drift from PIN.
+codeminions-contract:
+	poetry run python scripts/codeminions_contract_sync.py $(CONTRACT_SRC) src/codemie/clients/codeminions_contract
+
 install-hooks:
 	poetry run pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push
 
@@ -76,7 +88,7 @@ check-deps:
 ruff-changed:
 	poetry run python scripts/check_ruff_changed.py --base origin/main
 
-# Fails when an import breaks a boundary declared in .importlinter.
+# Fails when an import breaks a boundary declared in .importlinter (the codemie_integrations core, CodeMinion / assistant).
 lint-imports:
 	poetry run lint-imports --config .importlinter
 

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e5.schema.json",
+  "title": "E5 authorization request and answer (logical, not wire)",
+  "$defs": {
+    "nullable_string": {"type": ["string", "null"]},
+    "reason": {
+      "enum": ["unknown_route", "bad_path", "no_integration", "write_denied", "approval_required", "invalid_caller", "revoked", "consent_required", "public_host_not_allowed", "internal", "unavailable"]
+    },
+    "request": {
+      "type": "object",
+      "required": ["header_names", "body_prefix", "body_complete"],
+      "properties": {
+        "caller_token": {"$ref": "#/$defs/nullable_string"},
+        "route_id": {"$ref": "#/$defs/nullable_string"},
+        "method": {"$ref": "#/$defs/nullable_string"},
+        "raw_path": {"$ref": "#/$defs/nullable_string"},
+        "raw_query": {"$ref": "#/$defs/nullable_string"},
+        "content_type": {"$ref": "#/$defs/nullable_string"},
+        "header_names": {"type": "array", "items": {"type": "string"}},
+        "body_prefix": {"type": "string", "contentEncoding": "base64"},
+        "body_complete": {"type": "boolean"},
+        "request_id": {"$ref": "#/$defs/nullable_string"},
+        "traceparent": {"$ref": "#/$defs/nullable_string"},
+        "tool_call_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "maxLength": 128}
+      },
+      "additionalProperties": false
+    },
+    "allow": {
+      "type": "object",
+      "required": ["decision", "kind"],
+      "properties": {
+        "decision": {"const": "allow"},
+        "kind": {"enum": ["allow", "allow+credential"]},
+        "authorization": {"type": "string"},
+        "upstream_host": {"type": "string"},
+        "upstream_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "tls": {"type": "boolean"},
+        "path": {"type": "string"}
+      },
+      "dependentRequired": {
+        "upstream_host": ["upstream_port", "tls", "path"],
+        "upstream_port": ["upstream_host"],
+        "tls": ["upstream_host"],
+        "path": ["upstream_host"]
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "allow+credential"}}},
+          "then": {"required": ["authorization"]},
+          "else": {"not": {"required": ["authorization"]}}
+        }
+      ],
+      "additionalProperties": false
+    },
+    "deny_body": {
+      "type": "object",
+      "required": ["decision", "kind", "reason", "message"],
+      "properties": {
+        "decision": {"const": "deny"},
+        "kind": {"enum": ["approval_required", "deny"]},
+        "reason": {"$ref": "#/$defs/reason"},
+        "approval_id": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "answer": {"oneOf": [{"$ref": "#/$defs/allow"}, {"$ref": "#/$defs/deny_body"}]}
+  }
+}

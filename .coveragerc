@@ -14,3 +14,4 @@ include =
 omit =
   */templates/*
   */codemie/clients/provider/*
+  */codemie/service/codeminions/sandbox/substrate/ateapi/*

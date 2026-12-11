@@ -883,6 +883,7 @@ async def test_the_source_is_running_while_the_turn_is_alive(columns):
     page = _page()
 
     assert (page.state.reply, page.state.can_stop, page.state.status) == ("running", True, "running")
+    assert page.state.stop_phase is None
 
 
 async def test_the_source_is_stopping_once_the_stop_is_requested(columns):
@@ -891,6 +892,7 @@ async def test_the_source_is_stopping_once_the_stop_is_requested(columns):
     page = _page()
 
     assert (page.state.reply, page.state.can_stop, page.state.status) == ("running", False, "stopping")
+    assert page.state.stop_phase == "stopping"
 
 
 async def test_the_source_reports_no_state_for_another_sources_turn(columns):

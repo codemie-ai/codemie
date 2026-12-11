@@ -166,6 +166,8 @@ class TestRollbackRestoresDeselectedTools:
         target_config = MagicMock(spec=AssistantConfiguration)
         target_config.disabled_context_tools = ["get_repository_file_tree"]
         target_config.mcp_servers = []
+        # A Codemie version: a MagicMock codeminion would turn the restore into a CodeMinion one.
+        target_config.codeminion = None
         # rollback_to_version restores MCP links via target_config.model_copy(update={"mcp_servers": ...});
         # a MagicMock's model_copy would otherwise drop the attributes set above.
         target_config.model_copy.return_value = target_config

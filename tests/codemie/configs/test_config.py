@@ -258,6 +258,33 @@ def test_litellm_project_member_sync_workers_rejects_values_out_of_range(workers
         Config(LITELLM_PROJECT_MEMBER_SYNC_WORKERS=workers)
 
 
+def test_spend_ledger_turn_settle_margin_defaults_to_240():
+    assert Config(_env_file=()).SPEND_LEDGER_TURN_SETTLE_MARGIN_S == 240
+
+
+def test_spend_ledger_turn_settle_margin_rejects_below_uploader_end_margin():
+    with pytest.raises(ValidationError):
+        Config(_env_file=(), SPEND_LEDGER_TURN_SETTLE_MARGIN_S=179)
+
+
+def test_spend_ledger_turn_settle_margin_floor_is_the_uploader_end_margin():
+    from codemie.repository.spend_logs_repository import UPLOADER_END_MARGIN_S
+
+    field = Config.model_fields["SPEND_LEDGER_TURN_SETTLE_MARGIN_S"]
+    floors = [constraint.ge for constraint in field.metadata if hasattr(constraint, "ge")]
+
+    assert floors == [UPLOADER_END_MARGIN_S]
+
+
+def test_spend_ledger_turn_watermark_lag_defaults_to_600():
+    assert Config(_env_file=()).SPEND_LEDGER_TURN_WATERMARK_LAG_S == 600
+
+
+def test_spend_ledger_turn_watermark_lag_rejects_zero():
+    with pytest.raises(ValidationError):
+        Config(_env_file=(), SPEND_LEDGER_TURN_WATERMARK_LAG_S=0)
+
+
 def test_assistant_chat_thread_pool_max_workers_defaults_to_thirty_two():
     assert Config(_env_file=()).ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS == 32
 

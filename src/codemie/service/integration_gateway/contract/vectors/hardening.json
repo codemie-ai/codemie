@@ -1,0 +1,207 @@
+{
+  "cases": [
+    {
+      "name": "encoded slash with dot segments is bad_path (normalization refused, fails closed)",
+      "method": "POST",
+      "rest": "a%2F..%2Fb/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "bad_path"
+    },
+    {
+      "name": "encoded segment name decoding to git-upload-pack is write",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pac%6B",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "encoded segment name receive-pack is write",
+      "method": "POST",
+      "rest": "g/r.git/git-receive-pac%6B",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "override read with a partial body is a write",
+      "method": "POST",
+      "rest": "api/graphql",
+      "rule": {
+        "integration_type": "vector",
+        "kind": "credential",
+        "credential_class": "Git",
+        "paths": [
+          {
+            "glob": "api/**",
+            "class": "api"
+          }
+        ],
+        "classification_overrides": [
+          {
+            "method": "POST",
+            "path_pattern": "api/graphql",
+            "classification": "read"
+          }
+        ]
+      },
+      "body_complete": false,
+      "expected": "write"
+    },
+    {
+      "name": "git-upload-pack with a partial body stays a read",
+      "method": "POST",
+      "rest": "g/r.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "body_complete": false,
+      "expected": "read"
+    },
+    {
+      "name": "jira get with an x-http-method-override header is bad_path",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X",
+      "integration_type": "jira",
+      "header_names": [
+        "X-HTTP-Method-Override"
+      ],
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira get with a _method query parameter is bad_path",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X",
+      "integration_type": "jira",
+      "raw_query": "_method=DELETE",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira-cloud get with an x-http-method-override header is bad_path",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X",
+      "integration_type": "jira-cloud",
+      "header_names": [
+        "X-HTTP-Method-Override"
+      ],
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira-cloud get with a _method query parameter is bad_path",
+      "method": "GET",
+      "rest": "rest/api/2/issue/X",
+      "integration_type": "jira-cloud",
+      "raw_query": "_method=DELETE",
+      "expected": "bad_path"
+    },
+    {
+      "name": "gitlab api get with an x-method-override header is bad_path",
+      "method": "GET",
+      "rest": "api/v4/projects",
+      "integration_type": "gitlab",
+      "header_names": [
+        "X-Method-Override"
+      ],
+      "expected": "bad_path"
+    },
+    {
+      "name": "gitlab git get with a _method query parameter is bad_path",
+      "method": "GET",
+      "rest": "g/r.git/info/refs",
+      "integration_type": "gitlab",
+      "raw_query": "_method=POST",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira search post with a partial body is a write",
+      "method": "POST",
+      "rest": "rest/api/2/search",
+      "integration_type": "jira",
+      "body_complete": false,
+      "expected": "write"
+    },
+    {
+      "name": "jira search post with a full body is a read",
+      "method": "POST",
+      "rest": "rest/api/2/search",
+      "integration_type": "jira",
+      "body_complete": true,
+      "expected": "read"
+    },
+    {
+      "name": "jira-cloud search post with a partial body is a write",
+      "method": "POST",
+      "rest": "rest/api/3/search/jql",
+      "integration_type": "jira-cloud",
+      "body_complete": false,
+      "expected": "write"
+    },
+    {
+      "name": "jira-cloud search post with a full body is a read",
+      "method": "POST",
+      "rest": "rest/api/3/search/jql",
+      "integration_type": "jira-cloud",
+      "body_complete": true,
+      "expected": "read"
+    },
+    {
+      "name": "jira search post with a dot segment is bad_path (normalization refused)",
+      "method": "POST",
+      "rest": "rest/api/2/x/../search",
+      "integration_type": "jira",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira search post with an escaped segment is a write",
+      "method": "POST",
+      "rest": "rest/api/2/searc%68",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira search post with a double slash is a write (the path changes under normalization)",
+      "method": "POST",
+      "rest": "rest/api/2//search",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira search post with a double slash at the base path is a write",
+      "method": "POST",
+      "rest": "/rest/api/2/search",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira search post with a single-dot segment is bad_path (normalization refused)",
+      "method": "POST",
+      "rest": "rest/api/2/./search",
+      "integration_type": "jira",
+      "expected": "bad_path"
+    },
+    {
+      "name": "jira search post with an encoded slash is a write",
+      "method": "POST",
+      "rest": "rest/api/2%2Fsearch",
+      "integration_type": "jira",
+      "expected": "write"
+    },
+    {
+      "name": "jira-cloud search post with a double slash is a write",
+      "method": "POST",
+      "rest": "rest/api/3/search//jql",
+      "integration_type": "jira-cloud",
+      "expected": "write"
+    },
+    {
+      "name": "git-upload-pack post with a double slash is a write",
+      "method": "POST",
+      "rest": "g//r.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    },
+    {
+      "name": "git-upload-pack post with an encoded slash is a write",
+      "method": "POST",
+      "rest": "g%2Fr.git/git-upload-pack",
+      "integration_type": "gitlab",
+      "expected": "write"
+    }
+  ]
+}

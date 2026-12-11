@@ -1,0 +1,8 @@
+{
+  "current": 1,
+  "versions": {
+    "1": {
+      "files": ["alerts.schema.json", "e5.schema.json", "e6.schema.json", "e8.schema.json", "vectors.schema.json"]
+    }
+  }
+}

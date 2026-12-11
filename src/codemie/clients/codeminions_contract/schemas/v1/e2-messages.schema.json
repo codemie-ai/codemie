@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e2-messages.schema.json",
+  "title": "E2 POST /v1/messages (v1)",
+  "description": "The root schema is the envelope; a failure there is 400 invalid_request. kind is a string; the payload is checked against $defs/<kind> after the 202 when the kind is known, and a failure there is message.refused. Unknown kinds pass. $defs holds only message kinds; no kind admits the oversize marker. The 202 answer is e2-messages-answer.",
+  "type": "object",
+  "required": [
+    "message_id",
+    "kind",
+    "payload",
+    "stream",
+    "lease_epoch"
+  ],
+  "properties": {
+    "message_id": {
+      "$ref": "common.schema.json#/$defs/message_id"
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "payload": {
+      "type": "object"
+    },
+    "stream": {
+      "$ref": "common.schema.json#/$defs/stream",
+      "description": "The stream the message is meant for; a mismatch is 409 stream_mismatch"
+    },
+    "lease_epoch": {
+      "$ref": "common.schema.json#/$defs/lease_epoch",
+      "description": "The sender's owner lease epoch; checked after the envelope and before the stream, the fence and dedup: below the host's threshold is 409 stale_lease"
+    }
+  },
+  "$defs": {
+    "session.start": {
+      "type": "object",
+      "required": [
+        "egress"
+      ],
+      "description": "Starts the session. egress is the E4 settings object; an E4 failure is a payload failure (202, then message.refused).",
+      "properties": {
+        "egress": {
+          "$ref": "e4-settings.schema.json"
+        },
+        "setup_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "Seconds setup (clone or fetch and the setup script) may run; past it the host ends setup's processes and emits setup.done {result: \"failed: timeout\"}. Absent: the host's default (1800)"
+        },
+        "repositories": {
+          "type": "array",
+          "description": "Repositories setup clones (or fetches, when the directory exists) into the workspace before the setup script, in order. Top level of the payload: the host reads payload.repositories, nothing nested. Absent or empty: nothing is cloned.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "url"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Directory under the workspace: a plain name, not '.' or '..', no '/' or '\\\\' (the host refuses others and setup fails)"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Clone URL, not starting with '-'; the egress git rewrites route it through the gateway"
+              },
+              "branch": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Branch to check out, not starting with '-'. Absent: the remote's default branch"
+              }
+            }
+          }
+        },
+        "setup": {
+          "type": "string",
+          "description": "Setup script, run by bash as the agent in the workspace after the repositories, its output streamed as setup.log; a non-zero exit is setup.done {result: \"failed: setup exited <code>\"}. Top level of the payload: the host reads payload.setup, nothing nested. Absent or empty: no script."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$",
+          "description": "The agent's model for the whole session, a model name the owner may call through the gateway (the gateway charges the owner either way). The host keeps it across sleep, wake and replace (no second session.start comes). Absent: the agent's default. An unknown or unavailable model never fails setup: the first turn ends with agent.turn_end {stopReason: \"error\", error} when the agent's model call fails."
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 1048576,
+          "description": "The CodeMinion's instructions (the assistant's system prompt). The host appends them to the agent's system prompt on every session/new and session/load (the platform's standing instructions come from the image's managed CLAUDE.md, not from this append), and keeps them across sleep, wake and replace. Absent or blank: none."
+        },
+        "plugins": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Claude Code plugins (C67), installed in setup after the repositories and before the setup script. Each marketplace is a git repository with .claude-plugin/marketplace.json, cloned as the agent through the egress, so its URL (and a plugin's own repository URL) must sit under one of the session's git integrations. A plugin that cannot be installed fails setup with setup.done {result: \"failed: plugin <name>: <reason>\"}. The installs are recorded in the agent's own Claude Code settings under its home, which the agent loads and every snapshot keeps, so they stay across sleep, wake and replace. Absent or empty: none.",
+          "items": {
+            "type": "object",
+            "required": [
+              "marketplace",
+              "plugin"
+            ],
+            "properties": {
+              "marketplace": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The marketplace's git URL, not starting with '-'"
+              },
+              "plugin": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+                "description": "A plugin name from the marketplace's manifest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "session.agent": {
+      "type": "object",
+      "description": "Starts the agent session after setup.done ok; its content is the first prompt (only here: session.start carries no prompt). A part type or an option the host cannot honour is refused unsupported and starts nothing.",
+      "required": [
+        "content"
+      ],
+      "properties": {
+        "content": {
+          "$ref": "common.schema.json#/$defs/content"
+        },
+        "options": {
+          "$ref": "common.schema.json#/$defs/options"
+        }
+      }
+    },
+    "session.message": {
+      "type": "object",
+      "description": "A further prompt, queued behind the current turn; with a recorded but not loaded agent session it also loads that session first. A part type or an option the host cannot honour is refused unsupported and queues nothing.",
+      "required": [
+        "content"
+      ],
+      "properties": {
+        "content": {
+          "$ref": "common.schema.json#/$defs/content"
+        },
+        "options": {
+          "$ref": "common.schema.json#/$defs/options"
+        }
+      }
+    },
+    "session.answer": {
+      "type": "object",
+      "required": [
+        "question_id",
+        "answer"
+      ],
+      "description": "The user's answer to an E3 agent.question; question_id is that event's question_id",
+      "properties": {
+        "question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string"
+        }
+      }
+    },
+    "session.approval": {
+      "type": "object",
+      "required": [
+        "approval_id",
+        "decision",
+        "scope_summary"
+      ],
+      "description": "Approval notice, delivered to the agent as a user-role note; carries no authority",
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "type": "string",
+          "description": "Documented values: approved, denied; readers accept others"
+        },
+        "scope_summary": {
+          "type": "string"
+        }
+      }
+    },
+    "session.interrupt": {
+      "type": "object",
+      "description": "Open object"
+    },
+    "session.checkpoint": {
+      "type": "object",
+      "description": "Open object; quiesce and fence, no git operation"
+    },
+    "session.resume": {
+      "type": "object",
+      "description": "Resumes the recorded agent session. transcript, when present, is the agent's transcript to restore first; it is used only when its agent_session_id is the recorded one",
+      "properties": {
+        "transcript": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "agent_session_id",
+            "data"
+          ],
+          "description": "A transcript as E3 session.transcript carried it, reassembled: data is the base64 of the gzip of the whole file; null is the same as absent",
+          "properties": {
+            "agent_session_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A plain token: no '/', '\\\\' or '..', not starting with '-' or '.'"
+            },
+            "data": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "session.stop": {
+      "type": "object",
+      "description": "Open object; no git operation"
+    },
+    "session.workspace.put": {
+      "type": "object",
+      "description": "Open object"
+    },
+    "session.workspace.delete": {
+      "type": "object",
+      "description": "Open object"
+    },
+    "session.diag": {
+      "type": "object",
+      "description": "Open object"
+    },
+    "sandbox.probe.run": {
+      "type": "object",
+      "required": [
+        "probe_id"
+      ],
+      "description": "Runs isolation probes; the results come back as E3 sandbox.probe events carrying the same probe_id",
+      "properties": {
+        "probe_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Probe names to run, for example edge, metadata; all when absent"
+        }
+      }
+    }
+  }
+}

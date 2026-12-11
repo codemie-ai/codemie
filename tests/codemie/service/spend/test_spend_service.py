@@ -33,19 +33,24 @@ from codemie.service.monitoring.metrics_constants import (
     SPEND_LEDGER_READ_FAILURES_METRIC,
 )
 from codemie.service.spend.coverage import Portion, SpendDimension, SpendResult, TimeRange
+from codemie.service.spend.default_ledger import DefaultSpendLedger
 from codemie.service.spend.ledger import (
     AccessScope,
     ComposedScope,
+    CopyMark,
+    CostState,
+    LedgerUsage,
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    UsageSoFar,
     UserTerm,
     bucket_starts,
 )
 from codemie.service.spend.routing import LLMCallClass
 from codemie.service.spend.spend_group import SpendGroup
 from codemie.service.spend import spend_service
-from codemie.service.spend.spend_service import SpendService
+from codemie.service.spend.spend_service import MarkRead, SpendService
 from codemie.service.spend.traffic_class import TrafficClass
 from tests.codemie.service.spend.periods import PERIOD
 
@@ -383,6 +388,20 @@ class TestAClassTermCarriesTheUnionClassIdsWhateverClassItNames:
         assert led.class_ids_seen == [()]
 
 
+class TestARequestCostCarriesUsageOnlyWhenSettled:
+    def test_settled_carries_the_usage_it_is_given(self):
+        usage = LedgerUsage(1, 2, None, 3)
+        assert RequestCost.settled(Decimal("1"), usage=usage).usage == usage
+
+    def test_settled_without_usage_has_none(self):
+        assert RequestCost.settled(Decimal("1")).usage is None
+
+    @pytest.mark.parametrize("state", [CostState.PENDING, CostState.UNAVAILABLE])
+    def test_an_unsettled_cost_with_usage_is_refused(self, state):
+        with pytest.raises(ValueError):
+            RequestCost(figure=None, state=state, usage=LedgerUsage(1, 2, None, None))
+
+
 class TestTheGrainOfAnIdLookupIsTheCallersChoice:
     @pytest.mark.parametrize("kwargs", [{}, {"run_id": "r", "request_id": "q"}])
     def test_exactly_one_id_is_required(self, kwargs):
@@ -412,6 +431,20 @@ class TestTheGrainOfAnIdLookupIsTheCallersChoice:
         with registry({LLMCallClass.CHAT: blank, LLMCallClass.EMBEDDINGS: blank}):
             cost = asyncio.run(SERVICE.cost_for_request(run_id="r-1"))
         assert cost.is_unavailable
+
+    def test_usage_of_the_settled_parts_is_summed_and_parts_without_it_add_nothing(self):
+        a = _StubLedger("a", cost=RequestCost.settled(Decimal("2"), usage=LedgerUsage(10, 1, 4, None)))
+        b = _StubLedger("b", cost=RequestCost.settled(Decimal("3"), usage=LedgerUsage(20, 2, None, None)))
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            cost = asyncio.run(SERVICE.cost_for_request(request_id="q-1"))
+        assert cost.usage == LedgerUsage(30, 3, 4, None)
+
+    def test_usage_is_unset_when_no_part_has_any(self):
+        a = _StubLedger("a", cost=RequestCost.settled(Decimal("2")))
+        b = _StubLedger("b", cost=RequestCost.settled(Decimal("3")))
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            cost = asyncio.run(SERVICE.cost_for_request(request_id="q-1"))
+        assert cost.usage is None
 
     def test_a_single_ledger_is_asked_once_for_a_cost_too(self):
         only = _StubLedger("a", cost=RequestCost.settled(Decimal("4")))
@@ -1314,3 +1347,182 @@ class TestAMetricStoreFailureIsCountedUnderItsOwnName:
             name=SPEND_LEDGER_READ_FAILURES_METRIC,
             attributes={"ledger": "metric_store", "read": "metric_store_ids_by_value"},
         )
+
+
+MARK_EARLY = CopyMark(
+    updated_at=datetime(2026, 8, 1, 10, 0, tzinfo=timezone.utc),
+    watermark=datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc),
+)
+MARK_LATE = CopyMark(
+    updated_at=datetime(2026, 8, 2, 10, 0, tzinfo=timezone.utc),
+    watermark=datetime(2026, 8, 1, 8, 0, tzinfo=timezone.utc),
+)
+
+
+class _MarkLedger:
+    def __init__(self, name, mark=None):
+        self.ledger_name = name
+        self._mark = mark
+
+    async def copied_through(self):
+        return self._mark
+
+
+class TestTheCopyMarkIsReadAcrossLedgers:
+    def test_one_ledger_with_a_mark_gives_a_present_read(self):
+        only = _MarkLedger("a", MARK_EARLY)
+        with registry({LLMCallClass.CHAT: only, LLMCallClass.EMBEDDINGS: only}):
+            read = asyncio.run(SERVICE.copied_through())
+
+        assert read == MarkRead(state="present", mark=MARK_EARLY)
+
+    def test_every_ledger_answering_none_is_absent(self):
+        with registry({LLMCallClass.CHAT: _MarkLedger("a"), LLMCallClass.EMBEDDINGS: _MarkLedger("b")}):
+            read = asyncio.run(SERVICE.copied_through())
+
+        assert read == MarkRead(state="absent", mark=None)
+
+    def test_present_marks_take_the_field_wise_minimum(self):
+        with registry(
+            {LLMCallClass.CHAT: _MarkLedger("a", MARK_EARLY), LLMCallClass.EMBEDDINGS: _MarkLedger("b", MARK_LATE)}
+        ):
+            read = asyncio.run(SERVICE.copied_through())
+
+        assert read.state == "present"
+        assert read.mark == CopyMark(updated_at=MARK_EARLY.updated_at, watermark=MARK_LATE.watermark)
+
+    def test_a_mark_beside_an_absent_one_is_the_present_mark(self):
+        with registry({LLMCallClass.CHAT: _MarkLedger("a", MARK_EARLY), LLMCallClass.EMBEDDINGS: _MarkLedger("b")}):
+            read = asyncio.run(SERVICE.copied_through())
+
+        assert read == MarkRead(state="present", mark=MARK_EARLY)
+
+    def test_a_raising_ledger_makes_the_read_failed_and_is_counted(self):
+        with registry({LLMCallClass.CHAT: _MarkLedger("a", MARK_EARLY), LLMCallClass.EMBEDDINGS: _BrokenLedger("b")}):
+            with patch("codemie.service.spend.read_failures.BaseMonitoringService") as monitoring:
+                read = asyncio.run(SERVICE.copied_through())
+
+        assert read == MarkRead(state="failed", mark=None)
+        monitoring.send_count_metric.assert_called_once_with(
+            name=SPEND_LEDGER_READ_FAILURES_METRIC,
+            attributes={"ledger": "b", "read": "copied_through"},
+            count=1,
+        )
+
+
+def _usage(input_tokens, output_tokens, cache_read=None, cache_creation=None):
+    return LedgerUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=cache_read,
+        cache_creation_input_tokens=cache_creation,
+    )
+
+
+class _UsageLedger:
+    def __init__(self, name, answers=None):
+        self.ledger_name = name
+        self._answers = dict(answers or {})
+        self.ids_seen: list[list[str]] = []
+
+    async def usage_so_far(self, request_ids):
+        self.ids_seen.append(list(request_ids))
+        return {request_id: self._answers[request_id] for request_id in request_ids if request_id in self._answers}
+
+
+class TestUsageSoFarIsCombinedAcrossLedgers:
+    def test_rows_are_summed_across_ledgers_field_by_field(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5, cache_read=3))})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.rows(Decimal("1.5"), _usage(7, 1, cache_read=2, cache_creation=4))})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.rows(Decimal("3.5"), _usage(17, 6, cache_read=5, cache_creation=4))}
+
+    def test_no_rows_in_any_ledger_is_no_rows(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.no_rows()})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.no_rows()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.no_rows()}
+
+    def test_rows_beside_no_rows_are_the_rows(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.no_rows()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))}
+
+    def test_a_stated_unavailable_beside_rows_is_the_rows(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.unavailable()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))}
+
+    def test_a_stated_unavailable_beside_no_rows_is_no_rows(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.no_rows()})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.unavailable()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.no_rows()}
+
+    def test_every_ledger_unavailable_is_unavailable(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.unavailable()})
+        b = _UsageLedger("b", {"q-1": UsageSoFar.unavailable()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.unavailable()}
+
+    def test_an_id_a_ledger_left_out_beside_rows_is_the_rows(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))})
+        b = _UsageLedger("b")
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: b}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))}
+
+    def test_a_default_ledger_beside_spend_logs_keeps_the_provisional_rows(self):
+        spend_logs = _UsageLedger("spend_logs", {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))})
+        default = DefaultSpendLedger([LLMCallClass.EMBEDDINGS], repository=object())
+        with registry({LLMCallClass.CHAT: spend_logs, LLMCallClass.EMBEDDINGS: default}):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-1"]))
+
+        assert answers == {"q-1": UsageSoFar.rows(Decimal("2"), _usage(10, 5))}
+
+    def test_a_raising_ledger_leaves_every_id_unavailable_and_is_counted(self):
+        a = _UsageLedger("a", {"q-1": UsageSoFar.no_rows(), "q-2": UsageSoFar.no_rows()})
+        with registry({LLMCallClass.CHAT: a, LLMCallClass.EMBEDDINGS: _BrokenLedger("b")}):
+            with patch("codemie.service.spend.read_failures.BaseMonitoringService") as monitoring:
+                answers = asyncio.run(SERVICE.usage_so_far(["q-1", "q-2"]))
+
+        assert answers == {"q-1": UsageSoFar.unavailable(), "q-2": UsageSoFar.unavailable()}
+        monitoring.send_count_metric.assert_called_once_with(
+            name=SPEND_LEDGER_READ_FAILURES_METRIC,
+            attributes={"ledger": "b", "read": "usage_so_far"},
+            count=1,
+        )
+
+    def test_ids_are_deduplicated_in_order_and_batched(self):
+        only = _UsageLedger("a", {f"q-{i}": UsageSoFar.no_rows() for i in range(3)})
+        with (
+            registry({LLMCallClass.CHAT: only, LLMCallClass.EMBEDDINGS: only}),
+            patch.object(spend_service.config, "SPEND_LEDGER_REQUEST_COST_BATCH_SIZE", 2),
+        ):
+            answers = asyncio.run(SERVICE.usage_so_far(["q-0", "q-1", "q-0", "q-2"]))
+
+        assert only.ids_seen == [["q-0", "q-1"], ["q-2"]]
+        assert set(answers) == {"q-0", "q-1", "q-2"}
+
+    def test_no_ids_asks_no_ledger(self):
+        only = _UsageLedger("a")
+        with registry({LLMCallClass.CHAT: only, LLMCallClass.EMBEDDINGS: only}):
+            answers = asyncio.run(SERVICE.usage_so_far([]))
+
+        assert answers == {}
+        assert only.ids_seen == []

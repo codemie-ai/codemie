@@ -30,6 +30,13 @@ app = FastAPI()
 app.include_router(router)
 
 
+@pytest.fixture(autouse=True)
+def _restore_env(monkeypatch):
+    """Tests below switch ``config.ENV`` off "local"; restore it so later tests see the session's ENV
+    (a non-local ENV makes the log record factory JSON-encode messages)."""
+    monkeypatch.setattr(config, "ENV", config.ENV)
+
+
 @pytest.fixture
 def anyio_backend():
     return 'asyncio'

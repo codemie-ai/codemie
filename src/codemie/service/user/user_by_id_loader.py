@@ -57,6 +57,17 @@ def user_from_rows(db_user: Any, projects: Iterable[Any], kbs: Iterable[Any]) ->
     )
 
 
+def user_lookup_from_rows(
+    db_user: Any, has_row: bool, memberships: Iterable[Any], *, kbs: Iterable[Any] = ()
+) -> UserLookup:
+    """The rule of ``load_user_by_id`` on rows already read: ``db_user`` is the ACTIVE users row (None when there is
+    none or it is inactive), ``has_row`` says a users row exists, active or not. ``kbs`` is empty for a caller whose
+    checks never read knowledge bases (the integration gateway's one read)."""
+    if db_user is not None:
+        return UserLookup(user_from_rows(db_user, memberships, kbs), has_row=True)
+    return UserLookup(None, has_row=has_row)
+
+
 def load_user_by_id(session, user_id: str) -> UserLookup:
     """Load a user by id."""
     from codemie.repository.user_kb_repository import user_kb_repository

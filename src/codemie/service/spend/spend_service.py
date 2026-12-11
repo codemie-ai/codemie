@@ -36,8 +36,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from codemie.configs import config, logger
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
@@ -52,10 +54,14 @@ from codemie.service.spend.ledger import (
     BudgetHolder,
     CliSpendRow,
     ComposedScope,
+    CopyMark,
     DimensionScope,
+    LedgerUsage,
     ReportFilter,
     RequestCost,
     SpendLedger,
+    UsageSoFar,
+    UsageState,
     bucket_starts,
 )
 from codemie.service.spend.ledger_registry import get_spend_ledger, ledger_coverage, ledgers_by_call_class
@@ -64,7 +70,19 @@ from codemie.service.spend.read_failures import record_read_failure
 from codemie.service.spend.spend_group import SpendGroup
 from codemie.service.spend.traffic_class import UNION_CLASSES, TrafficClass
 
-__all__ = ["SpendService", "spend_service"]
+__all__ = ["MarkRead", "SpendService", "spend_service"]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkRead:
+    """The uploader's copy mark as read across ledgers: found, not there, or not readable."""
+
+    state: Literal["present", "absent", "failed"]
+    mark: CopyMark | None = None
+
+
+_FAILED = MarkRead(state="failed")
+_ABSENT = MarkRead(state="absent")
 
 
 def _distinct_ledgers() -> list[SpendLedger]:
@@ -95,8 +113,44 @@ def _combined_cost(costs: Sequence[RequestCost | None]) -> RequestCost:
     if any(cost.is_pending for cost in costs):
         return RequestCost.pending()
     if settled:
-        return RequestCost.settled(sum(settled, Decimal("0")))
+        return RequestCost.settled(sum(settled, Decimal("0")), usage=_combined_usage(costs))
     return RequestCost.unavailable()
+
+
+def _combined_usage(costs: Sequence[RequestCost | None]) -> LedgerUsage | None:
+    """The token sums of the parts that carry any; a cache sum stays unset while no part reports it."""
+    parts = [cost.usage for cost in costs if cost is not None and cost.usage is not None]
+    if not parts:
+        return None
+
+    def total(values: list[int | None]) -> int | None:
+        reported = [value for value in values if value is not None]
+        return sum(reported) if reported else None
+
+    return LedgerUsage(
+        input_tokens=sum(part.input_tokens for part in parts),
+        output_tokens=sum(part.output_tokens for part in parts),
+        cache_read_input_tokens=total([part.cache_read_input_tokens for part in parts]),
+        cache_creation_input_tokens=total([part.cache_creation_input_tokens for part in parts]),
+    )
+
+
+def _combined_usage_so_far(parts: Sequence[UsageSoFar | None]) -> UsageSoFar:
+    """One request's provisional sums from each ledger's answer, `None` standing for a read that failed."""
+    # Combined the way `_combined_cost` combines a cost: a failed read is unknown and wins, while a
+    # ledger that *states* unavailable (Default, Noop: no per-request rows) adds nothing beside one
+    # that answered. The id is unavailable only when every ledger says so.
+    if any(part is None for part in parts):
+        return UsageSoFar.unavailable()
+    answered = [part for part in parts if part.state is not UsageState.UNAVAILABLE]
+    if not answered:
+        return UsageSoFar.unavailable()
+    rows = [part for part in answered if part.state is UsageState.ROWS]
+    if not rows:
+        return UsageSoFar.no_rows()
+    # The token sums reuse `_combined_usage`, which reads them off a cost; the figure is summed here.
+    usage = _combined_usage([RequestCost.settled(part.figure, usage=part.usage) for part in rows])
+    return UsageSoFar.rows(sum((part.figure for part in rows), Decimal("0")), usage)
 
 
 def _combined_groups(
@@ -620,6 +674,61 @@ class SpendService:
             request_id: _combined_cost(
                 [
                     None if answers is None else answers.get(request_id, RequestCost.unavailable())
+                    for answers in per_ledger
+                ]
+            )
+            for request_id in requested
+        }
+
+    async def copied_through(self) -> MarkRead:
+        """How far the uploader has copied, as the **lowest** mark of every ledger asked.
+
+        `present` carries the field-wise minimum (earliest `updated_at`, earliest `watermark`): a mark
+        is only as far along as its slowest ledger. A ledger holding no mark is not a failure and adds
+        nothing to the minimum; every ledger holding none is `absent`. Any ledger that raised makes the
+        whole read `failed`, because what that ledger has copied is unknown.
+        """
+        answers: list[CopyMark | MarkRead] = [
+            await self._ask(ledger, "copied_through", None, ledger.copied_through(), _FAILED)
+            for ledger in _distinct_ledgers()
+        ]
+        if any(answer is _FAILED for answer in answers):
+            return _FAILED
+        marks = [answer for answer in answers if isinstance(answer, CopyMark)]
+        if not marks:
+            return _ABSENT
+        return MarkRead(
+            state="present",
+            mark=CopyMark(
+                updated_at=min(mark.updated_at for mark in marks),
+                watermark=min(mark.watermark for mark in marks),
+            ),
+        )
+
+    async def usage_so_far(self, request_ids: Sequence[str]) -> dict[str, UsageSoFar]:
+        """Provisional sums of each request's rows so far, in one read per ledger per batch.
+
+        Each id is combined across ledgers the way `cost_for_request` combines one: a ledger that
+        failed its batch leaves every id of it unavailable; a stated unavailable (or an id a ledger
+        left out) adds nothing beside a ledger that answered; rows are summed, no rows anywhere is
+        `no_rows`, and every ledger unavailable is unavailable.
+        """
+        requested = list(dict.fromkeys(request_ids))
+        batch_size = max(1, config.SPEND_LEDGER_REQUEST_COST_BATCH_SIZE)
+        usages: dict[str, UsageSoFar] = {}
+        for start in range(0, len(requested), batch_size):
+            usages.update(await self._usage_so_far_batch(requested[start : start + batch_size]))
+        return usages
+
+    async def _usage_so_far_batch(self, requested: list[str]) -> dict[str, UsageSoFar]:
+        per_ledger: list[dict[str, UsageSoFar] | None] = [
+            await self._ask(ledger, "usage_so_far", None, ledger.usage_so_far(requested), None)
+            for ledger in _distinct_ledgers()
+        ]
+        return {
+            request_id: _combined_usage_so_far(
+                [
+                    None if answers is None else answers.get(request_id, UsageSoFar.unavailable())
                     for answers in per_ledger
                 ]
             )

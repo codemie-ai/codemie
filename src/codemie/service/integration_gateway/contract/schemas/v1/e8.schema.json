@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "e8.schema.json",
+  "title": "E8 route catalogue",
+  "$defs": {
+    "override": {
+      "type": "object",
+      "required": ["method", "path_pattern", "classification"],
+      "properties": {
+        "method": {"type": "string"},
+        "path_pattern": {"type": "string"},
+        "classification": {"const": "read"}
+      },
+      "additionalProperties": false
+    },
+    "names": {
+      "description": "Names a caller may not send, compared lower-case: header names and parameter or body field names.",
+      "type": "object",
+      "required": ["headers", "params"],
+      "properties": {
+        "headers": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9-]+$"}},
+        "params": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_.-]+$"}}
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "required": ["route_id", "listener", "prefix", "class"],
+      "properties": {
+        "route_id": {"type": "string", "minLength": 1},
+        "listener": {"enum": ["a-int", "a-llm"]},
+        "prefix": {"type": "string", "pattern": "^/(.*/)?$"},
+        "upstream_base": {"type": "string", "pattern": "^[^?#]*/$"},
+        "class": {"enum": ["integration", "llm"]}
+      },
+      "if": {"properties": {"class": {"const": "llm"}}},
+      "then": {"required": ["upstream_base"]},
+      "else": {"not": {"required": ["upstream_base"]}},
+      "additionalProperties": false
+    },
+    "path": {
+      "description": "One ordered path of a rule: its glob and path class. No path names a credential format.",
+      "type": "object",
+      "required": ["glob", "class"],
+      "properties": {
+        "glob": {"type": "string"},
+        "class": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "rule": {
+      "description": "`credential`: reads allow+credential, writes follow the write mode. `approval`: every request is a write. No rule names a host: public hosts are the customer config's `public_host_groups`.",
+      "type": "object",
+      "required": ["integration_type", "kind", "credential_class", "paths"],
+      "properties": {
+        "integration_type": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["credential", "approval"]},
+        "credential_class": {"type": "string", "minLength": 1},
+        "paths": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/path"}},
+        "classification_overrides": {"type": "array", "items": {"$ref": "#/$defs/override"}}
+      },
+      "additionalProperties": false
+    },
+    "catalogue": {
+      "type": "object",
+      "required": ["routes"],
+      "properties": {
+        "routes": {"type": "array", "items": {"$ref": "#/$defs/route"}},
+        "rules": {"type": "array", "items": {"$ref": "#/$defs/rule"}},
+        "method_overrides": {"$ref": "#/$defs/names"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "$ref": "#/$defs/catalogue"
+}

@@ -880,6 +880,7 @@ class TestAssistantMcpGovernance:
         mode.is_component_enabled.return_value = True
         existing = MagicMock(spec=Assistant)
         existing.project = "demo"
+        existing.codeminion = None
         user = MagicMock(spec=User)
         user.id = "u1"
         user.is_admin_or_maintainer = True
@@ -1710,6 +1711,7 @@ class TestUpdateAssistantReReview:
         a.marketplace_version = marketplace_version
         a.is_global = marketplace_status == "APPROVED"
         a.is_verified = marketplace_status == "APPROVED"
+        a.codeminion = None
         a.project = "test-project"
         a.context = []
         a.mcp_servers = []
@@ -2326,6 +2328,7 @@ class TestAssistantIconLocalizationWiring:
         existing = MagicMock(spec=Assistant)
         existing.project = "demo"
         existing.icon_url = "https://h/api/v1/files/STORED"
+        existing.codeminion = None
         # Unchanged from the request's own model: the selectability guard's "retained
         # selection" short-circuit applies, so this icon-focused test never has to care
         # about the real model catalog's current status for "gpt-4o".

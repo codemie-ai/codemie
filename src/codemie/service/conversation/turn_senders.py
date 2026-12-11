@@ -116,9 +116,10 @@ class TurnSender(Protocol):
         """Deliver ``message`` and return its turn's NDJSON lines; raise ``ExtendedHTTPException`` to refuse it."""
         ...
 
-    async def continue_after(self, outcome: DecideOutcome, context: DecisionContext) -> AsyncIterator[str]:
+    async def continue_after(self, outcome: DecideOutcome, context: DecisionContext) -> AsyncIterator[str] | None:
         """Continue the turn the decision's completed group paused (``outcome.group_complete``), for a first decision
-        and a same-action repeat alike, and return its NDJSON lines; the turn is started before it returns. Raise
+        and a same-action repeat alike, and return its NDJSON lines; the turn is started before it returns. None when
+        nothing streams here (the turn runs on without a stream of this response). Raise
         ``TurnRunning`` when a live turn holds the conversation, ``ExtendedHTTPException`` to refuse it."""
         ...
 
@@ -130,11 +131,28 @@ class TurnSender(Protocol):
 
 _SENDERS: dict[str, TurnSender] = {}
 _DEFAULT: list[TurnSender] = []
+_DECIDES_DURING_OWN_TURN: set[str] = set()
 
 
-def register(assistant_type: str, sender: TurnSender) -> None:
-    """Register (or replace) the sender of ``assistant_type``."""
+def register(assistant_type: str, sender: TurnSender, *, decides_during_own_turn: bool = False) -> None:
+    """Register (or replace) the sender of ``assistant_type``. ``decides_during_own_turn``: the source of that name
+    takes the decisions of its own running turn (``/decisions`` does not refuse them with 409 ``turn_running``)."""
     _SENDERS[assistant_type] = sender
+    if decides_during_own_turn:
+        _DECIDES_DURING_OWN_TURN.add(assistant_type)
+    else:
+        _DECIDES_DURING_OWN_TURN.discard(assistant_type)
+
+
+def allow_decisions_during_own_turn(source: str) -> None:
+    """Let the source of that name take the decisions of its own running turn, by source name alone (the name a
+    ``DecisionSource`` carries), whichever assistant type its sender is registered under."""
+    _DECIDES_DURING_OWN_TURN.add(source)
+
+
+def decides_during_own_turn(source: str | None) -> bool:
+    """Whether the source takes the decisions of its own running turn (registered with the flag)."""
+    return source in _DECIDES_DURING_OWN_TURN
 
 
 def set_default(sender: TurnSender) -> None:
