@@ -274,14 +274,17 @@ class _Checkouts:
 
     def __init__(self, engine) -> None:
         self.out = 0
+        self._lock = threading.Lock()  # the pool fires these from worker threads; a bare `+=` can lose an update
         event.listen(engine, "checkout", self._checkout)
         event.listen(engine, "checkin", self._checkin)
 
     def _checkout(self, *_args) -> None:
-        self.out += 1
+        with self._lock:
+            self.out += 1
 
     def _checkin(self, *_args) -> None:
-        self.out -= 1
+        with self._lock:
+            self.out -= 1
 
 
 async def test_claim_commits_the_consume_at_once_and_holds_no_connection(engine, sid, service) -> None:
@@ -549,6 +552,7 @@ async def _approve_the_write(engine, sid, service, decider) -> str:
     result, _ = await decider.decide(_write_request("req-0"))
     assert isinstance(result, Deny) and result.reason is DenyReason.APPROVAL_REQUIRED
     await decide(service, sid, result.approval_id, "allow", decided_by="admin-1")
+    await decider.aclose()  # drain the first decision's background work so it cannot hold a connection later
     return result.approval_id
 
 

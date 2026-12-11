@@ -251,7 +251,9 @@ async def test_read_uses_read_deadline(adapter, substrate_fake, substrate_settin
 
     await adapter.get("a")
 
-    assert 0 < seen[0] <= substrate_settings.read_deadline_s
+    # gRPC rounds the timeout up and the server clock is cached, so the remaining time can land a hair above the
+    # deadline; a strict `<=` flakes. The lower bound tells the read deadline apart from the mutation one.
+    assert substrate_settings.read_deadline_s - 2 < seen[0] <= substrate_settings.read_deadline_s + 1
 
 
 READ_CALLS = [
