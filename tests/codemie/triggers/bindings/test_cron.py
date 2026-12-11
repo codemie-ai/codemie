@@ -1038,7 +1038,8 @@ def test_create_cron_trigger_without_day_of_week_fires_daily():
 def test_tracked_run_sync_success(mock_run_cls, mock_repo_cls):
     mock_repo = mock_repo_cls.return_value
     mock_run = MagicMock(id="run-1")
-    mock_repo.create.return_value = mock_run
+    mock_repo.create_run_guarded.return_value = None
+    mock_run_cls.return_value = mock_run
 
     actor = MagicMock(return_value=None)
     _tracked_run_sync(actor, scheduler_id="sched-1", resource_id="res-1", payload=MagicMock())
@@ -1048,7 +1049,7 @@ def test_tracked_run_sync_success(mock_run_cls, mock_repo_cls):
     assert ctor_kwargs["scheduler_id"] == "sched-1"
     assert ctor_kwargs["status"] == "running"
     assert ctor_kwargs["input_data"] == {"resourceId": "res-1"}
-    mock_repo.create.assert_called_once()
+    mock_repo.create_run_guarded.assert_called_once()
 
     mock_repo.update.assert_called_once()
     update_fields = mock_repo.update.call_args[0][1]
@@ -1062,7 +1063,8 @@ def test_tracked_run_sync_success(mock_run_cls, mock_repo_cls):
 def test_tracked_run_sync_failure(mock_run_cls, mock_repo_cls):
     mock_repo = mock_repo_cls.return_value
     mock_run = MagicMock(id="run-2")
-    mock_repo.create.return_value = mock_run
+    mock_repo.create_run_guarded.return_value = None
+    mock_run_cls.return_value = mock_run
 
     actor = MagicMock(side_effect=RuntimeError("boom"))
     with pytest.raises(RuntimeError, match="boom"):
@@ -1078,7 +1080,8 @@ def test_tracked_run_sync_failure(mock_run_cls, mock_repo_cls):
 @patch("codemie.rest_api.models.scheduler_run.SchedulerRun")
 def test_tracked_run_sync_skipped_outcome_recorded_as_skipped(mock_run_cls, mock_repo_cls):
     mock_repo = mock_repo_cls.return_value
-    mock_repo.create.return_value = MagicMock(id="run-3")
+    mock_repo.create_run_guarded.return_value = None
+    mock_run_cls.return_value = MagicMock(id="run-3")
 
     actor = MagicMock(return_value={"status": "skipped", "reason": "lock held"})
     _tracked_run_sync(actor, scheduler_id="sched-3", payload=MagicMock())
@@ -1095,7 +1098,8 @@ def test_tracked_run_sync_skipped_outcome_recorded_as_skipped(mock_run_cls, mock
 @patch("codemie.rest_api.models.scheduler_run.SchedulerRun")
 def test_tracked_run_sync_failed_outcome_recorded_as_failed(mock_run_cls, mock_repo_cls):
     mock_repo = mock_repo_cls.return_value
-    mock_repo.create.return_value = MagicMock(id="run-3b")
+    mock_repo.create_run_guarded.return_value = None
+    mock_run_cls.return_value = MagicMock(id="run-3b")
 
     actor = MagicMock(return_value={"status": "failed", "reason": "no credentials"})
     _tracked_run_sync(actor, scheduler_id="sched-3b", payload=MagicMock())
@@ -1182,7 +1186,8 @@ def test_extract_datasource_metrics_swallows_db_errors(mock_index_cls):
 def test_tracked_run_sync_persists_metrics(mock_run_cls, mock_repo_cls, mock_extract):
     mock_repo = mock_repo_cls.return_value
     mock_run = MagicMock(id="run-4")
-    mock_repo.create.return_value = mock_run
+    mock_repo.create_run_guarded.return_value = None
+    mock_run_cls.return_value = mock_run
 
     _tracked_run_sync(MagicMock(), scheduler_id="sched-4", payload=MagicMock())
 
@@ -1474,6 +1479,7 @@ def _run_tracked(actor_attr, standalone, availability, scheduler_id="sched-1"):
         else patch.dict({}),
     ):
         cfg.STANDALONE = standalone
+        repo_cls.return_value.create_run_guarded.return_value = None  # None = row inserted, run admitted
         asyncio.run(_tracked_run(spy, scheduler_id, task="t"))
     return called, repo_cls.return_value, avail, log
 
@@ -1482,6 +1488,7 @@ def _run_tracked(actor_attr, standalone, availability, scheduler_id="sched-1"):
 def test_assistant_job_skipped_without_row_when_core_off(actor_attr):
     called, repo, _, log = _run_tracked(actor_attr, True, CORE_OFF)
     assert not called
+    repo.create_run_guarded.assert_not_called()
     repo.create.assert_not_called()
     log.warning.assert_called_once()
     args = log.warning.call_args[0]
@@ -1492,14 +1499,14 @@ def test_assistant_job_skipped_without_row_when_core_off(actor_attr):
 def test_datasource_actor_runs_when_core_off():
     called, repo, _, _ = _run_tracked(None, True, CORE_OFF)
     assert called
-    repo.create.assert_called_once()
+    repo.create_run_guarded.assert_called_once()
 
 
 @pytest.mark.parametrize("actor_attr", ["invoke_assistant", "invoke_workflow"])
 def test_core_actor_runs_when_core_on(actor_attr):
     called, repo, _, _ = _run_tracked(actor_attr, True, CORE_ON)
     assert called
-    repo.create.assert_called_once()
+    repo.create_run_guarded.assert_called_once()
 
 
 def test_core_actor_runs_without_consulting_core_when_not_standalone():

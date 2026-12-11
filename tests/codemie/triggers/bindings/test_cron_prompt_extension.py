@@ -119,7 +119,7 @@ class TestCronPromptExtension:
         assert result["prompt"] == "Do it"
 
     @patch('codemie.triggers.bindings.cron.validate_assistant')
-    @patch('codemie.triggers.bindings.cron.config')
+    @patch('codemie.triggers.bindings.run_input.config')
     def test_valid_setting_with_long_prompt_truncation(
         self, mock_config, mock_validate_assistant, cron_instance, mock_setting_with_long_prompt
     ):
@@ -127,7 +127,7 @@ class TestCronPromptExtension:
         mock_validate_assistant.return_value = MagicMock(name="Test Assistant")
         mock_config.SCHEDULER_PROMPT_SIZE_LIMIT = 4000
 
-        with patch('codemie.triggers.bindings.cron.logger') as mock_logger:
+        with patch('codemie.triggers.bindings.run_input.logger') as mock_logger:
             result = cron_instance._Cron__valid_setting(mock_setting_with_long_prompt)
 
             assert result is not False

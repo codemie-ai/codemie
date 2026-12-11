@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from codemie.triggers.bindings import cron_project_guard
-from codemie.triggers.bindings.cron import _run_unless_owner_inactive, _tracked_run, _tracked_run_sync
+from codemie.triggers.bindings.cron import _tracked_run, _tracked_run_sync
 
 _REAL_PROJECT_MISMATCH = cron_project_guard.project_mismatch
 _SETTINGS = "codemie.rest_api.models.settings.Settings.get_by_id"
@@ -51,7 +51,7 @@ def run_repo():
         patch("codemie.rest_api.models.scheduler_run.SchedulerRun"),
     ):
         repo = mock_repo_cls.return_value
-        repo.create.return_value = MagicMock(id="run-1")
+        repo.create_run_guarded.return_value = None
         yield repo
 
 
@@ -216,54 +216,4 @@ def test_datasource_run_tolerates_a_mock_payload(run_repo, scheduler_setting, lo
     with patch(_DATASOURCE_CHECK, return_value=False):
         _tracked_run_sync(actor, scheduler_id="sched-2", resource_id="sched-2", payload=MagicMock())
 
-    actor.assert_not_called()
-
-
-def test_untracked_run_is_blocked_when_target_left_scheduler_project(scheduler_setting, log):
-    actor = MagicMock()
-
-    with patch(_DATASOURCE_CHECK, return_value=False):
-        result = _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=_payload())
-
-    assert result is None
-    actor.assert_not_called()
-    log.error.assert_called_once()
-
-
-def test_untracked_run_goes_ahead_when_target_in_scheduler_project(scheduler_setting, log):
-    actor = MagicMock(return_value="done")
-    payload = _payload()
-
-    with patch(_DATASOURCE_CHECK, return_value=True):
-        result = _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=payload)
-
-    assert result == "done"
-    actor.assert_called_once_with(payload=payload)
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [MagicMock(index_info=None), MagicMock(index_info=MagicMock(id=None))],
-    ids=["no-index-info", "no-index-id"],
-)
-def test_untracked_run_is_blocked_without_a_target_id(scheduler_setting, log, payload):
-    actor = MagicMock()
-
-    assert _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=payload) is None
-    actor.assert_not_called()
-
-
-def test_untracked_run_is_blocked_when_scheduler_setting_is_missing(log):
-    actor = MagicMock()
-
-    with patch(_SETTINGS, side_effect=KeyError("gone")):
-        assert _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=_payload()) is None
-    actor.assert_not_called()
-
-
-def test_untracked_run_is_blocked_when_datasource_is_missing(scheduler_setting, log):
-    actor = MagicMock()
-
-    with patch(_DATASOURCE_CHECK, return_value=None):
-        assert _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=_payload()) is None
     actor.assert_not_called()

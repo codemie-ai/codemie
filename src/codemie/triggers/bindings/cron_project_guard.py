@@ -61,13 +61,15 @@ def project_mismatch(scheduler_id: str, resource_type: str, resource_id: str | N
     return True
 
 
-def skipped_for_project_mismatch(repo, run, started_at: datetime, resource_type: str, resource_id: str | None) -> bool:
+def skipped_for_project_mismatch(  # noqa: PLR0913 - run_id and scheduler_id are separate: a manual run has no SchedulerRun object here
+    repo, run_id: str, scheduler_id: str, started_at: datetime, resource_type: str, resource_id: str | None
+) -> bool:
     """Record the run as skipped when its target is not in the scheduler's project, checked at every run."""
-    if not project_mismatch(run.scheduler_id, resource_type, resource_id):
+    if not project_mismatch(scheduler_id, resource_type, resource_id):
         return False
     finished_at = datetime.now(UTC)
     repo.update(
-        run.id,
+        run_id,
         {
             "status": "skipped",
             "finished_at": finished_at,

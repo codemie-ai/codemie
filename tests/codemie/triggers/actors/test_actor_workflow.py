@@ -131,3 +131,21 @@ async def test_invoke_workflow_snapshot_stores_cost_with_its_flags(
     result = await invoke_workflow(workflow_id=WORKFLOW_ID, user_id=USER_ID, job_id=JOB_ID)
 
     assert result["metrics"] == {"inputTokens": 10, "outputTokens": 5, **expected_money}
+
+
+@pytest.mark.asyncio
+async def test_invoke_workflow_http_status_error_returns_failure_marker(httpx_mock, mock_bind_key, mock_logger) -> None:
+    httpx_mock.add_response(method="POST", url=URL, status_code=403)
+
+    result = await invoke_workflow(workflow_id=WORKFLOW_ID, user_id=USER_ID, job_id=JOB_ID)
+
+    assert result == {"status": "failed", "reason": "Failed to invoke workflow: HTTP 403"}
+
+
+@pytest.mark.asyncio
+async def test_invoke_workflow_request_error_returns_failure_marker(httpx_mock, mock_bind_key, mock_logger) -> None:
+    httpx_mock.add_exception(httpx.ReadTimeout("The request timed out"))
+
+    result = await invoke_workflow(workflow_id=WORKFLOW_ID, user_id=USER_ID, job_id=JOB_ID)
+
+    assert result == {"status": "failed", "reason": "Failed to invoke workflow: ReadTimeout"}

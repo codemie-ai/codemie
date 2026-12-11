@@ -22,12 +22,13 @@ from codemie.configs import logger
 from codemie.core.workflow_models import CreateWorkflowExecutionRequest
 from codemie.rest_api.models.scheduler_run import RunMetrics
 from codemie.rest_api.security.authentication import sign_internal_request
+from codemie.triggers.actor_outcomes import ActorOutcome, InvocationResult
 from codemie.triggers.config import BASE_API_URL
 
 
 async def invoke_workflow(
     workflow_id: str, user_id: str, job_id: str, task: Optional[str] = "Do it", url: str = BASE_API_URL
-):
+) -> InvocationResult | ActorOutcome | None:
     """Invoke workflow"""
     try:
         headers = {
@@ -51,7 +52,7 @@ async def invoke_workflow(
         except Exception:
             logger.warning('Could not parse workflow response body as JSON. job_id: %s', job_id)
             return None
-        result: dict = {}
+        result: InvocationResult = {}
         if body.get("execution_id"):
             result["resource_execution_id"] = body["execution_id"]
         tokens = body.get("tokens_usage") or {}
@@ -68,3 +69,6 @@ async def invoke_workflow(
         return result or None
     except (httpx.HTTPError, httpx.InvalidURL) as e:
         logger.error('Failed to invoke workflow. job_id: %s, workflow_id: %s, error: %s', job_id, workflow_id, str(e))
+        status_code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+        reason = f"HTTP {status_code}" if status_code else type(e).__name__
+        return {"status": "failed", "reason": f"Failed to invoke workflow: {reason}"}

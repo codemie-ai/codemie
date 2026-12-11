@@ -295,6 +295,10 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
         # this form is more consistent with the sibling child-delete pattern.
         session.exec(sql_delete(cls).where(cls.execution_id.in_(execution_ids)))
 
+    def is_active(self) -> bool:
+        """True while the execution has not started yet or is still running."""
+        return self.overall_status in (WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.NOT_STARTED)
+
     def is_owned_by(self, user: User):
         return self.created_by.user_id == user.id
 

@@ -28461,6 +28461,34 @@
         "title": "RunMetrics",
         "type": "object"
       },
+      "RunNowResponse": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "startedAt": {
+            "title": "Startedat",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "trigger": {
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "trigger",
+          "startedAt"
+        ],
+        "title": "RunNowResponse",
+        "type": "object"
+      },
       "RunResult": {
         "properties": {
           "available": {
@@ -86967,6 +86995,56 @@
           }
         ],
         "summary": "Patch Scheduler",
+        "tags": [
+          "Schedulers"
+        ]
+      }
+    },
+    "/v1/schedulers/{scheduler_id}/run": {
+      "post": {
+        "operationId": "run_scheduler_now_v1_schedulers__scheduler_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scheduler_id",
+            "required": true,
+            "schema": {
+              "title": "Scheduler Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunNowResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Run Scheduler Now",
         "tags": [
           "Schedulers"
         ]

@@ -33,7 +33,8 @@ from codemie.clients.postgres import PostgresClient
 from codemie.configs import logger
 from codemie.configs.config import config
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.settings import CredentialValues, Settings, SettingType
+from codemie.rest_api.models.settings import CredentialValues, ProjectSetting, Settings, SettingType, UserSetting
+from codemie.rest_api.security.user import User
 from codemie.service.settings.base_settings import BaseSettingsService
 from codemie.triggers.bindings.cron_stagger import RESOURCE_TYPE_DATASOURCE, stagger_cron
 from codemie_tools.base.models import CredentialTypes
@@ -588,14 +589,36 @@ class SchedulerSettingsService(BaseSettingsService):
             params["caller_id"] = str(user.id)
 
     @staticmethod
+    def _visible_project_names(user: User) -> list[str] | None:
+        """The single visibility rule: None means every project (admin/maintainer), else the member projects."""
+        return None if user.is_admin_or_maintainer else list(user.project_names)
+
+    @staticmethod
+    def get_scheduler_for_run(scheduler_id: str, user: User) -> Settings | None:
+        """Return the SCHEDULER setting if the caller may run it now, else None.
+
+        Visible is not the same as runnable: a run executes under the owner's identity, so a personal
+        scheduler is owner-only (admins included), while a project scheduler follows the list
+        visibility (`_visible_project_names`). The denial stays an indistinguishable 404.
+        """
+        setting = Settings.find_by_id(scheduler_id)
+        if setting is None or setting.credential_type != CredentialTypes.SCHEDULER:
+            return None
+        if setting.setting_type == SettingType.USER:
+            return setting if UserSetting(setting).is_owned_by(user) else None
+        if user.is_admin_or_maintainer or ProjectSetting(setting).is_shared_with(user):
+            return setting
+        return None
+
+    @staticmethod
     def _build_list_filters(
         project_ids, resource_type, resource_ids, search, status, last_run_status, owner_type=None, user=None
     ):
         conditions = ["s.credential_type = 'SCHEDULER'"]
         params: dict = {}
 
-        if user is not None and not user.is_admin_or_maintainer:
-            project_names = list(user.project_names)
+        project_names = SchedulerSettingsService._visible_project_names(user) if user is not None else None
+        if project_names is not None:
             if not project_names:
                 conditions.append("1=0")
             else:

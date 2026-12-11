@@ -571,6 +571,8 @@ class Config(BaseSettings):
     STALE_INDEXING_WATCHDOG_ENABLED: bool = False
     SCHEDULER_PROMPT_SIZE_LIMIT: int = 4000
     CRON_SCHEDULER_MAX_WORKERS: int = 20
+    SCHEDULER_RUN_QUEUED_TIMEOUT: int = 900  # seconds; unclaimed manual run is failed after this
+    SCHEDULER_RUN_MAX_DURATION: int = 21600  # seconds; any running run is failed after this
 
     ACTIVITY_EVENTS_ENABLED: bool = False
     ACTIVITY_EVENTS_RETENTION_DAYS: int = 90

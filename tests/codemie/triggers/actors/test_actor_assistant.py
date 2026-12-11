@@ -157,6 +157,39 @@ async def test_invoke_assistant_http_status_error_no_delete(httpx_mock, mocker):
 
 
 @pytest.mark.asyncio
+async def test_invoke_assistant_http_status_error_returns_failure_marker(httpx_mock, mocker):
+    mocker.patch('codemie.triggers.actors.assistant.sign_internal_request', return_value=_MOCK_SIGN_HEADERS)
+    mocker.patch(
+        'codemie.triggers.actors.assistant.create_conversation', new_callable=AsyncMock, return_value=_CONVERSATION_ID
+    )
+    httpx_mock.add_response(method='POST', url=_POST_URL, status_code=401)
+
+    result = await invoke_assistant(
+        assistant_id=_ASSISTANT_ID, user_id=_USER_ID, job_id=_JOB_ID, task='t', url=_ASSISTANT_URL
+    )
+
+    assert result == {"status": "failed", "reason": "Failed to invoke assistant: HTTP 401"}
+
+
+@pytest.mark.asyncio
+async def test_invoke_assistant_connect_error_returns_failure_marker(httpx_mock, mocker):
+    import httpx as httpx_lib
+
+    mocker.patch('codemie.triggers.actors.assistant.sign_internal_request', return_value=_MOCK_SIGN_HEADERS)
+    mocker.patch(
+        'codemie.triggers.actors.assistant.create_conversation', new_callable=AsyncMock, return_value=_CONVERSATION_ID
+    )
+    mocker.patch('codemie.triggers.actors.assistant.save_error_history_turn', new_callable=AsyncMock)
+    httpx_mock.add_exception(httpx_lib.ConnectError('refused'), method='POST', url=_POST_URL)
+
+    result = await invoke_assistant(
+        assistant_id=_ASSISTANT_ID, user_id=_USER_ID, job_id=_JOB_ID, task='t', url=_ASSISTANT_URL
+    )
+
+    assert result == {"status": "failed", "reason": "Failed to invoke assistant: ConnectError"}
+
+
+@pytest.mark.asyncio
 async def test_invoke_assistant_connect_error_persists_error_turn(httpx_mock, mocker):
     import httpx as httpx_lib
 

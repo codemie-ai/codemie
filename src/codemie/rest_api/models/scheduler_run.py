@@ -117,6 +117,13 @@ class SchedulerRunListItem(BaseModel):
     error: Optional[dict[str, Any]] = None
 
 
+class RunNowResponse(BaseModel):
+    id: str
+    status: str
+    trigger: str
+    startedAt: str
+
+
 class SchedulerRunsPaginatedResponse(BaseModel):
     items: list[SchedulerRunListItem]
     pagination: PaginationData

@@ -26,6 +26,10 @@ from codemie.service.security.tms_token_store import TMSTokenStore
 from codemie.service.security.token_exchange_service import TokenExchangeService
 
 mcp_auth = pytest.importorskip("codemie_enterprise.mcp_auth")
+# Other tests register a stub `codemie_enterprise.mcp_auth` at collection time when the real
+# package is absent (tms_stub.install_tms_stub_for_import), which satisfies importorskip.
+if not hasattr(mcp_auth, "MockTokenManagementSystem"):
+    pytest.skip("codemie_enterprise.mcp_auth is a test stub, not the real package", allow_module_level=True)
 
 pytestmark = pytest.mark.enterprise
 

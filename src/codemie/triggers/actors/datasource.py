@@ -46,6 +46,7 @@ from codemie.datasource.sharepoint.sharepoint_datasource_processor import (
 from codemie.rest_api.models.settings import SharePointCredentials
 from codemie.datasource.xray.xray_datasource_processor import XrayDatasourceProcessor
 from codemie.service.settings.settings import SettingsService
+from codemie.triggers.actor_outcomes import ActorOutcome
 from codemie.triggers.bindings.utils import resolve_trigger_user
 from codemie.triggers.job_lock import reindex_outcome, with_datasource_job_lock
 from codemie.triggers.trigger_models import (
@@ -72,7 +73,7 @@ REINDEX_SUCCESS_MSG = (
 
 
 @with_datasource_job_lock
-def reindex_code(payload: CodeReindexTask):
+def reindex_code(payload: CodeReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for a code datasource.
 
@@ -124,7 +125,7 @@ def reindex_code(payload: CodeReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_svn(payload: SVNReindexTask):
+def reindex_svn(payload: SVNReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for an SVN datasource.
 
@@ -173,7 +174,7 @@ def reindex_svn(payload: SVNReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_jira(payload: JiraReindexTask):
+def reindex_jira(payload: JiraReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for a Jira datasource.
 
@@ -233,7 +234,7 @@ def reindex_jira(payload: JiraReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_confluence(payload: ConfluenceReindexTask):
+def reindex_confluence(payload: ConfluenceReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for a Confluence datasource.
 
@@ -312,7 +313,7 @@ def reindex_confluence(payload: ConfluenceReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_google(payload: GoogleReindexTask):
+def reindex_google(payload: GoogleReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for a Google Docs datasource.
 
@@ -370,7 +371,7 @@ def reindex_google(payload: GoogleReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_git_faq(payload: GitFaqReindexTask):
+def reindex_git_faq(payload: GitFaqReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for a Git FAQ datasource.
 
@@ -433,7 +434,7 @@ def reindex_git_faq(payload: GitFaqReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_azure_devops_wiki(payload: AzureDevOpsWikiReindexTask):
+def reindex_azure_devops_wiki(payload: AzureDevOpsWikiReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for an Azure DevOps Wiki datasource.
 
@@ -510,7 +511,7 @@ def reindex_azure_devops_wiki(payload: AzureDevOpsWikiReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_azure_devops_work_item(payload: AzureDevOpsWorkItemReindexTask):
+def reindex_azure_devops_work_item(payload: AzureDevOpsWorkItemReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for an Azure DevOps Work Items datasource.
 
@@ -584,7 +585,7 @@ def reindex_azure_devops_work_item(payload: AzureDevOpsWorkItemReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_xray(payload: XrayReindexTask):
+def reindex_xray(payload: XrayReindexTask) -> ActorOutcome | None:
     """Initiates the reindexing process for an Xray datasource."""
     IndexInfo.stamp_reindex_triggered_at(payload.index_info.id)
 
@@ -643,7 +644,7 @@ def _skip_sharepoint_reindex(payload: SharePointReindexTask, reason: str):
 
 
 @with_datasource_job_lock
-def reindex_sharepoint(payload: SharePointReindexTask):
+def reindex_sharepoint(payload: SharePointReindexTask) -> ActorOutcome | None:
     """Initiates the reindexing process for a SharePoint datasource."""
     IndexInfo.stamp_reindex_triggered_at(payload.index_info.id)
 
@@ -739,7 +740,7 @@ def reindex_sharepoint(payload: SharePointReindexTask):
 
 
 @with_datasource_job_lock
-def reindex_xwiki(payload: XWikiReindexTask):
+def reindex_xwiki(payload: XWikiReindexTask) -> ActorOutcome | None:
     """
     Initiates the reindexing process for an xWiki datasource.
 

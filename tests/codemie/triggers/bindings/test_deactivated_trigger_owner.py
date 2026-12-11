@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from codemie.triggers.bindings import utils
-from codemie.triggers.bindings.cron import _run_unless_owner_inactive, _tracked_run, _tracked_run_sync
+from codemie.triggers.bindings.cron import _tracked_run, _tracked_run_sync
 from codemie.triggers.bindings.webhook import WebhookService
 
 _REPO = "codemie.repository.user_repository.user_repository"
@@ -109,10 +109,11 @@ def test_is_trigger_owner_active_outside_local(user_lookup, active, existing, ex
 def run_repo():
     with (
         patch("codemie.repository.scheduler_run_repository.SchedulerRunRepository") as mock_repo_cls,
-        patch("codemie.rest_api.models.scheduler_run.SchedulerRun"),
+        patch("codemie.rest_api.models.scheduler_run.SchedulerRun") as mock_run_cls,
     ):
         repo = mock_repo_cls.return_value
-        repo.create.return_value = MagicMock(id="run-1")
+        repo.create_run_guarded.return_value = None
+        mock_run_cls.return_value = MagicMock(id="run-1")
         yield repo
 
 
@@ -256,24 +257,6 @@ def test_webhook_of_deactivated_owner_is_acked_without_dispatch(resource_type):
     metric = monitoring.send_webhook_invocation_metric.call_args.kwargs
     assert metric["success"] is False
     assert metric["additional_attributes"] == {"error_cause": "owner_not_active"}
-
-
-@pytest.mark.parametrize("runs", [False, True], ids=["inactive", "active"])
-def test_scheduled_git_faq_run_checks_its_owner(runs):
-    actor = MagicMock()
-    payload = MagicMock()
-    payload.user.id = "owner-1"
-    owner = MagicMock(id="owner-1")
-
-    with patch("codemie.triggers.bindings.cron.resolve_trigger_user", return_value=owner if runs else None) as resolve:
-        _run_unless_owner_inactive(actor, scheduler_id="sched-3", payload=payload)
-
-    resolve.assert_called_once_with("owner-1")
-    if runs:
-        payload.model_copy.assert_called_once_with(update={"user": owner})
-        actor.assert_called_once_with(payload=payload.model_copy.return_value)
-    else:
-        actor.assert_not_called()
 
 
 def test_datasource_scheduler_of_inactive_owner_is_not_scheduled():

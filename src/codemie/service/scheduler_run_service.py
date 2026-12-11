@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import datetime, UTC
 from typing import Any
 
 from codemie.core.event_loop import run_coroutine_blocking
@@ -29,7 +31,9 @@ from codemie.rest_api.models.scheduler_run import (
     SchedulerRunDetail,
     SchedulerRunStats,
 )
+from codemie.rest_api.models.settings import Settings
 from codemie.rest_api.routers.utils import raise_conflict, raise_not_found
+from codemie.rest_api.security.user import User
 
 
 class SchedulerRunService:
@@ -55,6 +59,66 @@ class SchedulerRunService:
             raise_not_found(run_id, "SchedulerRun")
         if guard == "running":
             raise_conflict("Cannot delete a run with status 'running'")
+
+    def run_now(self, scheduler_id: str, user: User) -> SchedulerRun:
+        """Record a manual run for the leader's cron watcher to claim and execute."""
+        from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+
+        # Missing, wrong type and not-visible must be indistinguishable to the caller.
+        setting = SchedulerSettingsService.get_scheduler_for_run(scheduler_id, user)
+        if setting is None:
+            raise_not_found(scheduler_id, "Scheduler")
+
+        if not SchedulerSettingsService._get_cred_value(setting, "is_enabled"):
+            raise_conflict("Scheduler is disabled")
+
+        input_data = self._manual_input(setting, scheduler_id)
+        run = SchedulerRun(
+            scheduler_id=scheduler_id,
+            status="running",
+            trigger="manual",
+            started_at=datetime.now(UTC),
+            input_data={**input_data, "triggeredBy": {"id": user.id, "name": user.full_name}},
+        )
+        if message := self._repo.create_run_guarded(run, self._datasource_conflict_check(setting)):
+            raise_conflict(message)
+        return run
+
+    @staticmethod
+    def _manual_input(setting: Settings, scheduler_id: str) -> dict:
+        """The run input, built by the same rules as a scheduled run of this scheduler."""
+        from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+        from codemie.triggers.bindings.run_input import build_run_input, normalize_prompt
+
+        _gcv = SchedulerSettingsService._get_cred_value
+        resource_type = (_gcv(setting, "resource_type") or "").lower()
+        resource_id = _gcv(setting, "resource_id")
+        task = normalize_prompt(_gcv(setting, "prompt"), setting.id)
+        if resource_type == "assistant":
+            return build_run_input(task=task, assistant_id=resource_id) or {}
+        if resource_type == "workflow":
+            return build_run_input(task=task, workflow_id=resource_id) or {}
+        return build_run_input(resource_id=scheduler_id) or {}
+
+    @staticmethod
+    def _datasource_conflict_check(setting: Settings) -> Callable[[], str | None] | None:
+        """For a datasource scheduler, a guard re-checked under the repository lock; None for other types."""
+        from codemie.rest_api.models.index import IndexInfo
+        from codemie.service.settings.scheduler_settings_service import SchedulerSettingsService
+
+        _gcv = SchedulerSettingsService._get_cred_value
+        if (_gcv(setting, "resource_type") or "").lower() in ("assistant", "workflow"):
+            return None
+        resource_id = _gcv(setting, "resource_id")
+
+        def extra_conflict() -> str | None:
+            # re-read under the repository lock so the check is as fresh as the insert
+            info = IndexInfo.find_by_id(resource_id) if resource_id else None
+            if info is not None and not info.completed and not info.error:
+                return "Datasource is being indexed"
+            return None
+
+        return extra_conflict
 
     def get_logs(self, run_id: str, page: int = 0, per_page: int = 50) -> tuple[list[dict], int]:
         self.get_run(run_id)  # raises 404 if missing
@@ -152,10 +216,12 @@ class SchedulerRunService:
     def _build_logs(run: SchedulerRun) -> list[LogEntry]:
         logs = [LogEntry(**entry) for entry in (run.logs or [])]
         if run.error_data:
-            error_ts = run.finished_at.isoformat() if run.finished_at else run.started_at.isoformat()
+            error_ts = run.finished_at or run.started_at
+            if error_ts.tzinfo is None:  # the DB column is naive and holds UTC; the lifecycle entries carry +00:00
+                error_ts = error_ts.replace(tzinfo=UTC)
             logs.append(
                 LogEntry(
-                    timestamp=error_ts,
+                    timestamp=error_ts.isoformat(),
                     level="ERROR",
                     message=run.error_data.get("message", "Unknown error"),
                     step=run.error_data.get("type"),

@@ -95,7 +95,7 @@ class TestWebhookDispatch:
 class TestCronScheduling:
     def test_faq_type_schedules_reindex_git_faq_job(self):
         """The cron binder must create a job for knowledge_base_git_faq instead of the log-only no-op."""
-        from codemie.triggers.bindings.cron import Cron
+        from codemie.triggers.bindings.cron import Cron, _tracked_run_sync
 
         index = make_faq_index()
         scheduler = MagicMock()
@@ -115,7 +115,9 @@ class TestCronScheduling:
         assert result is scheduler.add_job.return_value
         scheduler.add_job.assert_called_once()
         job_kwargs = scheduler.add_job.call_args.kwargs["kwargs"]
+        assert scheduler.add_job.call_args.args[0] is _tracked_run_sync
         assert job_kwargs["actor_fn"] is mock_reindex
+        assert job_kwargs["resource_id"] == "job-id"
         assert isinstance(job_kwargs["payload"], GitFaqReindexTask)
 
 

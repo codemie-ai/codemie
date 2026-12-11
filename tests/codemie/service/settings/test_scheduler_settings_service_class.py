@@ -673,3 +673,64 @@ def test_build_list_filters_no_owner_type_without_user_adds_no_owner_condition()
     )
     assert not any("s.user_id" in c or "s.setting_type" in c for c in conditions)
     assert "caller_id" not in params
+
+
+# ===================== get_scheduler_for_run follows the list visibility rule =====================
+
+
+def _scheduler_setting(project_name="proj-a"):
+    from codemie_tools.base.models import CredentialTypes
+
+    setting = Mock()
+    setting.credential_type = CredentialTypes.SCHEDULER
+    setting.project_name = project_name
+    return setting
+
+
+@pytest.mark.parametrize(
+    "is_admin, project_names, setting_project, visible",
+    [
+        (True, [], "proj-a", True),
+        (False, ["proj-a"], "proj-a", True),
+        (False, ["proj-b"], "proj-a", False),
+        (False, [], "proj-a", False),
+    ],
+)
+def test_get_scheduler_for_run_matches_list_filter_scope(is_admin, project_names, setting_project, visible):
+    """The run path and the list path must agree for the same user and project."""
+    user = _make_user(is_admin=is_admin, project_names=project_names)
+    with patch(
+        "codemie.service.settings.scheduler_settings_service.Settings.find_by_id",
+        return_value=_scheduler_setting(setting_project),
+    ):
+        result = SchedulerSettingsService.get_scheduler_for_run("s1", user)
+    assert (result is not None) is visible
+
+    conditions, params = SchedulerSettingsService._build_list_filters(None, None, None, None, None, None, user=user)
+    scope = SchedulerSettingsService._visible_project_names(user)
+    if is_admin:
+        assert scope is None
+        assert not any("project_names" in c for c in conditions)
+    else:
+        assert scope == project_names
+        assert ("1=0" in conditions) if not project_names else (params["project_names"] == project_names)
+
+
+@pytest.mark.parametrize(
+    "is_admin, caller_id, owner_id, visible",
+    [
+        (False, "u1", "u1", True),
+        (False, "u1", "u2", False),  # same project, someone else's personal scheduler
+        (True, "u1", "u2", False),  # admins see it in the list but a run uses the owner's identity
+    ],
+)
+def test_get_scheduler_for_run_user_scope_is_owner_only(is_admin, caller_id, owner_id, visible):
+    from codemie.rest_api.models.settings import SettingType
+
+    user = _make_user(is_admin=is_admin, project_names=["proj-a"])
+    user.id = caller_id
+    setting = _scheduler_setting("proj-a")
+    setting.setting_type = SettingType.USER
+    setting.user_id = owner_id
+    with patch("codemie.service.settings.scheduler_settings_service.Settings.find_by_id", return_value=setting):
+        assert (SchedulerSettingsService.get_scheduler_for_run("s1", user) is not None) is visible

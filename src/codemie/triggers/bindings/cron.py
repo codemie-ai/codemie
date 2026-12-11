@@ -18,8 +18,9 @@ import asyncio
 import platform
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
-from typing import Dict, Optional
+from datetime import datetime, UTC
+from typing import TYPE_CHECKING, Any, Dict, Optional
+from collections.abc import Callable
 from croniter import croniter
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 from apscheduler.executors.asyncio import AsyncIOExecutor
@@ -41,6 +42,7 @@ from codemie_tools.base.models import CredentialTypes
 from codemie.rest_api.models.settings import Settings
 from codemie.service.constants import FullDatasourceTypes
 from codemie.service.settings.base_settings import SearchFields
+from codemie.triggers.actor_outcomes import ActorOutcome
 from codemie.triggers.actors.assistant import invoke_assistant
 from codemie.datasource.datasources_config import STORAGE_CONFIG
 from codemie.triggers.actors.datasource import (
@@ -58,6 +60,15 @@ from codemie.triggers.actors.datasource import (
     resume_stale_datasource,
 )
 from codemie.triggers.actors.workflow import invoke_workflow
+from codemie.triggers.bindings import manual_runs
+from codemie.triggers.bindings.run_input import DEFAULT_TASK_PROMPT, build_run_input, normalize_prompt
+from codemie.triggers.bindings.run_tracking import (
+    AsyncActor,
+    completion_fields,
+    in_flight,
+    in_flight_run_ids,
+    run_logs,
+)
 from codemie.triggers.bindings.cache_manager import CacheManager
 from codemie.triggers.bindings.utils import (
     is_trigger_owner_active,
@@ -81,8 +92,9 @@ from codemie.triggers.trigger_models import (
     XrayReindexTask,
 )
 
-# Constants
-DEFAULT_TASK_PROMPT = "Do it"
+if TYPE_CHECKING:
+    from codemie.repository.scheduler_run_repository import SchedulerRunRepository
+    from codemie.rest_api.models.scheduler_run import SchedulerRun
 
 
 def _skipped_for_disabled_core(actor_fn, scheduler_id: str) -> bool:
@@ -102,19 +114,12 @@ def _skipped_for_disabled_core(actor_fn, scheduler_id: str) -> bool:
     return True
 
 
-def _scheduled_input_data(kwargs: dict) -> dict:
-    input_data: dict = {}
-    if kwargs.get("task"):
-        input_data["task"] = kwargs["task"]
-    if kwargs.get("assistant_id"):
-        input_data["assistantId"] = kwargs["assistant_id"]
-    elif kwargs.get("workflow_id"):
-        input_data["workflowId"] = kwargs["workflow_id"]
-    return input_data
+async def _tracked_run(actor_fn: AsyncActor, scheduler_id: str, run_id: str | None = None, **kwargs: Any) -> None:
+    """Wrap a scheduler actor with SchedulerRun persistence.
 
-
-async def _tracked_run(actor_fn, scheduler_id: str, **kwargs):
-    """Wrap a scheduler actor with SchedulerRun persistence."""
+    With run_id the manual run row already exists (created by "Run now"), so it is updated in
+    place and its input_data is left alone.
+    """
     from codemie.repository.scheduler_run_repository import SchedulerRunRepository
     from codemie.rest_api.models.scheduler_run import SchedulerRun
 
@@ -122,75 +127,90 @@ async def _tracked_run(actor_fn, scheduler_id: str, **kwargs):
         return
 
     # CR-009: use timezone-aware UTC datetimes; datetime.utcnow() is deprecated in Python 3.12+
-    started_at = datetime.now(timezone.utc)
-    input_data = _scheduled_input_data(kwargs)
-    run = SchedulerRun(
-        scheduler_id=scheduler_id,
-        status="running",
-        trigger="scheduled",
-        started_at=started_at,
-        input_data=input_data or None,
-    )
+    started_at = datetime.now(UTC)
     repo = SchedulerRunRepository()
-    run = repo.create(run)
-
-    if _skipped_for_inactive_owner(repo, run, started_at, scheduler_id, kwargs.get("user_id")):
-        return None
-
-    # Each scheduled job targets exactly one of these: an assistant job sets assistant_id, a workflow job workflow_id.
-    if kwargs.get("assistant_id"):
-        resource_type, resource_id = ResourceType.ASSISTANT.value, kwargs["assistant_id"]
-    else:
-        resource_type, resource_id = ResourceType.WORKFLOW.value, kwargs.get("workflow_id")
-    if project_guard.skipped_for_project_mismatch(repo, run, started_at, resource_type, resource_id):
-        return None
-
-    try:
-        # CR-003: capture retval so conversation_id and resource_execution_id can be persisted
-        retval = await actor_fn(**kwargs)
-        finished_at = datetime.now(timezone.utc)
-        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
-        update_fields: dict = {"status": "completed", "finished_at": finished_at, "duration_ms": duration_ms}
-        if isinstance(retval, dict):
-            if retval.get("conversation_id"):
-                update_fields["conversation_id"] = retval["conversation_id"]
-            if retval.get("resource_execution_id"):
-                update_fields["resource_execution_id"] = retval["resource_execution_id"]
-            if retval.get("metrics"):
-                update_fields["metrics"] = retval["metrics"]
-        repo.update(run.id, update_fields)
-    except Exception as exc:
-        finished_at = datetime.now(timezone.utc)
-        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
-        repo.update(
-            run.id,
-            {
-                "status": "failed",
-                "finished_at": finished_at,
-                "duration_ms": duration_ms,
-                "error_data": {"message": str(exc), "type": type(exc).__name__},
-            },
+    run = None
+    if run_id is None:
+        run = SchedulerRun(
+            scheduler_id=scheduler_id,
+            status="running",
+            trigger="scheduled",
+            started_at=started_at,
+            input_data=build_run_input(
+                task=kwargs.get("task"), assistant_id=kwargs.get("assistant_id"), workflow_id=kwargs.get("workflow_id")
+            ),
         )
-        raise
+        run_id = run.id
+
+    # Registered before the scheduled row is inserted, so a leadership-start sweep never sees it unprotected.
+    with in_flight(run_id):
+        if run is not None and not _admit_scheduled_run(repo, run):
+            return
+        if _skipped_for_inactive_owner(repo, run_id, started_at, scheduler_id, kwargs.get("user_id")):
+            return
+
+        # Each scheduled job targets exactly one of these: an assistant job sets assistant_id, a workflow workflow_id.
+        if kwargs.get("assistant_id"):
+            resource_type, resource_id = ResourceType.ASSISTANT.value, kwargs["assistant_id"]
+        else:
+            resource_type, resource_id = ResourceType.WORKFLOW.value, kwargs.get("workflow_id")
+        if project_guard.skipped_for_project_mismatch(
+            repo, run_id, scheduler_id, started_at, resource_type, resource_id
+        ):
+            return
+
+        try:
+            repo.update(run_id, await completion_fields(actor_fn, kwargs, repo, run_id, started_at))
+        except Exception as exc:
+            finished_at = datetime.now(UTC)
+            duration_ms = int((finished_at - started_at).total_seconds() * 1000)
+            repo.update(
+                run_id,
+                {
+                    "status": "failed",
+                    "finished_at": finished_at,
+                    "duration_ms": duration_ms,
+                    "error_data": {"message": str(exc), "type": type(exc).__name__},
+                    "logs": run_logs(started_at, finished_at, "failed"),
+                },
+            )
+            raise
 
 
-def _skipped_for_inactive_owner(repo, run, started_at: datetime, scheduler_id: str, user_id: str | None) -> bool:
+def _admit_scheduled_run(repo: 'SchedulerRunRepository', run: 'SchedulerRun') -> bool:
+    """Insert a scheduled run under the same lock as "Run now"; record it as skipped if one is already running."""
+    if repo.create_run_guarded(run) is None:
+        return True
+    run.status = "skipped"
+    run.finished_at = run.started_at
+    run.duration_ms = 0
+    run.result_data = {"content": "Skipped: previous run still in progress"}
+    run.logs = run_logs(run.started_at, run.finished_at, "skipped", "previous run still in progress")
+    repo.create(run)
+    logger.warning("Skipped scheduled run of %s: a run is already in progress", run.scheduler_id)
+    return False
+
+
+def _skipped_for_inactive_owner(
+    repo: 'SchedulerRunRepository', run_id: str, started_at: datetime, scheduler_id: str, user_id: str | None
+) -> bool:
     """Record the run as skipped when the scheduler's owner is not active, checked at every run."""
     if not user_id or is_trigger_owner_active(user_id):
         return False
-    _record_inactive_owner_skip(repo, run, started_at, scheduler_id, user_id)
+    _record_inactive_owner_skip(repo, run_id, started_at, scheduler_id, user_id)
     return True
 
 
-def _record_inactive_owner_skip(repo, run, started_at: datetime, scheduler_id: str, user_id: str) -> None:
-    finished_at = datetime.now(timezone.utc)
+def _record_inactive_owner_skip(repo, run_id: str, started_at: datetime, scheduler_id: str, user_id: str) -> None:
+    finished_at = datetime.now(UTC)
     repo.update(
-        run.id,
+        run_id,
         {
             "status": "skipped",
             "finished_at": finished_at,
             "duration_ms": int((finished_at - started_at).total_seconds() * 1000),
             "result_data": {"content": "The owner of this scheduler is not active"},
+            "logs": run_logs(started_at, finished_at, "skipped", "the owner of this scheduler is not active"),
         },
     )
     logger.warning("Skipped scheduler %s: owner user_id=%s is not active", scheduler_id, user_id)
@@ -213,18 +233,6 @@ def _with_owner_resolved_now(payload, owner_id: str):
 def _payload_datasource_id(payload) -> str | None:
     """Id of the datasource an untracked reindex payload targets, or None."""
     return getattr(getattr(payload, "index_info", None), "id", None)
-
-
-def _run_unless_owner_inactive(actor_fn, scheduler_id: str, payload):
-    """Run an untracked datasource actor as its owner is now, unless owner is inactive or target left the project."""
-    if owner_id := _owner_id(payload):
-        payload = _with_owner_resolved_now(payload, owner_id)
-        if payload is None:
-            logger.warning("Skipped scheduler %s: owner user_id=%s is not active", scheduler_id, owner_id)
-            return None
-    if project_guard.project_mismatch(scheduler_id, ResourceType.DATASOURCE.value, _payload_datasource_id(payload)):
-        return None
-    return actor_fn(payload=payload)
 
 
 def _extract_datasource_metrics(payload) -> dict | None:
@@ -259,62 +267,84 @@ def _extract_datasource_metrics(payload) -> dict | None:
         return None
 
 
-def _tracked_run_sync(actor_fn, scheduler_id: str, resource_id: str | None = None, **kwargs):
+def _tracked_run_sync(
+    actor_fn: Callable[..., ActorOutcome | None],
+    scheduler_id: str,
+    resource_id: str | None = None,
+    run_id: str | None = None,
+    **kwargs: Any,
+) -> None:
     """Synchronous mirror of _tracked_run for datasource actors on the thread-pool executor."""
     from codemie.repository.scheduler_run_repository import SchedulerRunRepository
     from codemie.rest_api.models.scheduler_run import SchedulerRun
 
-    started_at = datetime.now(timezone.utc)
-    input_data = {"resourceId": resource_id} if resource_id else None
-    run = SchedulerRun(
-        scheduler_id=scheduler_id,
-        status="running",
-        trigger="scheduled",
-        started_at=started_at,
-        input_data=input_data,
-    )
+    started_at = datetime.now(UTC)
     repo = SchedulerRunRepository()
-    run = repo.create(run)
-
-    if owner_id := _owner_id(kwargs.get("payload")):
-        payload = _with_owner_resolved_now(kwargs["payload"], owner_id)
-        if payload is None:
-            _record_inactive_owner_skip(repo, run, started_at, scheduler_id, owner_id)
-            return
-        kwargs["payload"] = payload
-
-    if project_guard.skipped_for_project_mismatch(
-        repo, run, started_at, ResourceType.DATASOURCE.value, _payload_datasource_id(kwargs.get("payload"))
-    ):
-        return
-
-    try:
-        outcome = actor_fn(**kwargs)
-        finished_at = datetime.now(timezone.utc)
-        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
-        timing = {"finished_at": finished_at, "duration_ms": duration_ms}
-        outcome_status = outcome.get("status") if isinstance(outcome, dict) else None
-        if outcome_status == "skipped":
-            repo.update(run.id, {"status": "skipped", **timing, "result_data": {"content": outcome.get("reason")}})
-        elif outcome_status == "failed":
-            error_data = {"message": outcome.get("reason"), "type": "ReindexNotStarted"}
-            repo.update(run.id, {"status": "failed", **timing, "error_data": error_data})
-        else:
-            metrics = _extract_datasource_metrics(kwargs.get("payload"))
-            repo.update(run.id, {"status": "completed", **timing, "metrics": metrics})
-    except Exception as exc:
-        finished_at = datetime.now(timezone.utc)
-        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
-        repo.update(
-            run.id,
-            {
-                "status": "failed",
-                "finished_at": finished_at,
-                "duration_ms": duration_ms,
-                "error_data": {"message": str(exc), "type": type(exc).__name__},
-            },
+    run = None
+    if run_id is None:
+        run = SchedulerRun(
+            scheduler_id=scheduler_id,
+            status="running",
+            trigger="scheduled",
+            started_at=started_at,
+            input_data=build_run_input(resource_id=resource_id),
         )
-        raise
+        run_id = run.id
+
+    with in_flight(run_id):
+        if run is not None and not _admit_scheduled_run(repo, run):
+            return
+        if owner_id := _owner_id(kwargs.get("payload")):
+            payload = _with_owner_resolved_now(kwargs["payload"], owner_id)
+            if payload is None:
+                _record_inactive_owner_skip(repo, run_id, started_at, scheduler_id, owner_id)
+                return
+            kwargs["payload"] = payload
+
+        if project_guard.skipped_for_project_mismatch(
+            repo,
+            run_id,
+            scheduler_id,
+            started_at,
+            ResourceType.DATASOURCE.value,
+            _payload_datasource_id(kwargs.get("payload")),
+        ):
+            return
+
+        try:
+            outcome = actor_fn(**kwargs)
+            finished_at = datetime.now(UTC)
+            duration_ms = int((finished_at - started_at).total_seconds() * 1000)
+            timing = {"finished_at": finished_at, "duration_ms": duration_ms}
+            outcome_status = outcome["status"] if outcome else None
+            if outcome_status == "skipped":
+                logs = run_logs(started_at, finished_at, "skipped", outcome.get("reason"))
+                repo.update(
+                    run_id,
+                    {"status": "skipped", **timing, "result_data": {"content": outcome.get("reason")}, "logs": logs},
+                )
+            elif outcome_status == "failed":
+                error_data = {"message": outcome.get("reason"), "type": "ReindexNotStarted"}
+                logs = run_logs(started_at, finished_at, "failed")
+                repo.update(run_id, {"status": "failed", **timing, "error_data": error_data, "logs": logs})
+            else:
+                metrics = _extract_datasource_metrics(kwargs.get("payload"))
+                logs = run_logs(started_at, finished_at, "completed")
+                repo.update(run_id, {"status": "completed", **timing, "metrics": metrics, "logs": logs})
+        except Exception as exc:
+            finished_at = datetime.now(UTC)
+            duration_ms = int((finished_at - started_at).total_seconds() * 1000)
+            repo.update(
+                run_id,
+                {
+                    "status": "failed",
+                    "finished_at": finished_at,
+                    "duration_ms": duration_ms,
+                    "error_data": {"message": str(exc), "type": type(exc).__name__},
+                    "logs": run_logs(started_at, finished_at, "failed"),
+                },
+            )
+            raise
 
 
 def _to_index_type_str(index_type) -> str:
@@ -348,9 +378,15 @@ class Cron:
         self.cache = CacheManager(cache_ttl=300)
         self._resuming_ids: set[str] = set()
         self._resuming_lock = threading.Lock()
+        self._manual_run_tasks: set[asyncio.Task] = set()
         self._watchdog_executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="stale-watchdog")
         # APScheduler listeners run on the event loop thread, so the DB insert is handed off.
         self._dropped_run_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dropped-run-recorder")
+        self._manual_run_executor = self.__new_manual_run_executor()
+
+    @staticmethod
+    def __new_manual_run_executor() -> ThreadPoolExecutor:
+        return ThreadPoolExecutor(max_workers=config.CRON_SCHEDULER_MAX_WORKERS, thread_name_prefix="manual-run")
 
     async def start_async(self):
         """Start the trigger engine asynchronously"""
@@ -358,6 +394,8 @@ class Cron:
             logger.warning("Cron scheduler already running, skipping start")
             return
 
+        # shutdown() closes the executor and NodeController restarts this same instance on leadership regain.
+        self._manual_run_executor = self.__new_manual_run_executor()
         self.scheduler = AsyncIOScheduler(
             executors={
                 "default": APSThreadPoolExecutor(max_workers=config.CRON_SCHEDULER_MAX_WORKERS),
@@ -380,6 +418,7 @@ class Cron:
             EVENT_JOB_MISSED | EVENT_JOB_ERROR | EVENT_JOB_MAX_INSTANCES,
         )
         self.scheduler.start()
+        await manual_runs.fail_interrupted_runs(in_flight_run_ids)
         logger.info("Trigger Engine Cron binding started on %s", platform.uname().node)
         self.scheduler.add_job(self.__watch_settings, "interval", seconds=10, executor="asyncio")
         if config.STALE_INDEXING_WATCHDOG_ENABLED:
@@ -399,7 +438,7 @@ class Cron:
             from codemie.repository.scheduler_run_repository import SchedulerRunRepository
             from codemie.rest_api.models.scheduler_run import SchedulerRun
 
-            started_at = getattr(event, "scheduled_run_time", None) or datetime.now(timezone.utc)
+            started_at = getattr(event, "scheduled_run_time", None) or datetime.now(UTC)
             SchedulerRunRepository().create(
                 SchedulerRun(
                     scheduler_id=event.job_id,
@@ -477,6 +516,7 @@ class Cron:
             )
         self._watchdog_executor.shutdown(wait=False)
         self._dropped_run_executor.shutdown(wait=False)
+        self._manual_run_executor.shutdown(wait=False)
 
         # Shutdown scheduler
         try:
@@ -494,6 +534,8 @@ class Cron:
         user_settings = await asyncio.to_thread(self.__get_settings)
         self.remove_jobs_for_deleted_settings(user_settings)
         self.__actualize_jobs(settings=user_settings)
+        await manual_runs.pickup_manual_runs(self.jobs, self._manual_run_tasks, self._manual_run_executor)
+        await manual_runs.fail_stale_runs()
 
     def __watch_stale_indexing(self):
         """Detect and resume datasource index jobs stuck in IN_PROGRESS."""
@@ -615,18 +657,6 @@ class Cron:
             return False
         return True
 
-    def __sanitize_prompt(self, prompt, setting_id):
-        """Sanitize and validate prompt value."""
-        if not prompt:
-            return DEFAULT_TASK_PROMPT
-
-        prompt = str(prompt).strip()
-        if len(prompt) > config.SCHEDULER_PROMPT_SIZE_LIMIT:
-            logger.warning("Prompt too long in setting %s, truncating", setting_id)
-            prompt = prompt[: config.SCHEDULER_PROMPT_SIZE_LIMIT]
-
-        return prompt if prompt else DEFAULT_TASK_PROMPT
-
     def __fetch_resource_details(self, resource_type_lower, resource_id, bad_resource_message):
         """Fetch and return resource detail dict for the given type, or None on failure."""
         if resource_type_lower == "assistant":
@@ -688,7 +718,7 @@ class Cron:
             return False
 
         resource_id = self.__get_cred_value(setting, "resource_id")
-        prompt = self.__sanitize_prompt(self.__get_cred_value(setting, "prompt"), setting.id)
+        prompt = normalize_prompt(self.__get_cred_value(setting, "prompt"), setting.id)
 
         bad_resource_message = (
             "Resource ID %s from setting %s failed validation: %s",
@@ -999,11 +1029,16 @@ class Cron:
                 index_info=index_info,
             )
             return self.scheduler.add_job(
-                _run_unless_owner_inactive,
+                _tracked_run_sync,
                 trigger=cron_trigger,
                 id=job_id,
                 replace_existing=True,
-                kwargs={"actor_fn": reindex_git_faq, "scheduler_id": job_id, "payload": payload},
+                kwargs={
+                    "actor_fn": reindex_git_faq,
+                    "scheduler_id": job_id,
+                    "resource_id": job_id,
+                    "payload": payload,
+                },
             )
         elif index_type_str == FullDatasourceTypes.GOOGLE.value:
             payload = GoogleReindexTask(

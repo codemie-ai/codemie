@@ -511,7 +511,7 @@ def test_get_filter_options_router_endpoint():
 # ── T4: Router DELETE /scheduler-runs/{run_id} ────────────────────────────────
 
 
-def _make_delete_client():
+def _make_delete_client(user=None):
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse
     from fastapi.testclient import TestClient
@@ -521,11 +521,11 @@ def _make_delete_client():
 
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[auth_module.authenticate] = lambda: None
+    app.dependency_overrides[auth_module.authenticate] = lambda: user
 
     @app.exception_handler(ExtendedHTTPException)
     async def _handle(request: Request, exc: ExtendedHTTPException):
-        return JSONResponse(status_code=exc.code, content={"error": exc.message})
+        return JSONResponse(status_code=exc.code, content={"error": exc.message, "details": exc.details})
 
     return TestClient(app, raise_server_exceptions=False)
 
@@ -1008,3 +1008,558 @@ def test_run_detail_falls_back_to_the_stored_conversation_total_with_its_flags_o
 )
 def test_run_detail_reads_a_snapshot_with_its_stored_flags(snapshot, expected):
     assert _money(_run_detail(_run(metrics=snapshot))) == expected
+
+
+# ── EPMCDME-15438: manual run guarded create / list / claim ──────────────────
+
+
+def _manual_run() -> SchedulerRun:
+    return SchedulerRun(
+        id="run-m1",
+        scheduler_id="sched-1",
+        status="running",
+        trigger="manual",
+        started_at=datetime(2026, 10, 5, 9, 0, 0, tzinfo=timezone.utc),
+    )
+
+
+def _begin_engine(running_exists: bool = False):
+    """Engine whose begin() yields a connection recording executed statements in order."""
+    executed: list = []
+    conn = MagicMock()
+
+    def _execute(stmt, params=None):
+        executed.append(stmt)
+        result = MagicMock()
+        result.scalar.return_value = 1 if running_exists else None
+        return result
+
+    conn.execute.side_effect = _execute
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = conn
+    engine.begin.return_value.__exit__.return_value = False
+    engine.conn = conn
+    return engine, executed
+
+
+def _compiled(stmt):
+    """The statement as PostgreSQL would receive it, with its bound values (assertions stay off exact SQL text)."""
+    from sqlalchemy.dialects import postgresql
+
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    return str(compiled), compiled.params
+
+
+def test_create_run_guarded_locks_then_checks_then_inserts():
+    from sqlalchemy.sql.dml import Insert
+
+    repo = SchedulerRunRepository()
+    engine, executed = _begin_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        conflict = repo.create_run_guarded(_manual_run())
+
+    assert conflict is None
+    assert len(executed) == 3
+    assert "pg_advisory_xact_lock" in _compiled(executed[0])[0]
+    check_sql, check_params = _compiled(executed[1])
+    assert "scheduler_runs.status" in check_sql
+    assert "running" in check_params.values()
+    assert isinstance(executed[2], Insert)
+
+
+def test_create_run_guarded_lock_params_use_namespace_and_scheduler_hash():
+    from codemie.repository.scheduler_run_repository import SCHEDULER_RUN_LOCK_NS, _scheduler_lock_hash
+
+    repo = SchedulerRunRepository()
+    engine, _ = _begin_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        repo.create_run_guarded(_manual_run())
+
+    lock_call, running_call, _insert = engine.conn.execute.call_args_list
+    lock_params = _compiled(lock_call.args[0])[1]
+    assert sorted(lock_params.values()) == sorted([SCHEDULER_RUN_LOCK_NS, _scheduler_lock_hash("sched-1")])
+    assert "sched-1" in _compiled(running_call.args[0])[1].values()
+
+
+def test_scheduler_lock_hash_is_stable_per_scheduler_and_pinned():
+    from codemie.repository.scheduler_run_repository import SCHEDULER_RUN_LOCK_NS, _scheduler_lock_hash
+
+    # Literals pin blake2b: the built-in hash() is salted per process, so pods would lock different keys.
+    assert SCHEDULER_RUN_LOCK_NS == 1_357_924_681
+    assert _scheduler_lock_hash("sched-1") == -833325667
+    assert _scheduler_lock_hash("sched-2") == 696832000
+    assert _scheduler_lock_hash("sched-1") == _scheduler_lock_hash("sched-1")
+
+
+def test_create_run_guarded_returns_conflict_when_running_without_insert():
+    repo = SchedulerRunRepository()
+    engine, executed = _begin_engine(running_exists=True)
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        conflict = repo.create_run_guarded(_manual_run())
+
+    assert conflict == "Scheduler is already running"
+    assert len(executed) == 2
+    assert "pg_advisory_xact_lock" in _compiled(executed[0])[0]
+
+
+def test_create_run_guarded_returns_extra_conflict_without_insert():
+    repo = SchedulerRunRepository()
+    engine, executed = _begin_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        conflict = repo.create_run_guarded(_manual_run(), extra_conflict=lambda: "Datasource busy")
+
+    assert conflict == "Datasource busy"
+    assert len(executed) == 2
+
+
+def test_create_run_guarded_inserts_when_extra_conflict_returns_none():
+    repo = SchedulerRunRepository()
+    engine, executed = _begin_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        conflict = repo.create_run_guarded(_manual_run(), extra_conflict=lambda: None)
+
+    assert conflict is None
+    assert len(executed) == 3
+
+
+def test_list_unclaimed_manual_runs_filters_and_orders():
+    repo = SchedulerRunRepository()
+    row = {
+        "id": "run-m1",
+        "scheduler_id": "sched-1",
+        "status": "running",
+        "trigger": "manual",
+        "started_at": datetime(2026, 10, 5, 9, 0, 0, tzinfo=timezone.utc),
+    }
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.all.return_value = [row]
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = conn
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        runs = repo.list_unclaimed_manual_runs()
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert "FROM codemie.scheduler_runs" in sql
+    assert "NOT" in sql and "claimedAt" in params.values()
+    assert {"running", "manual"} <= set(params.values())
+    assert sql.rstrip().endswith("ORDER BY codemie.scheduler_runs.started_at")
+    assert [r.id for r in runs] == ["run-m1"]
+
+
+@pytest.mark.parametrize("rowcount, expected", [(1, True), (0, False)])
+def test_claim_manual_run_returns_rowcount_equals_one(rowcount, expected):
+    repo = SchedulerRunRepository()
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = rowcount
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = conn
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        claimed = repo.claim_manual_run("run-m1", datetime(2026, 10, 5, 9, 1, 0, tzinfo=timezone.utc))
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert sql.startswith("UPDATE codemie.scheduler_runs SET") and "jsonb_set(" in sql
+    assert "scheduler_runs.id =" in sql and "scheduler_runs.status =" in sql and "NOT" in sql
+    assert {"run-m1", "running", "claimedAt"} <= set(params.values())
+    assert datetime(2026, 10, 5, 9, 1, 0, tzinfo=timezone.utc) in params.values()
+    assert "2026-10-05T09:01:00+00:00" in params.values()
+    assert claimed is expected
+
+
+def _update_engine(rowcount: int = 2):
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = rowcount
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = conn
+    return engine, conn
+
+
+@pytest.mark.parametrize(
+    "method, args, message",
+    [
+        ("fail_interrupted_runs", (), "Interrupted by trigger engine restart"),
+        ("fail_stale_unclaimed", (900,), "not picked up by trigger engine"),
+        ("fail_overlong", (21600,), "exceeded max run duration"),
+    ],
+)
+def test_stale_sweeps_fail_only_running_rows_with_stale_error(method, args, message):
+    repo = SchedulerRunRepository()
+    engine, conn = _update_engine(rowcount=2)
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        count = getattr(repo, method)(*args)
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert count == 2
+    assert sql.startswith("UPDATE codemie.scheduler_runs SET status=")
+    assert "finished_at=" in sql and "duration_ms=" in sql
+    assert "failed" in params.values() and "cancelled" not in params.values()
+    assert {"type": "Stale", "message": message} in params.values()
+    assert "running" in params.values()
+
+
+def test_fail_interrupted_runs_leaves_unclaimed_manual_rows():
+    repo = SchedulerRunRepository()
+    engine, conn = _update_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        repo.fail_interrupted_runs()
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert "scheduler_runs.trigger =" in sql and " OR " in sql and "claimedAt" in params.values()
+    assert "scheduled" in params.values() and "manual" not in params.values()
+
+
+def test_fail_interrupted_runs_excludes_the_given_in_flight_ids():
+    repo = SchedulerRunRepository()
+    engine, conn = _update_engine()
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        repo.fail_interrupted_runs({"run-alive"})
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert "NOT IN" in sql and ["run-alive"] in params.values()
+
+
+def test_fail_stale_unclaimed_targets_unclaimed_manual_rows_older_than_threshold():
+    repo = SchedulerRunRepository()
+    engine, conn = _update_engine()
+    now = datetime(2026, 10, 5, 12, 0, 0, tzinfo=timezone.utc)
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        repo.fail_stale_unclaimed(900, now=now)
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert "manual" in params.values() and "claimedAt" in params.values()
+    assert "NOT" in sql and "scheduler_runs.started_at <" in sql
+    assert datetime(2026, 10, 5, 11, 45, 0, tzinfo=timezone.utc) in params.values()
+
+
+def test_fail_overlong_cutoff_applies_to_any_running_row():
+    repo = SchedulerRunRepository()
+    engine, conn = _update_engine()
+    now = datetime(2026, 10, 5, 12, 0, 0, tzinfo=timezone.utc)
+
+    with patch.object(repo, "_get_engine", return_value=engine):
+        repo.fail_overlong(21600, now=now)
+
+    sql, params = _compiled(conn.execute.call_args.args[0])
+    assert "scheduler_runs.trigger" not in sql.split("WHERE", 1)[1]
+    assert datetime(2026, 10, 5, 6, 0, 0, tzinfo=timezone.utc) in params.values()
+
+
+# ── Run now: POST /schedulers/{id}/run ────────────────────────────────────────
+
+
+def _run_now_user(project_names=("proj-a",), admin=False):
+    from codemie.rest_api.security.user import User
+
+    user = User(id="user-1", name="Jane Doe", project_names=list(project_names))
+    # resolve_is_admin depends on environment config; pin the flags this test cares about.
+    user.is_admin = admin
+    user.is_maintainer = False
+    return user
+
+
+def _run_now_setting(resource_type="assistant", enabled=True, project="proj-a", prompt=None, resource_id="res-1"):
+    from codemie_tools.base.models import CredentialTypes
+
+    from codemie.rest_api.models.settings import CredentialValues
+
+    cv = [
+        CredentialValues(key="resource_type", value=resource_type),
+        CredentialValues(key="resource_id", value=resource_id),
+    ]
+    if enabled is not None:
+        cv.append(CredentialValues(key="is_enabled", value=enabled))
+    if prompt:
+        cv.append(CredentialValues(key="prompt", value=prompt))
+    setting = MagicMock()
+    setting.id = "sched-1"
+    setting.credential_type = CredentialTypes.SCHEDULER
+    setting.project_name = project
+    setting.credential_values = cv
+    return setting
+
+
+def _post_run_now(user, setting, index_info=None, conflict=None):
+    """POST /v1/schedulers/sched-1/run with the settings lookup, IndexInfo lookup and guarded insert patched."""
+    client = _make_delete_client(user)
+    with (
+        patch("codemie.service.settings.scheduler_settings_service.Settings.find_by_id", return_value=setting),
+        patch("codemie.rest_api.models.index.IndexInfo.find_by_id", return_value=index_info),
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+    ):
+        repo = repo_cls.return_value
+        repo.create_run_guarded.return_value = conflict
+        response = client.post("/v1/schedulers/sched-1/run")
+    return response, repo
+
+
+def test_run_now_not_visible_and_missing_return_identical_404():
+    other_project = _run_now_setting(project="proj-b")
+    not_visible, _ = _post_run_now(_run_now_user(), other_project)
+    missing, _ = _post_run_now(_run_now_user(), None)
+    assert not_visible.status_code == 404
+    assert not_visible.content == missing.content
+
+
+def test_run_now_non_scheduler_setting_returns_404():
+    from codemie_tools.base.models import CredentialTypes
+
+    setting = _run_now_setting()
+    setting.credential_type = CredentialTypes.JIRA
+    response, repo = _post_run_now(_run_now_user(), setting)
+    assert response.status_code == 404
+    repo.create_run_guarded.assert_not_called()
+
+
+def test_run_now_member_gets_202_with_manual_run():
+    response, repo = _post_run_now(_run_now_user(), _run_now_setting())
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "running"
+    assert body["trigger"] == "manual"
+    assert body["id"]
+    assert body["startedAt"]
+    run = repo.create_run_guarded.call_args.args[0]
+    assert run.scheduler_id == "sched-1"
+    assert run.status == "running"
+    assert run.trigger == "manual"
+
+
+def test_run_now_records_the_prompt_the_actor_runs():
+    """History shows what executes: a whitespace-only prompt is recorded as the default, like a scheduled run."""
+    _, repo = _post_run_now(_run_now_user(), _run_now_setting(prompt="   "))
+    assert repo.create_run_guarded.call_args.args[0].input_data["task"] == "Do it"
+
+    _, repo = _post_run_now(_run_now_user(), _run_now_setting(prompt="  report  "))
+    assert repo.create_run_guarded.call_args.args[0].input_data["task"] == "report"
+
+
+def test_run_now_admin_not_in_project_gets_202():
+    response, _ = _post_run_now(_run_now_user(project_names=(), admin=True), _run_now_setting(project="proj-b"))
+    assert response.status_code == 202
+
+
+@pytest.mark.parametrize("enabled", [False, None])
+def test_run_now_disabled_or_absent_is_enabled_returns_409(enabled):
+    response, repo = _post_run_now(_run_now_user(), _run_now_setting(enabled=enabled))
+    assert response.status_code == 409
+    assert response.json()["error"] == "Scheduler is disabled"
+    repo.create_run_guarded.assert_not_called()
+
+
+def test_run_now_git_faq_datasource_is_accepted():
+    index_info = MagicMock(index_type="knowledge_base_git_faq", completed=True, error=False)
+    response, repo = _post_run_now(_run_now_user(), _run_now_setting("datasource"), index_info=index_info)
+    assert response.status_code == 202
+    repo.create_run_guarded.assert_called_once()
+
+
+def test_run_now_guarded_conflict_becomes_409():
+    response, _ = _post_run_now(_run_now_user(), _run_now_setting(), conflict="Scheduler is already running")
+    assert response.status_code == 409
+    assert response.json()["error"] == "Scheduler is already running"
+
+
+@pytest.mark.parametrize(
+    ("completed", "error", "expected"),
+    [(False, False, "Datasource is being indexed"), (True, False, None), (False, True, None)],
+)
+def test_run_now_datasource_extra_conflict_reflects_index_state(completed, error, expected):
+    index_info = MagicMock(index_type="code", completed=completed, error=error)
+    client = _make_delete_client(_run_now_user())
+    with (
+        patch(
+            "codemie.service.settings.scheduler_settings_service.Settings.find_by_id",
+            return_value=_run_now_setting("datasource"),
+        ),
+        patch("codemie.rest_api.models.index.IndexInfo.find_by_id", return_value=index_info),
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+    ):
+        repo_cls.return_value.create_run_guarded.return_value = None
+        client.post("/v1/schedulers/sched-1/run")
+        extra_conflict = repo_cls.return_value.create_run_guarded.call_args.args[1]
+        # evaluated while IndexInfo.find_by_id is still patched, as it runs inside the repository lock
+        assert extra_conflict() == expected
+
+
+def test_run_now_assistant_has_no_extra_conflict():
+    _, repo = _post_run_now(_run_now_user(), _run_now_setting())
+    assert repo.create_run_guarded.call_args.args[1] is None
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "prompt", "expected"),
+    [
+        ("assistant", "Summarize", {"task": "Summarize", "assistantId": "res-1"}),
+        ("assistant", None, {"task": "Do it", "assistantId": "res-1"}),
+        ("workflow", "Go", {"task": "Go", "workflowId": "res-1"}),
+        ("datasource", None, {"resourceId": "sched-1"}),
+    ],
+)
+def test_run_now_persists_cron_style_input_data_with_triggered_by(resource_type, prompt, expected):
+    index_info = MagicMock(index_type="code", completed=True, error=False)
+    _, repo = _post_run_now(_run_now_user(), _run_now_setting(resource_type, prompt=prompt), index_info=index_info)
+    run = repo.create_run_guarded.call_args.args[0]
+    assert run.input_data == {**expected, "triggeredBy": {"id": "user-1", "name": "Jane Doe"}}
+
+
+# ── EPMCDME-15438 review fix: a late actor update must not overwrite a swept run ──
+
+
+def _update_session(run):
+    session = MagicMock()
+    session.__enter__ = MagicMock(return_value=session)
+    session.__exit__ = MagicMock(return_value=False)
+    session.get.return_value = run
+    return session
+
+
+@pytest.mark.parametrize("terminal", ["completed", "failed", "skipped"])
+def test_update_ignores_late_terminal_status_for_non_running_row(terminal):
+    repo = SchedulerRunRepository()
+    run = _make_run(status="failed")
+    session = _update_session(run)
+
+    with patch("codemie.repository.scheduler_run_repository.Session", return_value=session):
+        repo.update("run-1", {"status": terminal, "duration_ms": 5})
+
+    assert run.status == "failed"
+    assert run.duration_ms == 18000
+    session.commit.assert_not_called()
+
+
+def test_update_applies_terminal_status_to_running_row():
+    repo = SchedulerRunRepository()
+    run = _make_run(status="running")
+    session = _update_session(run)
+
+    with patch("codemie.repository.scheduler_run_repository.Session", return_value=session):
+        repo.update("run-1", {"status": "completed", "duration_ms": 5})
+
+    assert run.status == "completed"
+    session.commit.assert_called_once()
+    # row lock, so a concurrent sweep UPDATE cannot interleave between the status check and the write
+    assert session.get.call_args.kwargs == {"with_for_update": True}
+
+
+# ── EPMCDME-15438 review: a manual run is visible in Run History and Run Details ──
+
+
+def _finished_manual_run() -> SchedulerRun:
+    """A manual assistant run as the tracked wrapper leaves it: lifecycle logs and a conversation link."""
+    return SchedulerRun(
+        id="run-m1",
+        scheduler_id="sched-1",
+        status="completed",
+        trigger="manual",
+        started_at=datetime(2026, 10, 5, 9, 0, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 10, 5, 9, 0, 7, tzinfo=timezone.utc),
+        duration_ms=7000,
+        execution_id="exec-1",
+        conversation_id="conv-1",
+        input_data={"resourceId": "res-1", "triggeredBy": {"id": "user-1", "name": "Jane Doe"}},
+        logs=[
+            {"timestamp": "2026-10-05T09:00:00+00:00", "level": "INFO", "message": "Run started"},
+            {"timestamp": "2026-10-05T09:00:07+00:00", "level": "INFO", "message": "Run completed"},
+        ],
+    )
+
+
+def _scheduler_setting():
+    setting = _run_now_setting()
+    setting.alias = "Nightly"
+    return setting
+
+
+def test_run_history_lists_a_manual_run_with_its_details():
+    run = _finished_manual_run()
+    session = MagicMock()
+    session.__enter__ = MagicMock(return_value=session)
+    session.__exit__ = MagicMock(return_value=False)
+    session.exec.return_value.all.return_value = [_scheduler_setting()]
+    with (
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+        patch("codemie.rest_api.models.settings.Settings.get_engine"),
+        patch("sqlmodel.Session", return_value=session),
+    ):
+        repo_cls.return_value.list_runs.return_value = ([run], 1)
+        response = _make_delete_client().get("/v1/scheduler-runs", params={"schedulerId": "sched-1"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pagination"]["total"] == 1
+    (item,) = body["items"]
+    assert item["id"] == "run-m1"
+    assert item["trigger"] == "manual"
+    assert item["status"] == "completed"
+    assert item["startedAt"] == "2026-10-05T09:00:00+00:00"
+    assert item["finishedAt"] == "2026-10-05T09:00:07+00:00"
+    assert item["durationMs"] == 7000
+    assert item["executionId"] == "exec-1"
+    assert item["scheduler"] == {"id": "sched-1", "name": "Nightly"}
+
+
+def test_run_details_show_a_manual_run_with_logs_and_result_link():
+    run = _finished_manual_run()
+    with (
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+        patch("codemie.rest_api.models.settings.Settings.get_by_id", return_value=_scheduler_setting()),
+        patch.object(SchedulerRunService, "_conversation_metrics", return_value=None),
+    ):
+        repo_cls.return_value.get_by_id.return_value = run
+        response = _make_delete_client().get("/v1/scheduler-runs/run-m1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["trigger"] == "manual"
+    assert body["status"] == "completed"
+    assert body["startedAt"] == "2026-10-05T09:00:00+00:00"
+    assert body["finishedAt"] == "2026-10-05T09:00:07+00:00"
+    assert body["durationMs"] == 7000
+    assert [entry["message"] for entry in body["logs"]] == ["Run started", "Run completed"]
+    assert body["conversationId"] == "conv-1"
+    assert body["executionId"] == "exec-1"
+    assert body["input"]["triggeredBy"] == {"id": "user-1", "name": "Jane Doe"}
+
+
+def test_run_details_show_a_failed_manual_run_reason_as_an_error_log():
+    run = _finished_manual_run()
+    run.status = "failed"
+    run.conversation_id = None
+    run.error_data = {"type": "ActorInvocationError", "message": "Failed to invoke assistant: HTTP 401"}
+    with (
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+        patch("codemie.rest_api.models.settings.Settings.get_by_id", return_value=_scheduler_setting()),
+    ):
+        repo_cls.return_value.get_by_id.return_value = run
+        response = _make_delete_client().get("/v1/scheduler-runs/run-m1")
+
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["error"]["message"] == "Failed to invoke assistant: HTTP 401"
+    assert body["logs"][-1]["level"] == "ERROR"
+    assert body["logs"][-1]["message"] == "Failed to invoke assistant: HTTP 401"
+
+
+def test_run_details_error_log_is_utc_when_the_database_returns_naive_datetimes():
+    run = _finished_manual_run()
+    run.status = "failed"
+    run.finished_at = datetime(2026, 10, 5, 9, 0, 7)  # the timestamp column has no timezone
+    run.error_data = {"type": "WorkflowExecutionError", "message": "boom"}
+    with (
+        patch("codemie.service.scheduler_run_service.SchedulerRunRepository") as repo_cls,
+        patch("codemie.rest_api.models.settings.Settings.get_by_id", return_value=_scheduler_setting()),
+    ):
+        repo_cls.return_value.get_by_id.return_value = run
+        response = _make_delete_client().get("/v1/scheduler-runs/run-m1")
+
+    assert response.json()["logs"][-1]["timestamp"] == "2026-10-05T09:00:07+00:00"

@@ -20,6 +20,7 @@ import httpx
 from codemie.configs import logger
 from codemie.rest_api.security.authentication import sign_internal_request
 from codemie.triggers.actors.conversation import create_conversation, save_error_history_turn
+from codemie.triggers.actor_outcomes import ActorOutcome, InvocationResult
 from codemie.triggers.config import BASE_API_URL
 
 
@@ -30,7 +31,7 @@ async def invoke_assistant(
     task: Optional[str] = "Do it",
     url: str = BASE_API_URL,
     trigger_source: str = "Webhook",
-):
+) -> InvocationResult | ActorOutcome:
     """Invoke assistant."""
     headers = {
         'Content-Type': 'application/json',
@@ -84,6 +85,7 @@ async def invoke_assistant(
                 ),
                 url=url,
             )
+        return {"status": "failed", "reason": f"Failed to invoke assistant: {type(e).__name__}"}
     except httpx.HTTPStatusError as e:
         logger.error(
             'Failed to invoke assistant %s for job_id %s: HTTP %s %s',
@@ -92,3 +94,4 @@ async def invoke_assistant(
             e.response.status_code,
             type(e).__name__,
         )
+        return {"status": "failed", "reason": f"Failed to invoke assistant: HTTP {e.response.status_code}"}

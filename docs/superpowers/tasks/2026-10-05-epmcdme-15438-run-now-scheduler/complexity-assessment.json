@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Add an on-demand 'Run now' trigger for existing schedulers: POST /v1/schedulers/{id}/run with visibility check and advisory-locked duplicate guard, leader-side watcher pickup/claim and stale-run sweeps, UI row action with confirm dialog and toasts, and tests across codemie, codemie-ui and codemie-sdk.",
+  "generated": "2026-10-05T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Router, scheduler settings/run services, SchedulerRunRepository, Cron trigger engine (_tracked_run/_tracked_run_sync refactor, watcher pickup, stale sweeps), config, SchedulersPage/store/RunDetails UI, and e2e tests in a third repo. Mostly extends existing components; the codemie-sdk repo is test-only, which keeps this from XXL." },
+    { "dimension": "technical_risk", "reason": "No in-repo precedent for a transaction-level advisory lock (only session-level LeaderLockContext), for atomic JSONB-key claiming on input_data (no jsonb_set usage), or for dispatching a datasource reindex through the cron chain from a DB poll (kwargs only built in __schedule_*_job; git_faq bypasses tracking). Correctness depends on cross-pod DB state, leader failover re-entry of start_async and stale-run recovery. Security-sensitive: identical 404 for not-found vs not-visible. Closest pattern (_build_list_filters visibility, IndexInfo.try_claim_for_resume conditional UPDATE) covers visibility and claim but not the lock or JSONB parts. Enumerated edge/error cases (409 variants, disabled, stale sweeps, double claim) are only partly covered by existing test templates." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 12-14 modified files (schedulers.py, scheduler services, scheduler_run_repository.py, cron.py, config.py, SchedulersPage.tsx, store/schedulers.ts, SchedulerRunDetailsPage.tsx, existing test files) plus 4-6 new (cron pickup/stale tests, UI tests, harness e2e tests, possibly SDK scheduler client/models) across 3 repos and many directories." },
+    { "dimension": "affected_layers", "reason": "UI, API, Service, DB/persistence (no migration, but new raw SQL and locking), and the trigger-engine/infrastructure layer with actor HTTP callbacks, across three codebases. No schema migration and no new external integration, so XL rather than XXL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at XL: no precedent for transaction-level advisory lock, JSONB atomic claim and poll-driven datasource dispatch; leader/non-leader cross-pod coordination",
+    "Technical Risk: security-sensitive authorization (visibility check with non-disclosing identical 404)",
+    "Requirements Clarity held at M: open items remain (cron-skip test contradicts decision 2, git_faq produces no runs, 201 vs 202, whether a Python SDK scheduler client is required)"
+  ],
+  "split_recommendation": null
+}

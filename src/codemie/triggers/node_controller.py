@@ -23,6 +23,7 @@ from codemie.utils.leader_lock import async_leader_lock_context
 
 # Unique advisory lock ID for the trigger engine leader election.
 # Must not collide with other pg_advisory_lock IDs in the codebase.
+# Two-argument namespaces registered elsewhere: SCHEDULER_RUN_LOCK_NS (repository/scheduler_run_repository.py).
 TRIGGER_ENGINE_LOCK_ID = 1_357_924_680
 
 

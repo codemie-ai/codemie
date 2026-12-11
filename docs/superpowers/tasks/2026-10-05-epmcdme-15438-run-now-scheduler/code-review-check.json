@@ -1,0 +1,81 @@
+{
+  "decision": "request-changes",
+  "rationale": "6 of 8 prior blocking findings are resolved in current source (CR-001, 002, 004, 005, 007, 008). CR-003 is unresolved: claim/sweep SQL still has no Postgres-backed or concurrent-winner test, only tighter mock SQL-text asserts. CR-006 is unresolved: manual-run pickup/sweeps remain in cron.py, which grew from 1137 to 1170 lines. Brief written to code-review-brief.md.",
+  "confidence": "medium",
+  "risk_flags": ["security", "auth", "data-contract", "public-api", "advisory-lock", "raw-sql"],
+  "business_review": [
+    {"kind": "spec", "item": "POST /v1/schedulers/{id}/run uses authenticate, returns 202 with id/status/trigger/startedAt", "status": "pass", "notes": "run_scheduler_now, RunNowResponse"},
+    {"kind": "spec", "item": "Missing/non-SCHEDULER/not-visible -> identical 404; one shared visibility helper for list and run", "status": "partial", "notes": "get_visible_scheduler added, 404 identical, but _build_list_filters does not use the helper"},
+    {"kind": "spec", "item": "is_enabled falsy -> 409 'Scheduler is disabled'", "status": "pass", "notes": "tested for False and absent"},
+    {"kind": "spec", "item": "git_faq datasource -> 400 'Run now is not supported for this scheduler type'", "status": "pass", "notes": "checked before lock"},
+    {"kind": "spec", "item": "Per-scheduler pg_advisory_xact_lock; running + datasource checks under lock then insert", "status": "pass", "notes": "single engine.begin(); ordering only unit-tested against mocks"},
+    {"kind": "spec", "item": "input_data matches cron path per resource type plus triggeredBy {id,name}", "status": "pass", "notes": "parametrized test"},
+    {"kind": "spec", "item": "Error responses reveal no scheduler details beyond what caller sent", "status": "pass", "notes": "fixed strings, identical 404"},
+    {"kind": "spec", "item": "Repository: guarded create, unclaimed list, atomic claim, stale sweeps (failed, never cancelled)", "status": "pass", "notes": "scheduler_run_repository.py"},
+    {"kind": "spec", "item": "_tracked_run/_tracked_run_sync accept run_id, update existing row, unchanged without run_id", "status": "pass", "notes": "tests cover both"},
+    {"kind": "spec", "item": "Watcher claims unclaimed manual runs after actualize, runs job func/kwargs as background task", "status": "pass", "notes": "no APScheduler mutation asserted"},
+    {"kind": "spec", "item": "Coalesce: running manual run does not suppress cron fire", "status": "pass", "notes": "no skip logic added"},
+    {"kind": "spec", "item": "Config SCHEDULER_RUN_QUEUED_TIMEOUT=900 and SCHEDULER_RUN_MAX_DURATION=21600", "status": "pass", "notes": "configs/config.py"},
+    {"kind": "spec", "item": "Leader-start sweep fails scheduled/claimed running rows; unclaimed manual survive", "status": "pass", "notes": "start_async -> fail_interrupted_runs"},
+    {"kind": "spec", "item": "Per-tick sweeps for unclaimed-timeout and max-duration, errors isolated", "status": "pass", "notes": "__fail_stale_runs"},
+    {"kind": "spec", "item": "UI: Run now row action, ConfirmationModal, store.runNow, navigate to run details", "status": "pass", "notes": "SchedulersPage.tsx, store/schedulers.ts"},
+    {"kind": "spec", "item": "SchedulerRunDetailsPage shows 'Triggered by' only when input.triggeredBy present", "status": "pass", "notes": "three integration tests"},
+    {"kind": "spec", "item": "SDK SchedulerService + models + CodeMieClient wiring; e2e tests", "status": "pass", "notes": "services/scheduler.py"},
+    {"kind": "spec", "item": "Back-end tests per Testing section incl. one winner under concurrent calls", "status": "partial", "notes": "no concurrent-winner case; lock test asserts statement order on a mock"},
+    {"kind": "spec", "item": "Gates: pytest + ruff, UI lint/type-check/tests, SDK ruff", "status": "pending-stage-7", "notes": "execution evidence only"},
+    {"kind": "spec", "item": "Non-goals respected (no modify_job, queued status, column, migration, PATCH auth)", "status": "pass", "notes": "none present in diff"},
+    {"kind": "story-ac", "item": "AC1 Row menu shows 'Run now'; enabled only for enabled schedulers", "status": "pass", "notes": "disabled: !item.isEnabled"},
+    {"kind": "story-ac", "item": "AC2 UI uses dedicated POST; cron expression never edited", "status": "pass", "notes": "api.post v1/schedulers/{id}/run"},
+    {"kind": "story-ac", "item": "AC3 202 and running trigger='manual' run with input_data.triggeredBy", "status": "pass", "notes": "tested"},
+    {"kind": "story-ac", "item": "AC4 not-found and not-visible byte-identical 404; admin/member succeed", "status": "pass", "notes": "response.content compared"},
+    {"kind": "story-ac", "item": "AC5 Disabled -> 409; git_faq -> 400", "status": "pass", "notes": "router tests"},
+    {"kind": "story-ac", "item": "AC6 Running run or in-progress datasource -> 409; simultaneous requests yield one run", "status": "pass", "notes": "lock design; concurrency not tested live (see CR-003)"},
+    {"kind": "story-ac", "item": "AC7 Leader executes via same job func/kwargs, updating the same row", "status": "pass", "notes": "pickup + run_id"},
+    {"kind": "story-ac", "item": "AC8 A claim succeeds exactly once", "status": "pass", "notes": "single UPDATE, rowcount==1"},
+    {"kind": "story-ac", "item": "AC9 Cron job id/trigger/next_run_time unchanged; cron still fires", "status": "pass", "notes": "asserted"},
+    {"kind": "story-ac", "item": "AC10 Run in history and details with 'Triggered by'", "status": "pass", "notes": "row + details page"},
+    {"kind": "story-ac", "item": "AC11 Stale sweeps behave as specified", "status": "pass", "notes": "failed, Stale error_data"},
+    {"kind": "story-ac", "item": "AC12 One toast per failure; success navigates to run details", "status": "pass", "notes": "tested"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "4 subjects in diff_base..HEAD all match the documented EPMCDME-####: Description format (EPMCDME-15438 prefix)"},
+    {"kind": "code-quality", "status": "partial", "notes": "Module Cohesion: ~130 lines of manual-run pickup and sweep logic added to cron.py (1137 lines); new public functions take an unannotated user parameter (Types And Imports)."},
+    {"kind": "security", "status": "pass", "notes": "central authenticate dependency; identical not-found for missing/wrong-type/not-visible; raw SQL parameterized; no credentials logged."}
+  ],
+  "findings": [
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/scheduler_run_repository.py",
+      "line": 268,
+      "title": "Claim and sweep SQL never executed against Postgres",
+      "problem": "claim_manual_run, list_unclaimed_manual_runs, _fail_running and the fail_* sweeps use raw jsonb/`?`/jsonb_set/timestamp-cast SQL, but every test uses a MagicMock engine. The fix-up only tightened substring checks into exact SQL-text and bind-param equality on the mock; no DB-backed repository test and no concurrent-winner case for create_manual_run_guarded were added.",
+      "impact": "Claim exclusivity, claimed/unclaimed split, duration_ms and stale sweeps can be wrong at runtime with all tests green; a broken claim leaves runs stuck running and blocks Run now with 409 until a sweep fires.",
+      "recommendation": "Add DB-backed repository tests (real Postgres fixture) covering claim returning True exactly once, unclaimed listing, each sweep touching only intended rows with non-null duration_ms/error_data, and a concurrent create_manual_run_guarded case with one winner; or record an explicit decision to accept this gap."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/triggers/bindings/cron.py",
+      "line": 358,
+      "title": "Manual-run pickup and sweeps bloat cron.py",
+      "problem": "code-quality.md Module Cohesion forbids adding a new concern to a file of ~500+ lines when it is not that file's core responsibility; cron.py is now 1170 lines (was 1137) and the manual-run pickup, __execute_manual_run and timeout/interrupted sweep logic still live directly in Cron; the fix-up added more code there rather than extracting it.",
+      "impact": "Documented blocking code-quality standard remains unmet; the already oversized file grows another concern.",
+      "recommendation": "Extract pickup and stale-run sweeps into their own module next to cron.py and have Cron call into it."
+    }
+  ],
+  "finding_status": [
+    {"id": "CR-001", "status": "resolved", "notes": "SchedulerRunRepository.update loads the row with with_for_update=True and ignores terminal status updates when run.status != 'running'; tests added."},
+    {"id": "CR-002", "status": "resolved", "notes": "Tests now assert lock params {ns, h} and pin SCHEDULER_RUN_LOCK_NS and blake2b _scheduler_lock_hash literals."},
+    {"id": "CR-003", "status": "unresolved", "notes": "Still mock-only; SQL assertions tightened but no Postgres-backed or concurrent-winner test, and no recorded decision."},
+    {"id": "CR-004", "status": "resolved", "notes": "User annotation on run_now, get_visible_scheduler and run_scheduler_now, plus RunNowResponse return type; User module exists."},
+    {"id": "CR-005", "status": "resolved", "notes": "_visible_project_names is the single rule used by get_visible_scheduler and _build_list_filters; parity test added."},
+    {"id": "CR-006", "status": "unresolved", "notes": "No extraction; cron.py grew to 1170 lines."},
+    {"id": "CR-007", "status": "resolved", "notes": "Pickup loop isolates each run in its own try/except; __execute_manual_run marks the row failed on func exception, with repo.update guarded against overwriting closed rows."},
+    {"id": "CR-008", "status": "resolved", "notes": "Sync jobs run on a dedicated manual-run ThreadPoolExecutor bounded by CRON_SCHEDULER_MAX_WORKERS and shut down on stop."}
+  ]
+}

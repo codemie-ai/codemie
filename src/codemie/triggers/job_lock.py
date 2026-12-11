@@ -32,11 +32,13 @@ import functools
 import hashlib
 import threading
 from contextlib import contextmanager
+from typing import Any, Literal
 
 from codemie.clients.postgres import PostgresClient
 from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.configs import config, logger
 from codemie.rest_api.models.index import IndexInfo
+from codemie.triggers.actor_outcomes import ActorOutcome
 from codemie.utils.leader_lock import LeaderLockContext
 
 _lock_engine = None
@@ -92,7 +94,7 @@ def datasource_job_lock(datasource_id: str):
         yield lock.acquired
 
 
-def reindex_outcome(status: str, reason: str) -> dict:
+def reindex_outcome(status: Literal["failed", "skipped"], reason: str) -> ActorOutcome:
     """Outcome an actor returns when it did not reindex; ``_tracked_run_sync`` records it."""
     return {"status": status, "reason": reason}
 
@@ -106,7 +108,7 @@ def with_datasource_job_lock(func):
     """
 
     @functools.wraps(func)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> ActorOutcome | None:
         # Block scheduled and stale reindex work when retrieval is unavailable.
         if not ElasticSearchClient.is_configured():
             logger.warning(

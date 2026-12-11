@@ -14,14 +14,59 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import hashlib
+from datetime import datetime, timedelta, UTC
+from collections.abc import Collection
 from typing import Any, List, Optional
+from collections.abc import Callable
 
-from sqlalchemy import text
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    DateTime,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Session
 
 from codemie.clients.postgres import PostgresClient
 from codemie.rest_api.models.scheduler_run import SchedulerRun
+
+# Namespace for the two-argument pg_advisory_xact_lock taken per scheduler when creating a manual run.
+# Two-argument advisory keys are a separate key space from the single-argument locks
+# (TRIGGER_ENGINE_LOCK_ID in triggers/node_controller.py, activity purge in rest_api/main.py) and from
+# datasource_lock_key (triggers/job_lock.py, which uses a derived 64-bit pair); keep this value distinct from
+# any other registered namespace.
+SCHEDULER_RUN_LOCK_NS = 1_357_924_681
+
+_RUNNING_RUN_CONFLICT = "Scheduler is already running"
+
+_RUNS = SchedulerRun.__table__
+
+# input_data may be SQL NULL or a JSON null (SQLAlchemy stores None in a JSONB column as JSON null),
+# neither of which jsonb_set or `?` can work on; treat anything that is not an object as empty.
+_INPUT = case(
+    (func.jsonb_typeof(_RUNS.c.input_data) == "object", _RUNS.c.input_data),
+    else_=cast(literal("{}"), JSONB),
+)
+_CLAIMED = _INPUT.has_key("claimedAt")
+_UNCLAIMED = ~_CLAIMED
+
+
+def _scheduler_lock_hash(scheduler_id: str) -> int:
+    """Stable signed 32-bit hash (built-in hash() is salted per process, so pods would not contend)."""
+    digest = hashlib.blake2b(str(scheduler_id).encode("utf-8"), digest_size=4).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
 
 class SchedulerRunRepository:
@@ -40,8 +85,12 @@ class SchedulerRunRepository:
 
     def update(self, run_id: str, fields: dict[str, Any]) -> None:
         with Session(self._get_engine()) as session:
-            run = session.get(SchedulerRun, run_id)
+            # Row lock: a concurrent stale sweep cannot interleave between the status check and the write.
+            run = session.get(SchedulerRun, run_id, with_for_update=True)
             if run is None:
+                return
+            if "status" in fields and run.status != "running":
+                # A stale sweep already closed this run; a late actor result (any status) must not overwrite it.
                 return
             for key, value in fields.items():
                 setattr(run, key, value)
@@ -207,6 +256,92 @@ class SchedulerRunRepository:
                 ).scalar()
                 return "running" if exists else "not_found"
         return None
+
+    def create_run_guarded(
+        self, run: SchedulerRun, extra_conflict: Callable[[], str | None] | None = None
+    ) -> str | None:
+        """Insert a manual or scheduled run unless one is running. Returns a conflict message, or None after insert.
+
+        A per-scheduler transaction-level advisory lock serialises concurrent requests, so the running-run
+        check and the insert cannot interleave across pods.
+        """
+        with self._get_engine().begin() as conn:
+            conn.execute(
+                select(func.pg_advisory_xact_lock(SCHEDULER_RUN_LOCK_NS, _scheduler_lock_hash(run.scheduler_id)))
+            )
+            running = conn.execute(
+                select(_RUNS.c.id).where(_RUNS.c.scheduler_id == run.scheduler_id, _RUNS.c.status == "running").limit(1)
+            ).scalar()
+            if running:
+                return _RUNNING_RUN_CONFLICT
+            if extra_conflict is not None and (message := extra_conflict()):
+                return message
+            conn.execute(insert(_RUNS).values(**run.model_dump()))
+        return None
+
+    def list_unclaimed_manual_runs(self) -> list[SchedulerRun]:
+        stmt = (
+            select(_RUNS)
+            .where(_RUNS.c.status == "running", _RUNS.c.trigger == "manual", _UNCLAIMED)
+            .order_by(_RUNS.c.started_at)
+        )
+        with self._get_engine().connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        return [SchedulerRun(**dict(row)) for row in rows]
+
+    def claim_manual_run(self, run_id: str, now: datetime) -> bool:
+        """Atomically mark a manual run as claimed. True only for the single caller that wins."""
+        claimed_at = func.to_jsonb(cast(now.isoformat(), Text))
+        stmt = (
+            update(_RUNS)
+            .where(_RUNS.c.id == run_id, _RUNS.c.status == "running", _UNCLAIMED)
+            .values(
+                input_data=func.jsonb_set(_INPUT, cast(literal("{claimedAt}"), ARRAY(Text)), claimed_at),
+                started_at=now,
+            )
+        )
+        with self._get_engine().begin() as conn:
+            return conn.execute(stmt).rowcount == 1
+
+    def _fail_running(self, condition: ColumnElement[bool], message: str) -> int:
+        """Mark matching `running` rows `failed` (never `cancelled`) with a Stale error. Returns rows updated."""
+        now = datetime.now(UTC)
+        elapsed_seconds = func.extract("epoch", cast(literal(now), DateTime) - _RUNS.c.started_at)
+        stmt = (
+            update(_RUNS)
+            .where(_RUNS.c.status == "running", condition)
+            .values(
+                status="failed",
+                finished_at=now,
+                duration_ms=cast(elapsed_seconds * 1000, BigInteger),
+                error_data={"type": "Stale", "message": message},
+            )
+        )
+        with self._get_engine().begin() as conn:
+            return conn.execute(stmt).rowcount
+
+    def fail_interrupted_runs(self, in_flight_ids: Collection[str] = ()) -> int:
+        """On leadership start: fail scheduled and claimed runs the previous leader left running.
+
+        Rows in `in_flight_ids` still execute in this process and are left alone.
+        """
+        condition = or_(_RUNS.c.trigger == "scheduled", _CLAIMED)
+        if in_flight_ids:
+            condition = and_(condition, _RUNS.c.id.notin_(in_flight_ids))
+        return self._fail_running(condition, "Interrupted by trigger engine restart")
+
+    def fail_stale_unclaimed(self, older_than_seconds: int, now: datetime | None = None) -> int:
+        """Fail manual runs nobody claimed within the timeout."""
+        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=older_than_seconds)
+        return self._fail_running(
+            and_(_RUNS.c.trigger == "manual", _UNCLAIMED, _RUNS.c.started_at < cutoff),
+            "not picked up by trigger engine",
+        )
+
+    def fail_overlong(self, older_than_seconds: int, now: datetime | None = None) -> int:
+        """Fail any run still running past the max duration."""
+        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=older_than_seconds)
+        return self._fail_running(_RUNS.c.started_at < cutoff, "exceeded max run duration")
 
     def get_logs_page(self, run_id: str, page: int = 0, per_page: int = 50) -> tuple[list[dict[str, Any]], int]:
         run = self.get_by_id(run_id)

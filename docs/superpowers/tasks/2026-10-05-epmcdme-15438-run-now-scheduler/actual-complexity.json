@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-10-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 25,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Multi-repo changes with distinct content across 2 repos (codemie backend, codemie-ui) - scope scored additively. Backend: schedulers router, SchedulerRunService, SchedulerRunRepository, SchedulerRun model, scheduler settings service, Cron binding, new manual_runs module, node_controller. UI: SchedulerRowActions, new SchedulerRunNowModal, SchedulersPage, run details page, schedulers/schedulerRuns stores." },
+    { "dimension": "technical_risk", "reason": "Concurrency-sensitive: per-scheduler pg_advisory_xact_lock duplicate guard, JSONB claimedAt claim, row-locked updates that ignore late terminal writes, leader-side stale/interrupted-run sweeps, manual run executor recreated per engine start. No exact precedent for the claim/sweep protocol; visibility (authz) check on the endpoint; many edge/error-case tests required." },
+    { "dimension": "file_change_estimate", "reason": "25 files changed (1921 insertions, 189 deletions) across two repos, including 1 new backend module, 1 new UI modal and several test files." },
+    { "dimension": "affected_layers", "reason": "UI, API (new POST /v1/schedulers/{id}/run), Service, Persistence (repository SQL; no migration seen), and Infrastructure (leader trigger engine / cron watcher) across two codebases." }
+  ],
+  "red_flags_applied": [
+    "Multi-repo changes with distinct content across 2 repos - scope scored additively.",
+    "Technical Risk at XL: concurrency/locking and authorization (visibility check) on the new endpoint."
+  ],
+  "split_recommendation": null
+}

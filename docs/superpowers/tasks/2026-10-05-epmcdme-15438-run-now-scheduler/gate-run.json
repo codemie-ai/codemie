@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15438_run_now_trigger_for_schedulers",
+  "head": "61a76f4d335f797ea20337e88bf432f05da09b8e",
+  "runner": "poetry",
+  "started_at": "2026-11-11T16:50:00Z",
+  "completed_at": "2026-11-11T17:04:12Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1479,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "3626 files unchanged; ruff check clean; no working-tree changes."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10493,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1107,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "3305 files, 0 missing headers."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 17484,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 235234,
+      "command": "make test",
+      "exit_code": 0,
+      "notes": "33561 passed, 400 skipped, 5 xfailed. test_two_calls_with_one_id_in_one_message_get_two_steps did not fail this run."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 250000,
+      "command": "make sonar-local",
+      "exit_code": 1,
+      "notes": "Tests ran inside (33561 passed) but then: '[sonar-local] sonar-scanner was not found. Install the official SonarScanner CLI or set SONAR_SCANNER_PATH.' Install SonarScanner CLI or set SONAR_SCANNER_PATH (and SONAR_ token in .env.local) to run locally; CI/Sonar server still owes this."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "notes": "Needs docker stack up (API at localhost:8080 not reachable, HTTP 000); required only when opening an MR."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 1029,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Also enforced by pre-push hook and .gitlab-ci.yml."
+    },
+    {
+      "id": "pre-push-pytest",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "pytest tests/ --ignore=tests/enterprise/ ...",
+      "notes": "Covered by unit gate (superset, full tests/)."
+    }
+  ],
+  "failures": {}
+}
