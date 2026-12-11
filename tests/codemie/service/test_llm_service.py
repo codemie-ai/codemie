@@ -584,6 +584,115 @@ class TestGetAllowedRouterOptionsStatusNarrowing:
         assert any(o.base_name == 'router-model' for o in options)
 
 
+class TestRetiredModelStatus:
+    """RETIRED behaves like DISABLED for every selection and visibility guard."""
+
+    @staticmethod
+    def _service(status: str = "retired"):
+        config = LLMConfig(
+            yaml_file=Path('tests/service/llm_test_config.yaml'),
+            llm_models=[
+                LLMModel(
+                    label='Gone',
+                    base_name='gone-model',
+                    deployment_name='gone-model',
+                    enabled=True,
+                    supports_image_generation=True,
+                ),
+                LLMModel(label='Ok', base_name='ok-model', deployment_name='ok-model', enabled=True),
+            ],
+            embeddings_models=[],
+        )
+        service = LLMService(config)
+        persisted = [Mock(base_name='gone-model', status=status)]
+        patches = (
+            patch("codemie.service.llm_service.llm_service.LLMModelStatusRepository"),
+            patch("codemie.service.llm_service.llm_service.get_session"),
+        )
+        return service, persisted, patches
+
+    @contextlib.contextmanager
+    def _persisted(self, status: str = "retired"):
+        service, persisted, (repo_patch, session_patch) = self._service(status)
+        with repo_patch as repo, session_patch as session:
+            session.return_value.__enter__.return_value = Mock()
+            session.return_value.__exit__.return_value = False
+            repo.get_all.return_value = persisted
+            yield service
+
+    def test_is_unavailable(self):
+        from codemie.configs.llm_config import is_unavailable
+
+        assert is_unavailable(ModelStatus.DISABLED)
+        assert is_unavailable(ModelStatus.RETIRED)
+        assert not is_unavailable(ModelStatus.ENABLED)
+        assert not is_unavailable(ModelStatus.DEPRECATED)
+        assert not is_unavailable(None)
+
+    @pytest.mark.parametrize("include_all", [True, False])
+    def test_retired_model_absent_from_allowed_chat_models(self, include_all):
+        with self._persisted() as service:
+            names = [
+                m.base_name
+                for m in service.get_allowed_chat_models(Mock(is_external_user=False), include_all=include_all)
+            ]
+
+        assert 'gone-model' not in names
+        assert 'ok-model' in names
+
+    def test_disabled_model_still_listed_when_include_all(self):
+        with self._persisted("disabled") as service:
+            names = [
+                m.base_name for m in service.get_allowed_chat_models(Mock(is_external_user=False), include_all=True)
+            ]
+
+        assert 'gone-model' in names
+
+    def test_retired_model_not_selectable(self):
+        with self._persisted() as service:
+            with pytest.raises(ModelNotSelectableError):
+                service.assert_model_selectable('gone-model')
+
+    def test_retired_model_disabled_for_execution(self):
+        with self._persisted() as service:
+            assert service.is_disabled_for_execution('gone-model', service.get_all_llm_model_info())
+
+    def test_retired_model_dropped_from_image_models(self):
+        with self._persisted() as service:
+            assert service.get_allowed_image_generation_models(Mock(is_external_user=False)) == []
+
+    def test_admin_catalog_still_lists_retired_model(self):
+        with self._persisted() as service:
+            names = [m.base_name for _, m in service.get_admin_model_catalog()]
+
+        assert 'gone-model' in names
+
+
+class TestRouterWithRetiredTier(TestGetAllowedRouterOptionsStatusNarrowing):
+    def test_router_skipped_when_tier_retired_and_include_all_false(self):
+        service = self._service_with_router(ModelStatus.RETIRED, ModelStatus.ENABLED)
+
+        options = service.get_allowed_router_options(include_all=False)
+
+        assert not any(o.base_name == 'router-model' for o in options)
+
+    def test_router_absent_for_user_when_tier_retired_and_include_all_true(self):
+        service = self._service_with_router(ModelStatus.ENABLED, ModelStatus.RETIRED)
+        service.get_allowed_models = Mock(return_value=Mock(chat_models=service.get_all_llm_model_info()))
+
+        options = service.get_allowed_router_options(include_all=True, user=Mock())
+
+        assert not any(o.base_name == 'router-model' for o in options)
+
+    def test_admin_catalog_lists_router_as_disabled_when_tier_retired(self):
+        service = self._service_with_router(ModelStatus.RETIRED, ModelStatus.DEPRECATED)
+
+        options = service.get_allowed_router_options(include_all=True)
+
+        router = next(o for o in options if o.base_name == 'router-model')
+        assert router.status == ModelStatus.DISABLED
+
+
 class TestApplyPremiumFlags:
     """Tests for is_premium population in get_allowed_chat_models."""
 
@@ -879,6 +988,23 @@ class TestLiteLLMAutoRouterCatalog:
         result = service.get_allowed_chat_models(user=Mock(is_external_user=False))
 
         assert result == []
+
+    @pytest.mark.parametrize(
+        "status,include_all,hidden",
+        [
+            (ModelStatus.RETIRED, False, True),
+            (ModelStatus.RETIRED, True, False),
+            (ModelStatus.DISABLED, False, True),
+            (ModelStatus.ENABLED, False, False),
+        ],
+    )
+    def test_router_option_hidden_for_unavailable_status(self, status, include_all, hidden):
+        model = self._router_model(status=status)
+
+        with patch("codemie.enterprise.litellm.dependencies.is_premium_model", return_value=False):
+            option = LLMService._build_litellm_auto_router_option(model, {model.base_name: model}, include_all, False)
+
+        assert (option is None) is hidden
 
     def test_appears_in_router_options_with_litellm_auto_type(self):
         service = LLMService(self._config([self._router_model()]))

@@ -24,7 +24,7 @@ from codemie_tools.git.toolkit import GitToolkit
 
 from codemie.agents.tools.code.code_toolkit import CodeToolkit
 from codemie.configs import config, logger
-from codemie.configs.llm_config import ModelStatus
+from codemie.configs.llm_config import is_unavailable
 from codemie.core.dependecies import get_indexed_repo, get_llm_by_credentials
 from codemie.core.models import CodeFields, CodeRepoType, GitRepo, ToolConfig
 from codemie.repository.repository_factory import FileRepositoryFactory
@@ -58,7 +58,7 @@ class ToolkitSettingService:
         disabled_names = {
             name.strip()
             for model in llm_service.get_all_llm_model_info()
-            if model.status == ModelStatus.DISABLED
+            if is_unavailable(model.status)
             for name in (model.base_name, model.deployment_name)
         }
         return next((model for model in candidates if model.strip() not in disabled_names), None)

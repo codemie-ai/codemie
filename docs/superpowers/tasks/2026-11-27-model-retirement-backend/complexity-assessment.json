@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "task": "Add Retired model status with guided retirement flow that migrates assistants and workflows to replacement model",
+  "generated": "2026-11-26T00:00:00Z",
+  "dimensions": {
+    "component_scope": {
+      "score": 5,
+      "label": "XL"
+    },
+    "requirements_clarity": {
+      "score": 4,
+      "label": "L"
+    },
+    "technical_risk": {
+      "score": 4,
+      "label": "L"
+    },
+    "file_change_estimate": {
+      "score": 4,
+      "label": "L"
+    },
+    "dependencies": {
+      "score": 2,
+      "label": "S"
+    },
+    "affected_layers": {
+      "score": 4,
+      "label": "L"
+    }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Crosses 2 repositories (codemie backend, codemie-ui frontend) and touches 4+ components: LLMModel configuration schema (config layer), LLMRetirementService validation logic (service layer), admin API router endpoints (API layer), GlobalModelsManagementPage actions menu and retire dialog (UI layer), and appInfo state store. Schema change affects dozens of consumers of the core LLMModel type."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "Core flow is clear (Retired status, guided migration with target selection, asset counts), but several gaps identified: Retired model visibility rules not specified (admin catalogs vs project selectors vs fully hidden), migration strategy for existing enabled boolean to new status enum undefined, frontend assumes EPMCDME-15077 backend integration exists but technical analysis shows only UI stubs, design decisions open for status update endpoint patterns."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Status enum introduction is pervasive — LLMModel schema used by dozens of files across backend (llm_service, model router, budget attribution). Retirement service exists with solid test coverage (100+ lines), but status lifecycle concept is new. Backward compatibility required. Workflow YAML parsing in retirement service is fragile (skips parse errors). No exact precedent for status enum, though admin operations and retirement logic are established patterns."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Backend: llm_config.py (schema), llm_retirement_service.py (validation), admin.py (endpoints), llm_models.py (filtering), llm_service.py (catalog), plus models. Frontend: GlobalModelsManagementPage.tsx, appInfo.ts, configuration.ts types, new retire dialog component. Test files: retirement service tests, admin endpoint tests, UI component tests. Config: multiple config/llms/*.yaml files. Estimate 10-12 modified, 2-3 new, spanning 3+ directories."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Backend: API layer (admin router, model router endpoints), Service layer (LLMRetirementService validation, llm_service filtering), Configuration/Infrastructure layer (LLMModel schema in YAML configs). Frontend: UI layer (admin page, retire dialog). DB-Persistence touched indirectly through retirement service updates to assistants, assistant_configurations, workflows tables (no schema migration, but data updates). Total 4 distinct layers."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope: Changes core shared utilities (LLMModel schema used by dozens of files) — already scored at XL (5)",
+    "Component Scope: Affects multiple workflows (assistants and workflows migrated) — already scored at XL (5)",
+    "Requirements Clarity: Vague acceptance criteria (visibility rules unspecified) — already scored at L (4)"
+  ],
+  "split_recommendation": null
+}

@@ -13,11 +13,13 @@
 # limitations under the License.
 
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks
 from pydantic import BaseModel
+from sqlmodel import Session
 
-from codemie.clients.postgres import get_session
+from codemie.clients.postgres import get_session, transactional_session
 from codemie.rest_api.dependencies.core import require_core
 from codemie.configs import config
 from codemie.configs.llm_config import ModelStatus
@@ -30,6 +32,7 @@ from codemie.core.models import (
     BaseResponse,
     BaseResponseWithData,
     LLMBulkRetirementRequest,
+    LLMModelRetireRequest,
     LLMModelStatusBulkUpdateRequest,
     LLMModelStatusUpdateRequest,
     LLMRetirementRequest,
@@ -436,6 +439,42 @@ def retire_llm_models_bulk(
     )
 
 
+@router.post(
+    "/admin/llm/{base_name}/retire",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(admin_access_only)],
+)
+def retire_llm_model_with_status(
+    base_name: str,
+    request: LLMModelRetireRequest,
+    admin: Annotated[User, Depends(authenticate)],
+) -> BaseResponseWithData:
+    """
+    Migrate assets off a Deprecated model and mark it Retired, atomically.
+
+    Assistants, assistant configurations and workflows that reference `base_name` are moved to
+    `target_model`, and the model status becomes `retired` in the same transaction.
+    """
+    from codemie.service.llm_retirement_service import llm_retirement_service
+
+    logger.info(
+        f"LLM model retirement with status triggered by admin '{admin.name or admin.id}': "
+        f"source='{base_name}', target='{request.target_model}'"
+    )
+
+    result = llm_retirement_service.retire_model_with_status(base_name, request.target_model, admin)
+
+    return BaseResponseWithData(
+        message=f"Successfully retired model '{base_name}' -> '{request.target_model}'",
+        data={
+            "assistants_updated": result.assistants_updated,
+            "assistant_configurations_updated": result.assistant_configurations_updated,
+            "workflows_updated": result.workflows_updated,
+            "workflows_skipped": result.workflows_skipped,
+        },
+    )
+
+
 @router.get(
     "/admin/llm/status",
     status_code=status.HTTP_200_OK,
@@ -482,6 +521,26 @@ def _llm_model_status_base_names() -> set[str]:
     }
 
 
+def _retired_not_settable_error() -> ExtendedHTTPException:
+    return ExtendedHTTPException(
+        code=status.HTTP_400_BAD_REQUEST,
+        message="Status 'retired' cannot be set through the status endpoints",
+        details="Use POST /v1/admin/llm/{base_name}/retire, which migrates assets and retires the model atomically.",
+    )
+
+
+def _set_status_under_lock(session: Session, base_name: str, new_status: ModelStatus, admin: User) -> None:
+    """Lock the status row, reject a Retired row (read from the DB, not the cache), then set the status."""
+    LLMModelStatusRepository.ensure_row(session, base_name)
+    row = LLMModelStatusRepository.lock_rows(session, [base_name])[base_name]
+    if row.status == ModelStatus.RETIRED.value:
+        raise ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message=f"Model '{base_name}' is retired; its status cannot be changed",
+        )
+    LLMModelStatusRepository.set_status_locked(session, row, new_status, admin)
+
+
 @router.put(
     "/admin/llm/{base_name}/status",
     status_code=status.HTTP_200_OK,
@@ -495,7 +554,13 @@ def update_llm_model_status(
 ) -> BaseResponseWithData:
     """
     Set the persisted status override for a single LLM model base name.
+
+    `retired` cannot be set here (use POST /admin/llm/{base_name}/retire), and a retired model's
+    status cannot be changed.
     """
+    if request.status == ModelStatus.RETIRED:
+        raise _retired_not_settable_error()
+
     if base_name not in _llm_model_status_base_names():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -507,8 +572,8 @@ def update_llm_model_status(
         f"base_name='{base_name}', status='{request.status.value}'"
     )
 
-    with get_session() as session:
-        LLMModelStatusRepository.upsert(session, base_name, request.status.value, admin.id, admin.name)
+    with transactional_session() as session:
+        _set_status_under_lock(session, base_name, request.status, admin)
 
     llm_service.get_model_status_overrides(force_refresh=True)
 
@@ -531,45 +596,60 @@ def bulk_update_llm_model_status(
     """
     Set the persisted status override for multiple LLM model base names in a single call.
 
-    Each item is processed independently — a failure on one item does not
-    affect the others. Per-item results (including errors) are returned in
-    the response data.
+    If any item requests `retired`, the whole request is rejected with 400 and nothing is applied.
+    Otherwise items are processed in sorted base_name order, each in its own transaction, so a
+    failure on one item (including a currently retired model) does not affect the others and
+    already committed items stay applied. Per-item results (including errors) are returned in the
+    request's order.
     """
+    if any(item.status == ModelStatus.RETIRED for item in request.updates):
+        raise _retired_not_settable_error()
+
     logger.info(
         f"Bulk LLM model status update triggered by admin '{admin.name or admin.id}': "
         f"{len(request.updates)} item(s)"
     )
 
     known_base_names = _llm_model_status_base_names()
-    results = []
-    for item in request.updates:
+    results_by_name: dict[str, dict] = {}
+    for item in sorted(request.updates, key=lambda u: u.base_name):
         if item.base_name not in known_base_names:
-            results.append(
-                {
-                    "base_name": item.base_name,
-                    "status": item.status.value,
-                    "success": False,
-                    "error": f"Model '{item.base_name}' was not found in the current catalog.",
-                }
-            )
+            results_by_name[item.base_name] = {
+                "base_name": item.base_name,
+                "status": item.status.value,
+                "success": False,
+                "error": f"Model '{item.base_name}' was not found in the current catalog.",
+            }
             continue
         try:
-            with get_session() as session:
-                LLMModelStatusRepository.upsert(session, item.base_name, item.status.value, admin.id, admin.name)
-            results.append({"base_name": item.base_name, "status": item.status.value, "success": True, "error": None})
+            with transactional_session() as session:
+                _set_status_under_lock(session, item.base_name, item.status, admin)
+            results_by_name[item.base_name] = {
+                "base_name": item.base_name,
+                "status": item.status.value,
+                "success": True,
+                "error": None,
+            }
+        except ExtendedHTTPException as e:
+            results_by_name[item.base_name] = {
+                "base_name": item.base_name,
+                "status": item.status.value,
+                "success": False,
+                "error": e.message,
+            }
         except Exception as e:
             logger.error(
                 f"Bulk LLM model status update failed for base_name='{item.base_name}': {e}",
                 exc_info=True,
             )
-            results.append(
-                {
-                    "base_name": item.base_name,
-                    "status": item.status.value,
-                    "success": False,
-                    "error": "Failed to update status for this model. See server logs for details.",
-                }
-            )
+            results_by_name[item.base_name] = {
+                "base_name": item.base_name,
+                "status": item.status.value,
+                "success": False,
+                "error": "Failed to update status for this model. See server logs for details.",
+            }
+
+    results = [results_by_name[item.base_name] for item in request.updates]
 
     succeeded = sum(1 for r in results if r["success"])
     failed = len(results) - succeeded

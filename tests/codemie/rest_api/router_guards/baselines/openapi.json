@@ -17088,6 +17088,19 @@
         "title": "LLMModel",
         "type": "object"
       },
+      "LLMModelRetireRequest": {
+        "properties": {
+          "targetModel": {
+            "title": "Targetmodel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetModel"
+        ],
+        "title": "LLMModelRetireRequest",
+        "type": "object"
+      },
       "LLMModelStatusBulkUpdateItem": {
         "properties": {
           "baseName": {
@@ -23005,7 +23018,8 @@
         "enum": [
           "enabled",
           "disabled",
-          "deprecated"
+          "deprecated",
+          "retired"
         ],
         "title": "ModelStatus",
         "type": "string"
@@ -45425,7 +45439,7 @@
     },
     "/v1/admin/llm/status/bulk": {
       "post": {
-        "description": "Set the persisted status override for multiple LLM model base names in a single call.\n\nEach item is processed independently \u2014 a failure on one item does not\naffect the others. Per-item results (including errors) are returned in\nthe response data.",
+        "description": "Set the persisted status override for multiple LLM model base names in a single call.\n\nIf any item requests `retired`, the whole request is rejected with 400 and nothing is applied.\nOtherwise items are processed in sorted base_name order, each in its own transaction, so a\nfailure on one item (including a currently retired model) does not affect the others and\nalready committed items stay applied. Per-item results (including errors) are returned in the\nrequest's order.",
         "operationId": "bulk_update_llm_model_status_v1_admin_llm_status_bulk_post",
         "requestBody": {
           "content": {
@@ -45473,9 +45487,70 @@
         ]
       }
     },
+    "/v1/admin/llm/{base_name}/retire": {
+      "post": {
+        "description": "Migrate assets off a Deprecated model and mark it Retired, atomically.\n\nAssistants, assistant configurations and workflows that reference `base_name` are moved to\n`target_model`, and the model status becomes `retired` in the same transaction.",
+        "operationId": "retire_llm_model_with_status_v1_admin_llm__base_name__retire_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "base_name",
+            "required": true,
+            "schema": {
+              "title": "Base Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LLMModelRetireRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaseResponseWithData"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Retire Llm Model With Status",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/v1/admin/llm/{base_name}/status": {
       "put": {
-        "description": "Set the persisted status override for a single LLM model base name.",
+        "description": "Set the persisted status override for a single LLM model base name.\n\n`retired` cannot be set here (use POST /admin/llm/{base_name}/retire), and a retired model's\nstatus cannot be changed.",
         "operationId": "update_llm_model_status_v1_admin_llm__base_name__status_put",
         "parameters": [
           {

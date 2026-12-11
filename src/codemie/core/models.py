@@ -382,6 +382,17 @@ class LLMBulkRetirementRequest(ConfiguredModel):
     check_models_existence: bool = True
 
 
+class LLMModelRetireRequest(ConfiguredModel):
+    target_model: str
+
+    @field_validator("target_model", mode="before")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("Model name must not be empty or whitespace")
+        return v
+
+
 class LLMModelStatusUpdateRequest(ConfiguredModel):
     status: ModelStatus
 

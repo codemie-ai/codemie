@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
 
+from codemie.configs.llm_config import ModelStatus
 from codemie.repository.llm_model_status_repository import LLMModelStatusRepository
 from codemie.rest_api.models.llm_model_status import LLMModelStatus
 
@@ -173,3 +174,52 @@ def test_get_all_returns_all_rows(session):
 
     assert len(all_rows) == 2
     assert base_names == {"gpt-4", "claude-3"}
+
+
+def test_ensure_row_twice_yields_single_enabled_row(session):
+    LLMModelStatusRepository.ensure_row(session, "gpt-4")
+    LLMModelStatusRepository.ensure_row(session, "gpt-4")
+
+    rows = LLMModelStatusRepository.get_all(session)
+
+    assert len(rows) == 1
+    assert rows[0].base_name == "gpt-4"
+    assert rows[0].status == "enabled"
+
+
+def test_lock_rows_returns_rows_by_name_with_none_for_missing(session):
+    LLMModelStatusRepository.ensure_row(session, "b-model")
+    LLMModelStatusRepository.ensure_row(session, "a-model")
+
+    result = LLMModelStatusRepository.lock_rows(session, ["b-model", "missing", "a-model"])
+
+    assert set(result) == {"a-model", "b-model", "missing"}
+    assert result["a-model"].base_name == "a-model"
+    assert result["b-model"].base_name == "b-model"
+    assert result["missing"] is None
+
+
+def test_set_status_locked_does_not_commit(session):
+    LLMModelStatusRepository.upsert(session, "gpt-4", "enabled", "admin-1", "Admin One")
+    row = LLMModelStatusRepository.lock_rows(session, ["gpt-4"])["gpt-4"]
+    user = MagicMock(id="admin-2")
+    user.name = "Admin Two"
+
+    LLMModelStatusRepository.set_status_locked(session, row, ModelStatus.RETIRED, user)
+
+    assert row.status == "retired"
+    assert row.updated_by_id == "admin-2"
+    assert row.updated_by_name == "Admin Two"
+
+    session.rollback()
+    restored = LLMModelStatusRepository.get_by_base_name(session, "gpt-4")
+    assert restored.status == "enabled"
+    assert restored.updated_by_id == "admin-1"
+
+
+def test_ensure_row_does_not_commit(session):
+    LLMModelStatusRepository.ensure_row(session, "gpt-4")
+
+    session.rollback()
+
+    assert LLMModelStatusRepository.get_by_base_name(session, "gpt-4") is None

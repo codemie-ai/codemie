@@ -40,6 +40,7 @@ from codemie.configs.llm_config import (
     LlmRouterOption,
     ModelCategory,
     ModelStatus,
+    is_unavailable,
     ModelType,
     RouterTier,
     RouterTiers,
@@ -294,6 +295,15 @@ class LLMService:
                 f"source=router_tiers forwarded={str(forwarded).lower()}"
             )
 
+    @staticmethod
+    def _switchyard_router_status(capable: LLMModel, efficient: LLMModel) -> ModelStatus:
+        """A router is only as available as its weakest tier; an unavailable tier reports it as DISABLED."""
+        if is_unavailable(capable.status) or is_unavailable(efficient.status):
+            return ModelStatus.DISABLED
+        if ModelStatus.DEPRECATED in (capable.status, efficient.status):
+            return ModelStatus.DEPRECATED
+        return ModelStatus.ENABLED
+
     def _build_switchyard_router_option(
         self,
         router: LLMRouter,
@@ -314,8 +324,8 @@ class LLMService:
         efficient = by_name.get(router.switchyard.efficient_model)
 
         if not include_all and (
-            (capable is not None and capable.status == ModelStatus.DISABLED)
-            or (efficient is not None and efficient.status == ModelStatus.DISABLED)
+            (capable is not None and is_unavailable(capable.status))
+            or (efficient is not None and is_unavailable(efficient.status))
         ):
             return None
 
@@ -326,12 +336,7 @@ class LLMService:
         if capable is not None and efficient is not None:
             multimodal, supports_tools = self._compute_router_capabilities(capable, efficient)
             tiers = self._switchyard_tiers(capable, efficient)
-            if ModelStatus.DISABLED in (capable.status, efficient.status):
-                router_status = ModelStatus.DISABLED
-            elif ModelStatus.DEPRECATED in (capable.status, efficient.status):
-                router_status = ModelStatus.DEPRECATED
-            else:
-                router_status = ModelStatus.ENABLED
+            router_status = self._switchyard_router_status(capable, efficient)
 
         return LlmRouterOption(
             base_name=router.base_name,
@@ -361,7 +366,7 @@ class LLMService:
             return None
         if not include_all and model.forbidden_for_web:
             return None
-        if not include_all and model.status == ModelStatus.DISABLED:
+        if not include_all and is_unavailable(model.status):
             return None
 
         from codemie.enterprise.litellm.dependencies import is_premium_model
@@ -661,12 +666,12 @@ class LLMService:
         model_name = model_name.strip() if model_name else model_name
         model = next((m for m in models if model_name in (m.base_name, m.deployment_name)), None)
         if model is not None:
-            return model.status == ModelStatus.DISABLED
+            return is_unavailable(model.status)
         router = next((r for r in build_switchyard_routers(models) if r.base_name == model_name), None)
         if router is None:
             return False
         tier_names = {router.switchyard.capable_model, router.switchyard.efficient_model}
-        return any(m.base_name in tier_names and m.status == ModelStatus.DISABLED for m in models)
+        return any(m.base_name in tier_names and is_unavailable(m.status) for m in models)
 
     def _execution_fallback(
         self, requested_model: str, models: list[LLMModel], project: Application | None
@@ -1253,15 +1258,15 @@ class LLMService:
             Filtered list of models
         """
         if include_all:
-            # Show all models - no filtering (when explicitly requested)
-            return models
+            # Show all models when explicitly requested, except retired ones (gone for good)
+            return [model for model in models if model.status != ModelStatus.RETIRED]
 
         # Filter out models forbidden for web - only show models with forbidden_for_web != True
         # Handle None as False (visible) for backward compatibility
         # Also drop models whose persisted status is DISABLED (narrower than the provider-sourced
         # `enabled` signal, which is already applied upstream in get_model_info).
         filtered_models = [
-            model for model in models if model.forbidden_for_web is not True and model.status != ModelStatus.DISABLED
+            model for model in models if model.forbidden_for_web is not True and not is_unavailable(model.status)
         ]
 
         logger.debug(
@@ -1445,7 +1450,7 @@ class LLMService:
         return [
             model
             for model in user_models.chat_models
-            if model.supports_image_generation and model.enabled and model.status != ModelStatus.DISABLED
+            if model.supports_image_generation and model.enabled and not is_unavailable(model.status)
         ]
 
     def get_allowed_embedding_models(self, user: User, include_all: bool = False) -> list[LLMModel]:
@@ -1524,7 +1529,7 @@ class LLMService:
             return
         if model.status == ModelStatus.DEPRECATED and not allow_deprecated:
             raise ModelNotSelectableError(model_name, "model is deprecated")
-        if not model.enabled or model.status == ModelStatus.DISABLED:
+        if not model.enabled or is_unavailable(model.status):
             raise ModelNotSelectableError(model_name, "model is not available")
 
 

@@ -221,3 +221,13 @@ def test_disabling_model_affects_next_generator_construction(image_models, gener
     settings.ToolkitSettingService._build_workspace_image_generator(image_models.assistant, image_models.request)
 
     assert image.call_args.args[0].model_id == "assistant-image"
+
+
+def test_retired_image_model_is_skipped(image_models):
+    image_models.models["request"].status = ModelStatus.RETIRED
+
+    result = settings.ToolkitSettingService._resolve_image_generation_model(
+        image_models.assistant, image_models.request
+    )
+
+    assert result == "assistant-image"

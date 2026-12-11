@@ -89,6 +89,12 @@ class ModelStatus(str, Enum):
     ENABLED = "enabled"
     DISABLED = "disabled"
     DEPRECATED = "deprecated"
+    RETIRED = "retired"
+
+
+def is_unavailable(status: "ModelStatus | None") -> bool:
+    """Whether a persisted status makes the model unusable for new and existing work."""
+    return status in (ModelStatus.DISABLED, ModelStatus.RETIRED)
 
 
 class ModelConfigurationSection(BaseModel):

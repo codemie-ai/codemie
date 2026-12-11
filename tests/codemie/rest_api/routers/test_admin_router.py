@@ -36,7 +36,9 @@ from codemie.configs.llm_config import (
     ModelStatus,
     ModelType,
 )
-from codemie.core.models import LLMModelStatusBulkUpdateRequest, LLMModelStatusUpdateRequest
+from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.models import LLMModelRetireRequest, LLMModelStatusBulkUpdateRequest, LLMModelStatusUpdateRequest
+from codemie.service.llm_retirement_service import LLMRetirementResult
 from codemie.rest_api.routers.admin import (
     add_application,
     bulk_update_llm_model_status,
@@ -44,6 +46,7 @@ from codemie.rest_api.routers.admin import (
     get_llm_model_status,
     get_speech_token,
     reload_llm_models,
+    retire_llm_model_with_status,
     router,
     update_llm_model_status,
     get_admin_llm_default,
@@ -274,32 +277,107 @@ def test_get_llm_model_status_defaults_to_enabled_when_no_persisted_row():
     assert 'deployment_name' not in by_base_name['m1']
 
 
-def test_update_llm_model_status_persists_via_repository_upsert():
-    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
-    request = LLMModelStatusUpdateRequest(status=ModelStatus.DEPRECATED)
+def _tx_patches(rows=None, tx_log=None):
+    """Patch the transaction, locking and write helpers used by the status handlers.
 
-    llm_service_mock = SimpleNamespace(
-        get_all_llm_model_info=MagicMock(return_value=[SimpleNamespace(base_name="m1")]),
-        get_all_embedding_model_info=MagicMock(return_value=[]),
+    ``rows`` maps base_name -> row object (status attribute) returned by lock_rows.
+    ``tx_log`` collects ("enter"/"exit", ...) and write events to check ordering.
+    """
+    rows = rows if rows is not None else {}
+    log = tx_log if tx_log is not None else []
+
+    class _Tx:
+        def __enter__(self):
+            log.append("enter")
+            return MagicMock(name="session")
+
+        def __exit__(self, *exc):
+            log.append("exit")
+            return False
+
+    def _lock(session, names):
+        names = list(names)
+        log.append(("lock", names))
+        return {n: rows.get(n, SimpleNamespace(base_name=n, status="enabled")) for n in names}
+
+    def _set(session, row, status, user):
+        log.append(("set", row.base_name, status.value))
+
+    return (
+        patch(f"{ADMIN_MODULE}.transactional_session", side_effect=lambda: _Tx()),
+        patch(
+            f"{ADMIN_MODULE}.LLMModelStatusRepository.ensure_row", side_effect=lambda s, n: log.append(("ensure", n))
+        ),
+        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.lock_rows", side_effect=_lock),
+        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.set_status_locked", side_effect=_set),
+    )
+
+
+def _catalog_service(*chat, embedding=()):
+    return SimpleNamespace(
+        get_all_llm_model_info=MagicMock(return_value=[SimpleNamespace(base_name=n) for n in chat]),
+        get_all_embedding_model_info=MagicMock(return_value=[SimpleNamespace(base_name=n) for n in embedding]),
         get_all_audio_transcription_model_info=MagicMock(return_value=[]),
         get_model_status_overrides=MagicMock(),
     )
 
-    with (
-        patch(f"{ADMIN_MODULE}.llm_service", llm_service_mock),
-        patch(
-            f"{ADMIN_MODULE}.get_session",
-            return_value=MagicMock(__enter__=MagicMock(), __exit__=MagicMock(return_value=False)),
-        ),
-        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.upsert") as mock_upsert,
-    ):
+
+def test_update_llm_model_status_persists_under_row_lock():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusUpdateRequest(status=ModelStatus.DEPRECATED)
+    log = []
+    service = _catalog_service("m1")
+    service.get_model_status_overrides.side_effect = lambda force_refresh: log.append("refresh")
+
+    tx, ensure, lock, set_locked = _tx_patches(tx_log=log)
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx, ensure, lock, set_locked:
         response = update_llm_model_status(base_name="m1", request=request, admin=admin)
 
     assert response.data == {"base_name": "m1", "status": "deprecated"}
-    mock_upsert.assert_called_once()
-    args = mock_upsert.call_args.args
-    assert args[1:] == ("m1", "deprecated", admin.id, admin.name)
-    llm_service_mock.get_model_status_overrides.assert_called_once_with(force_refresh=True)
+    assert log == ["enter", ("ensure", "m1"), ("lock", ["m1"]), ("set", "m1", "deprecated"), "exit", "refresh"]
+
+
+def test_update_llm_model_status_conflicts_when_db_row_is_retired_but_cache_says_deprecated():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusUpdateRequest(status=ModelStatus.ENABLED)
+    service = _catalog_service("m1")
+    service.get_model_status_overrides.return_value = {"m1": ModelStatus.DEPRECATED}
+    log = []
+
+    tx, ensure, lock, set_locked = _tx_patches(
+        rows={"m1": SimpleNamespace(base_name="m1", status="retired")}, tx_log=log
+    )
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx, ensure, lock, set_locked:
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            update_llm_model_status(base_name="m1", request=request, admin=admin)
+
+    assert exc_info.value.code == 409
+    assert not any(isinstance(e, tuple) and e[0] == "set" for e in log)
+    service.get_model_status_overrides.assert_not_called()
+
+
+@pytest.mark.parametrize("base_name", ["m1", "does-not-exist"])
+def test_update_llm_model_status_rejects_retired_request_with_400_before_any_work(base_name):
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusUpdateRequest(status=ModelStatus.RETIRED)
+    service = _catalog_service("m1")
+
+    tx, ensure, lock, set_locked = _tx_patches()
+    with (
+        patch(f"{ADMIN_MODULE}.llm_service", service),
+        tx as tx_mock,
+        ensure as ensure_mock,
+        lock,
+        set_locked as set_mock,
+    ):
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            update_llm_model_status(base_name=base_name, request=request, admin=admin)
+
+    assert exc_info.value.code == 400
+    tx_mock.assert_not_called()
+    ensure_mock.assert_not_called()
+    set_mock.assert_not_called()
+    service.get_all_llm_model_info.assert_not_called()
 
 
 def test_update_llm_model_status_rejects_unknown_base_name():
@@ -315,13 +393,13 @@ def test_update_llm_model_status_rejects_unknown_base_name():
 
     with (
         patch(f"{ADMIN_MODULE}.llm_service", llm_service_mock),
-        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.upsert") as mock_upsert,
+        patch(f"{ADMIN_MODULE}.transactional_session") as mock_tx,
     ):
         with pytest.raises(HTTPException) as exc_info:
             update_llm_model_status(base_name="does-not-exist", request=request, admin=admin)
 
     assert exc_info.value.status_code == 404
-    mock_upsert.assert_not_called()
+    mock_tx.assert_not_called()
 
 
 def test_llm_model_status_update_request_rejects_invalid_status():
@@ -358,24 +436,21 @@ def test_bulk_update_llm_model_status_reports_partial_success():
             {"base_name": "m2", "status": "enabled"},
         ]
     )
+    service = _catalog_service("m1", "m2")
+    log = []
+    tx, ensure, lock, _ = _tx_patches(tx_log=log)
 
-    def upsert_side_effect(session, base_name, status, admin_id, admin_name):
-        if base_name == "m2":
+    def set_side_effect(session, row, status, user):
+        if row.base_name == "m2":
             raise ValueError("boom")
-        return SimpleNamespace(base_name=base_name, status=status)
+        log.append(("set", row.base_name, status.value))
 
     with (
-        patch(
-            f"{ADMIN_MODULE}.get_session",
-            return_value=MagicMock(__enter__=MagicMock(), __exit__=MagicMock(return_value=False)),
-        ),
-        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.upsert", side_effect=upsert_side_effect),
-        patch(
-            f"{ADMIN_MODULE}.llm_service.get_all_llm_model_info",
-            return_value=[SimpleNamespace(base_name="m1"), SimpleNamespace(base_name="m2")],
-        ),
-        patch(f"{ADMIN_MODULE}.llm_service.get_all_embedding_model_info", return_value=[]),
-        patch(f"{ADMIN_MODULE}.llm_service.get_model_status_overrides") as refresh,
+        patch(f"{ADMIN_MODULE}.llm_service", service),
+        tx,
+        ensure,
+        lock,
+        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.set_status_locked", side_effect=set_side_effect),
     ):
         response = bulk_update_llm_model_status(request=request, admin=admin)
 
@@ -385,17 +460,118 @@ def test_bulk_update_llm_model_status_reports_partial_success():
     assert response.data["failed"] == 1
     successes = [r for r in results if r["success"]]
     failures = [r for r in results if not r["success"]]
-    assert len(successes) == 1
-    assert len(failures) == 1
-    assert successes[0]["base_name"] == "m1"
-    assert failures[0]["base_name"] == "m2"
+    assert [r["base_name"] for r in successes] == ["m1"]
+    assert [r["base_name"] for r in failures] == ["m2"]
     # CR-007: raw exception text ("boom") must never reach the client.
     assert "boom" not in failures[0]["error"]
     assert failures[0]["error"]
-    refresh.assert_called_once_with(force_refresh=True)
+    # m1 was committed (its transaction exited) before m2 failed.
+    assert log.index(("set", "m1", "deprecated")) < log.index(("lock", ["m2"]))
+    service.get_model_status_overrides.assert_called_once_with(force_refresh=True)
 
 
-@pytest.mark.parametrize("model_status", list(ModelStatus))
+def test_bulk_model_status_processes_items_in_sorted_order_each_in_own_transaction_results_in_request_order():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusBulkUpdateRequest(
+        updates=[
+            {"base_name": "zeta", "status": "deprecated"},
+            {"base_name": "alpha", "status": "disabled"},
+            {"base_name": "mid", "status": "enabled"},
+        ]
+    )
+    service = _catalog_service("zeta", "alpha", "mid")
+    log = []
+    tx, ensure, lock, set_locked = _tx_patches(tx_log=log)
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx as tx_mock, ensure, lock, set_locked:
+        response = bulk_update_llm_model_status(request=request, admin=admin)
+
+    assert tx_mock.call_count == 3
+    assert [e[1] for e in log if isinstance(e, tuple) and e[0] == "set"] == ["alpha", "mid", "zeta"]
+    assert log.count("enter") == 3 and log.count("exit") == 3
+    assert [r["base_name"] for r in response.data["results"]] == ["zeta", "alpha", "mid"]
+    assert response.data["succeeded"] == 3
+
+
+def test_bulk_model_status_db_error_on_one_item_leaves_others_committed():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusBulkUpdateRequest(
+        updates=[{"base_name": n, "status": "deprecated"} for n in ("a", "b", "c")]
+    )
+    service = _catalog_service("a", "b", "c")
+    log = []
+    tx, ensure, _, set_locked = _tx_patches(tx_log=log)
+
+    def lock_side_effect(session, names):
+        names = list(names)
+        if names == ["b"]:
+            raise RuntimeError("db down")
+        return {n: SimpleNamespace(base_name=n, status="enabled") for n in names}
+
+    with (
+        patch(f"{ADMIN_MODULE}.llm_service", service),
+        tx,
+        ensure,
+        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.lock_rows", side_effect=lock_side_effect),
+        set_locked,
+    ):
+        response = bulk_update_llm_model_status(request=request, admin=admin)
+
+    assert [(r["base_name"], r["success"]) for r in response.data["results"]] == [
+        ("a", True),
+        ("b", False),
+        ("c", True),
+    ]
+    assert [e[1] for e in log if isinstance(e, tuple) and e[0] == "set"] == ["a", "c"]
+    service.get_model_status_overrides.assert_called_once_with(force_refresh=True)
+
+
+def test_bulk_model_status_fails_item_whose_db_row_is_retired_while_cache_says_deprecated():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusBulkUpdateRequest(
+        updates=[{"base_name": "m1", "status": "enabled"}, {"base_name": "m2", "status": "enabled"}]
+    )
+    service = _catalog_service("m1", "m2")
+    service.get_model_status_overrides.return_value = {"m1": ModelStatus.DEPRECATED}
+    log = []
+    tx, ensure, lock, set_locked = _tx_patches(
+        rows={"m1": SimpleNamespace(base_name="m1", status="retired")}, tx_log=log
+    )
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx, ensure, lock, set_locked:
+        response = bulk_update_llm_model_status(request=request, admin=admin)
+
+    by_name = {r["base_name"]: r for r in response.data["results"]}
+    assert by_name["m1"]["success"] is False
+    assert "retired" in by_name["m1"]["error"].lower()
+    assert by_name["m2"]["success"] is True
+    assert [e[1] for e in log if isinstance(e, tuple) and e[0] == "set"] == ["m2"]
+
+
+def test_bulk_model_status_returns_400_for_whole_request_when_any_item_requests_retired():
+    admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+    request = LLMModelStatusBulkUpdateRequest(
+        updates=[
+            {"base_name": "m1", "status": "deprecated"},
+            {"base_name": "unknown", "status": "retired"},
+            {"base_name": "m2", "status": "enabled"},
+        ]
+    )
+    service = _catalog_service("m1", "m2")
+    tx, ensure, lock, set_locked = _tx_patches()
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx as tx_mock, ensure, lock, set_locked as set_mock:
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            bulk_update_llm_model_status(request=request, admin=admin)
+
+    assert exc_info.value.code == 400
+    tx_mock.assert_not_called()
+    set_mock.assert_not_called()
+    service.get_all_llm_model_info.assert_not_called()
+    service.get_model_status_overrides.assert_not_called()
+
+
+_NON_RETIRED_STATUSES = [s for s in ModelStatus if s is not ModelStatus.RETIRED]
+
+
+@pytest.mark.parametrize("model_status", _NON_RETIRED_STATUSES)
 def test_bulk_model_status_rejects_router_and_unknown_names_without_writes(model_status):
     admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
     request = LLMModelStatusBulkUpdateRequest(
@@ -404,13 +580,9 @@ def test_bulk_model_status_rejects_router_and_unknown_names_without_writes(model
             {"base_name": "unknown", "status": model_status},
         ]
     )
-    with (
-        patch(f"{ADMIN_MODULE}.llm_service.get_all_llm_model_info", return_value=[SimpleNamespace(base_name="chat")]),
-        patch(f"{ADMIN_MODULE}.llm_service.get_all_embedding_model_info", return_value=[]),
-        patch(f"{ADMIN_MODULE}.get_session") as session,
-        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.upsert") as upsert,
-        patch(f"{ADMIN_MODULE}.llm_service.get_model_status_overrides") as refresh,
-    ):
+    service = _catalog_service("chat")
+    tx, ensure, lock, set_locked = _tx_patches()
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx as tx_mock, ensure, lock, set_locked as set_mock:
         response = bulk_update_llm_model_status(request=request, admin=admin)
 
     assert response.data["succeeded"] == 0
@@ -419,38 +591,80 @@ def test_bulk_model_status_rejects_router_and_unknown_names_without_writes(model
         assert result["success"] is False
         assert result["status"] == model_status.value
         assert "was not found in the current catalog" in result["error"]
-    session.assert_not_called()
-    upsert.assert_not_called()
-    refresh.assert_not_called()
+    tx_mock.assert_not_called()
+    set_mock.assert_not_called()
+    service.get_model_status_overrides.assert_not_called()
 
 
-@pytest.mark.parametrize("model_status", list(ModelStatus))
+@pytest.mark.parametrize("model_status", _NON_RETIRED_STATUSES)
 def test_bulk_model_status_accepts_chat_and_embedding_models_in_mixed_request(model_status):
     admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
     request = LLMModelStatusBulkUpdateRequest(
         updates=[{"base_name": name, "status": model_status} for name in ("sy-router", "chat", "unknown", "embed")]
     )
-    with (
-        patch(f"{ADMIN_MODULE}.llm_service.get_all_llm_model_info", return_value=[SimpleNamespace(base_name="chat")]),
-        patch(
-            f"{ADMIN_MODULE}.llm_service.get_all_embedding_model_info",
-            return_value=[SimpleNamespace(base_name="embed")],
-        ),
-        patch(f"{ADMIN_MODULE}.get_session", return_value=MagicMock()),
-        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.upsert") as upsert,
-        patch(f"{ADMIN_MODULE}.llm_service.get_model_status_overrides") as refresh,
-    ):
+    service = _catalog_service("chat", embedding=("embed",))
+    log = []
+    tx, ensure, lock, set_locked = _tx_patches(tx_log=log)
+    with patch(f"{ADMIN_MODULE}.llm_service", service), tx, ensure, lock, set_locked:
         response = bulk_update_llm_model_status(request=request, admin=admin)
 
     assert response.data["total"] == 4
     assert response.data["succeeded"] == 2
     assert response.data["failed"] == 2
     assert [result["base_name"] for result in response.data["results"] if result["success"]] == ["chat", "embed"]
-    assert [(call.args[1], call.args[2]) for call in upsert.call_args_list] == [
+    assert [e[1:] for e in log if isinstance(e, tuple) and e[0] == "set"] == [
         ("chat", model_status.value),
         ("embed", model_status.value),
     ]
-    refresh.assert_called_once_with(force_refresh=True)
+    service.get_model_status_overrides.assert_called_once_with(force_refresh=True)
+
+
+class TestRetireModelWithStatusEndpoint:
+    def test_route_uses_admin_access_only(self):
+        route = TestLLMModelStatusRoutesAreAdminOnly()._find_route("/v1/admin/llm/{base_name}/retire", "POST")
+        assert admin_access_only in [dep.call for dep in route.dependant.dependencies]
+
+    def test_returns_four_counts_and_delegates_to_service(self):
+        admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+        result = LLMRetirementResult(
+            assistants_updated=3, assistant_configurations_updated=2, workflows_updated=1, workflows_skipped=4
+        )
+        with patch(
+            "codemie.service.llm_retirement_service.llm_retirement_service.retire_model_with_status",
+            return_value=result,
+        ) as svc:
+            response = retire_llm_model_with_status(
+                base_name="old", request=LLMModelRetireRequest(target_model="new"), admin=admin
+            )
+
+        svc.assert_called_once_with("old", "new", admin)
+        assert response.data == {
+            "assistants_updated": 3,
+            "assistant_configurations_updated": 2,
+            "workflows_updated": 1,
+            "workflows_skipped": 4,
+        }
+
+    def test_service_errors_propagate(self):
+        admin = User(id="admin-1", username="admin", email="admin@example.com", is_admin=True)
+        with patch(
+            "codemie.service.llm_retirement_service.llm_retirement_service.retire_model_with_status",
+            side_effect=ExtendedHTTPException(code=409, message="nope"),
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                retire_llm_model_with_status(
+                    base_name="old", request=LLMModelRetireRequest(target_model="new"), admin=admin
+                )
+        assert exc_info.value.code == 409
+
+    def test_request_rejects_blank_target(self):
+        with pytest.raises(pydantic.ValidationError):
+            LLMModelRetireRequest(target_model="  ")
+
+    def test_old_retire_routes_unchanged(self):
+        finder = TestLLMModelStatusRoutesAreAdminOnly()._find_route
+        assert finder("/v1/admin/llm/retire", "POST").endpoint.__name__ == "retire_llm_model"
+        assert finder("/v1/admin/llm/retire/bulk", "POST").endpoint.__name__ == "retire_llm_models_bulk"
 
 
 def _admin_default_row(base_name="model-a"):
@@ -614,3 +828,28 @@ class TestResyncWorkflowMcpRows:
                 resync_workflow_mcp_rows(dry_run=False, admin=admin)
 
         assert raised.value.code == 409
+
+
+def test_get_llm_model_status_reports_persisted_retired_row():
+    model = LLMModel(base_name='gone', deployment_name='dep-gone', enabled=True)
+    persisted_row = SimpleNamespace(
+        base_name="gone",
+        status="retired",
+        updated_by_name="bob",
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    llm_service_mock = SimpleNamespace(get_admin_model_catalog=MagicMock(return_value=[(ModelType.CHAT, model)]))
+
+    with (
+        patch(f"{ADMIN_MODULE}.llm_service", llm_service_mock),
+        patch(
+            f"{ADMIN_MODULE}.get_session",
+            return_value=MagicMock(__enter__=MagicMock(), __exit__=MagicMock(return_value=False)),
+        ),
+        patch(f"{ADMIN_MODULE}.LLMModelStatusRepository.get_all", return_value=[persisted_row]),
+    ):
+        response = get_llm_model_status()
+
+    item = {i["base_name"]: i for i in response.data}["gone"]
+    assert item["status"] == "retired"
+    assert item["updated_by_name"] == "bob"

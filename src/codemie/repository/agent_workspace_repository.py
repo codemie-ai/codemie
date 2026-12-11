@@ -20,11 +20,9 @@ from enum import Enum
 from typing import Optional
 from uuid import uuid4
 
-from sqlalchemy import Table
-from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.sql.dml import Insert
 from sqlmodel import Session, col, delete, select
 
+from codemie.repository.sql_insert import dialect_insert
 from codemie.service.file_service.blob_ref_rules import source_blob_owner
 from codemie.rest_api.models.agent_workspace import (
     AgentWorkspace,
@@ -53,12 +51,6 @@ class SeedFileReference:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
-
-
-def _insert(session: Session, table: Table) -> Insert:
-    """INSERT supporting ON CONFLICT DO NOTHING on PostgreSQL (production) and SQLite (tests)."""
-    dialect_insert = postgresql.insert if session.get_bind().dialect.name == "postgresql" else sqlite.insert
-    return dialect_insert(table)
 
 
 class AgentWorkspaceRepository:
@@ -154,7 +146,7 @@ class AgentWorkspaceRepository:
         now = _utcnow()
         with Session(AgentWorkspaceFolderOwner.get_engine()) as session:
             claimed = session.execute(
-                _insert(session, AgentWorkspaceFolderOwner.__table__)
+                dialect_insert(session, AgentWorkspaceFolderOwner.__table__)
                 .values(
                     id=str(uuid4()),
                     date=now,
@@ -195,7 +187,7 @@ class AgentWorkspaceRepository:
                     }
                     for reference in files
                 ]
-                session.execute(_insert(session, AgentWorkspaceFile.__table__).on_conflict_do_nothing(), rows)
+                session.execute(dialect_insert(session, AgentWorkspaceFile.__table__).on_conflict_do_nothing(), rows)
             session.commit()
             return SeedOutcome.SEEDED
 
