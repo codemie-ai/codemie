@@ -96,6 +96,18 @@ def test_export_matches_golden():
     assert body == to_canonical_bytes(_export())
 
 
+def test_conversation_starters_are_exported_when_present_and_omitted_when_empty():
+    with_starters = _workflow()
+    with_starters.conversation_starters = ["Summarize the release", "List open risks"]
+    document = _export(with_starters)
+    spec = json.loads(to_canonical_bytes(document))["spec"]
+    assert spec["conversation_starters"] == ["Summarize the release", "List open risks"]
+    assert_conforms(json.loads(to_canonical_bytes(document)))
+
+    without = json.loads(to_canonical_bytes(_export()))["spec"]
+    assert "conversation_starters" not in without
+
+
 def test_no_ids_or_secrets_in_output():
     body = to_canonical_bytes(_export())
     assert SECRET.encode() not in body

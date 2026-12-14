@@ -28,6 +28,10 @@ from pydantic import field_validator, model_validator
 from codemie_tools.base.errors import InvalidCredentialsError, TruncatedOutputError
 
 from codemie.configs.llm_effort import EffortLevel
+from codemie.core.workflow_models.workflow_conversation_starters import (
+    ConversationStarters,
+    validate_conversation_starters,
+)
 from codemie.core.exceptions import TaskException
 from codemie.workflows.exceptions import EmptyIteratorError, IteratorInputNotFoundError
 from codemie.rest_api.models.assistant import MCPServerDetails
@@ -495,6 +499,12 @@ class CreateWorkflowRequest(BaseModel):
     meta_config: str | None = None
     guardrail_assignments: List[GuardrailAssignmentItem] | None = None
     categories: list[Annotated[str, Field(max_length=256)]] = Field(default_factory=list, max_length=3)
+    conversation_starters: ConversationStarters = Field(default_factory=list)
+
+    @field_validator("conversation_starters", mode="before")
+    @classmethod
+    def _validate_conversation_starters(cls, value):
+        return [] if value is None else validate_conversation_starters(value)
 
 
 class ValidateNewWorkflowRequest(CreateWorkflowRequest):
@@ -519,6 +529,12 @@ class UpdateWorkflowRequest(BaseModel):
     meta_config: str | None = None
     guardrail_assignments: List[GuardrailAssignmentItem] | None = None
     categories: list[Annotated[str, Field(max_length=256)]] | None = Field(default=None, max_length=3)
+    conversation_starters: ConversationStarters | None = None  # None preserves stored value, [] clears
+
+    @field_validator("conversation_starters", mode="before")
+    @classmethod
+    def _validate_conversation_starters(cls, value):
+        return validate_conversation_starters(value)
 
 
 class WorkflowEvaluationRequest(BaseModel):

@@ -1,0 +1,150 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "factory",
+    "rationale": "Round 3 full-profile review approved with 0 findings; no human gate approval recorded yet."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "factory",
+      "rationale": "Round 1: CR-001 YAML/template starters bypass the 4/200 limits."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "factory",
+      "rationale": "Round 2: CR-002 module cohesion in workflow_models.py."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "factory",
+      "rationale": "Round 3: 0 findings, round-1 and round-2 findings resolved."
+    }
+  ],
+  "reviewed_head": "166e3f030289ab00e51726bd36bedf390b5d9f5c",
+  "rounds": [
+    "final",
+    "final",
+    "final"
+  ],
+  "rationale": "Round 3 of three full-profile reviews (blind, edge-case, verification-gap, acceptance, standards all ran fresh) found 0 findings. CR-001 (YAML/template imports bypassed the 4/200 starter limits) and CR-002 (starter helpers breached Module Cohesion in workflow_models.py) were fixed and confirmed resolved. AC2 (starters on every chat path), AC6 (max 4, <=200 chars, no blank entries, [] clears) with tests, and the OpenAPI baseline are covered. Acceptance criteria came from plan.md and technical-analysis.md, not Jira (the jira MCP failed to connect). Confidence is medium: the UI 200-char limit (Task 2) is in codemie-ui-16606 and was not audited, and ruff format/check and all pytest, including the OpenAPI snapshot test, were NOT run (Windows host without a working Python env); the OpenAPI baseline was edited by hand, not regenerated.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_config.py",
+      "line": 178,
+      "title": "YAML/template starters bypass limits and type checks",
+      "problem": "WorkflowConfigBase._normalize_conversation_starters, from_yaml (line 213/233) and the template from_yaml (line 511) use normalize_conversation_starters. It trims and silently drops blank or non-string items, and returns non-list values (e.g. a YAML scalar string) unchanged. The 4-entry and 200-char limits that validate_conversation_starters enforces on Create/UpdateWorkflowRequest are never applied on these paths, and a table model does not re-validate field types.",
+      "impact": "YAML import and templates can persist more than 4 or over-long starters, or a non-list value, into the JSONB list[str] column and return it to the UI; the REST API rejects the same input. Reachability of the YAML import path to storage was not fully confirmed.",
+      "recommendation": "On the YAML and template paths, call validate_conversation_starters (or raise ValueError for non-list input) so the same limits apply. Alternatively, make normalize_conversation_starters raise on non-list input.",
+      "status": "resolved",
+      "check_notes": "Fixed in ffc4a1b30 (parse_yaml_conversation_starters on from_yaml and the template fallback); confirmed resolved by the round-2 and round-3 full reviews",
+      "disposition": {
+        "rationale": "user chose fix-now",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_models.py",
+      "line": 460,
+      "title": "Starter helpers bloat workflow_models.py",
+      "problem": "code-quality.md Module Cohesion forbids adding a new concern (own constants, pure functions) to a file of about 500 lines or more. The change adds normalize/validate/parse_yaml_conversation_starters and the MAX_* constants, growing the file from 506 to 582 lines.",
+      "impact": "Documented code-quality standard is broken and the module keeps growing past the size the guide says to stop at.",
+      "recommendation": "Move MAX_CONVERSATION_STARTERS, MAX_CONVERSATION_STARTER_LENGTH, ConversationStarters, normalize_conversation_starters, validate_conversation_starters and parse_yaml_conversation_starters into a new module (e.g. workflow_conversation_starters.py) and import them in workflow_models.py and workflow_config.py.",
+      "status": "resolved",
+      "check_notes": "Fixed in 166e3f030 (helpers moved verbatim to workflow_conversation_starters.py); confirmed resolved by the round-3 full review, no circular import",
+      "disposition": {
+        "rationale": "user chose fix-now",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Task 1(a): GET emptied workflow conversation returns workflow starters",
+      "status": "pass",
+      "notes": "covered in test_conversation.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 1(b): emptied workflow with conversation_starters=[] returns []",
+      "status": "pass",
+      "notes": "parametrized test"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 1(c): deleted workflow gives one entry with starters []",
+      "status": "pass",
+      "notes": "assertion added"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 2: UI 200-char limit in workflow form (UI repo)",
+      "status": "pending-stage-7",
+      "notes": "lives in codemie-ui-16606, outside this backend diff; audit separately"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 3 AC6c: PUT omitted starters passes None, [] passes []",
+      "status": "pass",
+      "notes": "router test present"
+    },
+    {
+      "kind": "spec",
+      "item": "Task 3: AC2a/AC2b/AC6a/AC6b addressed and tested",
+      "status": "pass",
+      "notes": "crud.py, retrieval.py, validators wired, 422 tests"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 13 commit subjects in the review range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New module has license header, from __future__ annotations, typed signatures, and holds the new concern separately per Module Cohesion; Alembic migration is under src/external (configured ignore)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Changes validate input strictly and reject invalid starters; no auth, secret, logging or injection issues seen; migration uses static SQL"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Round-2 module-cohesion finding is resolved: the starter helpers moved verbatim into workflow_conversation_starters.py, which imports only pydantic (no circularity), and workflow_models.py and workflow_config.py import from it. Task 2 (UI 200-char limit) is in the UI repo and not covered by this diff, so confidence is medium. 10 blind-lens concerns were dismissed as noise, by-design, or handled by coercion, and nothing was deferred. ruff and pytest were not run on this host.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

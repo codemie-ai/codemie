@@ -61,6 +61,7 @@ class WorkflowSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start_hint: str | None = None
+    conversation_starters: list[str] | None = None
     workflow: dict[str, Any]
     credential_values: list[CredentialRefEntry] = Field(default_factory=list)
 
@@ -255,6 +256,7 @@ def _build_spec(wf: WorkflowConfig, resolver: NameResolver) -> WorkflowSpec:
     definition = _redact_secrets(to_definition(stored, names, integrations, header, skills, datasources), wf.name)
     return WorkflowSpec(
         start_hint=wf.start_hint,
+        conversation_starters=list(wf.conversation_starters) if wf.conversation_starters else None,
         workflow=definition,
         credential_values=_credential_entries(definition, wf.name),
     )

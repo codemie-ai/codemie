@@ -114,7 +114,7 @@ def _enrich_conv_with_workflow(
                 assistant_type=None,
                 context=None,
                 tools=None,
-                conversation_starters=[],
+                conversation_starters=workflow.conversation_starters or [],
             )
         ]
     except KeyError:

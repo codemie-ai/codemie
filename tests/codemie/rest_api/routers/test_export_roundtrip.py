@@ -969,7 +969,12 @@ def test_workflow_spec_covers_every_update_field():
     with _workflow_persistence(workflow):
         spec = _spec(WorkflowExporter(resolver=resolver).export(workflow.id, _admin()))
     _assert_covers(
-        {**spec["workflow"], "start_hint": spec.get("start_hint")},
+        # start_hint and conversation_starters sit next to the workflow header, not inside it
+        {
+            **spec["workflow"],
+            "start_hint": spec.get("start_hint"),
+            "conversation_starters": spec.get("conversation_starters"),
+        },
         UpdateWorkflowRequest,
         not_exported=WORKFLOW_NOT_EXPORTED,
     )

@@ -1271,6 +1271,7 @@ def test_build_new_conversation_with_workflow(
     mock_workflow.name = "My Workflow"
     mock_workflow.icon_url = "http://wf-icon"
     mock_workflow.project = "test-project"
+    mock_workflow.conversation_starters = None
     mock_get_by_id.return_value = mock_workflow
 
     result = ConversationService.build_new_conversation(
@@ -1291,6 +1292,26 @@ def test_build_new_conversation_with_workflow(
     assert detail.assistant_type is None
     assert detail.context is None
     assert detail.tools is None
+    assert detail.conversation_starters == []
+
+
+@pytest.mark.parametrize(
+    "starters,expected",
+    [(["Q1"], ["Q1"]), (None, []), ([], [])],
+)
+@patch("codemie.core.workflow_models.workflow_config.WorkflowConfig.get_by_id")
+def test_build_new_conversation_workflow_conversation_starters(mock_get_by_id, mock_user, starters, expected):
+    mock_workflow = MagicMock()
+    mock_workflow.id = "wf-1"
+    mock_workflow.name = "My Workflow"
+    mock_workflow.icon_url = None
+    mock_workflow.project = "test-project"
+    mock_workflow.conversation_starters = starters
+    mock_get_by_id.return_value = mock_workflow
+
+    result = ConversationService.build_new_conversation(user=mock_user, initial_assistant_id="wf-1", is_workflow=True)
+
+    assert result.assistant_data[0].conversation_starters == expected
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,3 @@
+{"ts":"2026-11-26T10:12:20Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"request-changes","rationale":"Root cause wrong: UI ignores DELETE body and refetches via GET; drop DELETE enrichment, prove repro on HEAD, regression tests only","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-11-26T10:46:03Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved revised plan","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-11-26T11:57:30Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved; 0 findings","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

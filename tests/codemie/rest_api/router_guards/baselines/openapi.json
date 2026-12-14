@@ -10217,6 +10217,16 @@
             "title": "Categories",
             "type": "array"
           },
+          "conversation_starters": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Conversation Starters",
+            "type": "array"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -10389,6 +10399,16 @@
             },
             "maxItems": 3,
             "title": "Categories",
+            "type": "array"
+          },
+          "conversation_starters": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Conversation Starters",
             "type": "array"
           },
           "description": {
@@ -22625,6 +22645,14 @@
       },
       "MaterializeSeedResponse": {
         "properties": {
+          "conversation_starters": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Starters",
+            "type": "array"
+          },
           "description": {
             "anyOf": [
               {
@@ -35565,6 +35593,23 @@
             ],
             "title": "Categories"
           },
+          "conversation_starters": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Starters"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -37076,6 +37121,16 @@
             },
             "maxItems": 3,
             "title": "Categories",
+            "type": "array"
+          },
+          "conversation_starters": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Conversation Starters",
             "type": "array"
           },
           "description": {
@@ -38612,6 +38667,13 @@
             "title": "Categories",
             "type": "array"
           },
+          "conversation_starters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Starters",
+            "type": "array"
+          },
           "created_by": {
             "anyOf": [
               {
@@ -39022,6 +39084,13 @@
             "title": "Categories",
             "type": "array"
           },
+          "conversation_starters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Starters",
+            "type": "array"
+          },
           "created_by": {
             "anyOf": [
               {
@@ -39398,6 +39467,13 @@
             "title": "Categories",
             "type": "array"
           },
+          "conversation_starters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Starters",
+            "type": "array"
+          },
           "created_by": {
             "anyOf": [
               {
@@ -39593,6 +39669,13 @@
               "type": "string"
             },
             "title": "Categories",
+            "type": "array"
+          },
+          "conversation_starters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Starters",
             "type": "array"
           },
           "created_by": {

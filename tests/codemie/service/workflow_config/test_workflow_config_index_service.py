@@ -312,3 +312,36 @@ def test_workflow_config_index_service_filter_by_categories(mock_session_class, 
 
     actual_query = str(mock_session.exec.call_args[0][0])
     assert "@>" in actual_query
+
+
+@patch('codemie.service.workflow_config.workflow_config_index_service.Ability')
+@patch.object(WorkflowConfigIndexService, '_query_postgres')
+def test_run_minimal_response_carries_conversation_starters(mock_query, mock_ability, mock_admin_user):
+    from codemie.core.workflow_models import WorkflowConfig
+
+    mock_ability.return_value.list.return_value = []
+    entry = WorkflowConfig(name="wf", description="d", project="p", conversation_starters=["a", "b"])
+    mock_query.return_value = ([entry], 1)
+
+    result = WorkflowConfigIndexService.run(
+        user=mock_admin_user, filter_by_user=False, page=0, per_page=20, minimal_response=True
+    )
+
+    assert result.data[0].conversation_starters == ["a", "b"]
+
+
+@patch('codemie.service.workflow_config.workflow_config_index_service.Ability')
+@patch.object(WorkflowConfigIndexService, '_query_postgres')
+def test_run_minimal_response_handles_legacy_null_conversation_starters(mock_query, mock_ability, mock_admin_user):
+    from codemie.core.workflow_models import WorkflowConfig
+
+    mock_ability.return_value.list.return_value = []
+    entry = WorkflowConfig(name="wf", description="d", project="p")
+    entry.conversation_starters = None
+    mock_query.return_value = ([entry], 1)
+
+    result = WorkflowConfigIndexService.run(
+        user=mock_admin_user, filter_by_user=False, page=0, per_page=20, minimal_response=True
+    )
+
+    assert result.data[0].conversation_starters == []

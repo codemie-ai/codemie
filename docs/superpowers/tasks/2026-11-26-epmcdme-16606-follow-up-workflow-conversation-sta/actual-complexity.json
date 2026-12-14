@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 14,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 8,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Backend 2 test files plus UI 6 files (schema, GeneralConfigTab, WorkflowFormFields, shared ConversationStartersField, 2 tests) = 8 files across 2 repos; low-volume diff (150 insertions)." },
+    { "dimension": "component_scope", "reason": "Multi-repo changes with distinct content across 2 repos - scope scored additively. Backend is test-only; UI is a shared form field wired into the workflow editor." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

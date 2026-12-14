@@ -1658,7 +1658,7 @@ class ConversationService:
                             assistant_type=None,
                             context=None,
                             tools=None,
-                            conversation_starters=[],
+                            conversation_starters=workflow.conversation_starters or [],
                         )
                     ]
                     # For workflows, get project from workflow if available

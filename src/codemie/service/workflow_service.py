@@ -153,6 +153,7 @@ class WorkflowService:
         "meta_config",
         "start_hint",
         "categories",
+        "conversation_starters",
     }
 
     @staticmethod
@@ -857,7 +858,7 @@ class WorkflowService:
         else:
             raise ValueError(f"Multiple workflows found with slug '{slug}'")
 
-    def materialize_template(self, slug: str, variables: dict[str, str]) -> dict[str, str | None] | None:
+    def materialize_template(self, slug: str, variables: dict[str, str]) -> dict[str, str | list[str] | None] | None:
         from codemie.workflows.placeholders import materialize_template_source
 
         template = self.get_prebuilt_workflow_by_slug(slug)
@@ -872,6 +873,7 @@ class WorkflowService:
         return {
             "description": materialized.description,
             "start_hint": materialized.start_hint,
+            "conversation_starters": materialized.conversation_starters,
             "yaml_config": materialized.yaml_config,
         }
 

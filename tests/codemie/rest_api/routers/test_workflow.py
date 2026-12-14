@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 import yaml
 from fastapi import status
 from fastapi.testclient import TestClient
@@ -404,6 +405,105 @@ async def test_create_workflow(mock_get_guardrail_assignments, create_workflow_r
         assert workflow_executor.call_args.args == (expected_config, user, "string", linker_enabled)
         assert isinstance(workflow_executor.call_args.kwargs["source_context"], ValidationSourceContext)
         assert workflow_executor.call_args.args[0].yaml_config == create_workflow_request.yaml_config
+
+
+@pytest.mark.asyncio
+@patch("codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments")
+async def test_create_workflow_conversation_starters_round_trip(mock_get_guardrail_assignments, request_header):
+    mock_get_guardrail_assignments.return_value = None
+    request = CreateWorkflowRequest(
+        name="Test Workflow",
+        description="A new test workflow",
+        project="demo",
+        icon_url="test",
+        yaml_config=test_yaml_config,
+        conversation_starters=["  Summarize the report ", "Draft an email"],
+    )
+    with (
+        patch("codemie.service.workflow_service.WorkflowService.create_workflow", side_effect=lambda cfg, usr: cfg),
+        patch("codemie.service.workflow_service.WorkflowService.save_workflow_schema"),
+        patch("codemie.workflows.workflow.WorkflowExecutor.validate_workflow_and_draw"),
+        patch("codemie.workflows.workflow.WorkflowExecutor.validate_workflow_with_report", return_value=_COMPILED),
+        patch("codemie.rest_api.routers.workflow.project_access_check"),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post("/v1/workflows", json=request.model_dump(), headers=request_header)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["data"]["conversation_starters"] == ["Summarize the report", "Draft an email"]
+
+
+def test_create_request_conversation_starters_default_and_none():
+    base = {"name": "n", "description": "d", "project": "p"}
+    assert CreateWorkflowRequest(**base).conversation_starters == []
+    assert CreateWorkflowRequest(**base, conversation_starters=None).conversation_starters == []
+
+
+def test_update_request_conversation_starters_none_preserved_and_trimmed():
+    base = {"name": "n", "description": "d", "project": "p"}
+    assert UpdateWorkflowRequest(**base).conversation_starters is None
+    assert UpdateWorkflowRequest(**base, conversation_starters=[]).conversation_starters == []
+    assert UpdateWorkflowRequest(**base, conversation_starters=[" a ", "b"]).conversation_starters == ["a", "b"]
+
+
+_INVALID_STARTERS = [
+    pytest.param(["a", "b", "c", "d", "e"], "At most 4 conversation starters are allowed, got 5", id="too-many"),
+    pytest.param(["a", ""], "Conversation starter 2 is empty", id="empty"),
+    pytest.param(["   "], "Conversation starter 1 is empty", id="whitespace-only"),
+    pytest.param(["x" * 201], "Conversation starter 1 is 201 characters long, the limit is 200", id="too-long"),
+]
+
+
+@pytest.mark.parametrize("request_model", [CreateWorkflowRequest, UpdateWorkflowRequest])
+@pytest.mark.parametrize(("starters", "message"), _INVALID_STARTERS)
+def test_request_rejects_invalid_conversation_starters(request_model, starters, message):
+    with pytest.raises(ValidationError) as exc_info:
+        request_model(name="n", description="d", project="p", conversation_starters=starters)
+    assert message in str(exc_info.value)
+
+
+@pytest.mark.parametrize("request_model", [CreateWorkflowRequest, UpdateWorkflowRequest])
+def test_request_accepts_conversation_starters_at_the_limits(request_model):
+    starters = ["a", "b", "c", "  " + "x" * 200 + "  "]
+    stored = request_model(name="n", description="d", project="p", conversation_starters=starters)
+    assert stored.conversation_starters == ["a", "b", "c", "x" * 200]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("starters", "message"), _INVALID_STARTERS)
+async def test_update_workflow_rejects_invalid_starters_without_saving(
+    starters, message, workflow_config, update_workflow_request, request_header
+):
+    body = update_workflow_request.model_dump() | {"conversation_starters": starters}
+    with (
+        patch("codemie.service.workflow_service.WorkflowService.get_workflow") as mock_get_wf,
+        patch("codemie.service.workflow_service.WorkflowService.update_workflow") as mock_update,
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.put(f"/v1/workflows/{workflow_config.id}", json=body, headers=request_header)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert message in response.text
+    mock_get_wf.assert_not_called()
+    mock_update.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("starters", "message"), _INVALID_STARTERS)
+async def test_create_workflow_rejects_invalid_starters_without_saving(
+    starters, message, create_workflow_request, request_header
+):
+    body = create_workflow_request.model_dump() | {"conversation_starters": starters}
+    with patch("codemie.service.workflow_service.WorkflowService.create_workflow") as mock_create:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post("/v1/workflows", json=body, headers=request_header)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert message in response.text
+    mock_create.assert_not_called()
 
 
 yaml_config_with_foreign_keys = """
@@ -857,6 +957,40 @@ async def test_update_workflow(
         assert result == "Workflow updated successfully"
         mock_validate.assert_called_once()
         assert response.json()["data"] == workflow_config_data.model_dump()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body_override", "expected"),
+    [
+        pytest.param({}, None, id="omitted-keeps-stored"),
+        pytest.param({"conversation_starters": []}, [], id="empty-list-clears"),
+    ],
+)
+@patch("codemie.core.ability.Ability.can", return_value=True)
+@patch("codemie.service.guardrail.guardrail_service.GuardrailService.get_entity_guardrail_assignments")
+async def test_update_workflow_passes_conversation_starters_semantics(
+    _mock_assignments, _mock_ability, body_override, expected, workflow_config, update_workflow_request, request_header
+):
+    body = update_workflow_request.model_dump(exclude={"conversation_starters"}) | body_override
+
+    with (
+        patch("codemie.service.workflow_service.WorkflowService.get_workflow", return_value=workflow_config),
+        patch(
+            "codemie.service.workflow_service.WorkflowService.update_workflow", return_value=workflow_config_data
+        ) as mock_update,
+        patch("codemie.service.workflow.save_validation.validate", return_value=_VALID_SAVE),
+        patch("codemie.service.workflow_service.WorkflowService.save_workflow_schema"),
+        patch("codemie.workflows.workflow.WorkflowExecutor.validate_workflow_and_draw"),
+        patch("codemie.rest_api.routers.workflow.project_access_check"),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.put(f"/v1/workflows/{workflow_config.id}", json=body, headers=request_header)
+
+    assert response.status_code == status.HTTP_200_OK
+    updated_config = mock_update.call_args.args[1]
+    assert updated_config.conversation_starters == expected
 
 
 @pytest.mark.asyncio

@@ -50,6 +50,10 @@ from codemie.core.workflow_models.constants import (
     RETRY_POLICY_DEFAULT_MAX_ATTEMPTS,
     RETRY_POLICY_DEFAULT_MAX_INTERVAL,
 )
+from codemie.core.workflow_models.workflow_conversation_starters import (
+    normalize_conversation_starters,
+    parse_yaml_conversation_starters,
+)
 from codemie.core.workflow_models.workflow_models import (
     CustomWorkflowNode,
     WorkflowPoolConfig,
@@ -120,6 +124,7 @@ class WorkflowConfigBase(CommonBaseModel, Owned):
     meta_config: str | None = SQLField(default=None, sa_column=Column(Text))
     is_global: bool = SQLField(default=False)
     categories: list[str] = SQLField(default_factory=list, sa_column=Column(JSONB))
+    conversation_starters: list[str] = SQLField(default_factory=list, sa_column=Column(JSONB))
     unique_users_count: int = SQLField(default=0)
     pool_config: WorkflowPoolConfig | None = SQLField(default=None, sa_column=Column(PydanticType(WorkflowPoolConfig)))
     headroom_config: HeadroomOverride | None = SQLField(default=None, sa_column=Column(PydanticType(HeadroomOverride)))
@@ -165,6 +170,17 @@ class WorkflowConfigBase(CommonBaseModel, Owned):
             data["categories"] = []
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_conversation_starters(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            starters = data.get("conversation_starters")
+            if starters is None:
+                data["conversation_starters"] = []
+            else:
+                data["conversation_starters"] = normalize_conversation_starters(starters)
+        return data
+
     def __init__(self, **data):
         # Handle retry_policy before SQLModel initialization
         if (
@@ -197,6 +213,7 @@ class WorkflowConfigBase(CommonBaseModel, Owned):
             name = yaml_dict.get('name')
             description = yaml_dict.get('description')
             start_hint = yaml_dict.get('start_hint')
+            conversation_starters = parse_yaml_conversation_starters(yaml_dict.get('conversation_starters'))
             mode = yaml_dict.get('mode')
             yaml_config = yaml_dict.get("execution_config", {})
             assistants = yaml_config.get('assistants', [])
@@ -216,6 +233,7 @@ class WorkflowConfigBase(CommonBaseModel, Owned):
                 name=name,
                 description=description,
                 start_hint=start_hint,
+                conversation_starters=conversation_starters,
                 icon_url=icon_url,
                 mode=mode,
                 yaml_config=yaml.safe_dump(yaml_config),
@@ -493,6 +511,7 @@ class WorkflowConfigTemplate(WorkflowConfigBase):
                 name=yaml_dict.get("name", ""),
                 description=yaml_dict.get("description", ""),
                 start_hint=yaml_dict.get("start_hint"),
+                conversation_starters=parse_yaml_conversation_starters(yaml_dict.get("conversation_starters")),
                 icon_url=yaml_dict.get("icon_url"),
                 mode=yaml_dict.get("mode", WorkflowMode.SEQUENTIAL),
                 yaml_config=yaml.safe_dump(execution_config),
@@ -542,6 +561,7 @@ class WorkflowConfigListResponse(BaseModel):
     user_abilities: List[Action] | None = None
     is_global: bool = False
     categories: List[str] = Field(default_factory=list)
+    conversation_starters: list[str] = Field(default_factory=list)
     unique_users_count: int = 0
 
 

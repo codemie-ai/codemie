@@ -153,6 +153,7 @@ class WorkflowConfigIndexService:
                         name=entry.name,
                         description=entry.description,
                         start_hint=entry.start_hint,
+                        conversation_starters=entry.conversation_starters or [],
                         icon_url=entry.icon_url,
                         created_by=entry.created_by,
                         updated_by=entry.updated_by,

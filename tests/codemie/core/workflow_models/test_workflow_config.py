@@ -164,7 +164,114 @@ class TestWorkflowConfig:
         assert workflow_config.get_max_concurrency() == config.WORKFLOW_MAX_CONCURRENCY
 
 
+class TestWorkflowConfigConversationStarters:
+    def test_default_is_empty_list(self):
+        assert WorkflowConfig(name="wf", description="d", project="p").conversation_starters == []
+
+    def test_none_coerced_to_empty_list(self):
+        assert (
+            WorkflowConfig(name="wf", description="d", project="p", conversation_starters=None).conversation_starters
+            == []
+        )
+
+    def test_entries_trimmed_and_empties_dropped(self):
+        wf = WorkflowConfig(name="wf", description="d", project="p", conversation_starters=[" a ", "", "  "])
+        assert wf.conversation_starters == ["a"]
+
+
+_STARTERS_YAML = (
+    "name: wf\n"
+    "description: d\n"
+    "mode: Sequential\n"
+    "{starters}"
+    "execution_config:\n"
+    "  assistants: []\n"
+    "  states: []\n"
+)
+
+
+class TestWorkflowConfigYamlConversationStarters:
+    def test_from_yaml_parses_starters(self):
+        wf = WorkflowConfig.from_yaml(_STARTERS_YAML.format(starters="conversation_starters: [a, b]\n"))
+        assert wf.conversation_starters == ["a", "b"]
+
+    def test_from_yaml_missing_key_yields_empty_list(self):
+        assert WorkflowConfig.from_yaml(_STARTERS_YAML.format(starters="")).conversation_starters == []
+
+    def test_template_from_yaml_parses_starters(self):
+        from codemie.core.workflow_models.workflow_config import WorkflowConfigTemplate
+
+        raw = _STARTERS_YAML.format(starters="conversation_starters: [a, b]\n") + "slug: s\n"
+        assert WorkflowConfigTemplate.from_yaml(raw).conversation_starters == ["a", "b"]
+
+    def test_template_model_construct_fallback_carries_starters(self):
+        from codemie.core.workflow_models.workflow_config import WorkflowConfigTemplate
+
+        raw = (
+            _STARTERS_YAML.format(starters="conversation_starters: [a, b]\nslug: s\n")
+            + "  messages_limit_before_summarization: ${input:limit}\n"
+        )
+        tmpl = WorkflowConfigTemplate.from_yaml(raw)
+        assert tmpl.conversation_starters == ["a", "b"]
+
+    def test_template_model_construct_fallback_missing_key_yields_empty_list(self):
+        from codemie.core.workflow_models.workflow_config import WorkflowConfigTemplate
+
+        raw = _STARTERS_YAML.format(starters="slug: s\n") + "  messages_limit_before_summarization: ${input:limit}\n"
+        assert WorkflowConfigTemplate.from_yaml(raw).conversation_starters == []
+
+
+_INVALID_STARTERS_YAML = [
+    pytest.param("conversation_starters: [a, b, c, d, e]\n", id="more-than-four"),
+    pytest.param("conversation_starters: ['" + "x" * 201 + "']\n", id="over-200-chars"),
+    pytest.param("conversation_starters: [a, '  ']\n", id="blank-entry"),
+    pytest.param("conversation_starters: just a string\n", id="scalar-not-a-list"),
+]
+
+
+class TestWorkflowConfigYamlConversationStartersLimits:
+    """YAML import and templates enforce the same starter limits as the create/update requests."""
+
+    @pytest.mark.parametrize("starters", _INVALID_STARTERS_YAML)
+    def test_from_yaml_rejects_invalid_starters(self, starters):
+        assert WorkflowConfig.from_yaml(_STARTERS_YAML.format(starters=starters)) is None
+
+    @pytest.mark.parametrize("starters", _INVALID_STARTERS_YAML)
+    def test_template_from_yaml_rejects_invalid_starters(self, starters):
+        from codemie.core.workflow_models.workflow_config import WorkflowConfigTemplate
+
+        raw = _STARTERS_YAML.format(starters=starters) + "slug: s\n"
+        assert WorkflowConfigTemplate.from_yaml(raw) is None
+
+    @pytest.mark.parametrize("starters", _INVALID_STARTERS_YAML)
+    def test_template_model_construct_fallback_rejects_invalid_starters(self, starters):
+        from codemie.core.workflow_models.workflow_config import WorkflowConfigTemplate
+
+        raw = (
+            _STARTERS_YAML.format(starters=starters + "slug: s\n")
+            + "  messages_limit_before_summarization: ${input:limit}\n"
+        )
+        assert WorkflowConfigTemplate.from_yaml(raw) is None
+
+    def test_from_yaml_accepts_four_starters_of_200_chars_and_trims(self):
+        longest = "x" * 200
+        wf = WorkflowConfig.from_yaml(
+            _STARTERS_YAML.format(starters=f"conversation_starters: [' a ', b, c, '{longest}']\n")
+        )
+        assert wf.conversation_starters == ["a", "b", "c", longest]
+
+    def test_from_yaml_empty_list_and_null_give_empty_list(self):
+        for value in ("conversation_starters: []\n", "conversation_starters:\n"):
+            assert WorkflowConfig.from_yaml(_STARTERS_YAML.format(starters=value)).conversation_starters == []
+
+
 class TestWorkflowConfigListResponse:
+    def test_conversation_starters_in_dump(self):
+        item = WorkflowConfigListResponse(
+            name="n", description="d", project="app", shared=True, mode="Sequential", conversation_starters=["a"]
+        )
+        assert item.model_dump()["conversation_starters"] == ["a"]
+
     def test_start_hint_is_present_in_dump(self):
         """Test that start_hint property is included in model dump."""
         item = WorkflowConfigListResponse(

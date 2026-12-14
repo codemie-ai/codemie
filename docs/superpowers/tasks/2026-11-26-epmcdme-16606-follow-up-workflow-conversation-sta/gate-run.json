@@ -1,0 +1,8 @@
+{"schema":1,"branch":"EPMCDME-16606-workflow-conversation-starters","head":"b192684d753d57824701168037a6cd13c18700a8","runner":"poetry","started_at":"2026-12-02","completed_at":"2026-12-02","status":"BLOCKED","drift_detected":false,
+"gates":[
+{"id":"ruff-format","source":"guide","status":"SKIPPED","command":"ruff format --check","exit_code":null,"notes":"Not run: Windows host, empty Poetry venv, no ruff/pydantic/pytest and asyncio cannot load (WinError 10106); no network for uvx"},
+{"id":"ruff-check","source":"guide","status":"SKIPPED","command":"ruff check","exit_code":null,"notes":"Not run: Windows host, empty Poetry venv, no ruff/pydantic/pytest and asyncio cannot load (WinError 10106); no network for uvx"},
+{"id":"license-check","source":"guide","status":"PASS","command":"python scripts/license_headers/check_license_headers.py --check --quiet","exit_code":0,"notes":"Checked 3820 files, 0 missing"},
+{"id":"alembic-heads","source":"hook","status":"PASS","command":"python scripts/check_alembic_heads.py --merge-with origin/main","exit_code":0},
+{"id":"unit-scoped","source":"guide","status":"SKIPPED","command":"pytest scoped","exit_code":null,"notes":"Not run: Windows host, empty Poetry venv, no ruff/pydantic/pytest and asyncio cannot load (WinError 10106); no network for uvx"}],
+"failures":{}}

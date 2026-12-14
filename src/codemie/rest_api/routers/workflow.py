@@ -186,6 +186,17 @@ def _refuse_autonomous_update(mode: WorkflowMode | None) -> None:
         )
 
 
+def _keep_omitted_list_fields(request: UpdateWorkflowRequest, updated_config: WorkflowConfig) -> None:
+    """Keep None for list fields the update request omitted, so the stored values are preserved.
+
+    WorkflowConfig coerces None to [], which would clear them; [] in the request still means "clear".
+    """
+    if request.categories is None:
+        updated_config.categories = None
+    if request.conversation_starters is None:
+        updated_config.conversation_starters = None
+
+
 def _run_pre_persist_update_validation(  # noqa: PLR0913 - keyword-only builder/internal helper; a parameter object would add indirection without clarity
     workflow: WorkflowConfig,
     proposed: WorkflowConfig,
@@ -401,6 +412,7 @@ class MaterializeSeedResponse(BaseModel):
     yaml_config: str
     description: str | None = None
     start_hint: str | None = None
+    conversation_starters: list[str] = []
 
 
 @router.post(
@@ -688,9 +700,7 @@ async def update_workflow(
             request.icon_url = WorkflowConfig.validate_icon_url(request.icon_url, user)
         request_dump = request.model_dump()
         updated_config = await asyncio.to_thread(save_validation.prepare, request_dump, user, False, workflow)
-        if request.categories is None:
-            # WorkflowConfig coerces None to []; keep None so an omitted field preserves stored categories
-            updated_config.categories = None
+        _keep_omitted_list_fields(request, updated_config)
 
         updated_config.id = workflow_id
         logger.debug(f"Update workflow. Request: {request}")

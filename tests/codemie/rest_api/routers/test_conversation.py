@@ -651,6 +651,7 @@ async def test_get_conversation_with_deleted_workflow(user, workflow_conversatio
         assert len(data['assistant_data']) == 1
         assert data['assistant_data'][0]['assistant_id'] == "workflow-123"
         assert data['assistant_data'][0]['assistant_name'] is None  # Backend returns None, UI handles display
+        assert data['assistant_data'][0]['conversation_starters'] == []
         mock_get_workflow.assert_called_once_with(workflow_conversation.initial_assistant_id)
 
 
@@ -666,6 +667,7 @@ async def test_get_conversation_with_existing_workflow(user, workflow_conversati
         description="Test workflow",
         mode=WorkflowMode.SEQUENTIAL,
         project="test_project",
+        conversation_starters=["Summarize the report"],
     )
 
     with (
@@ -692,6 +694,83 @@ async def test_get_conversation_with_existing_workflow(user, workflow_conversati
         assert data['assistant_data'][0]['assistant_name'] == "Test Workflow"
         assert data['assistant_data'][0]['assistant_icon'] == "http://example.com/icon.png"
         mock_get_workflow.assert_called_once_with(workflow_conversation.initial_assistant_id)
+        assert data['assistant_data'][0]['conversation_starters'] == ["Summarize the report"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [["Summarize the report"], []],
+    ids=["with-starters", "without-starters"],
+)
+async def test_get_emptied_workflow_conversation_keeps_workflow_starters(user, workflow_conversation, stored):
+    """A workflow conversation with no history (as after Clear) still returns the workflow's starters."""
+    from codemie.core.workflow_models.workflow_config import WorkflowConfig, WorkflowMode
+
+    assert workflow_conversation.history == []
+    workflow = WorkflowConfig(
+        id="workflow-123",
+        name="Test Workflow",
+        description="Test workflow",
+        mode=WorkflowMode.SEQUENTIAL,
+        project="test_project",
+        conversation_starters=stored,
+    )
+
+    with (
+        patch(
+            "codemie.rest_api.routers.conversation.retrieval.Conversation.find_by_id",
+            return_value=workflow_conversation,
+        ),
+        patch("codemie.rest_api.routers.conversation.retrieval.Ability.can", return_value=True),
+        patch.object(WorkflowConfig, "get_by_id", return_value=workflow),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.get(
+                f"/v1/conversations/{workflow_conversation.id}", headers={"Authorization": "Bearer testtoken"}
+            )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data['history'] == []
+    assert len(data['assistant_data']) == 1
+    assert data['assistant_data'][0]['assistant_id'] == "workflow-123"
+    assert data['assistant_data'][0]['conversation_starters'] == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "expected"), [(["Summarize the report"], ["Summarize the report"]), (None, [])])
+async def test_create_workflow_conversation_carries_workflow_starters(user, workflow_conversation, stored, expected):
+    """Creating a chat with a workflow puts the workflow's starters into assistant_data."""
+    from codemie.core.workflow_models.workflow_config import WorkflowConfig, WorkflowMode
+
+    workflow = WorkflowConfig(
+        id="workflow-123",
+        name="Test Workflow",
+        description="Test workflow",
+        mode=WorkflowMode.SEQUENTIAL,
+        project="test_project",
+    )
+    workflow.conversation_starters = stored
+
+    with (
+        patch(
+            "codemie.rest_api.routers.conversation.crud.ConversationService.create_conversation",
+            return_value=workflow_conversation,
+        ),
+        patch.object(WorkflowConfig, "get_by_id", return_value=workflow),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post(
+                "/v1/conversations",
+                json={"initial_assistant_id": "workflow-123", "is_workflow": True},
+                headers={"Authorization": "Bearer testtoken"},
+            )
+
+    assert response.status_code == 200
+    assert response.json()['assistant_data'][0]['conversation_starters'] == expected
 
 
 @pytest.mark.asyncio

@@ -112,6 +112,7 @@ def update_workflow_request(request):
         shared=shared,
         supervisor_prompt="example",
         categories=["cat-1"],
+        conversation_starters=["Start here"],
     )
 
 
@@ -460,7 +461,34 @@ def test_placeholder_templates_expose_and_materialize_required_variables(
     )
 
     assert seed is not None
-    assert "${input:" not in "\n".join(value or "" for value in seed.values())
+    assert "${input:" not in "\n".join(value or "" for value in seed.values() if isinstance(value, str))
+
+
+def test_materialize_template_copies_conversation_starters(workflow_service: WorkflowService) -> None:
+    raw = (
+        "name: T\n"
+        "description: d\n"
+        "slug: starters-tmpl\n"
+        "mode: Sequential\n"
+        "conversation_starters: [first, second]\n"
+        "execution_config:\n"
+        "  assistants: []\n"
+        "  states: []\n"
+    )
+    template = WorkflowConfigTemplate.from_yaml(raw)
+    with patch.object(WorkflowService, "get_prebuilt_workflow_by_slug", return_value=template):
+        seed = workflow_service.materialize_template("starters-tmpl", {})
+
+    assert seed["conversation_starters"] == ["first", "second"]
+
+
+def test_materialize_template_without_starters_yields_empty_list(workflow_service: WorkflowService) -> None:
+    raw = "name: T\ndescription: d\nslug: no-starters\nmode: Sequential\nexecution_config:\n  assistants: []\n  states: []\n"
+    template = WorkflowConfigTemplate.from_yaml(raw)
+    with patch.object(WorkflowService, "get_prebuilt_workflow_by_slug", return_value=template):
+        seed = workflow_service.materialize_template("no-starters", {})
+
+    assert seed["conversation_starters"] == []
 
 
 @patch.object(WorkflowService, "_cached_prebuilt_workflows", new_callable=list)
@@ -1229,6 +1257,45 @@ def test_update_workflow_values_start_hint_cleared(
     assert workflow_config.start_hint == updated_hint
     workflow_config.update.assert_called_once()
     assert _history_entry_arg(workflow_config.update) is None
+
+
+# ---------------------------------------------------------------------------
+# Tests for _update_workflow_values - conversation_starters semantics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "stored, updated, expected",
+    [
+        (["x"], None, ["x"]),
+        (["x"], [], []),
+        (["x"], ["a", "b"], ["a", "b"]),
+    ],
+    ids=["omitted_preserves", "empty_clears", "replaced"],
+)
+def test_update_workflow_values_conversation_starters(
+    workflow_service: WorkflowService,
+    workflow_config: WorkflowConfig,
+    user: User,
+    stored: list,
+    updated,
+    expected: list,
+) -> None:
+    """None preserves the stored starters, [] clears them, a list replaces them."""
+    _stub_update(workflow_config)
+    workflow_config.conversation_starters = stored
+
+    updated_config = WorkflowConfig(
+        name=workflow_config.name,
+        description=workflow_config.description,
+        project=workflow_config.project,
+    )
+    # the router sets None for an omitted field after construction (the model coerces None to [])
+    updated_config.conversation_starters = updated
+
+    workflow_service._update_workflow_values(workflow_config, updated_config, user)
+
+    assert workflow_config.conversation_starters == expected
 
 
 # ── WorkflowService execution-state helpers ───────────────────────────────────
