@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "0 findings; compact review; AC2 runtime unverified"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "0 findings; compact review; AC2 runtime unverified"
+    }
+  ],
+  "reviewed_head": "1ef8b5ba850b05ddc62240f610c4e588fef4b73f",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "The edge-case lens ran and returned no findings. No spec or story existed, so acceptance was skipped and confidence is low. The runtime Sign Up -> Sign In flow (AC2) was not checked, and no standards audit ran under the compact profile. Nothing was deferred or dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "The edge-case lens ran and returned no findings. No spec or story existed, so acceptance was skipped and confidence is low. The runtime Sign Up -> Sign In flow (AC2) was not checked, and no standards audit ran under the compact profile. Nothing was deferred or dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

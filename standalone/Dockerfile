@@ -121,6 +121,10 @@ ENV PYTHONPATH=/app/backend/src
 # Standalone image: no external Elasticsearch/Mermaid/MCP-connect/Redis.
 ENV STANDALONE=true ELASTIC_URL= MERMAID_SERVER_URL= MCP_CONNECT_URL= REDIS_HOST=
 
+# No mail server ships with the stack, so sign-up must not wait for an email verification link.
+# A value in .env.standalone (env_file) overrides this default.
+ENV EMAIL_VERIFICATION_ENABLED=false
+
 # Pre-create the writable data directories so new named volumes inherit codemie ownership.
 USER codemie
 RUN mkdir -p /app/codemie-storage /app/codemie-repos

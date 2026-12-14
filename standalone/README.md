@@ -60,6 +60,15 @@ Backend runtime defaults (`ENV`, `FRONTEND_URL`, `RATE_LIMIT_LOGIN`) are set in 
 into the image. If your `standalone/.env.standalone` predates this, copy those three lines from the
 example: the container refuses to start while `ENV` is unset.
 
+Email verification is off by default: the stack ships without a mail server, so a new local account
+signs in right after sign-up. The image sets `EMAIL_VERIFICATION_ENABLED=false`, and the example file
+repeats it as an explicit override. On upgrade, an existing `standalone/.env.standalone` that does not
+set `EMAIL_VERIFICATION_ENABLED` now gets `false` from the image; before, the backend default (`true`)
+applied and sign-up waited for a verification email. To keep verification, set
+`EMAIL_VERIFICATION_ENABLED=true` in `standalone/.env.standalone` and configure a mail server. Do not
+leave the variable empty (`EMAIL_VERIFICATION_ENABLED=`): an empty value overrides the image default and
+the backend then fails at startup with a boolean parsing error.
+
 Edit `standalone/.env.standalone` and configure:
 - Local superadmin credentials
 - At least one LLM provider block (Azure OpenAI or AWS Bedrock — see the comments in the example file for both)
