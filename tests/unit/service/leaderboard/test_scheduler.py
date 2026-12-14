@@ -16,14 +16,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from codemie.service.leaderboard.config import LEADERBOARD_LOCK_ID
 from codemie.service.leaderboard.scheduler import LeaderboardScheduler
 
 MODULE = "codemie.service.leaderboard.scheduler"
+LOCK_TIMEOUT_SECONDS = 5
 
 
 @pytest.fixture
@@ -145,23 +149,18 @@ def test_start_skips_start_when_already_running(mock_config, mock_logger, leader
 # ── _run_leaderboard_computation() ───────────────────────────────────
 
 
-@asynccontextmanager
-async def _fake_session():
-    yield AsyncMock()
-
-
 def _async_lock_cm(acquired: bool):
     """Build an async context manager that yields `acquired`."""
 
     @asynccontextmanager
-    async def _cm(_lock_id):
+    async def _cm():
         yield acquired
 
     return _cm
 
 
 @pytest.mark.asyncio
-@patch(f"{MODULE}.async_leader_lock", side_effect=_async_lock_cm(acquired=False))
+@patch(f"{MODULE}._nightly_lock", side_effect=_async_lock_cm(acquired=False))
 async def test_run_computation_skips_when_lock_not_acquired(mock_lock_cm, leaderboard_scheduler):
     # Act
     result = await leaderboard_scheduler._run_leaderboard_computation()
@@ -172,10 +171,10 @@ async def test_run_computation_skips_when_lock_not_acquired(mock_lock_cm, leader
 
 
 @pytest.mark.asyncio
-@patch(f"{MODULE}.async_leader_lock", side_effect=_async_lock_cm(acquired=True))
+@patch(f"{MODULE}._nightly_lock", side_effect=_async_lock_cm(acquired=True))
 @patch(f"{MODULE}.MetricsElasticRepository")
 @patch(f"{MODULE}.LeaderboardService")
-@patch(f"{MODULE}.get_async_session", side_effect=_fake_session)
+@patch(f"{MODULE}.get_async_session")
 @patch(f"{MODULE}.config")
 async def test_run_computation_calls_service_when_lock_acquired(
     mock_config, mock_get_session, mock_service_cls, mock_elastic_repo, mock_lock_cm, leaderboard_scheduler
@@ -192,6 +191,8 @@ async def test_run_computation_calls_service_when_lock_acquired(
     await leaderboard_scheduler._run_leaderboard_computation()
 
     # Assert
+    mock_service_cls.assert_called_once_with(mock_get_session, mock_elastic_repo.return_value)
+    mock_get_session.assert_not_called()
     mock_service.compute_rolling_snapshot.assert_awaited_once_with(period_days=30)
     mock_service.compute_missing_archives.assert_awaited_once()
     mock_lock_cm.assert_called_once()
@@ -199,9 +200,9 @@ async def test_run_computation_calls_service_when_lock_acquired(
 
 @pytest.mark.asyncio
 @patch(f"{MODULE}.logger")
-@patch(f"{MODULE}.async_leader_lock", side_effect=_async_lock_cm(acquired=True))
+@patch(f"{MODULE}._nightly_lock", side_effect=_async_lock_cm(acquired=True))
 @patch(f"{MODULE}.LeaderboardService")
-@patch(f"{MODULE}.get_async_session", side_effect=_fake_session)
+@patch(f"{MODULE}.get_async_session")
 @patch(f"{MODULE}.config")
 async def test_run_computation_releases_lock_on_exception(
     mock_config, mock_get_session, mock_service_cls, mock_lock_cm, mock_logger, leaderboard_scheduler
@@ -212,12 +213,66 @@ async def test_run_computation_releases_lock_on_exception(
     mock_service.compute_rolling_snapshot.side_effect = RuntimeError("DB down")
     mock_service_cls.return_value = mock_service
 
-    # Act - should not raise; async_leader_lock's finally still runs
+    # Act
     await leaderboard_scheduler._run_leaderboard_computation()
 
     # Assert
     mock_lock_cm.assert_called_once()
     mock_logger.error.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch(f"{MODULE}.logger")
+@patch(f"{MODULE}.LeaderboardService")
+@patch(f"{MODULE}.LeaderLockContext")
+@patch(f"{MODULE}.PostgresClient")
+async def test_run_computation_holds_the_lock_on_an_autocommit_connection_until_it_ends(
+    mock_postgres, mock_lock_cls, mock_service_cls, mock_logger, leaderboard_scheduler
+):
+    lock = mock_lock_cls.return_value
+    lock.acquired = True
+    released_while_computing = []
+
+    async def fail(**_kwargs):
+        released_while_computing.append(lock.__exit__.called)
+        raise RuntimeError("DB down")
+
+    mock_service_cls.return_value.compute_rolling_snapshot = fail
+
+    await leaderboard_scheduler._run_leaderboard_computation()
+
+    engine_options = mock_postgres.get_engine.return_value.execution_options
+    engine_options.assert_called_once_with(isolation_level="AUTOCOMMIT")
+    mock_lock_cls.assert_called_once_with(LEADERBOARD_LOCK_ID, engine=engine_options.return_value)
+    assert released_while_computing == [False]
+    lock.__exit__.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch(f"{MODULE}.LeaderboardService")
+@patch(f"{MODULE}.LeaderLockContext")
+@patch(f"{MODULE}.PostgresClient")
+async def test_a_job_cancelled_while_the_lock_is_being_taken_releases_it_once(
+    _mock_postgres, mock_lock_cls, mock_service_cls, leaderboard_scheduler
+):
+    lock = mock_lock_cls.return_value
+    taking, taken = threading.Event(), threading.Event()
+
+    def take_lock():
+        taking.set()
+        taken.wait(LOCK_TIMEOUT_SECONDS)
+
+    lock.__enter__.side_effect = take_lock
+    job = asyncio.create_task(leaderboard_scheduler._run_leaderboard_computation())
+    await asyncio.to_thread(taking.wait, LOCK_TIMEOUT_SECONDS)
+
+    job.cancel()
+    taken.set()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+
+    lock.__exit__.assert_called_once_with(None, None, None)
+    mock_service_cls.assert_not_called()
 
 
 # ── stop() ───────────────────────────────────────────────────────────

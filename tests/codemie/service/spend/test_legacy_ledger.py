@@ -68,7 +68,6 @@ from codemie.service.spend.default_ledger import (
 )
 from codemie.service.spend.ledger import (
     AccessScope,
-    ComposedScope,
     PersonalHolder,
     PersonTotalHolder,
     ProjectGroupHolder,
@@ -76,6 +75,7 @@ from codemie.service.spend.ledger import (
     ProjectMemberHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UserTerm,
 )
 from codemie.service.spend.legacy_ledger import LEGACY_MONEY_METRICS, LegacySpendLedger, legacy_metric_names
@@ -118,11 +118,15 @@ class _RecordingAdapter:
         self._adapter = adapter
         self.asked: list[list] = []
         self.filters: list = []
+        self.classes: list[TrafficClassTerm | None] = []
 
-    async def consumed_for_holders(self, holders, period, access=None, *, report_filter=None):
+    async def consumed_for_holders(self, holders, period, access=None, *, report_filter=None, class_term=None):
         self.asked.append(list(holders))
         self.filters.append(report_filter)
-        return await self._adapter.consumed_for_holders(holders, period, access, report_filter=report_filter)
+        self.classes.append(class_term)
+        return await self._adapter.consumed_for_holders(
+            holders, period, access, report_filter=report_filter, class_term=class_term
+        )
 
 
 def money_row(
@@ -315,6 +319,19 @@ class TestThePersonTotalPassesThrough:
         asyncio.run(LegacySpendLedger(adapter).consumed_for_holders([PERSON_TOTAL], PERIOD, report_filter=asked))
 
         assert adapter.filters == [asked]
+
+    def test_it_reaches_the_adapter_with_the_traffic_class_and_its_ids(self):
+        """Dropped here, a person's whole pre-floor spend would be published as their CLI spend."""
+        rows = cli_and_other_rows()
+        adapter = _RecordingAdapter(
+            DefaultSpendLedger(frozenset(LLMCallClass), _RowSetMetrics(rows), metric_names=LEGACY_MONEY_METRICS)
+        )
+
+        cli = TrafficClassTerm(TrafficClass.CLI, ("run-1",))
+        results = asyncio.run(LegacySpendLedger(adapter).consumed_for_holders([PERSON_TOTAL], PERIOD, class_term=cli))
+
+        assert adapter.classes == [cli]
+        assert results[PERSON_TOTAL].figure == Decimal("7")
 
 
 class TestAPersonalHolderIsNeverProbedWithAPersonTotal:
@@ -512,7 +529,7 @@ def cli_row(money: str, *, user: str = USER, project: str | None = None, cli_req
 
 #: One person's pre-floor money, split the four ways that can each be got wrong.
 #:
-#: The **project-scoped** CLI row is the whole point of the composed read: `PersonalHolder(user, CLI)`
+#: The **project-scoped** CLI row is the whole point of the person-total class read: `PersonalHolder(user, CLI)`
 #: cannot see it when a project budget was charged, while the aggregation the leaderboard actually
 #: ran grouped by user and filtered on the flag, never on a budget - so that row was in production's
 #: number and must be in this one.
@@ -546,18 +563,21 @@ def pre_cutover_cli_spend(rows: list[dict], user: str = USER) -> Decimal:
 
 
 def leaderboard_reads(rows: list[dict], call_classes: frozenset[LLMCallClass] = frozenset(LLMCallClass)):
-    """The two reads a leaderboard row is built from, made exactly as `collector.py` makes them.
+    """The reads a leaderboard row is built from, made exactly as `collector.py` makes them.
 
-    `PersonTotalHolder` for the total and a **user-only `ComposedScope`** for the CLI share - not
-    `PersonalHolder(user, CLI)`, which the collector's own docstring calls the trap that compiles.
-    Both are asked here so the assertions can compare them, which is the only place a share that
-    exceeds its total, or a total that grew by its own share, shows up as a number.
+    `PersonTotalHolder` for the total and the same holder narrowed to one traffic class at a time for
+    the split - not `PersonalHolder(user, CLI)`, which the collector's own docstring calls the trap
+    that compiles. Both are asked here so the assertions can compare them, which is the only place a
+    share that exceeds its total, or a total that grew by its own share, shows up as a number.
     """
     ledger, _repo = legacy_ledger(rows, call_classes)
     total = asyncio.run(ledger.consumed_for_holder(PERSON_TOTAL, PERIOD))
-    split = asyncio.run(
-        ledger.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=UserTerm(USER, frozenset())))
-    )
+    split = {
+        traffic_class: asyncio.run(
+            ledger.consumed_for_holders([PERSON_TOTAL], PERIOD, class_term=TrafficClassTerm(traffic_class))
+        )[PERSON_TOTAL]
+        for traffic_class in TrafficClass
+    }
     return total, split
 
 
@@ -565,7 +585,7 @@ class TestTheCliClassIsTheOneClassTheStoreHasAWordFor:
     """The pre-floor leaderboard's CLI column, restored to the figure production prints.
 
     A leaderboard row carries two money figures: the total, which `PersonTotalHolder` is answered
-    natively for here, and the CLI share, which goes through `aggregate_composed_by_traffic_class`.
+    natively for here, and the CLI share, which is the same holder read narrowed to the CLI class.
     While the class split reported absent for every class, a pre-floor row showed a measured total
     beside a **blank** CLI cell - a cell no flag, log or annotation accounts for, on a page whose
     pre-cutover version printed both numbers out of one Elasticsearch pass.
@@ -730,11 +750,11 @@ class TestTheClassIsOnlyReadWhereTheMoneyIsThisEnginesToReport:
         above_floor = DefaultSpendLedger(frozenset(LLMCallClass), _RowSetMetrics(rows))
 
         split = asyncio.run(
-            above_floor.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=UserTerm(USER, frozenset())))
+            above_floor.consumed_for_holders([PERSON_TOTAL], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
         )
 
-        assert split[TrafficClass.CLI].figure is None
-        assert split[TrafficClass.CLI].figure != Decimal("0")
+        assert split[PERSON_TOTAL].figure is None
+        assert split[PERSON_TOTAL].figure != Decimal("0")
         assert pre_cutover_cli_spend(rows) > 0, "the rows the refusal is about are really there"
 
     def test_an_embeddings_only_pre_floor_engine_reports_no_figure_rather_than_its_own_zero(self):

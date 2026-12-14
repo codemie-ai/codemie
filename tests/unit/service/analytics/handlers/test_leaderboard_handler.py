@@ -423,18 +423,18 @@ class TestFrameworkAndHelperMethods:
         fake_service = AsyncMock()
         fake_service.compute_for_view.return_value = "snap-123"
 
-        @asynccontextmanager
-        async def fake_session():
-            yield AsyncMock()
-
         with (
-            patch(f"{_HANDLER_MODULE}.get_async_session", side_effect=fake_session),
-            patch("codemie.service.leaderboard.leaderboard_service.LeaderboardService", return_value=fake_service),
-            patch("codemie.repository.metrics_elastic_repository.MetricsElasticRepository"),
+            patch(f"{_HANDLER_MODULE}.get_async_session") as session_factory,
+            patch(
+                "codemie.service.leaderboard.leaderboard_service.LeaderboardService", return_value=fake_service
+            ) as service_cls,
+            patch("codemie.repository.metrics_elastic_repository.MetricsElasticRepository") as es_repository_cls,
         ):
             result = await LeaderboardHandler._run_computation(30, "current", None)
 
         assert result == "snap-123"
+        service_cls.assert_called_once_with(session_factory, es_repository_cls.return_value)
+        session_factory.assert_not_called()
         fake_service.compute_for_view.assert_awaited_once_with(view="current", period_days=30, season_key=None)
 
     def test_computation_done_callback_logs_success_and_error(self):
@@ -463,6 +463,7 @@ class TestTriggerComputation:
     async def test_rejects_when_already_running(self, handler, mock_repo):
         """Should raise an exception if a computation is already running."""
         running_snap = _make_snapshot(status="running")
+        mock_repo.fail_abandoned_snapshots = AsyncMock(return_value=0)
         mock_repo.get_latest_snapshot = AsyncMock(return_value=running_snap)
 
         with (
@@ -470,6 +471,46 @@ class TestTriggerComputation:
             pytest.raises(Exception, match="already running"),
         ):
             await handler.trigger_computation()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("abandoned", "warnings"),
+        [(0, []), (2, ["Leaderboard marked 2 abandoned snapshots as failed"])],
+    )
+    async def test_warns_about_the_abandoned_runs_it_failed(self, handler, mock_repo, abandoned, warnings):
+        mock_repo.fail_abandoned_snapshots = AsyncMock(return_value=abandoned)
+        mock_repo.get_latest_snapshot = AsyncMock(return_value=_make_snapshot(status="running"))
+
+        with (
+            patch(f"{_HANDLER_MODULE}.get_async_session", side_effect=_fake_session),
+            patch(f"{_HANDLER_MODULE}.logger") as mock_logger,
+            pytest.raises(Exception, match="already running"),
+        ):
+            await handler.trigger_computation()
+
+        assert [call.args[0] for call in mock_logger.warning.call_args_list] == warnings
+
+    @pytest.mark.asyncio
+    async def test_starts_once_the_abandoned_run_is_failed_and_committed(self, handler, mock_repo):
+        session = AsyncMock()
+        visible_to_others = [_make_snapshot(status="running")]
+        mock_repo.get_latest_snapshot = AsyncMock(side_effect=lambda *_, **__: next(iter(visible_to_others), None))
+
+        async def fail_abandoned_snapshots(failing_session):
+            failing_session.commit.side_effect = visible_to_others.clear
+            return 1
+
+        mock_repo.fail_abandoned_snapshots = fail_abandoned_snapshots
+
+        with (
+            patch(f"{_HANDLER_MODULE}.get_async_session") as session_factory,
+            patch.object(LeaderboardHandler, "_run_computation", AsyncMock(return_value="snap-2")) as run,
+        ):
+            session_factory.return_value.__aenter__.return_value = session
+            response = await handler.trigger_computation()
+
+        assert response["data"]["status"] == "started"
+        run.assert_called_once_with(period_days=30, view="current", season_key=None)
 
 
 # ---------------------------------------------------------------------------

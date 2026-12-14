@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "Make the nightly AI Champions Leaderboard job finish in minutes for 16,000 users by adding a batched per-person CLI spend read to the spend ledger port, reading shared data once per run, and not holding a database transaction open during collection, with spend figures and scores unchanged.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two subsystems change: the leaderboard service (collector, snapshot lifecycle, manual trigger, possibly the scheduler) and the spend port (protocol, facade, five ledger implementations), plus the spend logs and leaderboard repositories. A new method on the shared SpendLedger protocol touches every implementation and test double." },
+    { "dimension": "technical_risk", "reason": "Closest patterns are consumed_for_holders for the batched read and the marketplace audit and scheduler run sweeps for abandoned runs. Neither is a direct copy: no existing batched read matches today's CLI figure in class rule, alias rule and state at once, across both halves of the cutover. Performance is the main goal, a failed batch now affects everyone instead of one person, and the default test suite executes neither the grouped PostgreSQL statement nor the snapshot commit order. Rollback is a code revert if no schema change is chosen." },
+    { "dimension": "file_change_estimate", "reason": "About 11 to 14 production files if every ledger gets the new method, plus existing test files and doubles for the leaderboard, the spend ledgers and the repositories. Few new files. The production count is the basis for the score; counting the test files would put the number of modified files above 16." },
+    { "dimension": "requirements_clarity", "reason": "Scope and acceptance criteria are agreed, but design decisions stay open: how to detect and clear abandoned running rows without an owner or heartbeat column, whether the no-open-transaction criterion covers the shared leader lock connection, and whether to fix the snapshot cleanup foreign key failure." },
+    { "dimension": "affected_layers", "reason": "Service, persistence and Elasticsearch reads. API routes and the UI read stored JSON and keep their shape. A schema migration is not required by the findings; choosing a heartbeat or owner column would raise this score and technical risk." },
+    { "dimension": "total", "reason": "The total sits on the M/L boundary (20/21). It stays at L because component scope is XL and technical risk is L. The nearest bundled example, EPMCDME-10401 (L, 22), agrees on the band, though it gets there with broader layers and fewer files. EPMCDME-10203 (M, 15) is clearly smaller. There are no project examples to calibrate against." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches a core shared contract (SpendLedger protocol and facade)",
+    "Technical Risk bumped from M to L: performance at production scale is the primary concern"
+  ],
+  "split_recommendation": null
+}

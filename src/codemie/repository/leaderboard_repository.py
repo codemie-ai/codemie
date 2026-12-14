@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import delete, func, select, text, update
@@ -24,7 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from codemie.configs import logger
 from codemie.rest_api.models.leaderboard import LeaderboardEntry, LeaderboardSnapshot
-from codemie.service.leaderboard.config import SNAPSHOT_TYPE_ROLLING
+from codemie.service.leaderboard.config import ABANDONED_RUN_AGE, SNAPSHOT_TYPE_ROLLING
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class LeaderboardRepository:
@@ -58,8 +63,8 @@ class LeaderboardRepository:
             comparison_snapshot_id=comparison_snapshot_id,
             status="running",
             metadata_json=metadata or {},
-            date=datetime.now(timezone.utc).replace(tzinfo=None),
-            update_date=datetime.now(timezone.utc).replace(tzinfo=None),
+            date=_utcnow_naive(),
+            update_date=_utcnow_naive(),
         )
         session.add(snapshot)
         await session.flush()
@@ -73,17 +78,39 @@ class LeaderboardRepository:
         *,
         total_users: int | None = None,
         error: str | None = None,
-    ) -> None:
-        values: dict = {"status": status, "update_date": datetime.now(timezone.utc).replace(tzinfo=None)}
+    ) -> bool:
+        """Settle a running snapshot; false when it was no longer running, so it keeps its first final status."""
+        values: dict[str, Any] = {"status": status, "update_date": _utcnow_naive()}
         if status == "completed":
-            values["completed_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
+            values["completed_at"] = _utcnow_naive()
         if total_users is not None:
             values["total_users"] = total_users
         if error is not None:
             values["error_message"] = error
 
-        stmt = update(LeaderboardSnapshot).where(LeaderboardSnapshot.id == snapshot_id).values(**values)
-        await session.execute(stmt)
+        stmt = (
+            update(LeaderboardSnapshot)
+            .where(LeaderboardSnapshot.id == snapshot_id, LeaderboardSnapshot.status == "running")
+            .values(**values)
+        )
+        result = await session.execute(stmt)
+        return result.rowcount == 1
+
+    async def fail_abandoned_snapshots(self, session: AsyncSession) -> int:
+        """Fail running snapshots of every type older than ABANDONED_RUN_AGE; the caller commits."""
+        now = _utcnow_naive()
+        hours = ABANDONED_RUN_AGE.total_seconds() / 3600
+        stmt = (
+            update(LeaderboardSnapshot)
+            .where(LeaderboardSnapshot.status == "running", LeaderboardSnapshot.date < now - ABANDONED_RUN_AGE)
+            .values(
+                status="failed",
+                update_date=now,
+                error_message=f"Abandoned: still running after {hours:g} hours, its process most likely stopped",
+            )
+        )
+        result = await session.execute(stmt)
+        return result.rowcount or 0
 
     async def get_latest_snapshot(
         self,
@@ -396,28 +423,44 @@ class LeaderboardRepository:
         current_snapshot_id: str | None = None,
         final_only: bool | None = False,
     ) -> int:
-        # keep_q: select the IDs of snapshots we want to retain (most recent `keep_count`)
-        keep_q = select(LeaderboardSnapshot.id).where(LeaderboardSnapshot.snapshot_type == snapshot_type)
-        if final_only is not None:
-            keep_q = keep_q.where(LeaderboardSnapshot.is_final == final_only)
-        keep_q = keep_q.order_by(LeaderboardSnapshot.period_end.desc(), LeaderboardSnapshot.date.desc()).limit(
-            keep_count
-        )
+        """Delete completed snapshots beyond `keep_count` and the failed ones no newer than the newest of them.
 
-        # del_q: delete snapshots NOT in keep_q.
-        # The `final_only` filter is applied again here intentionally — it restricts the DELETE
-        # to only snapshots matching the same `is_final` criterion, so snapshots with a different
-        # `is_final` value are never touched even though they were not included in keep_q.
-        del_q = delete(LeaderboardSnapshot).where(
-            LeaderboardSnapshot.snapshot_type == snapshot_type,
-            LeaderboardSnapshot.id.not_in(keep_q),
-        )
+        Comparison references to the deleted rows are cleared first; the caller commits.
+        """
+        scope = [LeaderboardSnapshot.snapshot_type == snapshot_type]
         if final_only is not None:
-            del_q = del_q.where(LeaderboardSnapshot.is_final == final_only)
+            scope.append(LeaderboardSnapshot.is_final == final_only)
+
+        keep_q = (
+            select(LeaderboardSnapshot.id)
+            .where(*scope, LeaderboardSnapshot.status == "completed")
+            .order_by(LeaderboardSnapshot.period_end.desc(), LeaderboardSnapshot.date.desc())
+            .limit(keep_count)
+        )
+        doomed_q = select(LeaderboardSnapshot.id, LeaderboardSnapshot.period_end).where(
+            *scope, LeaderboardSnapshot.status == "completed", LeaderboardSnapshot.id.not_in(keep_q)
+        )
         if current_snapshot_id:
-            del_q = del_q.where(LeaderboardSnapshot.id != current_snapshot_id)
+            doomed_q = doomed_q.where(LeaderboardSnapshot.id != current_snapshot_id)
+        doomed = (await session.execute(doomed_q)).all()
+        if not doomed:
+            return 0
 
-        result = await session.execute(del_q)
+        newest_doomed_end = max(period_end for _, period_end in doomed)
+        stale_failed_q = select(LeaderboardSnapshot.id).where(
+            *scope, LeaderboardSnapshot.status == "failed", LeaderboardSnapshot.period_end <= newest_doomed_end
+        )
+        if current_snapshot_id:
+            stale_failed_q = stale_failed_q.where(LeaderboardSnapshot.id != current_snapshot_id)
+        stale_failed = (await session.execute(stale_failed_q)).scalars().all()
+
+        doomed_ids = [snapshot_id for snapshot_id, _ in doomed] + list(stale_failed)
+        await session.execute(
+            update(LeaderboardSnapshot)
+            .where(LeaderboardSnapshot.comparison_snapshot_id.in_(doomed_ids))
+            .values(comparison_snapshot_id=None)
+        )
+        result = await session.execute(delete(LeaderboardSnapshot).where(LeaderboardSnapshot.id.in_(doomed_ids)))
         return result.rowcount or 0
 
 

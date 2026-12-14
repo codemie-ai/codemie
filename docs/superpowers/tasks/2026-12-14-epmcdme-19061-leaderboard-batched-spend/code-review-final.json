@@ -1,0 +1,749 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "All 13 fix-set findings resolved in current source; no new findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "4 blocking findings (typing, docstrings, test gate, test comments) plus 9 advisory ones picked fix-now; no defect in job logic"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "All 13 fix-set findings resolved in current source; no new findings"
+    }
+  ],
+  "reviewed_head": "811e1b6a661b1a589f3e4b73e11807f0f3c7e5f6",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 4 blocking findings (CR-001 to CR-004) and the 9 advisory findings in the fix set are resolved in the current source. This round read the code and ran no tests; CR-008, CR-015 and CR-016 were outside the fix set and were not re-checked. The review rows below are carried over from the final round, so the code-quality row still describes the state before the fixes.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/leaderboard/collector.py",
+      "line": 331,
+      "title": "New functions use bare dict annotations",
+      "problem": "The code-quality guide lists bare list and dict annotations under Avoid and asks for parameterized generics. The new _fetch_rows takes `params: dict`, and the new _class_filters (src/codemie/service/spend/default_ledger.py:1173) returns `list[dict] | None`. The standards audit found the same form in new test helpers: tests/codemie/repository/test_person_class_spend_postgres.py:98 and :159, tests/codemie/service/spend/test_batched_holder_reads.py:539 and :544.",
+      "impact": "Functions added by this change do not meet a documented project rule, and the standards audit rates that as blocking. There is no effect at runtime.",
+      "recommendation": "Parameterize the new annotations, for example `params: dict[str, Any]` in _fetch_rows and `list[dict[str, Any]] | None` in _class_filters, and do the same in the new test helpers.",
+      "status": "resolved",
+      "check_notes": "collector.py:330 _fetch_rows takes dict[str, Any] and _class_filters returns list[dict[str, Any]] | None; every bare dict or list annotation the branch added, tests included, is now parameterized",
+      "fix": {
+        "change": "Parameterized every bare dict and list annotation this change added, in the sources and in the new test helpers",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/leaderboard/collector.py",
+      "line": 1082,
+      "title": "New docstrings exceed the two-line rule",
+      "problem": "The user's comment rule limits docstrings to a line or two and forbids describing a change. The rewritten _collect_spend docstring has five paragraphs and still tells what it replaced. New paragraphs or multi-part docstrings were also added in collector.py:176, scheduler.py:39, leaderboard_repository.py:425, spend_service.py:240 and :786, ledger.py:800, default_ledger.py:511, enterprise/litellm/spend_ledger.py:230 and spend_logs_repository.py:1024.",
+      "impact": "The change breaks a rule the user applies to every project, and the traffic_class contract is restated in several places that can drift apart. The surrounding spend modules already use long docstrings. There is no effect at runtime.",
+      "recommendation": "Cut each docstring this change wrote to one or two lines that state only what a caller cannot infer. Describe traffic_class and traffic_class_ids once, on the port in ledger.py, and drop the repeats in the adapters. In _collect_spend keep the summary and one sentence on why PersonTotalHolder narrowed by class is used instead of PersonalHolder, and remove the history.",
+      "status": "resolved",
+      "check_notes": "collector.py:1081 keeps the summary and one sentence without history; the other cited docstring texts are cut to one or two lines, and the traffic_class contract is on the port in ledger.py",
+      "fix": {
+        "change": "Cut the docstrings this change wrote to one or two lines; the traffic_class contract is described on the port in ledger.py and its repeats are gone from the adapters",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/scratch_postgres.py",
+      "line": 43,
+      "title": "New PostgreSQL tests skip under make test-pg",
+      "problem": "The three new PostgreSQL test files and scratch_database read only TEST_LOCAL_PG_URL. The documented gate, `make test-pg`, requires HOSTED_TEST_DATABASE_URL (Makefile:50, quality-gates.md:73-81), so these files skip under both `make test` and `make test-pg`. Some older test files have the same limit, while tests/codemie/service/pg_conversations.py:43 accepts either variable.",
+      "impact": "These files hold the only tests of the cleanup SQL on a real database, the two-hour cutoff, cancellation handling and the hand-computed CLI figures. A later regression there passes both documented commands with a silent skip. They did pass in the recorded run for this change (234 passed), so this is a risk for future changes. Whether CI sets the variable is unknown.",
+      "recommendation": "Resolve the server URL once in tests/codemie/scratch_postgres.py as `os.environ.get(\"TEST_LOCAL_PG_URL\") or os.environ.get(\"HOSTED_TEST_DATABASE_URL\", \"\")`, as pg_conversations.py:43 does, and base the three skipif marks and scratch_database on that value.",
+      "status": "resolved",
+      "check_notes": "scratch_postgres.py:37 reads TEST_LOCAL_PG_URL or HOSTED_TEST_DATABASE_URL; scratch_database and the skip mark of all three test files use it, and make test-pg runs all of tests/ by default",
+      "fix": {
+        "change": "scratch_postgres.py resolves the server from TEST_LOCAL_PG_URL or HOSTED_TEST_DATABASE_URL and exports requires_postgres, used by all three PostgreSQL test files",
+        "test": "The three PostgreSQL test files ran without a skip with only HOSTED_TEST_DATABASE_URL set"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/unit/repository/test_leaderboard_repository.py",
+      "line": 123,
+      "title": "New tests add step marker comments",
+      "problem": "The user's comment rule allows a new comment only for an edge case the code cannot make obvious. The new tests add Arrange, Act and Assert markers at lines 123, 126, 129, 140, 143, 146, 525, 528 and 531 of this file, and at lines 213, 229, 240 and 243 of tests/unit/service/leaderboard/test_scheduler.py.",
+      "impact": "The change adds comments that only narrate test structure, which the user's rule excludes. Both files already used these markers, so the new tests follow the local style. There is no effect at runtime.",
+      "recommendation": "Remove the Arrange, Act and Assert markers from the tests this change adds and separate the steps with blank lines. Leave the markers in older tests alone.",
+      "status": "resolved",
+      "check_notes": "The markers are gone from the tests this branch added in both files; the ones left are in older tests",
+      "fix": {
+        "change": "Removed the Arrange, Act and Assert markers from the tests this change added; the older scheduler test keeps a plain Act marker",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/analytics/handlers/leaderboard_handler.py",
+      "line": 617,
+      "title": "Manual trigger fails abandoned rows silently",
+      "problem": "trigger_computation ignores the count returned by fail_abandoned_snapshots. The same call in LeaderboardService._start_snapshot logs a warning with that count.",
+      "impact": "When a manual trigger is the first to clear rows left by a killed run, no log line says so. Workaround: the row itself stores the status and an explanatory message.",
+      "recommendation": "Log the same warning in the trigger when the count is not zero.",
+      "status": "resolved",
+      "check_notes": "leaderboard_handler.py:617-620 keeps the count and logs a warning when it is not zero; a default test covers both cases",
+      "fix": {
+        "change": "The manual trigger logs a warning with the number of abandoned snapshots it failed",
+        "test": "test_leaderboard_handler.py::TestTriggerComputation::test_warns_about_the_abandoned_runs_it_failed"
+      },
+      "disposition": {
+        "rationale": "cheap and useful when a killed run is cleared by a manual trigger",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/leaderboard/leaderboard_service.py",
+      "line": 300,
+      "title": "Start error is lost when cancelled",
+      "problem": "When a run is cancelled while _start_snapshot is still running and that step then fails, _fail_started_snapshot reads start.exception() and returns without logging it.",
+      "impact": "The database error leaves no trace. The trigger is narrow: the cancellation and the insert failure must happen in the same short step. Without a cancellation the error is raised normally.",
+      "recommendation": "Log start.exception() before returning when it differs from the cause already being raised.",
+      "status": "resolved",
+      "check_notes": "leaderboard_service.py:311-316 logs the start error when it differs from the cause being raised; a default test covers it",
+      "fix": {
+        "change": "A start error hidden by a cancellation is logged before the run ends",
+        "test": "test_leaderboard_service.py::TestComputeSnapshotErrorHandling::test_a_start_error_hidden_by_a_cancellation_is_logged"
+      },
+      "disposition": {
+        "rationale": "a lost database error is hard to diagnose",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/leaderboard/leaderboard_service.py",
+      "line": 306,
+      "title": "Full database error text stored in snapshot",
+      "problem": "_describe_error returns the whole str(error). For a failed insert, SQLAlchemy includes the statement and its parameters, about 11 kB in the implementer's test, with some users' e-mail addresses. That text goes to error_message and to the log. Raised by the implementer, not by a lens.",
+      "impact": "It happens only when inserting the entries fails. No leaderboard API code reads error_message, and the entries table already holds the same e-mails, but failed archive rows are never cleaned up, so the copy stays.",
+      "recommendation": "For SQLAlchemy errors store the error type and the driver's message (`exc.orig`) without the parameters, and cap the stored length.",
+      "status": "resolved",
+      "check_notes": "_describe_error stores the error type and the first line of the driver's message, capped at 1000 characters; log tracebacks still carry the full database error",
+      "fix": {
+        "change": "error_message stores the error type and the first line of the driver's message for database errors, and at most 1000 characters for any error; log tracebacks still carry the full database error",
+        "test": "test_leaderboard_service.py::TestComputeSnapshotErrorHandling::test_stores_a_database_error_without_its_statement_parameters_and_row_details, test_caps_the_length_of_a_stored_error"
+      },
+      "disposition": {
+        "rationale": "user e-mails must not be copied into a stored error message",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/leaderboard/scheduler.py",
+      "line": 43,
+      "title": "Nightly lock unsafe behind transaction pooling",
+      "problem": "The session-level advisory lock is now taken on an AUTOCOMMIT connection. Behind a proxy in transaction-pooling mode, the lock and unlock statements can reach different server connections. The previous open transaction kept them on one.",
+      "impact": "Two pods could both become leader, or the lock could stay held. Reachability unconfirmed: nothing in the repository shows such a proxy in front of the application database, and the CLI analytics guide already requires direct or session-pooled connections for session-level locks.",
+      "recommendation": "Confirm that the application database is reached directly or through session pooling, and state that requirement where the application database setup is documented.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/repository/test_leaderboard_repository.py",
+      "line": 139,
+      "title": "Default tests miss the two-hour cutoff",
+      "problem": "The default test of fail_abandoned_snapshots checks the status filter but not the date condition. Only the opt-in PostgreSQL tests check the cutoff. Same root cause as CR-003.",
+      "impact": "If the date condition were dropped or inverted, live runs would be marked failed and the default tests would still pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Assert in the default test, with a frozen clock, that the statement compares the snapshot date with now minus ABANDONED_RUN_AGE.",
+      "status": "resolved",
+      "check_notes": "test_leaderboard_repository.py:158 asserts the date cutoff at now minus two hours with a fixed clock",
+      "fix": {
+        "change": "Added a default test of the two-hour cutoff with a fixed clock",
+        "test": "test_leaderboard_repository.py::TestFailAbandonedSnapshots::test_fails_only_snapshots_started_more_than_two_hours_ago"
+      },
+      "disposition": {
+        "rationale": "default tests must protect the two-hour cutoff",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/repository/test_leaderboard_repository.py",
+      "line": 499,
+      "title": "Default tests miss cleanup status filters",
+      "problem": "The default tests of delete_old_snapshots feed canned results and do not check the completed and failed filters or the age bound for failed rows. Only the opt-in PostgreSQL tests do. Same root cause as CR-003.",
+      "impact": "If a status filter were lost, good or running snapshots could be deleted and the default tests would still pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Assert that the first statement filters on completed in both the kept subquery and the outer query, and that the second filters on failed and on the newest deleted period end.",
+      "status": "resolved",
+      "check_notes": "A new default test asserts completed in the outer and kept queries, and failed plus the period end bound in the second statement",
+      "fix": {
+        "change": "Added a default test of the completed and failed filters and the age bound of the cleanup",
+        "test": "test_leaderboard_repository.py::TestDeleteOldSnapshots::test_selects_only_completed_snapshots_and_failed_ones_no_newer_than_them"
+      },
+      "disposition": {
+        "rationale": "default tests must protect completed and running snapshots from cleanup",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/service/leaderboard/test_leaderboard_service.py",
+      "line": 117,
+      "title": "Default tests never discard a settled result",
+      "problem": "The shared fixture always makes update_snapshot_status return True, so the branch that raises 'no longer running' runs only in the opt-in PostgreSQL tests. Same root cause as CR-003.",
+      "impact": "If that check were lost, a run already marked failed could store its entries and report success, and the default tests would still pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Add a default test where update_snapshot_status returns False, expecting the RuntimeError and no call to bulk_insert_entries.",
+      "status": "resolved",
+      "check_notes": "A new default test returns False from update_snapshot_status and expects the RuntimeError and no inserted entries",
+      "fix": {
+        "change": "Added a default test that a result is discarded when its row is no longer running",
+        "test": "test_leaderboard_service.py::TestComputeRollingSnapshot::test_discards_the_result_of_a_row_that_is_no_longer_running"
+      },
+      "disposition": {
+        "rationale": "default tests must protect the settled-row guard",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/service/leaderboard/test_leaderboard_service.py",
+      "line": 328,
+      "title": "Default tests do not prove commit-first",
+      "problem": "The default happy-path test only checks that some commit happened, and later commits satisfy that. Only an opt-in PostgreSQL test proves the running row is committed before collection starts. Same root cause as CR-003.",
+      "impact": "If the first commit were lost, every production run would fail as 'no longer running' while the default tests pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Have the mocked collector record the session's commit count and assert it is already 1 when collection begins.",
+      "status": "resolved",
+      "check_notes": "A new default test records the commit count when collection starts and expects exactly 1",
+      "fix": {
+        "change": "Added a default test that the running row is committed before collection begins",
+        "test": "test_leaderboard_service.py::TestComputeRollingSnapshot::test_commits_the_running_row_before_collection_begins"
+      },
+      "disposition": {
+        "rationale": "default tests must prove the row is committed before collection",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/service/leaderboard/test_leaderboard_service.py",
+      "line": 367,
+      "title": "Default tests never cancel a computation",
+      "problem": "The default failure test uses a RuntimeError. A cancelled computation marking its row failed is tested only in the opt-in PostgreSQL tests. Same root cause as CR-003.",
+      "impact": "If the handler were narrowed to ordinary exceptions, a cancelled run would leave a running row that blocks manual runs for up to two hours, and the default tests would still pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Add a default test where collect raises asyncio.CancelledError, expecting it to propagate and the row to be set to failed.",
+      "status": "resolved",
+      "check_notes": "A new default test raises CancelledError from collect and expects it to propagate with the row set to failed",
+      "fix": {
+        "change": "Added a default test that a cancelled computation marks its row failed and stays cancelled",
+        "test": "test_leaderboard_service.py::TestComputeSnapshotErrorHandling::test_a_cancelled_computation_marks_its_snapshot_failed_and_stays_cancelled"
+      },
+      "disposition": {
+        "rationale": "default tests must prove a cancelled run is marked failed",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/unit/service/leaderboard/test_scheduler.py",
+      "line": 226,
+      "title": "Default tests never cancel the nightly job",
+      "problem": "The default scheduler tests check that the lock is released after an error, but never cancel the job. Both cancellation cases are only in the opt-in PostgreSQL tests. Same root cause as CR-003.",
+      "impact": "If the release on cancellation were lost, the lock could stay held and other pods would skip the nightly job, and the default tests would still pass. Workaround: run the PostgreSQL tests, which cover it.",
+      "recommendation": "Add a default test that cancels the job while the mocked lock is still being taken, expecting the cancellation to propagate and the lock to be released once.",
+      "status": "resolved",
+      "check_notes": "A new default test cancels the job while the mocked lock is being taken and expects one release and no computation",
+      "fix": {
+        "change": "Added a default test that a nightly job cancelled while the lock is being taken releases it once",
+        "test": "test_scheduler.py::test_a_job_cancelled_while_the_lock_is_being_taken_releases_it_once"
+      },
+      "disposition": {
+        "rationale": "default tests must prove the lock is released on cancellation",
+        "source": "stand-in",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Who checks the first production snapshots?",
+      "problem": "Story AC2 asks for a snapshot saved every night on production and shown on the Leaderboard. This can only be seen after deployment.",
+      "impact": "The code side is in place, but the criterion stays unconfirmed until someone checks production.",
+      "recommendation": "Who checks the first nights' snapshots and the Leaderboard page after deployment, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Who measures the first production run?",
+      "problem": "Story AC1 asks for a run of minutes with about 16,000 users. The recorded timing covers 2,010 seeded people, and the spec lists production timing as unverified.",
+      "impact": "The shared unclassified-spend read averaged 140 s on production and still runs once per computation, so the real duration is unconfirmed until it is measured.",
+      "recommendation": "Who measures the first nightly run after deployment, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/leaderboard/collector.py",
+      "line": 187,
+      "title": "Archive completes without Elasticsearch activity",
+      "problem": "A failed Elasticsearch activity query is only logged, so a monthly or quarterly archive can be stored as completed with missing activity and wrong ranks, and it is never recomputed.",
+      "preexisting": "The old collector also logged and dropped Elasticsearch errors for every snapshot type."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: the nightly job finishes within minutes for about 16,000 users",
+      "status": "na",
+      "notes": "process step: production timing can only be measured after deployment; the per-person loop is gone and a local run for 2,010 people took 8.88 s"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: a snapshot is saved every night on production and the Leaderboard shows the latest one",
+      "status": "na",
+      "notes": "process step: must be observed on production after deployment; the code commits the row first and publishes entries with completed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: CLI spend is read for all users together, not one at a time",
+      "status": "pass",
+      "notes": "collector.py _collect_spend makes one consumed_for_holders call for the CLI class"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: data shared by all users is read once per run",
+      "status": "pass",
+      "notes": "residue read once per batch; assistant ids resolved once per call"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: no database transaction stays open while data is collected",
+      "status": "pass",
+      "notes": "one session per statement; the lock connection is AUTOCOMMIT"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: spend figures and scoring rules give the same results as before",
+      "status": "pass",
+      "notes": "scorer untouched; recorded comparison shows 0 differences for 2,010 people in both periods"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Agreed scope 1: compute the shared unclassified total at most once per run",
+      "status": "pass",
+      "notes": "one residue read per class batch, none without a class"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Agreed scope 2: download the assistant request ID list at most once per run",
+      "status": "pass",
+      "notes": "spend_service.py consumed_for_holders resolves ids once, only when a class is given"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Agreed scope 3: one batched CLI read, per-person loop removed",
+      "status": "pass",
+      "notes": "_cli_figures replaced by _read_figures"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Agreed scope 4: commit the snapshot row first, write results in a short transaction at the end",
+      "status": "pass",
+      "notes": "_start_snapshot commits the running row; _finish_snapshot writes entries and status together"
+    },
+    {
+      "kind": "story-ac",
+      "item": "The change must handle abandoned running rows left by a killed run",
+      "status": "pass",
+      "notes": "fail_abandoned_snapshots runs at every start and before the manual trigger check"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: Helm, 10,000-user activity cap, conversation analysis job, UI",
+      "status": "pass",
+      "notes": "none of these are touched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: nothing leaves this PC and work happens only in this worktree",
+      "status": "na",
+      "notes": "process step: a rule for how the work is done, not a property of the code"
+    },
+    {
+      "kind": "spec",
+      "item": "consumed_for_holders gains an optional traffic class on the port, facade and all five ledgers",
+      "status": "pass",
+      "notes": "default None keeps existing callers unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Facade refuses other holders, the assistant class, and a class with access or report_filter",
+      "status": "pass",
+      "notes": "_require_class_read_is_defined runs before any ledger is asked"
+    },
+    {
+      "kind": "spec",
+      "item": "SQL: class predicate in the grouped and single-person statements; residue read once for everyone",
+      "status": "pass",
+      "notes": "narrowed_by_class used in both statements"
+    },
+    {
+      "kind": "spec",
+      "item": "Elasticsearch: same pages of 100 with CLI filters; a class it cannot express gives no figure",
+      "status": "pass",
+      "notes": "default_ledger.py _class_filters"
+    },
+    {
+      "kind": "spec",
+      "item": "Cutover: both halves get the class and results merge per person",
+      "status": "pass",
+      "notes": "cutover.py passes the class and ids through _per_key"
+    },
+    {
+      "kind": "spec",
+      "item": "Facade resolves assistant ids once per call, for the residue only",
+      "status": "pass",
+      "notes": "handed to ledgers as traffic_class_ids"
+    },
+    {
+      "kind": "spec",
+      "item": "aggregate_composed_by_traffic_class is removed with the helpers only it uses",
+      "status": "pass",
+      "notes": "no reference left in src or tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Elasticsearch CLI class tests move to the new path and are not deleted",
+      "status": "pass",
+      "notes": "test_legacy_ledger.py now uses consumed_for_holders with a class"
+    },
+    {
+      "kind": "spec",
+      "item": "Rolling: a failed CLI read leaves every CLI figure absent and totals survive, and the reverse",
+      "status": "pass",
+      "notes": "collector.py _read_figures isolates each read"
+    },
+    {
+      "kind": "spec",
+      "item": "Final: a failed totals or CLI read ends as failed and is retried; completed is never recomputed",
+      "status": "pass",
+      "notes": "spend_required=spec.is_final; season_snapshot_exists counts completed only"
+    },
+    {
+      "kind": "spec",
+      "item": "Final: the facade re-raises a logged ledger error; a period without figures completes",
+      "status": "pass",
+      "notes": "_ask raise_on_failure, after the failure is counted"
+    },
+    {
+      "kind": "spec",
+      "item": "A failed id lookup still gives figures, with a larger missing amount",
+      "status": "pass",
+      "notes": "_metric_store_ids still degrades to an empty set"
+    },
+    {
+      "kind": "spec",
+      "item": "A failed Postgres activity read or identity lookup fails any run",
+      "status": "pass",
+      "notes": "the swallowing gather and _collect_spend_or_nothing are gone"
+    },
+    {
+      "kind": "spec",
+      "item": "Each missing archive is tried on its own",
+      "status": "pass",
+      "notes": "per-archive try/except in compute_missing_archives"
+    },
+    {
+      "kind": "spec",
+      "item": "Start is one short transaction",
+      "status": "pass",
+      "notes": "leaderboard_service.py _start_snapshot"
+    },
+    {
+      "kind": "spec",
+      "item": "Collect and score hold no session; each statement ends its own transaction",
+      "status": "pass",
+      "notes": "collector.py _fetch_rows and _resolve_holders"
+    },
+    {
+      "kind": "spec",
+      "item": "Finish is one short transaction that inserts entries and sets completed",
+      "status": "pass",
+      "notes": "_finish_snapshot, single commit"
+    },
+    {
+      "kind": "spec",
+      "item": "On error or cancellation: set failed in a new session, shielded, then re-raise",
+      "status": "pass",
+      "notes": "except BaseException with a shielded failure step"
+    },
+    {
+      "kind": "spec",
+      "item": "completed and failed are only written to a running row",
+      "status": "pass",
+      "notes": "update_snapshot_status filters on running; _finish_snapshot raises otherwise"
+    },
+    {
+      "kind": "spec",
+      "item": "Scheduler and manual trigger stop holding a session for the whole run",
+      "status": "pass",
+      "notes": "both pass get_async_session as a factory"
+    },
+    {
+      "kind": "spec",
+      "item": "Scheduler takes its lock through LeaderLockContext with an AUTOCOMMIT engine, off the event loop",
+      "status": "pass",
+      "notes": "scheduler.py _nightly_lock"
+    },
+    {
+      "kind": "spec",
+      "item": "A running row older than 2 hours is marked failed at any start and before the trigger check",
+      "status": "pass",
+      "notes": "ABANDONED_RUN_AGE in the leaderboard config module"
+    },
+    {
+      "kind": "spec",
+      "item": "A manual run is refused while a run of the same view is live; nightly never waits for manual",
+      "status": "pass",
+      "notes": "trigger check unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Cleanup clears references to the deleted rows first, in the same transaction",
+      "status": "pass",
+      "notes": "delete_old_snapshots updates the references, then deletes"
+    },
+    {
+      "kind": "spec",
+      "item": "Only completed snapshots count towards the kept 30; older failed rows go; running rows stay",
+      "status": "pass",
+      "notes": "status filters in delete_old_snapshots"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: seeded run under 60 s; crossing period total and page times recorded",
+      "status": "pass",
+      "notes": "recorded 8.88 s whole run; 10.62 s crossing collect and score"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: one totals, one CLI and one residue SQL statement whatever the number of people",
+      "status": "pass",
+      "notes": "tested for 2 and 250 people; ids resolved once"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: every CLI figure, flag and missing amount, score, rank and tier equals the old read's",
+      "status": "pass",
+      "notes": "0 recorded differences, batch of one included"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: other callers get unchanged results and the old read no longer exists",
+      "status": "pass",
+      "notes": "class behaviour is conditional on traffic_class"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: running row visible during reads; no session left in a transaction; lock connection idle",
+      "status": "pass",
+      "notes": "covered by the opt-in PostgreSQL lifecycle tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: entries and completed become visible together; failures leave failed with no entries",
+      "status": "pass",
+      "notes": "covered by the opt-in PostgreSQL lifecycle tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: rolling completes with one figure absent; final ends failed and is retried",
+      "status": "pass",
+      "notes": "TestSpendReadFailures"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: a failed Postgres activity read or identity lookup ends in failed",
+      "status": "pass",
+      "notes": "the error leaves collect and the row is marked failed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: an abandoned row blocks no run; a younger running row still blocks a manual run",
+      "status": "pass",
+      "notes": "covered by the opt-in PostgreSQL lifecycle tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: cleanup of 31 or more linked snapshots keeps the 30 newest completed",
+      "status": "pass",
+      "notes": "covered by the opt-in PostgreSQL repository tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: a failed monthly archive leaves the rolling snapshot and the quarterly archive is tried",
+      "status": "pass",
+      "notes": "covered in test_leaderboard_service.py"
+    },
+    {
+      "kind": "spec",
+      "item": "One-time comparison of old and new CLI reads before the old read is removed",
+      "status": "pass",
+      "notes": "0 recorded differences in both periods"
+    },
+    {
+      "kind": "spec",
+      "item": "Comparison cases missing from the seed are added",
+      "status": "pass",
+      "notes": "recorded in the task 3 and task 5 reports"
+    },
+    {
+      "kind": "spec",
+      "item": "Precision: SQL money exact; legacy periods within 0.000001",
+      "status": "pass",
+      "notes": "tolerance was never needed"
+    },
+    {
+      "kind": "spec",
+      "item": "Permanent opt-in PostgreSQL test against aggregate_composed, projection on and off",
+      "status": "pass",
+      "notes": "test_person_class_spend_postgres.py; see CR-003 for how it is switched on"
+    },
+    {
+      "kind": "spec",
+      "item": "Commit order, transaction state, cancellation and cleanup are tested on real PostgreSQL",
+      "status": "pass",
+      "notes": "recorded run: 234 passed; see CR-003"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no new switches, migrations, background jobs, UI or Helm changes",
+      "status": "pass",
+      "notes": "only a module constant is added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: leader_lock.py is not changed",
+      "status": "pass",
+      "notes": "not in the diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 8 subjects match the documented 'EPMCDME-####: Description' format of git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: parameterized generics (code-quality.md) and the user's comment rule, see CR-001, CR-002, CR-004. Headers, unions and cohesion are met. Checked by reading only; Ruff was not run"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Guide .ai-run/guides/security/security-practices.md does not exist. No concrete security issue seen; nothing contradicts .ai-run/guides/development/security-patterns.md"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "No defect was found in the new job logic; the 4 blocking findings are the new PostgreSQL tests that skip under the documented make test-pg gate, plus three documented typing and comment rule violations. Coverage is limited: the diff was flagged oversized, so a clean result is not proof for every changed line, and the recorded final-spend.local.log run shows 1 error that this round did not examine; all 4 lenses and the standards audit ran. The total is 16 findings (12 advisory, 2 of them questions about production checks), 25 dismissed and 1 deferred: an archive completes without Elasticsearch activity when that read fails, which predates this change (code-review-deferred.local.md).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

@@ -16,7 +16,7 @@
 
 Collects raw metrics per user from PostgreSQL and Elasticsearch, and every money figure from the
 spend port. Ported from the prototype at users-leaderboard/v2/collector.py, adapted to use the
-platform's async session and MetricsElasticRepository.
+platform's async sessions, one per PostgreSQL statement, and MetricsElasticRepository.
 
 **Money is the one metric Elasticsearch does not supply here (AD-29).** It used to: a per-user ES
 aggregation produced a total and a CLI split, a second ES aggregation produced a per-user CLI spend,
@@ -27,12 +27,14 @@ never added to anything.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,9 +44,10 @@ from codemie.enterprise.litellm.budget_categories import BudgetCategory, derive_
 from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
 from codemie.repository.user_repository import user_repository
 from codemie.service.monitoring.metrics_constants import INVOKED_BY_SCRIPT, MetricsAttributes
+from codemie.service.leaderboard.errors import describe_error
 from codemie.service.spend.coverage import SpendResult, TimeRange
 from codemie.service.spend.identity_bridge import aliases_for_user
-from codemie.service.spend.ledger import ComposedScope, PersonTotalHolder, UserTerm
+from codemie.service.spend.ledger import PersonTotalHolder
 from codemie.service.spend.rendering import RenderedSpend, render_spend, time_range_or_none
 from codemie.service.spend.spend_service import spend_service
 from codemie.service.spend.traffic_class import TrafficClass
@@ -154,10 +157,10 @@ class LeaderboardCollector:
 
     def __init__(
         self,
-        session: AsyncSession,
+        session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
         es_repository: MetricsElasticRepository,
     ) -> None:
-        self._session = session
+        self._session_factory = session_factory
         self._es = es_repository
         schema = config.DEFAULT_DB_SCHEMA
         if not _VALID_SCHEMA_PATTERN.match(schema):
@@ -168,37 +171,31 @@ class LeaderboardCollector:
         self,
         period_start: datetime,
         period_end: datetime,
+        *,
+        spend_required: bool = False,
     ) -> list[RawUserMetrics]:
-        """Collect raw metrics for all users in the given period."""
+        """Collect raw metrics for all users; a failed PostgreSQL read raises, a failed Elasticsearch read never does.
+
+        A failed money read raises only with `spend_required`, otherwise its figures are absent.
+        """
         start_dt, end_exclusive, start_iso, end_iso = self._build_period_bounds(period_start, period_end)
 
         users = await self._discover_users_pg(start_dt, end_exclusive)
         logger.info(f"Leaderboard collector: discovered {len(users)} users from PG")
 
-        pg_metrics, es_metrics = await asyncio.gather(
-            self._collect_pg_metrics(start_dt, end_exclusive),
-            self._collect_es_metrics(start_iso, end_iso),
-            return_exceptions=True,
-        )
-        pg_metrics = self._normalize_metric_result(pg_metrics, "Leaderboard PG metrics collection failed", logger.error)
-        es_metrics = self._normalize_metric_result(
-            es_metrics,
-            "Leaderboard ES metrics collection failed",
-            logger.warning,
-        )
+        pg_metrics = await self._collect_pg_metrics(start_dt, end_exclusive)
+        es_metrics = await self._collect_es_metrics(start_iso, end_iso)
 
         self._normalize_es_user_ids(users, es_metrics)
         self._merge_es_users(users, es_metrics)
         # Money is read after the identity merge rather than beside the two metric collections, so
-        # the ES-only people the merge just added are asked about too. Read concurrently with them,
-        # they would have been missing from the user set the port is asked about and would carry no
-        # figure for a reason that has nothing to do with what they spent.
-        raw_metrics = self._build_raw_metrics(
-            users,
-            pg_metrics,
-            es_metrics,
-            await self._collect_spend_or_nothing(set(users), time_range_or_none(start_dt, end_exclusive)),
+        # the ES-only people the merge just added are asked about too. Read before it, they would
+        # have been missing from the user set the port is asked about and would carry no figure for a
+        # reason that has nothing to do with what they spent.
+        spend_metrics = await self._collect_spend(
+            set(users), time_range_or_none(start_dt, end_exclusive), spend_required=spend_required
         )
+        raw_metrics = self._build_raw_metrics(users, pg_metrics, es_metrics, spend_metrics)
 
         logger.info(f"Leaderboard collector: assembled {len(raw_metrics)} user metric sets")
         return raw_metrics
@@ -210,17 +207,6 @@ class LeaderboardCollector:
         start_dt = period_start.replace(hour=0, minute=0, second=0, microsecond=0)
         end_exclusive = (period_end + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return start_dt, end_exclusive, period_start.strftime("%Y-%m-%d"), period_end.strftime("%Y-%m-%d")
-
-    @staticmethod
-    def _normalize_metric_result(
-        result: dict[str, dict] | Exception,
-        message: str,
-        log_fn,
-    ) -> dict[str, dict]:
-        if isinstance(result, Exception):
-            log_fn(f"{message}: {result}")
-            return {}
-        return result
 
     @staticmethod
     def _normalize_es_user_ids(users: dict[str, dict], es_metrics: dict[str, dict[str, dict]]) -> None:
@@ -341,6 +327,12 @@ class LeaderboardCollector:
             )
             for uid, identity in users.items()
         ]
+
+    async def _fetch_rows(self, sql: str, params: dict[str, Any]) -> Sequence[Mapping[str, Any]]:
+        """Run one statement in a session of its own, so its transaction ends before anything else runs."""
+        async with self._session_factory() as session:
+            result = await session.execute(text(sql), params)
+            return result.mappings().all()
 
     # ── PG: User Discovery ──────────────────────────────────────────
 
@@ -476,8 +468,7 @@ class LeaderboardCollector:
         WHERE user_id IS NOT NULL AND user_id != ''
         GROUP BY user_id
         """
-        result = await self._session.execute(text(sql), {"start": start_dt, "end_exclusive": end_exclusive})
-        rows = result.mappings().all()
+        rows = await self._fetch_rows(sql, {"start": start_dt, "end_exclusive": end_exclusive})
         users: dict[str, dict] = {}
         for row in rows:
             user_name = row["user_name"] or row["user_id"]
@@ -498,9 +489,7 @@ class LeaderboardCollector:
         params = {"start": start_dt, "end_exclusive": end_exclusive, "cli_id": CLI_ASSISTANT_ID}
 
         async def merge(section: str, sql: str, extra_params: dict | None = None) -> None:
-            p = {**params, **(extra_params or {})}
-            result = await self._session.execute(text(sql), p)
-            for row in result.mappings().all():
+            for row in await self._fetch_rows(sql, {**params, **(extra_params or {})}):
                 uid = row.get("user_id")
                 if not uid:
                     continue
@@ -1087,45 +1076,30 @@ class LeaderboardCollector:
 
     # ── Money: the spend port, and nothing else ───────────────
 
-    async def _collect_spend_or_nothing(self, identifiers: set[str], period: TimeRange | None) -> dict[str, UserSpend]:
-        """`_collect_spend`, degrading every figure to absent if the ledger cannot answer.
+    async def _collect_spend(
+        self, identifiers: set[str], period: TimeRange | None, *, spend_required: bool
+    ) -> dict[str, UserSpend]:
+        """Read every person's two money figures through the spend port, one batched read each.
 
-        The port raises on failure and the reading path is what reports the absence - *"a ledger
-        outage degrades a figure and never a request"*. So a snapshot still computes, every money
-        figure in it says *unknown*, and nothing reports a zero anyone might read as measured.
-        """
-        try:
-            return await self._collect_spend(identifiers, period)
-        except Exception as exc:
-            logger.warning(f"Leaderboard spend collection failed, so every money figure is absent: {exc}")
-            return {}
-
-    async def _collect_spend(self, identifiers: set[str], period: TimeRange | None) -> dict[str, UserSpend]:
-        """Read every person's two money figures through the spend port.
-
-        **Money never comes from Elasticsearch (AD-29).** This replaced a per-user ES money
-        aggregation whose figures the scorer then added to a second ES aggregate; the two sums were
-        two answers to one question, which is what the port exists to remove.
-
-        A period the port cannot accept, an identifier the identity bridge cannot resolve, or a
-        ledger that cannot answer all yield **no figure** for that person rather than a zero.
+        The CLI figure is not a `PersonalHolder`, which would drop CLI calls made against a project budget.
         """
         if period is None or not identifiers:
             logger.warning("Leaderboard spend: no readable period or no people, so every money figure is absent")
             return {}
 
-        terms = await self._resolve_user_terms(identifiers)
-        if not terms:
+        holder_by_identifier = await self._resolve_holders(identifiers)
+        if not holder_by_identifier:
             return {}
 
-        totals = await self._person_totals(terms, period)
-        cli = await self._cli_figures(terms, period)
+        holders = list(dict.fromkeys(holder_by_identifier.values()))
+        totals = await self._read_figures(holders, period, traffic_class=None, spend_required=spend_required)
+        cli = await self._read_figures(holders, period, traffic_class=TrafficClass.CLI, spend_required=spend_required)
         return {
-            identifier: UserSpend(total=render_spend(totals.get(identifier)), cli=render_spend(cli.get(identifier)))
-            for identifier in terms
+            identifier: UserSpend(total=render_spend(totals.get(holder)), cli=render_spend(cli.get(holder)))
+            for identifier, holder in holder_by_identifier.items()
         }
 
-    async def _resolve_user_terms(self, identifiers: set[str]) -> dict[str, UserTerm]:
+    async def _resolve_holders(self, identifiers: set[str]) -> dict[str, PersonTotalHolder]:
         """Map each discovered identifier to the person the ledger knows, aliases included.
 
         Resolved in **one** batched lookup rather than one `resolve_identity` call per person: the
@@ -1139,14 +1113,15 @@ class LeaderboardCollector:
         no `user_id` to key a holder on, so there is nothing to sum - which is a different fact from
         having spent nothing, and it must not become an empty alias set on a fabricated holder.
         """
-        records = await user_repository.afind_users_by_identifiers(self._session, identifiers)
+        async with self._session_factory() as session:
+            records = await user_repository.afind_users_by_identifiers(session, identifiers)
         if len(records) < len(identifiers):
             logger.info(
                 f"Leaderboard spend: the identity bridge resolved {len(records)}/{len(identifiers)} people; "
                 f"the rest carry no money figure rather than a zero"
             )
         return {
-            identifier: UserTerm(
+            identifier: PersonTotalHolder(
                 user_id=record.id,
                 # The record is already in hand, so the alias set costs no further query.
                 aliases=aliases_for_user(record.username, record.email),
@@ -1155,44 +1130,23 @@ class LeaderboardCollector:
         }
 
     @staticmethod
-    async def _person_totals(terms: dict[str, UserTerm], period: TimeRange) -> dict[str, SpendResult]:
-        """Each person's whole spend - **one** holder read, batched over everyone.
-
-        `PersonTotalHolder` is the one holder spanning the personal *and* project pots, across every
-        category, so this single figure already is the person's total across everything. Nothing is
-        added to it - in particular no Elasticsearch web-spend aggregate, which is what the display
-        copy used to be summed with.
-        """
-        holder_by_identifier = {
-            identifier: PersonTotalHolder(user_id=term.user_id, aliases=term.aliases)
-            for identifier, term in terms.items()
-        }
-        holders = list(dict.fromkeys(holder_by_identifier.values()))
-        spend = await spend_service.consumed_for_holders(holders, period)
-        return {
-            identifier: result
-            for identifier, holder in holder_by_identifier.items()
-            if (result := spend.get(holder)) is not None
-        }
-
-    @staticmethod
-    async def _cli_figures(terms: dict[str, UserTerm], period: TimeRange) -> dict[str, SpendResult]:
-        """Each person's CLI money - the composed read, split by traffic class.
-
-        **A composed scope, and emphatically not `PersonalHolder(user, BudgetCategory.CLI)`.** That
-        holder looks like the answer and compiles, but it is what the person's own customer was
-        charged, so it silently drops every CLI call the person made against a project budget.
-        This figure is *all* of a person's CLI traffic, project-scoped rows included.
-        `PersonTotalHolder` spans both pots but carries no category split, so neither holder has this
-        shape and the class-split read is the one that does.
-
-        One call per person because the port has no batched composed read: a class split is scoped by
-        one `ComposedScope` at a time. A user-only scope is valid - a scope needs at least one term,
-        not all of them.
-        """
-        figures: dict[str, SpendResult] = {}
-        for identifier, term in terms.items():
-            by_class = await spend_service.aggregate_composed_by_traffic_class(period, ComposedScope(user=term))
-            figures[identifier] = by_class[TrafficClass.CLI]
-        logger.info(f"Leaderboard spend: read the CLI class split for {len(figures)} people")
-        return figures
+    async def _read_figures(
+        holders: list[PersonTotalHolder],
+        period: TimeRange,
+        *,
+        traffic_class: TrafficClass | None,
+        spend_required: bool,
+    ) -> dict[PersonTotalHolder, SpendResult]:
+        """One money figure for everyone, whose failure costs that figure and not the other one."""
+        try:
+            service = spend_service.raising_on_failure() if spend_required else spend_service
+            return await service.consumed_for_holders(holders, period, traffic_class=traffic_class)
+        except Exception as exc:
+            if spend_required:
+                raise
+            figure = traffic_class.value if traffic_class else "total"
+            logger.warning(
+                f"Leaderboard spend: the {figure} read failed, so that figure is absent for everyone: "
+                f"{describe_error(exc)}"
+            )
+            return {}

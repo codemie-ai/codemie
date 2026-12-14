@@ -85,6 +85,7 @@ from codemie.service.spend.ledger import (
     ProjectMemberHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UsageSoFar,
     bucket_origin,
     bucket_starts,
@@ -485,6 +486,7 @@ class DefaultSpendLedger:
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> dict[BudgetHolder, SpendResult]:
         """Per-holder figures in one metric-store round trip.
 
@@ -505,7 +507,13 @@ class DefaultSpendLedger:
         `None` - the default - is a read with no caller, for the reason `consumed_for_holder` gives.
         `report_filter` narrows the same outer query through `_report_filters`, exactly as the summary
         cards are narrowed, and its `None` default is the budget answer the port explains.
+
+        `class_term`'s ids are not used: every row here is a metric-store row, so there is no residue to size.
         """
+        class_filters = self._class_filters(class_term)
+        if class_filters is None:
+            return {holder: SpendResult.no_figure(period) for holder in holders}
+
         results: dict[BudgetHolder, SpendResult] = {}
         answerable: list[PersonTotalHolder] = []
         for holder in holders:
@@ -524,7 +532,7 @@ class DefaultSpendLedger:
                 },
                 group="holders",
                 scoped_by=access,
-                filters=self._report_filters(report_filter),
+                filters=[*self._report_filters(report_filter), *class_filters],
             )
             for index, holder in enumerate(chunk):
                 partial: dict[SpendDimension, Portion] = {}
@@ -938,79 +946,6 @@ class DefaultSpendLedger:
 
         return _money_result(await self._sum_money(period, filters), period, self._scope_partial(scope))
 
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> dict[TrafficClass, SpendResult]:
-        """A composed scope split per traffic class - **CLI, where this adapter may read it.**
-
-        **CLI is the one class the metric store has a word for**, and `_CLI_REQUEST_FIELD` is that
-        word: the flag the proxy emitter writes, and the very predicate every pre-cutover CLI surface
-        filtered its money on. So this read is not a new derivation of the class - it is the
-        aggregation those surfaces already performed, asked through the port. Below the floor that
-        matters concretely: the leaderboard renders a person's total beside their CLI share, and an
-        absent CLI figure there is a blank cell next to a figure on a page production prints as two
-        numbers.
-
-        **The other three classes stay absent, and not for want of a plausible substitute.** Grouping
-        by metric name is the substitute, and it answers a different question - the names a chart
-        happens to draw are not the predicates the ledger attributes rows by - with figures that
-        disagree with every other surface for the same window. `exists workflow_id` is that same trap
-        wearing an attribute: the ledger selects that class by a spend-logs column, and a metric-store
-        re-derivation of it would be a second definition of one class.
-
-        **Both refusals are all-or-nothing and neither degrades into a number.** `_cli_class_filters`
-        refuses where the CLI money is not this adapter's to report, so nothing here publishes a
-        measured `$0.00` over documents its name set looks *away* from; `_composed_filters` refuses a
-        scope carrying a term this store cannot express, and it takes the CLI figure with it rather
-        than answering the person's whole spend as their CLI spend - item 15's trap, which is the
-        reason a conjunction is never answered with the subset of its terms.
-
-        **The CLI figure is a share of the scope's total, never an addend to it.** It reads the rows
-        `aggregate_composed` reads with two more conjuncts, so a surface showing a total beside a CLI
-        figure - which is what the leaderboard does - shows an amount and a part of it. Adding the two
-        would count that part twice, and the class split exists to be read the other way.
-
-        **Where two engines split the call classes the figure is qualified rather than wrong.** The
-        engine carrying embeddings has no CLI name in its set, so it reports no figure and
-        `combine_results` carries that flag onto the combined answer. The amount is the CLI-carrying
-        engine's and is right; the flag is what not fabricating the other engine's zero costs, and it
-        is the direction of error this design chooses every time.
-
-        `dimension_ids` and `ids_by_class` are accepted for protocol compatibility and **not used**,
-        exactly as `aggregate_composed`'s id sets are: those ids were resolved *from this very store*,
-        so a term is filtered directly on its own attribute and there is no column-less branch to
-        reconcile.
-        """
-        _ = (dimension_ids, ids_by_class)
-        # Every class present from the start, so a class this store cannot express is reported absent
-        # rather than being missing from the mapping - a missing key renders as a blank that no state,
-        # flag or log accounts for.
-        split = {traffic_class: SpendResult.no_figure(period) for traffic_class in TrafficClass}
-
-        # Asked before the gate so `_composed_filters` logs its own reason for refusing a term, which
-        # is a different absence from the one below and reads as one in the log.
-        scope_filters = self._composed_filters(scope)
-        cli_filters = self._cli_class_filters()
-        if cli_filters is None:
-            # Logged once for the whole read, like every reason this adapter reports: one line per
-            # call rather than one per class.
-            logger.debug(
-                "spend_default_ledger: the CLI proxy metric is outside this adapter's name set, so "
-                "its traffic class cannot be read here; reporting no figure rather than a zero over "
-                "documents this adapter is not allowed to see"
-            )
-        if scope_filters is None or cli_filters is None:
-            return split
-
-        money = await self._sum_money(period, [*scope_filters, *cli_filters])
-        split[TrafficClass.CLI] = _money_result(money, period, self._scope_partial(scope))
-        return split
-
     async def cost_for_request(self, *, run_id: str | None = None, request_id: str | None = None) -> RequestCost:
         """What one unit of work cost - **which this store cannot answer by id.**
 
@@ -1232,6 +1167,18 @@ class DefaultSpendLedger:
             unreadable.append(SpendGroup.EMBEDDING)
         return selectors, tuple(unreadable)
 
+    def _class_filters(self, class_term: TrafficClassTerm | None) -> list[dict[str, Any]] | None:
+        """One traffic class as query filters: none for every class, `None` where it cannot be expressed."""
+        if class_term is None:
+            return []
+        filters = self._cli_class_filters() if class_term.traffic_class is TrafficClass.CLI else None
+        if filters is None:
+            logger.debug(
+                f"spend_default_ledger: the {class_term.traffic_class.value} traffic class cannot be read here; "
+                "reporting no figure rather than a zero or a class-blind total"
+            )
+        return filters
+
     def _cli_class_filters(self) -> list[dict] | None:
         """`TrafficClass.CLI` as query filters, or `None` where this adapter may not read that class.
 
@@ -1294,12 +1241,7 @@ class DefaultSpendLedger:
 
     @staticmethod
     def _scope_partial(scope: ComposedScope) -> dict[SpendDimension, Portion]:
-        """The qualification the scope itself carries, wherever the scope is answered.
-
-        Shared by the total and the class split rather than written twice, because it qualifies the
-        row set both are drawn from: an unresolvable alias set is the same hole whichever class a row
-        landed in. A second copy would be one edit away from labelling only one of the two, and a
-        figure that lost its label reads as an exact one.
+        """The qualification the scope itself carries.
 
         A partial entry and never an unavailable flag: the period is covered, it is the person's
         fallback rows that cannot be identified, and their amount is not computable.

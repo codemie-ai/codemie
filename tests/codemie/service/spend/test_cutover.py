@@ -65,6 +65,7 @@ from codemie.service.spend.ledger import (
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UsageSoFar,
     UserTerm,
     bucket_starts,
@@ -147,6 +148,7 @@ class _RecordingLedger:
         #: arrived from one that arrived as `None`, which is a real value meaning *no caller*.
         self.access_seen: list = []
         self.filter_seen: list = []
+        self.class_seen: list = []
         #: What the batched spend-group read answered, so a test can tell the inner answer from a copy.
         self.batches: list = []
 
@@ -160,10 +162,11 @@ class _RecordingLedger:
         self.periods.append(period)
         return self._result
 
-    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET):
+    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET, class_term=_UNSET):
         self.periods.append(period)
         self.access_seen.append(access)
         self.filter_seen.append(report_filter)
+        self.class_seen.append(class_term)
         return dict(self._by_key)
 
     async def aggregate(self, period, scope=None, resolved_ids=()):
@@ -837,6 +840,22 @@ class TestTheBoundaryAndTheFilterReachBothHalves:
         asyncio.run(cutover.consumed_for_holders([ALICE], PERIOD))
 
         assert legacy.filter_seen == [None] and current.filter_seen == [None]
+
+    def test_a_class_holder_batch_hands_the_class_and_its_ids_to_both_halves(self):
+        """A half asked without the class adds that half's whole spend to a person's CLI figure."""
+        legacy, current, cutover = self._crossing_pair()
+
+        cli = TrafficClassTerm(TrafficClass.CLI, ("run-1",))
+        asyncio.run(cutover.consumed_for_holders([ALICE], PERIOD, class_term=cli))
+
+        assert legacy.class_seen == [cli] and current.class_seen == [cli]
+
+    def test_a_holder_batch_naming_no_class_hands_both_halves_none(self):
+        legacy, current, cutover = self._crossing_pair()
+
+        asyncio.run(cutover.consumed_for_holders([ALICE], PERIOD))
+
+        assert legacy.class_seen == [None] and current.class_seen == [None]
 
     def test_a_dimension_table_hands_both_to_both_halves(self):
         """The assistant, workflow and model tables read their money through this, so a half asked

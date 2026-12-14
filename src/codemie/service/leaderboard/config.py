@@ -21,6 +21,7 @@ the prototype at users-leaderboard/v2/config.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 
 SNAPSHOT_TYPE_ROLLING = "rolling_live"
@@ -33,6 +34,8 @@ SEASONAL_SNAPSHOT_TYPES: tuple[str, ...] = (
     SNAPSHOT_TYPE_MONTHLY,
     SNAPSHOT_TYPE_QUARTERLY,
 )
+
+ABANDONED_RUN_AGE = timedelta(hours=2)
 
 RUN_TYPE_SCHEDULED = "scheduled"
 RUN_TYPE_MANUAL = "manual"

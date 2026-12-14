@@ -28,6 +28,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.monitoring.metrics_constants import (
     SPEND_LEDGER_READ_DURATION_METRIC,
     SPEND_LEDGER_READ_FAILURES_METRIC,
@@ -40,9 +41,11 @@ from codemie.service.spend.ledger import (
     CopyMark,
     CostState,
     LedgerUsage,
+    PersonalHolder,
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UsageSoFar,
     UserTerm,
     bucket_starts,
@@ -56,6 +59,7 @@ from tests.codemie.service.spend.periods import PERIOD
 
 USER = "aaaaaaaa-1111-1111-1111-111111111111"
 SERVICE = SpendService()
+STRICT_SERVICE = SERVICE.raising_on_failure()
 
 #: Three days at a day's width - nine keys short of a month's chart, and the same walk.
 SHORT_PERIOD = TimeRange(datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 8, 4, tzinfo=timezone.utc))
@@ -105,6 +109,7 @@ class _StubLedger:
         self.resolved_ids_seen: list[tuple] = []
         self.dimension_ids_seen: list[tuple] = []
         self.class_ids_seen: list[tuple] = []
+        self.holder_class_seen: list[TrafficClassTerm | None] = []
         self.access_seen: list = []
         self.filter_seen: list = []
         self.report_filters_seen: list = []
@@ -113,10 +118,11 @@ class _StubLedger:
         self.holder_calls += 1
         return self._result
 
-    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET):
+    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET, class_term=None):
         self.holder_calls += 1
         self.access_seen.append(access)
         self.filter_seen.append(report_filter)
+        self.holder_class_seen.append(class_term)
         return {holder: self._result for holder in holders}
 
     async def aggregate_by_time_bucket(self, period, width, resolved_ids=None, access=_UNSET, report_filter=_UNSET):
@@ -967,7 +973,7 @@ class _HealthyLedger:
     async def consumed_for_holder(self, holder, period, access=None):
         return SpendResult(figure=HEALTHY_FIGURE)
 
-    async def consumed_for_holders(self, holders, period, access=None, *, report_filter=None):
+    async def consumed_for_holders(self, holders, period, access=None, *, report_filter=None, class_term=None):
         return {holder: SpendResult(figure=HEALTHY_FIGURE) for holder in holders}
 
     async def aggregate(self, period, scope=None, resolved_ids=()):
@@ -999,9 +1005,6 @@ class _HealthyLedger:
 
     async def aggregate_composed(self, period, scope, *, dimension_ids=(), traffic_class_ids=()):
         return SpendResult(figure=HEALTHY_FIGURE)
-
-    async def aggregate_composed_by_traffic_class(self, period, scope, *, dimension_ids=(), ids_by_class=None):
-        return {traffic_class: SpendResult(figure=HEALTHY_FIGURE) for traffic_class in TrafficClass}
 
     async def cost_for_request(self, *, run_id=None, request_id=None):
         return RequestCost.settled(Decimal("2"))
@@ -1039,7 +1042,7 @@ def _no_metric_store_reads():
 
 
 #: Every read whose figure an outage must degrade, with the period it is asked over. A composed
-#: scope with no dimension and no class term keeps the composed reads off the metric store.
+#: scope with no dimension and no class term keeps the composed read off the metric store.
 DEGRADING_READS = {
     "consumed_for_holder": (lambda: SERVICE.consumed_for_holder(HOLDER, PERIOD), PERIOD),
     "consumed_for_holders": (lambda: SERVICE.consumed_for_holders([HOLDER], PERIOD), PERIOD),
@@ -1061,10 +1064,6 @@ DEGRADING_READS = {
         PERIOD,
     ),
     "aggregate_composed": (lambda: SERVICE.aggregate_composed(PERIOD, ComposedScope(project="proj-a")), PERIOD),
-    "aggregate_composed_by_traffic_class": (
-        lambda: SERVICE.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(project="proj-a")),
-        PERIOD,
-    ),
 }
 
 
@@ -1175,6 +1174,113 @@ class TestAFailedLedgerReadIsBothLoggedAndCounted:
         first, second = (call.kwargs["attributes"] for call in monitoring.send_count_metric.call_args_list)
         assert first is not second
         assert (first["ledger"], second["ledger"]) == ("a", "b")
+
+
+class TestAClassReadOnTheHolderBatch:
+    """The per-person, per-class figure a leaderboard reads: one batched read narrowed to a class."""
+
+    PERSONAL = PersonalHolder(user_id=USER, category=BudgetCategory.CLI, aliases=None)
+
+    def _read(self, ledgers, holders=(HOLDER,), *, service=SERVICE, **kwargs):
+        with registry(ledgers), patch.object(SpendService, "_metric_store_ids", return_value=("req-1",)) as fetch:
+            answer = asyncio.run(service.consumed_for_holders(list(holders), PERIOD, **kwargs))
+        return answer, fetch
+
+    @pytest.mark.parametrize(
+        "holders, kwargs",
+        [
+            ([PERSONAL], {"traffic_class": TrafficClass.CLI}),
+            ([HOLDER], {"traffic_class": TrafficClass.ASSISTANT}),
+            ([HOLDER], {"traffic_class": TrafficClass.CLI, "access": ALICE_SCOPE}),
+            ([HOLDER], {"traffic_class": TrafficClass.CLI, "report_filter": DASHBOARD_FILTER}),
+        ],
+        ids=["other-holder", "assistant-class", "access", "report-filter"],
+    )
+    def test_an_unsupported_class_read_is_refused_before_any_ledger_is_asked(self, holders, kwargs):
+        led = _StubLedger("a")
+
+        with pytest.raises(ValueError):
+            self._read({LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led}, holders, **kwargs)
+
+        assert led.holder_calls == 0
+
+    def test_a_class_read_resolves_ids_once(self):
+        chat = _StubLedger("spend_logs")
+        embeddings = _StubLedger("default")
+
+        _, fetch = self._read(
+            {LLMCallClass.CHAT: chat, LLMCallClass.EMBEDDINGS: embeddings}, traffic_class=TrafficClass.CLI
+        )
+
+        assert fetch.call_count == 1
+        cli = TrafficClassTerm(TrafficClass.CLI, ("req-1",))
+        assert chat.holder_class_seen == [cli] and embeddings.holder_class_seen == [cli]
+
+    def test_a_read_without_a_class_resolves_no_ids(self):
+        led = _StubLedger("a")
+
+        _, fetch = self._read({LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led})
+
+        fetch.assert_not_called()
+        assert led.holder_class_seen == [None]
+
+    def test_a_failed_id_lookup_still_gives_figures(self):
+        led = _StubLedger("a")
+        with registry({LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led}):
+            with patch(
+                "codemie.service.spend.dimension_scope.resolve_metric_store_ids",
+                side_effect=RuntimeError("elasticsearch is down"),
+            ):
+                answer = asyncio.run(SERVICE.consumed_for_holders([HOLDER], PERIOD, traffic_class=TrafficClass.CLI))
+
+        assert answer[HOLDER].figure == Decimal("10")
+        assert led.holder_class_seen == [TrafficClassTerm(TrafficClass.CLI, ())]
+
+    def test_no_holders_with_a_class_answers_empty_without_asking_a_ledger(self):
+        led = _StubLedger("a")
+
+        answer, fetch = self._read(
+            {LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led}, holders=(), traffic_class=TrafficClass.CLI
+        )
+
+        assert answer == {}
+        assert led.holder_calls == 0
+        fetch.assert_not_called()
+
+    def test_a_failing_ledger_leaves_every_figure_absent_by_default(self):
+        answer, _ = self._read(
+            {LLMCallClass.CHAT: _BrokenLedger("a"), LLMCallClass.EMBEDDINGS: _BrokenLedger("b")},
+            traffic_class=TrafficClass.CLI,
+        )
+
+        assert answer[HOLDER].figure is None
+        assert answer[HOLDER].unavailable == PERIOD
+
+    def test_a_failing_ledger_raises_the_original_error_when_asked_to_and_is_still_logged_and_counted_once(self):
+        ledgers = {LLMCallClass.CHAT: _HealthyLedger(), LLMCallClass.EMBEDDINGS: _BrokenLedger("spend_logs")}
+        with patch("codemie.service.spend.read_failures.logger") as spend_logger:
+            with patch("codemie.service.spend.read_failures.BaseMonitoringService") as monitoring:
+                with pytest.raises(RuntimeError, match="ledger down"):
+                    self._read(ledgers, service=STRICT_SERVICE, traffic_class=TrafficClass.CLI)
+
+        spend_logger.error.assert_called_once()
+        monitoring.send_count_metric.assert_called_once_with(
+            name=SPEND_LEDGER_READ_FAILURES_METRIC,
+            attributes={"ledger": "spend_logs", "read": "consumed_for_holders"},
+            count=1,
+        )
+
+    def test_a_ledger_answering_no_figure_never_raises(self):
+        blank = _StubLedger("a", SpendResult.no_figure(PERIOD))
+        with patch("codemie.service.spend.read_failures.logger") as spend_logger:
+            answer, _ = self._read(
+                {LLMCallClass.CHAT: blank, LLMCallClass.EMBEDDINGS: blank},
+                service=STRICT_SERVICE,
+                traffic_class=TrafficClass.CLI,
+            )
+
+        assert answer[HOLDER].figure is None
+        spend_logger.error.assert_not_called()
 
 
 class TestEveryLedgerReadIsTimed:

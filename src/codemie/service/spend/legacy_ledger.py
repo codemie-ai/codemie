@@ -42,11 +42,11 @@ dimension the caller asked about was never recorded.
 **A traffic class is not a budget category, and the CLI one is the exception worth naming.** The
 holder rule above is about a dimension no emission has ever written; `attributes.cli_request` is the
 opposite case - a flag `llm_proxy_monitoring_service` writes on every proxied call, and the exact
-predicate the pre-cutover leaderboard and five analytics handlers filtered their CLI money on. So the
-class split answers `TrafficClass.CLI` below `F` and leaves the other three absent, and it is
-`DefaultSpendLedger` that answers it, gated on the CLI proxy metric being in the reading adapter's own
-name set - true here because `legacy_metric_names` puts it back, false above the floor where the
-spend-logs ledger owns that traffic. Without it a pre-floor leaderboard row printed a person's total
+predicate the pre-cutover leaderboard and five analytics handlers filtered their CLI money on. So a
+person's total narrowed to a class answers `TrafficClass.CLI` below `F` and leaves the other three
+absent, and it is `DefaultSpendLedger` that answers it, gated on the CLI proxy metric being in the
+reading adapter's own name set - true here because `legacy_metric_names` puts it back, false above
+the floor where the spend-logs ledger owns that traffic. Without it a pre-floor leaderboard row printed a person's total
 beside a **blank** CLI cell, on a page production prints as two numbers.
 
 **No category is given a zero to make a sum come out right.** The metric store never recorded budget
@@ -117,6 +117,7 @@ from codemie.service.spend.ledger import (
     PersonTotalHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UsageSoFar,
 )
 from codemie.service.spend.routing import LLMCallClass
@@ -252,6 +253,7 @@ class LegacySpendLedger:
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> dict[BudgetHolder, SpendResult]:
         """Per-holder figures below the floor: the person's total, and no figure for a category.
 
@@ -282,8 +284,8 @@ class LegacySpendLedger:
         default means the same thing it means there - a read with no caller, which is what a budget or
         scheduled path passes and which must not be narrowed by whoever is looking. The category-keyed
         answers are computed without a query and so disclose nothing for it to narrow. `report_filter`
-        is delegated the same way and for the same reason: the adapter's own batch is the pre-cutover
-        answer, filter included.
+        and `class_term` are delegated the same way and for the same reason: the adapter's own batch
+        is the pre-cutover answer, filter and class included.
         """
         results: dict[BudgetHolder, SpendResult] = {}
         person_totals: list[PersonTotalHolder] = []
@@ -309,7 +311,9 @@ class LegacySpendLedger:
 
         if person_totals:
             results.update(
-                await self._es.consumed_for_holders(person_totals, period, access, report_filter=report_filter)
+                await self._es.consumed_for_holders(
+                    person_totals, period, access, report_filter=report_filter, class_term=class_term
+                )
             )
 
         return results
@@ -446,32 +450,6 @@ class LegacySpendLedger:
         """
         return await self._es.aggregate_composed(
             period, scope, dimension_ids=dimension_ids, traffic_class_ids=traffic_class_ids
-        )
-
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> Mapping[TrafficClass, SpendResult]:
-        """A composed scope split per class below the floor - **the CLI figure the surface printed.**
-
-        Delegated like every other read, and the one read here that comes back with a figure rather
-        than an absence: the store's own CLI flag is what the pre-cutover surfaces filtered on, this
-        engine's name set carries the metric that flag rides on, so the adapter can express the class
-        and does. The other three stay absent - the store has no word for them, and a metric-name
-        grouping answers a different question with figures that disagree with every other surface.
-
-        **The figure is a share of the person's total and never an addition to it.** It reads the same
-        pre-floor documents `consumed_for_holders` reads for a `PersonTotalHolder`, narrowed by two
-        more conjuncts, which is precisely how the pre-cutover leaderboard produced both numbers - one
-        pass over these documents, the CLI amount a filtered bucket inside the total. A consumer
-        adding them would count that money twice.
-        """
-        return await self._es.aggregate_composed_by_traffic_class(
-            period, scope, dimension_ids=dimension_ids, ids_by_class=ids_by_class
         )
 
     async def cost_for_request(self, *, run_id: str | None = None, request_id: str | None = None) -> RequestCost:

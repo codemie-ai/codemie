@@ -20,11 +20,14 @@ season key parsing, archive deduplication, and error handling.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from codemie.service.leaderboard.config import (
     RUN_TYPE_BACKFILL,
@@ -38,6 +41,17 @@ from codemie.service.leaderboard.config import (
 from codemie.service.leaderboard.leaderboard_service import (
     LeaderboardService,
     SnapshotSpec,
+)
+from tests.unit.service.leaderboard.test_collector import (
+    CLI,
+    TOTALS,
+    WHOLE_CLI,
+    WHOLE_TOTAL,
+    FakeSession,
+    FakeSpendService,
+    FakeUserRepository,
+    RecordingSessionFactory,
+    _user_record,
 )
 
 
@@ -83,6 +97,15 @@ def mock_session():
 
 
 @pytest.fixture
+def session_factory(mock_session):
+    @asynccontextmanager
+    async def factory():
+        yield mock_session
+
+    return factory
+
+
+@pytest.fixture
 def mock_es_repository():
     return MagicMock()
 
@@ -90,9 +113,10 @@ def mock_es_repository():
 @pytest.fixture
 def mock_repository():
     repo = AsyncMock()
-    repo.create_snapshot = AsyncMock()
+    repo.create_snapshot = AsyncMock(return_value=MagicMock(id="snap"))
     repo.bulk_insert_entries = AsyncMock()
-    repo.update_snapshot_status = AsyncMock()
+    repo.update_snapshot_status = AsyncMock(return_value=True)
+    repo.fail_abandoned_snapshots = AsyncMock(return_value=0)
     repo.delete_old_snapshots = AsyncMock(return_value=0)
     repo.get_snapshot_by_type_and_key = AsyncMock(return_value=None)
     repo.get_prior_snapshot_by_type = AsyncMock(return_value=None)
@@ -102,8 +126,8 @@ def mock_repository():
 
 
 @pytest.fixture
-def service(mock_session, mock_es_repository, mock_repository):
-    svc = LeaderboardService(session=mock_session, es_repository=mock_es_repository)
+def service(session_factory, mock_es_repository, mock_repository):
+    svc = LeaderboardService(session_factory, mock_es_repository)
     svc._repository = mock_repository
     return svc
 
@@ -304,6 +328,59 @@ class TestComputeRollingSnapshot:
         mock_repository.delete_old_snapshots.assert_called_once()
         mock_session.commit.assert_called()
 
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_commits_the_running_row_before_collection_begins(self, mock_collector_cls, service, mock_session):
+        commits_before_collection = []
+
+        async def collect(*_args, **_kwargs):
+            commits_before_collection.append(mock_session.commit.await_count)
+            return []
+
+        mock_collector_cls.return_value.collect = collect
+
+        await service.compute_rolling_snapshot()
+
+        assert commits_before_collection == [1]
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_discards_the_result_of_a_row_that_is_no_longer_running(
+        self, mock_collector_cls, service, mock_repository
+    ):
+        mock_collector_cls.return_value.collect = AsyncMock(return_value=[])
+        mock_repository.update_snapshot_status.return_value = False
+
+        with pytest.raises(RuntimeError, match="no longer running"):
+            await service.compute_rolling_snapshot()
+
+        mock_repository.bulk_insert_entries.assert_not_called()
+
+
+class TestCollectorWiring:
+    """Only an archive, which is never recomputed, must not be stored without its money."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("compute", "spend_required"),
+        [
+            ("compute_rolling_snapshot", False),
+            ("compute_monthly_archive", True),
+            ("compute_quarterly_archive", True),
+        ],
+    )
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_collects_in_own_sessions_and_requires_spend_for_archives(
+        self, mock_collector_cls, service, session_factory, mock_es_repository, compute, spend_required
+    ):
+        collect = AsyncMock(return_value=[])
+        mock_collector_cls.return_value.collect = collect
+
+        await getattr(service, compute)()
+
+        mock_collector_cls.assert_called_once_with(session_factory, mock_es_repository)
+        assert collect.await_args.kwargs == {"spend_required": spend_required}
+
 
 # ---------------------------------------------------------------------------
 # 6. Error handling in _compute_snapshot
@@ -344,6 +421,157 @@ class TestComputeSnapshotErrorHandling:
             error="ES timeout",
         )
 
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_an_error_while_marking_failed_does_not_hide_the_original(
+        self, mock_collector_cls, service, mock_repository
+    ):
+        mock_collector_cls.return_value.collect = AsyncMock(side_effect=RuntimeError("ES timeout"))
+        mock_repository.update_snapshot_status.side_effect = ConnectionError("postgres down")
+
+        with pytest.raises(RuntimeError, match="ES timeout"):
+            await service.compute_rolling_snapshot()
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_a_cancelled_computation_marks_its_snapshot_failed_and_stays_cancelled(
+        self, mock_collector_cls, service, mock_repository, mock_session
+    ):
+        mock_collector_cls.return_value.collect = AsyncMock(side_effect=asyncio.CancelledError())
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.compute_rolling_snapshot()
+
+        mock_repository.update_snapshot_status.assert_awaited_once_with(
+            mock_session, "snap", "failed", error="CancelledError"
+        )
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.logger")
+    async def test_a_start_error_hidden_by_a_cancellation_is_logged(self, mock_logger, service, mock_repository):
+        starting, released = asyncio.Event(), asyncio.Event()
+
+        async def create_snapshot(*_args, **_kwargs):
+            starting.set()
+            await released.wait()
+            raise RuntimeError("no database")
+
+        mock_repository.create_snapshot.side_effect = create_snapshot
+        run = asyncio.create_task(service.compute_rolling_snapshot())
+        await starting.wait()
+
+        run.cancel()
+        released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+        (logged,) = [call.args[0] for call in mock_logger.error.call_args_list]
+        assert "no database" in logged
+        mock_repository.update_snapshot_status.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_stores_a_database_error_without_its_statement_parameters_and_row_details(
+        self, mock_collector_cls, service, mock_repository
+    ):
+        mock_collector_cls.return_value.collect = AsyncMock(return_value=[])
+        mock_repository.bulk_insert_entries.side_effect = IntegrityError(
+            "INSERT INTO leaderboard_entries (user_email) VALUES (:user_email)",
+            {"user_email": "alice@test.com"},
+            Exception("null value in column \"rank\"\nDETAIL:  Failing row contains (alice@test.com, null)."),
+        )
+
+        with pytest.raises(IntegrityError):
+            await service.compute_rolling_snapshot()
+
+        stored = mock_repository.update_snapshot_status.await_args.kwargs["error"]
+        assert stored == 'IntegrityError: null value in column "rank"'
+
+    @pytest.mark.asyncio
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_caps_the_length_of_a_stored_error(self, mock_collector_cls, service, mock_repository):
+        mock_collector_cls.return_value.collect = AsyncMock(side_effect=RuntimeError("x" * 5000))
+
+        with pytest.raises(RuntimeError):
+            await service.compute_rolling_snapshot()
+
+        assert len(mock_repository.update_snapshot_status.await_args.kwargs["error"]) == 1000
+
+
+class TestSpendReadFailures:
+    """The real collector over a ledger that fails one of its two reads."""
+
+    @pytest.fixture
+    def sessions(self):
+        sessions = RecordingSessionFactory()
+        sessions.discover("u1")
+        return sessions
+
+    @pytest.fixture
+    def ledger(self, sessions):
+        users = FakeUserRepository()
+        users.records = {"u1": _user_record("u1", "Alice", "alice@test.com")}
+        ledger = FakeSpendService(sessions)
+        with (
+            patch("codemie.service.leaderboard.collector.spend_service", ledger),
+            patch("codemie.service.leaderboard.collector.user_repository", users),
+            patch.object(FakeSession, "commit", AsyncMock(), create=True),
+        ):
+            yield ledger
+
+    @pytest.fixture
+    def service(self, sessions, ledger, mock_repository):
+        activity = {"aggregations": {"by_user": {"buckets": [{"key": "u1", "active_days": {"value": 5}}]}}}
+        es_repository = MagicMock(execute_aggregation_query=AsyncMock(return_value=activity))
+        service = LeaderboardService(sessions, es_repository)
+        service._repository = mock_repository
+        return service
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", [TOTALS, CLI])
+    async def test_an_archive_fails_and_is_tried_again_on_the_next_call(
+        self, service, ledger, mock_repository, failing
+    ):
+        mock_repository.create_snapshot.side_effect = [MagicMock(id="first"), MagicMock(id="second")]
+        ledger.failing = {failing}
+
+        with pytest.raises(RuntimeError, match="ledger down"):
+            await service.compute_monthly_archive(season_key="2026-03")
+        ledger.failing = set()
+        snapshot_id = await service.compute_monthly_archive(season_key="2026-03")
+
+        assert snapshot_id == "second"
+        settled = [call.args[1:] for call in mock_repository.update_snapshot_status.await_args_list]
+        assert settled == [("first", "failed"), ("second", "completed")]
+        mock_repository.bulk_insert_entries.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing", "total", "cli"),
+        [(TOTALS, None, WHOLE_CLI), (CLI, WHOLE_TOTAL, None)],
+    )
+    @patch("codemie.service.leaderboard.leaderboard_service._utcnow_naive", return_value=datetime(2026, 3, 31, 12))
+    async def test_a_rolling_snapshot_completes_without_the_figure_that_failed(
+        self, _mock_utcnow, service, ledger, mock_repository, failing, total, cli
+    ):
+        ledger.failing = {failing}
+
+        await service.compute_rolling_snapshot(period_days=31)
+
+        assert mock_repository.update_snapshot_status.await_args.args[2] == "completed"
+        (entry,) = mock_repository.bulk_insert_entries.await_args.args[1]
+        assert (entry.summary_metrics["total_spend"], entry.summary_metrics["cli_spend"]) == (total, cli)
+
+    @pytest.mark.asyncio
+    async def test_an_archive_of_a_period_without_figures_completes(self, service, ledger, mock_repository):
+        ledger.without_coverage = True
+
+        await service.compute_monthly_archive(season_key="2026-03")
+
+        assert mock_repository.update_snapshot_status.await_args.args[2] == "completed"
+        (entry,) = mock_repository.bulk_insert_entries.await_args.args[1]
+        assert (entry.summary_metrics["total_spend"], entry.summary_metrics["cli_spend"]) == (None, None)
+
 
 # ---------------------------------------------------------------------------
 # 7. compute_missing_archives skips existing
@@ -377,6 +605,63 @@ class TestComputeMissingArchives:
         # Assert: only quarterly was computed
         assert result == ["snap-quarterly"]
         mock_compute_final.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_step", ["season_snapshot_exists", "create_snapshot"])
+    @patch("codemie.service.leaderboard.leaderboard_service.logger")
+    @patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector")
+    async def test_a_failed_monthly_archive_is_logged_and_the_quarterly_one_is_still_created(
+        self, mock_collector_cls, mock_logger, service, mock_repository, failing_step
+    ):
+        mock_collector_cls.return_value.collect = AsyncMock(return_value=[])
+        mock_repository.create_snapshot.return_value = MagicMock(id="snap-quarterly")
+        answers = {"season_snapshot_exists": False, "create_snapshot": MagicMock(id="snap-quarterly")}
+        getattr(mock_repository, failing_step).side_effect = [RuntimeError("no database"), answers[failing_step]]
+
+        created = await service.compute_missing_archives()
+
+        assert created == ["snap-quarterly"]
+        mock_logger.error.assert_called_once()
+        assert "no database" in mock_logger.error.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_a_cancellation_stops_the_archives(self, service, mock_repository):
+        mock_repository.season_snapshot_exists.side_effect = asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.compute_missing_archives()
+
+        mock_repository.season_snapshot_exists.assert_awaited_once()
+
+
+class TestRollingCleanup:
+    """A saved snapshot outlives a cleanup that fails."""
+
+    @pytest.fixture(autouse=True)
+    def nobody_collected(self):
+        with patch("codemie.service.leaderboard.leaderboard_service.LeaderboardCollector") as collector_cls:
+            collector_cls.return_value.collect = AsyncMock(return_value=[])
+            yield
+
+    @pytest.mark.asyncio
+    async def test_a_failed_cleanup_keeps_the_result_and_the_archives(self, service, mock_repository):
+        mock_repository.create_snapshot.side_effect = [MagicMock(id=name) for name in ("rolling", "month", "quarter")]
+        mock_repository.delete_old_snapshots.side_effect = RuntimeError("foreign key violation")
+
+        rolling_id = await service.compute_rolling_snapshot()
+        archive_ids = await service.compute_missing_archives()
+
+        assert rolling_id == "rolling"
+        assert archive_ids == ["month", "quarter"]
+        settled = [call.args[1:] for call in mock_repository.update_snapshot_status.await_args_list]
+        assert settled == [("rolling", "completed"), ("month", "completed"), ("quarter", "completed")]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_cleanup_stays_cancelled(self, service, mock_repository):
+        mock_repository.delete_old_snapshots.side_effect = asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.compute_rolling_snapshot()
 
 
 # ---------------------------------------------------------------------------

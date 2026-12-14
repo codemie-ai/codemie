@@ -117,6 +117,46 @@ class TestUpdateSnapshotStatus:
         assert "completed_at" not in sql
         assert "error_message" in sql
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("rowcount", "expected"), [(1, True), (0, False)])
+    async def test_reports_whether_the_row_was_still_running(self, repo, mock_session, rowcount, expected):
+        mock_session.execute.return_value = MagicMock(rowcount=rowcount)
+
+        changed = await repo.update_snapshot_status(mock_session, "snap-1", "completed")
+
+        assert changed is expected
+        sql = str(mock_session.execute.call_args[0][0].compile(compile_kwargs={"literal_binds": True}))
+        assert "status = 'running'" in sql
+
+
+class TestFailAbandonedSnapshots:
+    """Tests for fail_abandoned_snapshots."""
+
+    @pytest.mark.asyncio
+    async def test_fails_only_running_snapshots_and_returns_their_count(self, repo, mock_session):
+        mock_session.execute.return_value = MagicMock(rowcount=3)
+
+        failed = await repo.fail_abandoned_snapshots(mock_session)
+
+        assert failed == 3
+        sql = str(mock_session.execute.call_args[0][0].compile(compile_kwargs={"literal_binds": True}))
+        assert "status = 'running'" in sql
+        assert "'failed'" in sql
+        assert "error_message" in sql
+
+    @pytest.mark.asyncio
+    @patch(
+        "codemie.repository.leaderboard_repository._utcnow_naive",
+        return_value=datetime(2026, 4, 6, 12),
+    )
+    async def test_fails_only_snapshots_started_more_than_two_hours_ago(self, _mock_utcnow, repo, mock_session):
+        mock_session.execute.return_value = MagicMock(rowcount=0)
+
+        await repo.fail_abandoned_snapshots(mock_session)
+
+        sql = str(mock_session.execute.call_args[0][0].compile(compile_kwargs={"literal_binds": True}))
+        assert "leaderboard_snapshots.date < '2026-04-06 10:00:00'" in sql
+
 
 class TestGetLatestSnapshotByType:
     """Tests for get_latest_snapshot_by_type."""
@@ -450,12 +490,23 @@ class TestTierAndScoreQueries:
 class TestDeleteOldSnapshots:
     """Tests for delete_old_snapshots."""
 
+    @staticmethod
+    def _results(*, doomed, stale_failed=(), deleted=0):
+        doomed_result = MagicMock()
+        doomed_result.all.return_value = doomed
+        failed_result = MagicMock()
+        failed_result.scalars.return_value.all.return_value = list(stale_failed)
+        return [doomed_result, failed_result, MagicMock(), MagicMock(rowcount=deleted)]
+
+    @staticmethod
+    def _sql(statement):
+        return str(statement.compile(compile_kwargs={"literal_binds": True}))
+
     @pytest.mark.asyncio
-    async def test_excludes_current_snapshot_and_returns_count(self, repo, mock_session):
+    async def test_excludes_current_snapshot_clears_references_and_returns_count(self, repo, mock_session):
         # Arrange
-        mock_result = MagicMock()
-        mock_result.rowcount = 5
-        mock_session.execute.return_value = mock_result
+        doomed = [("old-1", datetime(2026, 1, 1)), ("old-2", datetime(2026, 1, 2))]
+        mock_session.execute.side_effect = self._results(doomed=doomed, stale_failed=["failed-1"], deleted=3)
 
         # Act
         deleted = await repo.delete_old_snapshots(
@@ -466,27 +517,46 @@ class TestDeleteOldSnapshots:
         )
 
         # Assert
-        assert deleted == 5
-        stmt = mock_session.execute.call_args[0][0]
-        sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
-        assert "DELETE" in sql.upper()
-        assert "snap-current" in sql
-        # Verify NOT IN subquery for keep_count
-        assert "NOT IN" in sql.upper() or "not_in" in sql.lower()
+        assert deleted == 3
+        doomed_stmt, failed_stmt, clear_stmt, delete_stmt = [c.args[0] for c in mock_session.execute.call_args_list]
+        assert "snap-current" in self._sql(doomed_stmt)
+        assert "NOT IN" in self._sql(doomed_stmt).upper()
+        assert "snap-current" in self._sql(failed_stmt)
+        assert "comparison_snapshot_id=NULL" in self._sql(clear_stmt).replace(" ", "")
+        assert "DELETE" in self._sql(delete_stmt).upper()
+        for snapshot_id in ("old-1", "old-2", "failed-1"):
+            assert snapshot_id in self._sql(delete_stmt)
+
+    @pytest.mark.asyncio
+    async def test_deletes_nothing_when_no_completed_snapshot_is_beyond_the_kept_count(self, repo, mock_session):
+        mock_session.execute.side_effect = self._results(doomed=[])
+
+        deleted = await repo.delete_old_snapshots(mock_session, snapshot_type="rolling_live", keep_count=5)
+
+        assert deleted == 0
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_selects_only_completed_snapshots_and_failed_ones_no_newer_than_them(self, repo, mock_session):
+        doomed = [("old-1", datetime(2026, 1, 1)), ("old-2", datetime(2026, 1, 2))]
+        mock_session.execute.side_effect = self._results(doomed=doomed)
+
+        await repo.delete_old_snapshots(mock_session, snapshot_type="rolling_live", keep_count=3)
+
+        doomed_sql, failed_sql = [self._sql(c.args[0]) for c in mock_session.execute.call_args_list[:2]]
+        outer_sql, kept_sql = doomed_sql.split("NOT IN")
+        assert "status = 'completed'" in outer_sql
+        assert "status = 'completed'" in kept_sql
+        assert "status = 'failed'" in failed_sql
+        assert "period_end <= '2026-01-02 00:00:00'" in failed_sql
 
     @pytest.mark.asyncio
     async def test_returns_zero_when_rowcount_is_none(self, repo, mock_session):
         # Arrange
-        mock_result = MagicMock()
-        mock_result.rowcount = None
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.side_effect = self._results(doomed=[("old", datetime(2026, 1, 1))], deleted=None)
 
         # Act
-        deleted = await repo.delete_old_snapshots(
-            mock_session,
-            snapshot_type="rolling_live",
-            keep_count=5,
-        )
+        deleted = await repo.delete_old_snapshots(mock_session, snapshot_type="rolling_live", keep_count=5)
 
         # Assert
         assert deleted == 0

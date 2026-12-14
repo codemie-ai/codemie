@@ -20,14 +20,37 @@ for multi-pod safety.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from apscheduler.triggers.cron import CronTrigger
 
-from codemie.clients.postgres import get_async_session
+from codemie.clients.postgres import PostgresClient, get_async_session
 from codemie.configs import config, logger
 from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
-from codemie.utils.leader_lock import async_leader_lock
+from codemie.utils.leader_lock import LeaderLockContext
 from codemie.service.leaderboard.config import LEADERBOARD_LOCK_ID
+from codemie.service.leaderboard.errors import describe_error, loggable_traceback
 from codemie.service.leaderboard.leaderboard_service import LeaderboardService
+
+
+@asynccontextmanager
+async def _nightly_lock() -> AsyncIterator[bool]:
+    """Yield whether this pod is the leader; the lock holds no transaction open and is released on cancellation."""
+    engine = PostgresClient.get_engine().execution_options(isolation_level="AUTOCOMMIT")
+    lock = LeaderLockContext(LEADERBOARD_LOCK_ID, engine=engine)
+    entering = asyncio.create_task(asyncio.to_thread(lock.__enter__))
+    try:
+        await asyncio.shield(entering)
+        yield lock.acquired
+    finally:
+        await asyncio.shield(_release_once_entered(lock, entering))
+
+
+async def _release_once_entered(lock: LeaderLockContext, entering: asyncio.Task) -> None:
+    await asyncio.wait({entering})
+    await asyncio.to_thread(lock.__exit__, None, None, None)
 
 
 class LeaderboardScheduler:
@@ -76,24 +99,23 @@ class LeaderboardScheduler:
 
     async def _run_leaderboard_computation(self) -> None:
         """Nightly job with leader lock for multi-pod safety."""
-        async with async_leader_lock(LEADERBOARD_LOCK_ID) as acquired:
+        async with _nightly_lock() as acquired:
             if not acquired:
                 logger.info("Leaderboard computation: not the leader, skipping")
                 return
 
             try:
-                async with get_async_session() as session:
-                    service = LeaderboardService(session, MetricsElasticRepository())
-                    rolling_snapshot_id = await service.compute_rolling_snapshot(
-                        period_days=config.LEADERBOARD_PERIOD_DAYS,
-                    )
-                    archived_snapshot_ids = await service.compute_missing_archives()
-                    logger.info(
-                        f"Leaderboard computation completed: rolling_snapshot_id={rolling_snapshot_id}, "
-                        f"archived_snapshot_ids={archived_snapshot_ids}"
-                    )
+                service = LeaderboardService(get_async_session, MetricsElasticRepository())
+                rolling_snapshot_id = await service.compute_rolling_snapshot(
+                    period_days=config.LEADERBOARD_PERIOD_DAYS,
+                )
+                archived_snapshot_ids = await service.compute_missing_archives()
+                logger.info(
+                    f"Leaderboard computation completed: rolling_snapshot_id={rolling_snapshot_id}, "
+                    f"archived_snapshot_ids={archived_snapshot_ids}"
+                )
             except Exception as e:
-                logger.error(f"Leaderboard computation failed: {e}", exc_info=True)
+                logger.error(f"Leaderboard computation failed: {describe_error(e)}", exc_info=loggable_traceback(e))
 
     def stop(self) -> None:
         if self.scheduler.running:

@@ -63,6 +63,7 @@ from codemie.service.spend.ledger import (
     ProjectMemberHolder,
     ReportFilter,
     RequestCost,
+    TrafficClassTerm,
     UsageSoFar,
     bucket_starts,
 )
@@ -201,6 +202,7 @@ class SpendLogsLedger:
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> dict[BudgetHolder, SpendResult]:
         """Many holders' consumed amounts, annotated exactly as one holder's would be.
 
@@ -230,7 +232,19 @@ class SpendLogsLedger:
             return {holder: SpendResult.no_figure(period) for holder in holders}
 
         async with self._session_factory() as session:
-            totals = await self._repository.sum_for_holders(session, holders, admitted, access, report_filter)
+            totals = await self._repository.sum_for_holders(
+                session,
+                holders,
+                admitted,
+                access,
+                report_filter,
+                class_term.traffic_class if class_term is not None else None,
+            )
+            class_residue = (
+                await self._class_split_label(session, admitted, class_term.resolved_ids, access, report_filter)
+                if class_term is not None
+                else {}
+            )
         project_portion = (
             await self._project_portion(admitted, access=access)
             if any(isinstance(holder, _PROJECT_KEYED_HOLDERS) for holder in holders)
@@ -238,12 +252,12 @@ class SpendLogsLedger:
         )
 
         unavailable = self._coverage.unavailable_flag(period)
-        filter_label = _report_filter_label(report_filter)
+        batch_label = {**_report_filter_label(report_filter), **class_residue}
         return {
             holder: SpendResult(
                 figure=totals[holder],
                 unavailable=unavailable,
-                partial={**self._batch_label(holder, project_portion), **filter_label},
+                partial={**self._batch_label(holder, project_portion), **batch_label},
             )
             for holder in holders
         }
@@ -637,62 +651,6 @@ class SpendLogsLedger:
             unavailable=self._coverage.unavailable_flag(period),
             partial=partial,
         )
-
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> dict[TrafficClass, SpendResult]:
-        """A composed scope split per traffic class, with every class present.
-
-        **The scope's own label rides on every class, and so does the split's one residue.** The first
-        qualifies the row set every class is drawn from - the same project hole and the same
-        unresolvable alias set apply whichever class a row landed in - and the second names the rows
-        *no* class claims, which is why it is not per class either: rows belonging to no series are
-        not more missing from one series than from another. Merging the two into one entry would let
-        a residue claim the scope was complete, or a scope label claim the split was.
-
-        **The residue is read once for the whole split**, against the assistant class's id set,
-        exactly as `aggregate_by_traffic_class` reads it - and, like the dimension residue
-        `_composed_label` reads, it is **not narrowed by the scope's other terms**. It names the
-        platform's unclassified rows within the admitted range, so it is the same magnitude on every
-        row of a leaderboard rather than that row's own hole. A narrowed residue is a different read:
-        it would need the composed predicate beside it in the residue's own `WHERE`.
-
-        **The floors are applied once for the whole range, never per class**, exactly as
-        `aggregate_by_traffic_class` applies them.
-        """
-        admitted = self._coverage.admitted(period)
-        if admitted is None:
-            return {cls: SpendResult.no_figure(period) for cls in TrafficClass}
-
-        ids = ids_by_class or {}
-        async with self._session_factory() as session:
-            totals = await self._repository.sum_for_composed_scope_by_traffic_class(
-                session, admitted, scope, dimension_ids=dimension_ids, ids_by_class=ids
-            )
-            # No class term reaches here - the repository refuses one - so the scope label carries no
-            # class residue and the split's own residue below is the only source of one.
-            scope_partial = await self._composed_label(session, admitted, scope, dimension_ids=dimension_ids)
-            residue = await self._class_split_label(session, admitted, ids.get(TrafficClass.ASSISTANT, ()))
-        if scope.project is not None and (project_portion := await self._project_portion(admitted)) is not None:
-            scope_partial[SpendDimension.PROJECT] = project_portion
-
-        unavailable = self._coverage.unavailable_flag(period)
-        return {
-            # Indexed rather than `.get`-with-a-zero, like the platform-wide class split: one row of
-            # filtered aggregates cannot omit a class, so a missing key is a repository defect and
-            # substituting a zero would fabricate the one figure this design never fabricates.
-            cls: SpendResult(
-                figure=totals[cls],
-                unavailable=unavailable,
-                partial={**scope_partial, **residue},
-            )
-            for cls in TrafficClass
-        }
 
     async def cost_for_request(self, *, run_id: str | None = None, request_id: str | None = None) -> RequestCost:
         """What one unit of work cost, keyed on an id and carrying no time bound.

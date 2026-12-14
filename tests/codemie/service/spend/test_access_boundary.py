@@ -62,12 +62,14 @@ from codemie.service.spend.ledger import (
     ProjectHolder,
     ReportFilter,
     SpendLedger,
+    TrafficClassTerm,
     UserTerm,
 )
 from codemie.service.spend.legacy_ledger import LegacySpendLedger
 from codemie.service.spend.ledger_registry import _NoopSpendLedger, register_ledger_coverage, reset_ledgers
 from codemie.service.spend.routing import LLMCallClass
 from codemie.service.spend.spend_service import SpendService
+from codemie.service.spend.traffic_class import TrafficClass
 
 PERIOD = TimeRange(datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 9, 1, tzinfo=timezone.utc))
 SERVICE = SpendService()
@@ -153,7 +155,9 @@ class _StubSpendLogsRepository:
         self.holder_access = access
         return Decimal("1")
 
-    async def sum_for_holders(self, session, holders, period, access=_UNSET, report_filter=_UNSET):
+    async def sum_for_holders(
+        self, session, holders, period, access=_UNSET, report_filter=_UNSET, traffic_class=_UNSET
+    ):
         self.holder_batch_access = access
         self.holder_batch_filter = report_filter
         return {holder: Decimal("1") for holder in holders}
@@ -199,7 +203,7 @@ class _StubLedger:
         self.holder_access_seen.append(access)
         return SpendResult(figure=Decimal("1"))
 
-    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET):
+    async def consumed_for_holders(self, holders, period, access=_UNSET, *, report_filter=_UNSET, class_term=None):
         self.holder_access_seen.append(access)
         self.holder_filter_seen.append(report_filter)
         return {holder: SpendResult(figure=Decimal("1")) for holder in holders}
@@ -494,6 +498,21 @@ class TestEveryImplementationOfThePortAcceptsTheBoundaryOnAHolderRead:
 
         assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
         assert parameter.default is None
+
+    @pytest.mark.parametrize("implementation", _IMPLEMENTATIONS)
+    def test_the_batch_takes_a_traffic_class_by_keyword_and_defaults_it_to_every_class(self, implementation) -> None:
+        parameter = inspect.signature(implementation.consumed_for_holders).parameters["class_term"]
+
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is None
+
+    def test_the_noop_ledger_reports_unavailable_for_a_class_too(self) -> None:
+        answers = asyncio.run(
+            _NoopSpendLedger().consumed_for_holders(
+                [PERSON], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI, ("run-1",))
+            )
+        )
+        assert answers == {PERSON: SpendResult.no_figure(PERIOD)}
 
     def test_the_noop_ledger_still_reports_unavailable_rather_than_a_narrowed_zero(self) -> None:
         """An unavailable state discloses nothing, so narrowing it could only turn it into a zero."""

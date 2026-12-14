@@ -337,6 +337,17 @@ class UserTerm:
 
 
 @dataclass(frozen=True, slots=True)
+class TrafficClassTerm:
+    """The one traffic class a holder batch is narrowed to.
+
+    `resolved_ids`, the assistant class's ids, only size the unclassified `TRAFFIC_CLASS` residue.
+    """
+
+    traffic_class: TrafficClass
+    resolved_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ReportFilter:
     """What a dashboard asked about on a whole-window read: its users and projects filter.
 
@@ -756,6 +767,7 @@ class SpendLedger(Protocol):
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> Mapping[BudgetHolder, SpendResult]:
         """The same question as `consumed_for_holder`, asked about many holders at once.
 
@@ -794,6 +806,8 @@ class SpendLedger(Protocol):
         whatever share of it the filter selected. The single-holder read takes no filter because no
         report asks about one holder; the batch equality above is therefore stated for an unfiltered
         batch, and a filtered one is the same predicate with the filter's conjunct added.
+
+        `class_term` narrows `PersonTotalHolder` figures to one class, `no_figure` where it cannot be expressed.
         """
         ...
 
@@ -1033,42 +1047,6 @@ class SpendLedger(Protocol):
         narrowing a selector is how two surfaces come to answer differently for one window. Both are
         the caller's to fetch and the ledger's to turn into money, because money never comes from the
         metric store.
-        """
-        ...
-
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> Mapping[TrafficClass, SpendResult]:
-        """`aggregate_composed` split per traffic class - the read a per-person leaderboard makes.
-
-        **On the port rather than composed from the two reads that exist**, because neither answers
-        it: `aggregate_by_traffic_class` is platform-wide - its only scoping argument is the period -
-        and `consumed_for_holders` takes holders but no class. `PersonalHolder(user, CLI)` is the
-        trap that looks like the answer: it is what the person's own customer was charged, so it
-        silently drops every CLI call the person made against a project budget.
-
-        **Every class in `TrafficClass` appears**, and one the scope holds nothing for carries a
-        **measured zero** - a class silently absent reads downstream as a missing series rather than
-        an empty one.
-
-        **The floors are applied once for the whole range, never per class**, exactly as
-        `aggregate_by_traffic_class` applies them: a sub-`F` range yields zeros *plus* the range's
-        own unavailable flag, because that flag is the only thing that stops a zero reading as
-        measured.
-
-        **The scope's own qualifications ride on every class**, since they qualify the row set every
-        class is drawn from, and the class split's one residue - the rows no class claims, under
-        `TRAFFIC_CLASS` - rides beside them on every class, exactly as `aggregate_by_traffic_class`
-        carries it.
-
-        `ids_by_class` carries the metric store's answer **per class**, for the classes
-        `UNION_CLASSES` names, fetched once for the whole range - the same shape the platform-wide
-        class split takes; the residue is read against the union class's set.
         """
         ...
 

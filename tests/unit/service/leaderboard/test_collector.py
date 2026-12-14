@@ -16,15 +16,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.monitoring.metrics_constants import INVOKED_BY_SCRIPT, MetricsAttributes
 from codemie.service.leaderboard.collector import (
     ATTR_ASSISTANT_ID_KEYWORD,
@@ -42,13 +45,16 @@ from codemie.service.leaderboard.collector import (
     _validate_column,
 )
 from codemie.service.spend.coverage import SpendResult, TimeRange
-from codemie.service.spend.ledger import ComposedScope, PersonalHolder, PersonTotalHolder
+from codemie.service.spend.ledger import PersonTotalHolder
 from codemie.service.spend.rendering import render_spend
 from codemie.service.spend.traffic_class import TrafficClass
 
 MODULE = "codemie.service.leaderboard.collector"
 
 PERIOD = TimeRange(datetime(2026, 3, 1, tzinfo=timezone.utc), datetime(2026, 4, 1, tzinfo=timezone.utc))
+
+PERIOD_START = datetime(2026, 3, 1)
+PERIOD_END = datetime(2026, 3, 31, 23, 59, 59)
 
 # One person's spend, split the two ways that matter. The **project-budget** CLI row is the whole
 # point: `PersonalHolder(user, CLI)` is what the person's own customer was charged and cannot see it,
@@ -60,61 +66,107 @@ PROJECT_PLATFORM = 5.0
 WHOLE_CLI = PRINCIPAL_CLI + PROJECT_CLI
 WHOLE_TOTAL = PRINCIPAL_CLI + PROJECT_CLI + PROJECT_PLATFORM
 
+TOTALS = None
+CLI = TrafficClass.CLI
+
+ALICE_UUID = "11111111-1111-4111-8111-111111111111"
+ALICE_EMAIL = "alice@epam.com"
+
 
 def _figure(amount: float) -> SpendResult:
     return SpendResult(figure=Decimal(str(amount)))
 
 
-def _holder_total(holder) -> float:
-    """What each holder's own predicate would sum over the rows above.
-
-    Encodes the asymmetry the port's docstrings state: `PersonTotalHolder` spans the personal **and**
-    project pots across every category, while `PersonalHolder` is the person's own customer only.
-    """
-    if isinstance(holder, PersonTotalHolder):
-        return WHOLE_TOTAL
-    if isinstance(holder, PersonalHolder):
-        return PRINCIPAL_CLI if holder.category is BudgetCategory.CLI else PROJECT_PLATFORM
-    raise AssertionError(f"the leaderboard has no business reading {holder!r}")
-
-
 class FakeSpendService:
-    """A tiny ledger over the rows above, answering each port read by its documented meaning.
+    """A tiny ledger over the rows above, answering a batched person read by its documented meaning.
 
-    It records what it was asked, so a test can assert *which* read served a figure - which is what
-    makes swapping the composed CLI read for `PersonalHolder(user, CLI)` fail rather than pass with a
-    quietly smaller number.
+    It records what it was asked, and fails the two ways the facade can: by answering absent figures,
+    or, for a caller that asked for it, by raising.
     """
 
-    def __init__(self) -> None:
-        self.holders_read: list = []
-        self.composed_scopes: list[ComposedScope] = []
-        self.access_seen: list = []
+    def __init__(self, sessions: RecordingSessionFactory) -> None:
+        self.reads: list[SimpleNamespace] = []
+        self.failing: set[TrafficClass | None] = set()
+        self.escaping: set[TrafficClass | None] = set()
+        self.without_coverage = False
+        self.people_left_out: set[str] = set()
+        self._sessions = sessions
+        self._raises = False
+
+    def raising_on_failure(self) -> FakeSpendService:
+        strict = copy.copy(self)
+        strict._raises = True
+        return strict
 
     async def consumed_for_holders(self, holders, period, **passed):
         assert period == PERIOD
-        self.holders_read.extend(holders)
-        # Recorded rather than accepted silently: this collector is a **tenant-wide snapshot with no
-        # per-request caller**, so an access boundary arriving here could only be whoever happened to
-        # trigger the snapshot - and the leaderboard would then shrink to their own visibility.
-        self.access_seen.append(passed)
-        return {holder: _figure(_holder_total(holder)) for holder in holders}
+        assert all(isinstance(holder, PersonTotalHolder) for holder in holders)
+        self._sessions.note_outside_read("spend")
+        traffic_class = passed.get("traffic_class")
+        self.reads.append(SimpleNamespace(holders=list(holders), traffic_class=traffic_class, passed=passed))
+        if traffic_class in self.escaping or (traffic_class in self.failing and self._raises):
+            raise RuntimeError("ledger down")
+        if traffic_class in self.failing or self.without_coverage:
+            return {holder: SpendResult.no_figure(period) for holder in holders}
+        amount = WHOLE_CLI if traffic_class is CLI else WHOLE_TOTAL
+        return {holder: _figure(amount) for holder in holders if holder.user_id not in self.people_left_out}
 
-    async def consumed_for_holder(self, holder, period, **passed):
-        assert period == PERIOD
-        self.holders_read.append(holder)
-        self.access_seen.append(passed)
-        return _figure(_holder_total(holder))
 
-    async def aggregate_composed_by_traffic_class(self, period, scope):
-        assert period == PERIOD
-        self.composed_scopes.append(scope)
-        return {
-            TrafficClass.CLI: _figure(WHOLE_CLI),
-            TrafficClass.WORKFLOW: _figure(0.0),
-            TrafficClass.ASSISTANT: _figure(0.0),
-            TrafficClass.DATASOURCE: _figure(0.0),
-        }
+class FakeSession:
+    """Answers the user discovery statement with the given people and every other one with no rows."""
+
+    def __init__(self, sessions: RecordingSessionFactory) -> None:
+        self._sessions = sessions
+        self.statements = 0
+
+    async def execute(self, statement, params=None):
+        self.statements += 1
+        sql = str(statement)
+        await asyncio.sleep(0)
+        if self._sessions.failing_statement and self._sessions.failing_statement in sql:
+            raise RuntimeError("postgres down")
+        rows = self._sessions.discovered if "WITH src AS" in sql else []
+        result = MagicMock()
+        result.mappings.return_value.all.return_value = rows
+        return result
+
+
+class RecordingSessionFactory:
+    """Stands in for `get_async_session` and records how sessions overlap with other stores' reads."""
+
+    def __init__(self) -> None:
+        self.discovered: list[dict[str, Any]] = []
+        self.failing_statement: str | None = None
+        self.opened: list[FakeSession] = []
+        self.open_now = 0
+        self.open_during: dict[str, set[int]] = defaultdict(set)
+
+    @asynccontextmanager
+    async def __call__(self):
+        session = FakeSession(self)
+        self.opened.append(session)
+        self.open_now += 1
+        try:
+            yield session
+        finally:
+            self.open_now -= 1
+
+    def discover(self, *user_ids: str) -> None:
+        self.discovered = [
+            {"user_id": user_id, "user_name": user_id, "user_email": None, "projects": []} for user_id in user_ids
+        ]
+
+    def note_outside_read(self, store: str) -> None:
+        self.open_during[store].add(self.open_now)
+
+
+class FakeUserRepository:
+    def __init__(self) -> None:
+        self.records: dict[str, SimpleNamespace] = {}
+
+    async def afind_users_by_identifiers(self, session, identifiers):
+        await session.execute("identity lookup")
+        return {identifier: self.records[identifier] for identifier in identifiers if identifier in self.records}
 
 
 def _user_record(user_id: str, username: str, email: str) -> SimpleNamespace:
@@ -122,40 +174,53 @@ def _user_record(user_id: str, username: str, email: str) -> SimpleNamespace:
 
 
 @pytest.fixture
-def fake_spend():
-    return FakeSpendService()
+def sessions():
+    factory = RecordingSessionFactory()
+    factory.discover("u1", "u2")
+    return factory
 
 
 @pytest.fixture
-def resolvable_users():
-    """A repository that resolves every identifier it is handed."""
-    repo = MagicMock()
-    repo.afind_users_by_identifiers = AsyncMock(
-        side_effect=lambda _session, identifiers: {
-            identifier: _user_record(identifier, f"{identifier}-name", f"{identifier}@epam.com")
-            for identifier in identifiers
-        }
-    )
+def fake_spend(sessions):
+    return FakeSpendService(sessions)
+
+
+@pytest.fixture
+def user_records():
+    repo = FakeUserRepository()
+    repo.records = {
+        user_id: _user_record(user_id, f"{user_id}-name", f"{user_id}@epam.com") for user_id in ("u1", "u2")
+    }
     return repo
 
 
 @pytest.fixture
-def mock_session():
-    return AsyncMock()
+def mock_es_repository(sessions):
+    async def answer_nothing(*_args, **_kwargs):
+        sessions.note_outside_read("elasticsearch")
+        await asyncio.sleep(0)
+        return {}
 
-
-@pytest.fixture
-def mock_es_repository():
     repo = MagicMock()
-    repo.execute_aggregation_query = AsyncMock()
+    repo.execute_aggregation_query = AsyncMock(side_effect=answer_nothing)
     return repo
 
 
 @pytest.fixture
-def collector(mock_session, mock_es_repository):
-    with patch(f"{MODULE}.config") as mock_config:
+def collector(sessions, mock_es_repository, fake_spend, user_records):
+    with (
+        patch(f"{MODULE}.config") as mock_config,
+        patch(f"{MODULE}.spend_service", fake_spend),
+        patch(f"{MODULE}.user_repository", user_records),
+    ):
         mock_config.DEFAULT_DB_SCHEMA = "public"
-        yield LeaderboardCollector(mock_session, mock_es_repository)
+        yield LeaderboardCollector(sessions, mock_es_repository)
+
+
+async def _collect_spend_by_user(collector: LeaderboardCollector, **options) -> dict[str, tuple]:
+    """Each collected person's `(total, cli)` figures, absent ones as None."""
+    collected = await collector.collect(PERIOD_START, PERIOD_END, **options)
+    return {person.user_id: (person.spend.total.figure, person.spend.cli.figure) for person in collected}
 
 
 class TestHelperFunctions:
@@ -181,11 +246,11 @@ class TestHelperFunctions:
         )
 
     @patch(f"{MODULE}.config")
-    def test_init_rejects_invalid_schema_name(self, mock_config, mock_session, mock_es_repository):
+    def test_init_rejects_invalid_schema_name(self, mock_config, sessions, mock_es_repository):
         mock_config.DEFAULT_DB_SCHEMA = "bad-schema!"
 
         with pytest.raises(ValueError, match="Invalid DB schema name"):
-            LeaderboardCollector(mock_session, mock_es_repository)
+            LeaderboardCollector(sessions, mock_es_repository)
 
 
 class TestCollectorStaticHelpers:
@@ -199,14 +264,6 @@ class TestCollectorStaticHelpers:
         assert end_exclusive == datetime(2026, 3, 21, 0, 0, 0)
         assert start_iso == "2026-03-15"
         assert end_iso == "2026-03-20"
-
-    def test_normalize_metric_result_returns_empty_dict_for_exception(self, collector):
-        log_fn = MagicMock()
-
-        result = collector._normalize_metric_result(RuntimeError("boom"), "failed", log_fn)
-
-        assert result == {}
-        log_fn.assert_called_once()
 
     def test_merge_es_users_adds_and_merges_identity_fields(self, collector):
         users = {
@@ -441,106 +498,159 @@ class TestAggregationMergers:
         assert "cli_total_spend" not in result["u1"]["cli"]
 
 
+@pytest.mark.asyncio
 class TestSpendCollection:
-    """The money figures, and the one read that serves each."""
+    """The money figures, and the one batched read that serves each."""
 
-    @pytest.mark.asyncio
-    async def test_person_total_is_one_holder_read_over_both_pots(self, collector, fake_spend, resolvable_users):
-        """`summary["total_spend"]`'s source: one `PersonTotalHolder` read, with nothing added to it."""
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", resolvable_users):
-            spend = await collector._collect_spend({"u1"}, PERIOD)
+    async def test_cli_figures_come_from_one_batched_read(self, collector, fake_spend):
+        spend = await _collect_spend_by_user(collector)
 
-        assert spend["u1"].total.figure == WHOLE_TOTAL
-        # One holder, and it is the one spanning both pots and every category - so the figure needs no
-        # second aggregate added to it, which is what the ES web-spend addition used to be.
-        assert [type(holder) for holder in fake_spend.holders_read] == [PersonTotalHolder]
-        assert fake_spend.holders_read[0].user_id == "u1"
-        assert fake_spend.holders_read[0].aliases == frozenset({"u1-name", "u1@epam.com"})
+        assert spend == {"u1": (WHOLE_TOTAL, WHOLE_CLI), "u2": (WHOLE_TOTAL, WHOLE_CLI)}
+        everyone = [
+            PersonTotalHolder(user_id="u1", aliases=frozenset({"u1-name", "u1@epam.com"})),
+            PersonTotalHolder(user_id="u2", aliases=frozenset({"u2-name", "u2@epam.com"})),
+        ]
+        assert [read.traffic_class for read in fake_spend.reads] == [TOTALS, CLI]
+        assert [sorted(read.holders, key=lambda holder: holder.user_id) for read in fake_spend.reads] == [
+            everyone,
+            everyone,
+        ]
 
-    @pytest.mark.asyncio
-    async def test_the_snapshot_passes_no_access_boundary_and_must_not(
-        self, collector, fake_spend, resolvable_users
-    ) -> None:
+    async def test_cli_figure_includes_project_scoped_spend(self, collector):
+        """THE TRAP. `PersonalHolder(user, CLI)` would return only `PRINCIPAL_CLI` here."""
+        spend = await _collect_spend_by_user(collector)
+
+        _, cli = spend["u1"]
+        assert cli == PRINCIPAL_CLI + PROJECT_CLI
+
+    async def test_the_snapshot_passes_no_access_boundary_and_must_not(self, collector, fake_spend):
         """**A snapshot read is not a report and is not narrowed.**
 
-        The two caller-facing spend tables hand `consumed_for_holders` the caller's boundary, because
-        the rows beside their figures are already narrowed to what that caller may see. This collector
-        has no caller at all: it runs tenant-wide, off the request path, and the figures it writes are
-        read back by everyone. A boundary here would silently shrink the whole leaderboard to whoever
-        triggered the snapshot - and an absent figure is never a zero, so the rows would not even look
-        wrong.
+        This collector has no caller: it runs tenant-wide, and everyone reads back what it writes. A
+        boundary here would silently shrink the leaderboard to whoever triggered the snapshot.
         """
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", resolvable_users):
-            await collector._collect_spend({"u1"}, PERIOD)
+        await _collect_spend_by_user(collector)
 
-        assert fake_spend.access_seen, "the port was not read at all, so this asserts nothing"
-        assert all(passed == {} for passed in fake_spend.access_seen)
+        assert len(fake_spend.reads) == 2
+        assert all({"access", "report_filter"}.isdisjoint(read.passed) for read in fake_spend.reads)
 
-    @pytest.mark.asyncio
-    async def test_cli_figure_includes_a_project_scoped_row(self, collector, fake_spend, resolvable_users):
-        """THE TRAP. The CLI figure is *all* of a person's CLI traffic, project-scoped rows included.
+    async def test_two_identifiers_of_one_person_share_one_question(
+        self, collector, sessions, user_records, fake_spend
+    ):
+        sessions.discover(ALICE_UUID, ALICE_EMAIL)
+        alice = _user_record(ALICE_UUID, "alice", ALICE_EMAIL)
+        user_records.records = {ALICE_UUID: alice, ALICE_EMAIL: alice}
 
-        `PersonalHolder(user, BudgetCategory.CLI)` looks like the read for this and compiles, but it is
-        what the person's own customer was charged, so it would return only `PRINCIPAL_CLI` and drop
-        every CLI call the person made against a project budget. The composed
-        class split spans both pots, which is why it and not a holder serves this figure.
-        """
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", resolvable_users):
-            spend = await collector._collect_spend({"u1"}, PERIOD)
+        spend = await _collect_spend_by_user(collector)
 
-        assert spend["u1"].cli.figure == WHOLE_CLI
-        assert spend["u1"].cli.figure > PRINCIPAL_CLI, "the project-scoped CLI row is missing from the figure"
-        # Read as a composed scope naming only the person - no holder was consulted for the CLI split.
-        assert len(fake_spend.composed_scopes) == 1
-        scope = fake_spend.composed_scopes[0]
-        assert scope.user.user_id == "u1"
-        assert (scope.project, scope.dimension, scope.traffic_class) == (None, None, None)
-        assert not any(isinstance(holder, PersonalHolder) for holder in fake_spend.holders_read)
+        assert spend == {ALICE_UUID: (WHOLE_TOTAL, WHOLE_CLI), ALICE_EMAIL: (WHOLE_TOTAL, WHOLE_CLI)}
+        asked = [[holder.user_id for holder in read.holders] for read in fake_spend.reads]
+        assert asked == [[ALICE_UUID], [ALICE_UUID]]
 
-    @pytest.mark.asyncio
-    async def test_both_cli_uses_share_a_single_read(self, collector, fake_spend, resolvable_users):
-        """One aggregation for one quantity: the ranking and the summary read the same object."""
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", resolvable_users):
-            spend = await collector._collect_spend({"u1", "u2"}, PERIOD)
+    async def test_unresolvable_person_carries_no_figure(self, collector, sessions, fake_spend):
+        sessions.discover("u1", "deleted-user")
 
-        # One composed read per person, not two - the ranking figure and the display figure are the
-        # same `RenderedSpend`, so they cannot disagree.
-        assert len(fake_spend.composed_scopes) == 2
-        assert {entry.cli.figure for entry in spend.values()} == {WHOLE_CLI}
+        spend = await _collect_spend_by_user(collector)
 
-    @pytest.mark.asyncio
-    async def test_unresolvable_person_carries_no_figure(self, collector, fake_spend):
-        """A person the identity bridge cannot resolve is not asked about, and is not a zero."""
-        repo = MagicMock()
-        repo.afind_users_by_identifiers = AsyncMock(
-            return_value={"known": _user_record("known", "known-name", "known@epam.com")}
-        )
+        assert spend == {"u1": (WHOLE_TOTAL, WHOLE_CLI), "deleted-user": (None, None)}
+        assert [[holder.user_id for holder in read.holders] for read in fake_spend.reads] == [["u1"], ["u1"]]
 
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", repo):
-            spend = await collector._collect_spend({"known", "deleted-user"}, PERIOD)
+    @pytest.mark.parametrize("spend_required", [False, True])
+    async def test_no_ledger_is_asked_when_nobody_resolves(self, collector, user_records, fake_spend, spend_required):
+        user_records.records = {}
 
-        assert "deleted-user" not in spend
-        assert render_spend(None).figure is None
-        assert [holder.user_id for holder in fake_spend.holders_read] == ["known"]
-        assert len(fake_spend.composed_scopes) == 1
+        spend = await _collect_spend_by_user(collector, spend_required=spend_required)
 
-    @pytest.mark.asyncio
-    async def test_unreadable_period_reads_nothing(self, collector, fake_spend, resolvable_users):
-        with patch(f"{MODULE}.spend_service", fake_spend), patch(f"{MODULE}.user_repository", resolvable_users):
-            assert await collector._collect_spend({"u1"}, None) == {}
+        assert spend == {"u1": (None, None), "u2": (None, None)}
+        assert fake_spend.reads == []
 
-        assert fake_spend.holders_read == []
-        assert fake_spend.composed_scopes == []
+    async def test_unreadable_period_reads_no_money(self, collector, fake_spend):
+        collected = await collector.collect(PERIOD_END, datetime(2026, 3, 1))
 
-    @pytest.mark.asyncio
-    @patch(f"{MODULE}.logger")
-    async def test_a_failing_ledger_leaves_every_figure_absent(self, mock_logger, collector, resolvable_users):
-        """A ledger outage degrades the figures and never fails the snapshot - and never reports zero."""
-        exploding = MagicMock()
-        exploding.consumed_for_holders = AsyncMock(side_effect=RuntimeError("ledger down"))
+        assert [person.spend for person in collected] == [UserSpend(), UserSpend()]
+        assert fake_spend.reads == []
 
-        with patch(f"{MODULE}.spend_service", exploding), patch(f"{MODULE}.user_repository", resolvable_users):
-            spend = await collector._collect_spend_or_nothing({"u1"}, PERIOD)
+    async def test_person_missing_from_the_batched_answer_has_no_figure(self, collector, fake_spend):
+        fake_spend.people_left_out = {"u2"}
 
-        assert spend == {}
-        mock_logger.warning.assert_called_once()
+        spend = await _collect_spend_by_user(collector)
+
+        assert spend == {"u1": (WHOLE_TOTAL, WHOLE_CLI), "u2": (None, None)}
+
+
+@pytest.mark.asyncio
+class TestSpendFailures:
+    """What a failed money read costs a rolling snapshot, and what it costs a final one."""
+
+    @pytest.mark.parametrize("failure", ["failing", "escaping"])
+    @pytest.mark.parametrize(
+        ("failed_read", "surviving"),
+        [
+            pytest.param(CLI, (WHOLE_TOTAL, None), id="totals survive a failed cli read"),
+            pytest.param(TOTALS, (None, WHOLE_CLI), id="cli survives a failed totals read"),
+        ],
+    )
+    async def test_one_failed_read_leaves_the_other_figures(
+        self, collector, fake_spend, failure, failed_read, surviving
+    ):
+        setattr(fake_spend, failure, {failed_read})
+
+        spend = await _collect_spend_by_user(collector)
+
+        assert spend == {"u1": surviving, "u2": surviving}
+
+    @pytest.mark.parametrize("failed_read", [TOTALS, CLI])
+    async def test_a_failed_read_propagates_when_spend_is_required(self, collector, fake_spend, failed_read):
+        fake_spend.failing = {failed_read}
+
+        with pytest.raises(RuntimeError, match="ledger down"):
+            await collector.collect(PERIOD_START, PERIOD_END, spend_required=True)
+
+    async def test_absent_figures_without_an_error_do_not_fail_required_spend(self, collector, fake_spend):
+        fake_spend.without_coverage = True
+
+        spend = await _collect_spend_by_user(collector, spend_required=True)
+
+        assert spend == {"u1": (None, None), "u2": (None, None)}
+
+
+@pytest.mark.asyncio
+class TestActivityFailures:
+    @pytest.mark.parametrize("spend_required", [False, True])
+    @pytest.mark.parametrize(
+        "failing_statement",
+        [
+            pytest.param("WITH src AS", id="user discovery"),
+            pytest.param("user_kata_progress", id="activity metrics"),
+            pytest.param("identity lookup", id="identity lookup"),
+        ],
+    )
+    async def test_a_postgres_failure_propagates(self, collector, sessions, failing_statement, spend_required):
+        sessions.failing_statement = failing_statement
+
+        with pytest.raises(RuntimeError, match="postgres down"):
+            await collector.collect(PERIOD_START, PERIOD_END, spend_required=spend_required)
+
+        assert sessions.open_now == 0
+
+    @pytest.mark.parametrize("spend_required", [False, True])
+    async def test_an_elasticsearch_failure_is_swallowed(self, collector, mock_es_repository, spend_required):
+        mock_es_repository.execute_aggregation_query.side_effect = RuntimeError("elasticsearch down")
+
+        spend = await _collect_spend_by_user(collector, spend_required=spend_required)
+
+        assert spend == {"u1": (WHOLE_TOTAL, WHOLE_CLI), "u2": (WHOLE_TOTAL, WHOLE_CLI)}
+
+
+@pytest.mark.asyncio
+class TestSessions:
+    async def test_each_postgres_statement_has_a_session_of_its_own(self, collector, sessions):
+        await collector.collect(PERIOD_START, PERIOD_END)
+
+        assert {session.statements for session in sessions.opened} == {1}
+        assert sessions.open_now == 0
+
+    async def test_no_session_is_open_while_other_stores_are_read(self, collector, sessions):
+        await collector.collect(PERIOD_START, PERIOD_END)
+
+        assert sessions.open_during == {"elasticsearch": {0}, "spend": {0}}

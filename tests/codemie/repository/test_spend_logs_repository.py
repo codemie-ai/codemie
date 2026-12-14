@@ -38,7 +38,6 @@ from codemie.repository.spend_logs_repository import (
     _person_total_predicate,
     _project_scoped_match,
     _project_scoped_match_any,
-    _require_class_groupable_scope,
     _require_union_dimension,
     composed_predicate,
     narrowed_by_filter,
@@ -410,24 +409,6 @@ class TestTheComposedScopeRefusesWhatItCannotAnswerHonestly:
         """The useful case, and it must not be caught by the rule above: the workflow class is
         selected by a column of its own, so it has no residue to collide with."""
         assert ComposedScope(dimension=ASSISTANT_TERM, traffic_class=TrafficClass.WORKFLOW)
-
-    def test_a_scope_grouped_by_class_must_not_pin_one(self):
-        with pytest.raises(ValueError, match="must not pin one"):
-            _require_class_groupable_scope(ComposedScope(user=USER_TERM, traffic_class=TrafficClass.CLI))
-
-    def test_a_scope_grouped_by_class_must_not_name_a_union_class_dimension(self):
-        """Every union class is a key of that read, so the collision arrives through the key set
-        rather than through a second term. One class resolves that way now, so one dimension does."""
-        with pytest.raises(ValueError, match="cannot also be split by class"):
-            _require_class_groupable_scope(ComposedScope(dimension=DimensionScope(SpendDimension.ASSISTANT, "x")))
-
-    @pytest.mark.parametrize(
-        "dimension", [SpendDimension.WORKFLOW, SpendDimension.CONVERSATION, SpendDimension.DATASOURCE]
-    )
-    def test_a_dimension_no_class_resolves_through_is_groupable(self, dimension):
-        """The datasource dimension is here rather than above because its class became **native** - it
-        selects on `call_type` and carries no id set, so no residue of its can collide with anything."""
-        _require_class_groupable_scope(ComposedScope(dimension=DimensionScope(dimension, "x")))
 
 
 class TestEachTermAloneIsTheTermItsOwnReadUses:

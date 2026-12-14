@@ -83,7 +83,6 @@ from codemie.service.spend.attribution import PROJECT_PREFIX
 from codemie.service.spend.coverage import SpendDimension, TimeRange
 from codemie.service.spend.spend_group import SpendGroup, spend_group_predicate
 from codemie.service.spend.traffic_class import (
-    UNION_CLASSES,
     TrafficClass,
     cli_complement,
     request_resolved,
@@ -576,6 +575,11 @@ def narrowed_by_filter(predicate: ColumnElement[bool], report_filter: ReportFilt
     return predicate if asked is None else and_(predicate, asked)
 
 
+def narrowed_by_class(predicate: ColumnElement[bool], traffic_class: TrafficClass | None) -> ColumnElement[bool]:
+    """AND a read's own predicate with one traffic class's native selector; `None` is every class."""
+    return predicate if traffic_class is None else and_(predicate, traffic_class_predicate(traffic_class))
+
+
 def composed_predicate(
     scope: ComposedScope,
     *,
@@ -631,36 +635,10 @@ def composed_predicate(
     return terms[0] if len(terms) == 1 else and_(*terms)
 
 
-def _require_class_groupable_scope(scope: ComposedScope) -> None:
-    """Reject a scope the class split cannot label, loudly, and there are two such scopes.
-
-    A **class term** is the grouping key itself: pinning one and then grouping by it applies the
-    same predicate twice and reports three keys whose measured zeros mean *not asked* rather than
-    *nothing spent*.
-
-    A **dimension term naming a union class's dimension** collides on the residue. Every union class
-    is a key of this read, and each carries a portion on its own dimension; a scope term on that
-    same dimension carries another, over a different id set, into the one slot `partial` has for it.
-    `ComposedScope` refuses the same collision between a class *term* and a dimension term for the
-    same reason - here it is the key set rather than a term that occupies the dimension.
-    """
-    if scope.traffic_class is not None:
-        raise ValueError(
-            f"a scope grouped by traffic class must not pin one - drop the {scope.traffic_class.value} "
-            "term and read that class from the result"
-        )
-    if scope.dimension is not None and scope.dimension.dimension in set(UNION_CLASSES.values()):
-        raise ValueError(
-            f"the {scope.dimension.dimension.value} dimension is how a union class is resolved, so a "
-            "scope naming it cannot also be split by class - its residue and the class's would share "
-            "one partial slot"
-        )
-
-
 def _traffic_class_aggregates(resolved_ids: dict[TrafficClass, tuple[str, ...]]) -> tuple[Aggregate, ...]:
     """One `SUM(spend) FILTER (WHERE <class predicate>)` column per traffic class, in enum order.
 
-    **Shared by the three class-split reads so they cannot come to mean different things by "CLI".**
+    **Shared by the two class-split reads so they cannot come to mean different things by "CLI".**
     A window total and the chart drawn beside it are read by two different methods, and a filter
     list maintained twice is free to drift in one of them - which is the same disagreement between
     two surfaces that `traffic_class_predicate` exists to prevent, arriving one layer up.
@@ -803,11 +781,12 @@ def _grouped_dimensions_statement(
     return select(value, func.sum(combined.c.spend)).group_by(value)
 
 
-def _grouped_people_statement(
+def _grouped_people_statement(  # noqa: PLR0913 - one more independent narrowing
     period: TimeRange,
     holders: Sequence[PersonTotalHolder],
     access: AccessScope | None,
     report_filter: ReportFilter | None,
+    traffic_class: TrafficClass | None,
     *,
     projection: bool,
 ):
@@ -824,7 +803,8 @@ def _grouped_people_statement(
                 Row.attr_principal == any_(_text_array("person_aliases", tuple(dict.fromkeys(a for _, a in aliases)))),
             ),
         )
-    where = narrowed_by_access(narrowed_by_filter(candidates, report_filter), access)
+    eligible = narrowed_by_class(candidates, traffic_class)
+    where = narrowed_by_access(narrowed_by_filter(eligible, report_filter), access)
     shape = ReadShape(
         where,
         (Aggregate(label="spend"),),
@@ -998,13 +978,14 @@ class SpendLogsRepository:
         shape = ReadShape(narrowed_by_access(predicate_for_holder(holder), access), _SPEND)
         return await self._total(session, period, _id_free(shape))
 
-    async def sum_for_holders(
+    async def sum_for_holders(  # noqa: PLR0913 - one more independent narrowing
         self,
         session: AsyncSession,
         holders: Sequence[BudgetHolder],
         period: TimeRange,
         access: AccessScope | None = None,
         report_filter: ReportFilter | None = None,
+        traffic_class: TrafficClass | None = None,
     ) -> dict[BudgetHolder, Decimal]:
         """`SUM(spend)` per holder for a period, in one scan per chunk of the holders that could match.
 
@@ -1040,6 +1021,8 @@ class SpendLogsRepository:
         the dashboard asked about. Its `None` default is the budget answer too - a budget's consumption
         is not whatever share of it one dashboard's filter selected.
 
+        `traffic_class` takes no metric-store ids, so the read stays answerable from the hourly projection.
+
         **Past one chunk, a person holder whose identity no row of the period carries is answered zero
         without being priced.** A budget screen asks about every person with a budget and most spent
         nothing in the window, while each chunk's projected statement costs far more to build than one
@@ -1051,7 +1034,7 @@ class SpendLogsRepository:
         unique = list(dict.fromkeys(holders))
         people = [holder for holder in unique if isinstance(holder, PersonTotalHolder)]
         if self._postgres_grouped_reads and len(people) > 1 and len(people) == len(unique):
-            return await self._sum_person_totals(session, people, period, access, report_filter)
+            return await self._sum_person_totals(session, people, period, access, report_filter, traffic_class)
 
         totals: dict[BudgetHolder, Decimal] = {}
         if len(unique) > HOLDER_BATCH_SIZE and any(isinstance(holder, _PERSON_KEYED) for holder in unique):
@@ -1067,25 +1050,33 @@ class SpendLogsRepository:
             )
             # The disjunction narrows the scan to rows some holder in the chunk could claim. It
             # cannot move a single figure: every FILTER predicate implies it, so no row a filter
-            # would have counted is excluded by it. The boundary and the dashboard's filter beside it
-            # *can* move figures, and that is their purpose.
-            where = narrowed_by_access(narrowed_by_filter(or_(*predicates), report_filter), access)
+            # would have counted is excluded by it. The class, the boundary and the dashboard's filter
+            # beside it *can* move figures, and that is their purpose.
+            eligible = narrowed_by_class(or_(*predicates), traffic_class)
+            where = narrowed_by_access(narrowed_by_filter(eligible, report_filter), access)
             row = (await self._read(session, period, _id_free(ReadShape(where, aggregates)))).one()
             for holder, total in zip(chunk, row, strict=True):
                 totals[holder] = Decimal(total)
 
         return totals
 
-    async def _sum_person_totals(
+    async def _sum_person_totals(  # noqa: PLR0913 - one more independent narrowing
         self,
         session: AsyncSession,
         holders: Sequence[PersonTotalHolder],
         period: TimeRange,
         access: AccessScope | None,
         report_filter: ReportFilter | None,
+        traffic_class: TrafficClass | None,
     ) -> dict[BudgetHolder, Decimal]:
         statement = await asyncio.to_thread(
-            _grouped_people_statement, period, holders, access, report_filter, projection=self._projection
+            _grouped_people_statement,
+            period,
+            holders,
+            access,
+            report_filter,
+            traffic_class,
+            projection=self._projection,
         )
         result = await session.execute(statement)
         totals: dict[BudgetHolder, Decimal] = dict.fromkeys(holders, Decimal(0))
@@ -1680,42 +1671,6 @@ class SpendLogsRepository:
 
         resolved_ids = _union_of(dimension_ids, traffic_class_ids)
         return await self._total(session, period, shape, resolved_ids=resolved_ids)
-
-    async def sum_for_composed_scope_by_traffic_class(
-        self,
-        session: AsyncSession,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> dict[TrafficClass, Decimal]:
-        """`SUM(spend)` per traffic class **within a composed scope**, in one scan.
-
-        `sum_for_traffic_classes` with the scope's own predicate added to the range bound, and it
-        reuses that method's filter list rather than restating it: `_traffic_class_aggregates` is where each
-        class's definition lives, so a per-person split and the platform-wide split cannot come to
-        mean different things by "CLI". A `GROUP BY` is again impossible for the reason that method
-        gives - two of the four classes have no column to group on at all.
-
-        **Every class is keyed, including where the scope matches nothing.** A scope that can match no
-        row is a measured zero for each class rather than an absent mapping, on the same footing as
-        the single-figure read above: the caller asked about four series and must get four.
-        """
-        _require_class_groupable_scope(scope)
-        in_scope = composed_predicate(scope, dimension_ids=dimension_ids)
-        if in_scope is None:
-            return dict.fromkeys(TrafficClass, Decimal("0"))
-        classes = ids_by_class or {}
-
-        def shape(resolved: bool) -> ReadShape:
-            if resolved:
-                return ReadShape(in_scope, _traffic_class_aggregates(classes))
-            return ReadShape(_or_nothing(composed_predicate(scope)), _traffic_class_aggregates({}))
-
-        resolved_ids = _union_of(dimension_ids, *classes.values())
-        row = (await self._read(session, period, shape, resolved_ids=resolved_ids)).one()
-        return {cls: Decimal(row[index]) for index, cls in enumerate(TrafficClass)}
 
     async def count_executions_for_scope(
         self,

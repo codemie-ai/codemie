@@ -102,6 +102,7 @@ from codemie.service.spend.ledger import (
     ReportFilter,
     RequestCost,
     SpendLedger,
+    TrafficClassTerm,
     UsageSoFar,
     bucket_starts,
 )
@@ -308,19 +309,22 @@ class CutoverSpendLedger:
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> Mapping[BudgetHolder, SpendResult]:
         """The batch form, combined per holder.
 
         Each half is asked about the **whole** holder list, so every holder still appears; the union
         merge is what guarantees it even if one engine answered about fewer than it was asked.
 
-        `access` and `report_filter` reach both halves untouched, for the reason `consumed_for_holder`
-        gives for the boundary: a filter honoured on one side of `F` only would make a filtered row's
-        figure depend on where the window sat relative to the floor.
+        `access`, `report_filter` and `class_term` reach both halves untouched, for the reason
+        `consumed_for_holder` gives for the boundary: a filter honoured on one side of `F` only would make
+        a filtered row's figure depend on where the window sat relative to the floor.
         """
         return await self._per_key(
             period,
-            lambda ledger, half: ledger.consumed_for_holders(holders, half, access, report_filter=report_filter),
+            lambda ledger, half: ledger.consumed_for_holders(
+                holders, half, access, report_filter=report_filter, class_term=class_term
+            ),
         )
 
     async def aggregate(
@@ -509,27 +513,6 @@ class CutoverSpendLedger:
             period,
             lambda ledger, half: ledger.aggregate_composed(
                 half, scope, dimension_ids=dimension_ids, traffic_class_ids=traffic_class_ids
-            ),
-        )
-
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> Mapping[TrafficClass, SpendResult]:
-        """The same conjunction split per class, combined per class.
-
-        The scope's own qualifications ride on every class from each half, and the per-dimension merge
-        inside `combine_results` is what keeps a qualification raised by only one half from being
-        dropped because the other half's figure looked complete.
-        """
-        return await self._per_key(
-            period,
-            lambda ledger, half: ledger.aggregate_composed_by_traffic_class(
-                half, scope, dimension_ids=dimension_ids, ids_by_class=ids_by_class
             ),
         )
 

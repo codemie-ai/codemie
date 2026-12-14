@@ -47,6 +47,7 @@ from codemie.service.spend.ledger import (
     ReportFilter,
     RequestCost,
     SpendLedger,
+    TrafficClassTerm,
     UsageSoFar,
     bucket_starts,
 )
@@ -180,10 +181,12 @@ class _NoopSpendLedger:
         access: AccessScope | None = None,
         *,
         report_filter: ReportFilter | None = None,
+        class_term: TrafficClassTerm | None = None,
     ) -> dict[BudgetHolder, SpendResult]:
         # Every holder asked about gets an entry. An absent key would render as a blank rather
         # than as the unavailable state, which is the fabricated-nothing this ledger exists to
         # avoid. Neither access nor report_filter is applied, for the reason the single-holder read gives.
+        del class_term
         return {holder: SpendResult.no_figure(period) for holder in holders}
 
     async def aggregate(
@@ -287,19 +290,6 @@ class _NoopSpendLedger:
     ) -> SpendResult:
         # None of scope or dimension_ids or traffic_class_ids is applied - see consumed_for_holder.
         return SpendResult.no_figure(period)
-
-    async def aggregate_composed_by_traffic_class(
-        self,
-        period: TimeRange,
-        scope: ComposedScope,
-        *,
-        dimension_ids: tuple[str, ...] = (),
-        ids_by_class: dict[TrafficClass, tuple[str, ...]] | None = None,
-    ) -> dict[TrafficClass, SpendResult]:
-        # Every class gets an entry, for the same reason every holder does: an absent key renders as
-        # a blank rather than as the unavailable state. None of scope or dimension_ids or
-        # ids_by_class is applied - see consumed_for_holder.
-        return {traffic_class: SpendResult.no_figure(period) for traffic_class in TrafficClass}
 
     async def cost_for_request(self, *, run_id: str | None = None, request_id: str | None = None) -> RequestCost:
         # Not `pending`: pending promises an answer shortly and drives a retry, and there is no

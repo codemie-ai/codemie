@@ -38,12 +38,10 @@ from codemie.repository.spend_projection import read_statement
 from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.spend.coverage import SpendDimension, TimeRange
 from codemie.service.spend.ledger import (
-    ComposedScope,
     DimensionScope,
     PersonalHolder,
     ProjectHolder,
     ReportFilter,
-    UserTerm,
 )
 from codemie.service.spend.traffic_class import TrafficClass
 
@@ -171,13 +169,6 @@ PROJECTABLE_READS = {
 UNION_READS = {
     "workflow values": lambda repository, session: repository.sum_for_dimension_values(
         session, PERIOD, SpendDimension.WORKFLOW, {"wf-1": ("req-1",), "wf-2": ("req-2",)}
-    ),
-    "composed scope by class": lambda repository, session: repository.sum_for_composed_scope_by_traffic_class(
-        session,
-        PERIOD,
-        ComposedScope(user=UserTerm("u-1", None)),
-        dimension_ids=("req-1",),
-        ids_by_class={TrafficClass.ASSISTANT: ("req-2",)},
     ),
 }
 

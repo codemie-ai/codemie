@@ -57,9 +57,11 @@ from codemie.service.spend.ledger import (
     CopyMark,
     DimensionScope,
     LedgerUsage,
+    PersonTotalHolder,
     ReportFilter,
     RequestCost,
     SpendLedger,
+    TrafficClassTerm,
     UsageSoFar,
     UsageState,
     bucket_starts,
@@ -171,6 +173,13 @@ def _combined_groups(
 class SpendService:
     """The port's public face. Consumers depend on this, never on a ledger."""
 
+    def __init__(self, *, raise_on_failure: bool = False) -> None:
+        self._raise_on_failure = raise_on_failure
+
+    def raising_on_failure(self) -> SpendService:
+        """The same reads, with a ledger's error re-raised instead of degrading the figure."""
+        return SpendService(raise_on_failure=True)
+
     async def consumed_for_holder(
         self, holder: BudgetHolder, period: TimeRange, *, access: AccessScope | None = None
     ) -> SpendResult:
@@ -214,6 +223,7 @@ class SpendService:
         *,
         access: AccessScope | None = None,
         report_filter: ReportFilter | None = None,
+        traffic_class: TrafficClass | None = None,
     ) -> dict[BudgetHolder, SpendResult]:
         """`consumed_for_holder` for many holders - the read every list screen makes.
 
@@ -233,14 +243,24 @@ class SpendService:
         projects-spending table must carry because its rows were narrowed by it; a budget, a list
         screen or a member's spend must never be narrowed by what one dashboard happened to ask, so
         none of them names it. The port explains the default at length on `SpendLedger.consumed_for_holders`.
+
+        `traffic_class` raises `ValueError` for the assistant class, for holders other than person totals, and
+        beside `access` or `report_filter`.
         """
         unique = list(dict.fromkeys(holders))
+        class_term: TrafficClassTerm | None = None
+        if traffic_class is not None:
+            self._require_class_read_is_defined(unique, traffic_class, access, report_filter)
+            if not unique:
+                return {}
+            class_term = TrafficClassTerm(traffic_class, await self._class_ids(traffic_class, period))
+
         per_ledger = [
             await self._ask(
                 ledger,
                 "consumed_for_holders",
                 period,
-                ledger.consumed_for_holders(unique, period, access, report_filter=report_filter),
+                ledger.consumed_for_holders(unique, period, access, report_filter=report_filter, class_term=class_term),
                 lambda: {holder: SpendResult.no_figure(period) for holder in unique},
             )
             for ledger in _distinct_ledgers()
@@ -575,47 +595,6 @@ class SpendService:
         ]
         return combine_results(results, period)
 
-    async def aggregate_composed_by_traffic_class(
-        self, period: TimeRange, scope: ComposedScope
-    ) -> dict[TrafficClass, SpendResult]:
-        """A composed scope split per traffic class, across every call class.
-
-        The per-person, per-class figure a leaderboard needs, and the one shape neither existing read
-        has: the platform-wide class split takes no scope, and the holder reads take no class.
-
-        **No id parameters, deliberately**, for the reason `aggregate_composed` gives. The two union
-        classes' sets are fetched here once for the whole range, exactly as the platform-wide class
-        split fetches them.
-
-        Keyed on the closed `TrafficClass` enum rather than on what the ledgers returned, like the
-        platform-wide split: every class is known up front, so a class no ledger answered for is still
-        reported - as the unavailable state `combine_results` produces from no answers, never by being absent.
-        """
-        dimension_ids = await self._composed_dimension_ids(scope, period)
-        ids_by_class = {
-            traffic_class: await self._metric_store_ids(DimensionScope(dimension, None), period, None)
-            for traffic_class, dimension in UNION_CLASSES.items()
-        }
-
-        per_ledger = [
-            await self._ask(
-                ledger,
-                "aggregate_composed_by_traffic_class",
-                period,
-                ledger.aggregate_composed_by_traffic_class(
-                    period, scope, dimension_ids=dimension_ids, ids_by_class=ids_by_class
-                ),
-                lambda: {traffic_class: SpendResult.no_figure(period) for traffic_class in TrafficClass},
-            )
-            for ledger in _distinct_ledgers()
-        ]
-        return {
-            traffic_class: combine_results(
-                [answers[traffic_class] for answers in per_ledger if traffic_class in answers], period
-            )
-            for traffic_class in TrafficClass
-        }
-
     async def cost_for_request(
         self,
         *,
@@ -793,6 +772,8 @@ class SpendService:
         dashboard for tens of seconds. The duration and the slow-read WARNING name which read it was.
         A cancelled read is timed as `cancelled` and re-raised: nothing failed, so no failure is
         counted, and its duration must not inflate the failed series either.
+
+        `raise_on_failure` re-raises the original error once the failure is logged and counted.
         """
         over = f" over {period}" if period is not None else ""
         started = time.monotonic()
@@ -807,6 +788,8 @@ class SpendService:
         except Exception as error:
             message = f"spend_service: ledger {ledger.ledger_name} failed {read}{over}: {error}"
             record_read_failure(ledger.ledger_name, read, message, error)
+            if self._raise_on_failure:
+                raise
             return fallback() if callable(fallback) else fallback
         finally:
             elapsed = time.monotonic() - started
@@ -834,6 +817,20 @@ class SpendService:
         if scope.dimension is None:
             return ()
         return await self._metric_store_ids(scope.dimension, period, None)
+
+    @staticmethod
+    def _require_class_read_is_defined(
+        holders: Sequence[BudgetHolder],
+        traffic_class: TrafficClass,
+        access: AccessScope | None,
+        report_filter: ReportFilter | None,
+    ) -> None:
+        if traffic_class is TrafficClass.ASSISTANT:
+            raise ValueError("a holder read cannot be narrowed to the assistant class")
+        if not all(isinstance(holder, PersonTotalHolder) for holder in holders):
+            raise ValueError("a holder read narrowed to a class is defined for person totals only")
+        if access is not None or report_filter is not None:
+            raise ValueError("a holder read narrowed to a class takes neither an access scope nor a report filter")
 
     async def _class_ids(self, traffic_class: TrafficClass | None, period: TimeRange) -> tuple[str, ...]:
         """The union classes' id sets for a class term, whichever class the term names.

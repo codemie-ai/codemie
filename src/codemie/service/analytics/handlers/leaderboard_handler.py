@@ -42,6 +42,7 @@ from codemie.service.leaderboard.config import (
     VIEW_QUARTERLY,
     VIEW_TO_SNAPSHOT_TYPE,
 )
+from codemie.service.leaderboard.errors import describe_error, loggable_traceback
 
 
 def _snapshot_metadata(snapshot: LeaderboardSnapshot | None) -> dict:
@@ -614,6 +615,10 @@ class LeaderboardHandler:
         start = monotonic()
         snapshot_type = VIEW_TO_SNAPSHOT_TYPE.get(view, SNAPSHOT_TYPE_ROLLING)
         async with get_async_session() as session:
+            abandoned = await self._repository.fail_abandoned_snapshots(session)
+            await session.commit()
+            if abandoned:
+                logger.warning(f"Leaderboard marked {abandoned} abandoned snapshots as failed")
             running = await self._repository.get_latest_snapshot(session, status="running", snapshot_type=snapshot_type)
             if running:
                 raise ValidationException(
@@ -641,18 +646,20 @@ class LeaderboardHandler:
         from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
         from codemie.service.leaderboard.leaderboard_service import LeaderboardService
 
-        async with get_async_session() as session:
-            service = LeaderboardService(session, MetricsElasticRepository())
-            return await service.compute_for_view(
-                view=view,
-                period_days=period_days,
-                season_key=season_key,
-            )
+        service = LeaderboardService(get_async_session, MetricsElasticRepository())
+        return await service.compute_for_view(
+            view=view,
+            period_days=period_days,
+            season_key=season_key,
+        )
 
     @staticmethod
     def _computation_done_callback(task: asyncio.Task) -> None:
-        if task.exception():
-            logger.error(f"Background leaderboard computation failed: {task.exception()}", exc_info=True)
+        if error := task.exception():
+            logger.error(
+                f"Background leaderboard computation failed: {describe_error(error)}",
+                exc_info=loggable_traceback(error),
+            )
         else:
             logger.info(f"Background leaderboard computation completed: snapshot_id={task.result()}")
 

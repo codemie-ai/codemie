@@ -20,9 +20,13 @@ Supports rolling live snapshots plus archived monthly and quarterly seasons.
 
 from __future__ import annotations
 
+import asyncio
 from calendar import monthrange
+from collections.abc import Callable, Coroutine
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from codemie.configs import config, logger
 from codemie.repository.leaderboard_repository import leaderboard_repository
 from codemie.repository.metrics_elastic_repository import MetricsElasticRepository
-from codemie.rest_api.models.leaderboard import LeaderboardEntry
+from codemie.rest_api.models.leaderboard import LeaderboardEntry, LeaderboardSnapshot
 from codemie.service.leaderboard.collector import LeaderboardCollector
 from codemie.service.leaderboard.config import (
     RUN_TYPE_BACKFILL,
@@ -44,7 +48,10 @@ from codemie.service.leaderboard.config import (
     VIEW_QUARTERLY,
     leaderboard_settings,
 )
-from codemie.service.leaderboard.scorer import LeaderboardScorer
+from codemie.service.leaderboard.errors import describe_error, loggable_traceback
+from codemie.service.leaderboard.scorer import LeaderboardScorer, ScoredEntry
+
+_shielded_steps: set[asyncio.Task] = set()
 
 
 @dataclass(frozen=True)
@@ -78,15 +85,26 @@ def _days_inclusive(period_start: datetime, period_end: datetime) -> int:
     return (period_end.date() - period_start.date()).days + 1
 
 
+async def _run_shielded(step: Coroutine[Any, Any, None]) -> None:
+    """Await a step that finishes even when its caller is cancelled, however many times."""
+    task = asyncio.create_task(step)
+    _shielded_steps.add(task)
+    task.add_done_callback(_shielded_steps.discard)
+    await asyncio.shield(task)
+
+
 class LeaderboardService:
-    """Orchestrates leaderboard computation: collect -> score -> persist."""
+    """Orchestrates leaderboard computation: collect -> score -> persist.
+
+    Each database step runs in a short session of its own; none is open while metrics are collected and scored.
+    """
 
     def __init__(
         self,
-        session: AsyncSession,
+        session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
         es_repository: MetricsElasticRepository | None = None,
     ) -> None:
-        self._session = session
+        self._session_factory = session_factory
         self._es_repository = es_repository or MetricsElasticRepository()
         self._repository = leaderboard_repository
 
@@ -153,35 +171,36 @@ class LeaderboardService:
         raise ValueError(f"Unsupported leaderboard view={view}")
 
     async def compute_missing_archives(self) -> list[str]:
-        """Create missing seasonal archives for the latest closed month and quarter."""
+        """Create missing seasonal archives for the latest closed month and quarter, each on its own."""
         created_snapshot_ids: list[str] = []
-
-        monthly_spec = self._build_monthly_spec(None, RUN_TYPE_SCHEDULED)
-        if not await self._repository.season_snapshot_exists(
-            self._session,
-            monthly_spec.snapshot_type,
-            monthly_spec.season_key or "",
+        for spec in (
+            self._build_monthly_spec(None, RUN_TYPE_SCHEDULED),
+            self._build_quarterly_spec(None, RUN_TYPE_SCHEDULED),
         ):
-            created_snapshot_ids.append(await self._compute_final_snapshot(monthly_spec))
-
-        quarterly_spec = self._build_quarterly_spec(None, RUN_TYPE_SCHEDULED)
-        if not await self._repository.season_snapshot_exists(
-            self._session,
-            quarterly_spec.snapshot_type,
-            quarterly_spec.season_key or "",
-        ):
-            created_snapshot_ids.append(await self._compute_final_snapshot(quarterly_spec))
-
+            try:
+                if not await self._season_snapshot_exists(spec):
+                    created_snapshot_ids.append(await self._compute_final_snapshot(spec))
+            except Exception as exc:
+                logger.error(
+                    f"Leaderboard archive failed for type={spec.snapshot_type} season_key={spec.season_key}: "
+                    f"{describe_error(exc)}",
+                    exc_info=loggable_traceback(exc),
+                )
         return created_snapshot_ids
 
+    async def _season_snapshot_exists(self, spec: SnapshotSpec) -> bool:
+        async with self._session_factory() as session:
+            return await self._repository.season_snapshot_exists(session, spec.snapshot_type, spec.season_key or "")
+
     async def _compute_final_snapshot(self, spec: SnapshotSpec) -> str:
-        existing = await self._repository.get_snapshot_by_type_and_key(
-            self._session,
-            spec.snapshot_type,
-            spec.season_key or "",
-            status="completed",
-            final_only=True,
-        )
+        async with self._session_factory() as session:
+            existing = await self._repository.get_snapshot_by_type_and_key(
+                session,
+                spec.snapshot_type,
+                spec.season_key or "",
+                status="completed",
+                final_only=True,
+            )
         if existing:
             logger.info(
                 f"Leaderboard archive already exists for type={spec.snapshot_type} season_key={spec.season_key}: "
@@ -191,116 +210,168 @@ class LeaderboardService:
         return await self._compute_snapshot(spec)
 
     async def _compute_snapshot(self, spec: SnapshotSpec) -> str:
-        if spec.is_final:
-            comparison_snapshot = await self._repository.get_prior_snapshot_by_type(
-                self._session,
-                spec.snapshot_type,
-                before_period_start=spec.period_start,
-                is_final=True,
+        start = asyncio.create_task(self._start_snapshot(spec))
+        try:
+            snapshot_id = await asyncio.shield(start)
+            scored_entries = await self._collect_and_score(spec, snapshot_id)
+            await self._finish_snapshot(spec, snapshot_id, scored_entries)
+        except BaseException as exc:
+            await _run_shielded(self._fail_started_snapshot(start, exc))
+            raise
+        return snapshot_id
+
+    async def _start_snapshot(self, spec: SnapshotSpec) -> str:
+        async with self._session_factory() as session:
+            abandoned = await self._repository.fail_abandoned_snapshots(session)
+            comparison_snapshot = await self._find_comparison_snapshot(session, spec)
+            snapshot = await self._repository.create_snapshot(
+                session,
+                spec.period_start,
+                spec.period_end,
+                spec.period_days,
+                snapshot_type=spec.snapshot_type,
+                season_key=spec.season_key,
+                period_label=spec.period_label,
+                is_final=spec.is_final,
+                source_run_type=spec.source_run_type,
+                comparison_snapshot_id=comparison_snapshot.id if comparison_snapshot else None,
+                metadata={"view_label": spec.period_label},
             )
-        else:
-            # For rolling snapshots, windows overlap so period_end < period_start
-            # would skip the immediately previous snapshot. Instead, fetch the
-            # latest completed rolling snapshot (the current one is still "running").
-            comparison_snapshot = await self._repository.get_latest_snapshot_by_type(
-                self._session,
-                spec.snapshot_type,
-                status="completed",
-            )
-        snapshot = await self._repository.create_snapshot(
-            self._session,
-            spec.period_start,
-            spec.period_end,
-            spec.period_days,
-            snapshot_type=spec.snapshot_type,
-            season_key=spec.season_key,
-            period_label=spec.period_label,
-            is_final=spec.is_final,
-            source_run_type=spec.source_run_type,
-            comparison_snapshot_id=comparison_snapshot.id if comparison_snapshot else None,
-            metadata={"view_label": spec.period_label},
-        )
-        snapshot_id = snapshot.id
+            snapshot_id = snapshot.id
+            await session.commit()
+
+        if abandoned:
+            logger.warning(f"Leaderboard marked {abandoned} abandoned snapshots as failed")
         logger.info(
             f"Leaderboard computation started: snapshot_id={snapshot_id}, snapshot_type={spec.snapshot_type}, "
             f"season_key={spec.season_key}, period_start={spec.period_start.isoformat()}, "
             f"period_end={spec.period_end.isoformat()}"
         )
+        return snapshot_id
 
-        try:
-            collector = LeaderboardCollector(self._session, self._es_repository)
-            raw_metrics = await collector.collect(spec.period_start, spec.period_end)
-            logger.info(f"Leaderboard collected {len(raw_metrics)} user metrics for snapshot_id={snapshot_id}")
+    async def _find_comparison_snapshot(self, session: AsyncSession, spec: SnapshotSpec) -> LeaderboardSnapshot | None:
+        if spec.is_final:
+            return await self._repository.get_prior_snapshot_by_type(
+                session,
+                spec.snapshot_type,
+                before_period_start=spec.period_start,
+                is_final=True,
+            )
+        # For rolling snapshots, windows overlap so period_end < period_start
+        # would skip the immediately previous snapshot. Instead, fetch the
+        # latest completed rolling snapshot.
+        return await self._repository.get_latest_snapshot_by_type(session, spec.snapshot_type, status="completed")
 
-            scorer = LeaderboardScorer(leaderboard_settings)
-            scored_entries = scorer.score_all(raw_metrics)
-            logger.info(f"Leaderboard scored {len(scored_entries)} users for snapshot_id={snapshot_id}")
+    async def _collect_and_score(self, spec: SnapshotSpec, snapshot_id: str) -> list[ScoredEntry]:
+        collector = LeaderboardCollector(self._session_factory, self._es_repository)
+        raw_metrics = await collector.collect(spec.period_start, spec.period_end, spend_required=spec.is_final)
+        logger.info(f"Leaderboard collected {len(raw_metrics)} user metrics for snapshot_id={snapshot_id}")
 
-            now = _utcnow_naive()
-            entries = [
-                LeaderboardEntry(
-                    id=str(uuid4()),
-                    snapshot_id=snapshot_id,
-                    user_id=e.user_id,
-                    user_name=e.user_name,
-                    user_email=e.user_email,
-                    rank=e.rank,
-                    total_score=e.total_score,
-                    tier_name=e.tier_name,
-                    tier_level=e.tier_level,
-                    usage_intent=e.usage_intent,
-                    dimensions=[
-                        {
-                            "id": d.id,
-                            "label": d.label,
-                            "weight": d.weight,
-                            "score": round(d.score, 4),
-                            "components": d.components,
-                        }
-                        for d in e.dimensions
-                    ],
-                    summary_metrics=e.summary_metrics,
-                    projects=e.projects,
-                    date=now,
-                    update_date=now,
-                )
-                for e in scored_entries
-            ]
-            await self._repository.bulk_insert_entries(self._session, entries)
+        scored_entries = LeaderboardScorer(leaderboard_settings).score_all(raw_metrics)
+        logger.info(f"Leaderboard scored {len(scored_entries)} users for snapshot_id={snapshot_id}")
+        return scored_entries
 
-            await self._repository.update_snapshot_status(
-                self._session,
+    async def _finish_snapshot(self, spec: SnapshotSpec, snapshot_id: str, scored_entries: list[ScoredEntry]) -> None:
+        """Publish the entries together with `completed`; raises when the row was settled by someone else."""
+        entries = self._build_entries(snapshot_id, scored_entries)
+        async with self._session_factory() as session:
+            completed = await self._repository.update_snapshot_status(
+                session,
                 snapshot_id,
                 "completed",
-                total_users=len(scored_entries),
+                total_users=len(entries),
             )
-            await self._session.commit()
+            if not completed:
+                raise RuntimeError(f"Leaderboard snapshot {snapshot_id} is no longer running, its result is discarded")
+            await self._repository.bulk_insert_entries(session, entries)
+            await session.commit()
 
-            logger.info(
-                f"Leaderboard computation completed: snapshot_id={snapshot_id}, snapshot_type={spec.snapshot_type}, "
-                f"season_key={spec.season_key}, users={len(scored_entries)}"
+        logger.info(
+            f"Leaderboard computation completed: snapshot_id={snapshot_id}, snapshot_type={spec.snapshot_type}, "
+            f"season_key={spec.season_key}, users={len(entries)}"
+        )
+
+    async def _fail_started_snapshot(self, start: asyncio.Task[str], cause: BaseException) -> None:
+        """Fail the row that `start` inserted; a cancelled run gets here while that insert may still be committing."""
+        await asyncio.wait({start})
+        if start.cancelled():
+            return
+        if start_error := start.exception():
+            if start_error is not cause:
+                logger.error(
+                    f"Leaderboard computation failed to start: {describe_error(start_error)}",
+                    exc_info=loggable_traceback(start_error),
+                )
+            return
+        await self._fail_snapshot(start.result(), cause)
+
+    async def _fail_snapshot(self, snapshot_id: str, cause: BaseException) -> None:
+        """Mark a running snapshot failed; an error here is only logged, so that `cause` stays the one raised."""
+        error = describe_error(cause)
+        logger.error(
+            f"Leaderboard computation failed for snapshot_id={snapshot_id}: {error}", exc_info=loggable_traceback(cause)
+        )
+        try:
+            async with self._session_factory() as session:
+                failed = await self._repository.update_snapshot_status(session, snapshot_id, "failed", error=error)
+                await session.commit()
+            if not failed:
+                logger.warning(f"Leaderboard snapshot_id={snapshot_id} was already settled and keeps its status")
+        except Exception as commit_err:
+            logger.error(
+                f"Failed to mark snapshot as failed: {describe_error(commit_err)}",
+                exc_info=loggable_traceback(commit_err),
             )
-            return snapshot_id
 
-        except Exception as exc:
-            logger.error(f"Leaderboard computation failed for snapshot_id={snapshot_id}: {exc}", exc_info=True)
-            try:
-                await self._repository.update_snapshot_status(self._session, snapshot_id, "failed", error=str(exc))
-                await self._session.commit()
-            except Exception as commit_err:
-                logger.error(f"Failed to mark snapshot as failed: {commit_err}", exc_info=True)
-            raise
+    @staticmethod
+    def _build_entries(snapshot_id: str, scored_entries: list[ScoredEntry]) -> list[LeaderboardEntry]:
+        now = _utcnow_naive()
+        return [
+            LeaderboardEntry(
+                id=str(uuid4()),
+                snapshot_id=snapshot_id,
+                user_id=e.user_id,
+                user_name=e.user_name,
+                user_email=e.user_email,
+                rank=e.rank,
+                total_score=e.total_score,
+                tier_name=e.tier_name,
+                tier_level=e.tier_level,
+                usage_intent=e.usage_intent,
+                dimensions=[
+                    {
+                        "id": d.id,
+                        "label": d.label,
+                        "weight": d.weight,
+                        "score": round(d.score, 4),
+                        "components": d.components,
+                    }
+                    for d in e.dimensions
+                ],
+                summary_metrics=e.summary_metrics,
+                projects=e.projects,
+                date=now,
+                update_date=now,
+            )
+            for e in scored_entries
+        ]
 
     async def _cleanup_rolling_snapshots(self, current_snapshot_id: str) -> None:
-        deleted = await self._repository.delete_old_snapshots(
-            self._session,
-            snapshot_type=SNAPSHOT_TYPE_ROLLING,
-            keep_count=config.LEADERBOARD_KEEP_ROLLING_SNAPSHOTS,
-            current_snapshot_id=current_snapshot_id,
-            final_only=False,
-        )
+        """Delete old rolling snapshots; a failure is only logged, since the current snapshot is already saved."""
+        try:
+            async with self._session_factory() as session:
+                deleted = await self._repository.delete_old_snapshots(
+                    session,
+                    snapshot_type=SNAPSHOT_TYPE_ROLLING,
+                    keep_count=config.LEADERBOARD_KEEP_ROLLING_SNAPSHOTS,
+                    current_snapshot_id=current_snapshot_id,
+                    final_only=False,
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.error(f"Leaderboard cleanup failed: {describe_error(exc)}", exc_info=loggable_traceback(exc))
+            return
         if deleted:
-            await self._session.commit()
             logger.info(f"Leaderboard cleanup: deleted {deleted} old rolling snapshots")
 
     def _build_monthly_spec(self, season_key: str | None, source_run_type: str) -> SnapshotSpec:

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The composed scope's two reads, held to the rules a wrong implementation satisfies silently.
+"""The composed scope's read, held to the rules a wrong implementation satisfies silently.
 
 **The failure a conjunction has that no single-term read has is that a dropped term is invisible.**
 Every wrong answer here is *larger* than the right one and looks entirely plausible: drop the class
@@ -21,9 +21,9 @@ drop the project term and their spend everywhere is reported as their spend in o
 absent term as a filter, or a matches-nothing term as an absent one, and the figure is either the
 whole table or empty. No figure-level assertion can tell any of those from the truth, so the terms
 are pinned as **compiled SQL** in `tests/codemie/repository/test_spend_logs_repository.py`, beside
-the holder predicates they are composed from, and this file pins what the two reads *do* with them.
+the holder predicates they are composed from, and this file pins what the read *does* with them.
 
-The other failures pinned here are the four standing rules the two grouped reads already obey, and
+The other failures pinned here are the standing rules the grouped reads already obey, and
 one invariant that exists only **between** reads: **a composed scope carrying exactly one term must
 answer exactly what that term's own read answers.** That is what makes this an extension of the port
 rather than a second source of spend truth, and it is pinned three times - once per term that has a
@@ -48,7 +48,7 @@ from codemie.service.spend.ledger import ComposedScope, DimensionScope, PersonTo
 from codemie.service.spend.ledger_registry import _NoopSpendLedger
 from codemie.service.spend.routing import LLMCallClass
 from codemie.service.spend.spend_service import SpendService
-from codemie.service.spend.traffic_class import UNION_CLASSES, TrafficClass, traffic_class_predicate
+from codemie.service.spend.traffic_class import UNION_CLASSES, TrafficClass
 
 PERIOD = TimeRange(datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 9, 1, tzinfo=timezone.utc))
 MID_PERIOD = datetime(2026, 8, 15, tzinfo=timezone.utc)
@@ -75,24 +75,19 @@ def sql(clause) -> str:
 
 
 class _CapturingSession:
-    """Records each statement and answers it with a row as wide as its own column list."""
+    """Records each statement and answers it with one money total."""
 
-    def __init__(self, value: Decimal = Decimal("0"), values: list | None = None) -> None:
+    def __init__(self, value: Decimal = Decimal("0")) -> None:
         self._value = value
-        self._values = values
         self.statements: list = []
 
     async def execute(self, statement):
         self.statements.append(statement)
-        width = len(statement.selected_columns)
-        row = tuple(self._values[:width]) if self._values is not None else tuple([self._value] * width)
+        value = self._value
 
         class _Result:
-            def one(self_inner):
-                return row
-
             def scalar_one(self_inner):
-                return row[0]
+                return value
 
         return _Result()
 
@@ -133,61 +128,6 @@ class TestTheComposedTotalIsOneScanOverOneConjunction:
         assert session.statements == []
 
 
-class TestTheComposedClassSplitIsOneScanOverTheClosedFilterList:
-    @pytest.mark.asyncio
-    async def test_every_class_gets_its_own_filtered_aggregate_over_one_scan(self) -> None:
-        session = _CapturingSession(values=[Decimal("1"), Decimal("2"), Decimal("3"), Decimal("4")])
-
-        totals = await SpendLogsRepository().sum_for_composed_scope_by_traffic_class(
-            session, PERIOD, ComposedScope(user=USER)
-        )
-
-        assert len(session.statements) == 1
-        assert sql(session.statements[0]).count("FILTER (WHERE") == len(TrafficClass)
-        assert totals == dict(zip(TrafficClass, [Decimal("1"), Decimal("2"), Decimal("3"), Decimal("4")], strict=True))
-
-    @pytest.mark.asyncio
-    async def test_its_class_filters_are_the_platform_wide_splits_own_filters(self) -> None:
-        """The SQL half of the drift guarantee for the class split, so it survives someone inlining
-        `_traffic_class_aggregates`: a per-person split and the platform-wide split must not come to mean
-        different things by "CLI"."""
-        ids = {TrafficClass.ASSISTANT: ("req-1",), TrafficClass.DATASOURCE: ("req-2",)}
-
-        scoped_session = _CapturingSession()
-        await SpendLogsRepository().sum_for_composed_scope_by_traffic_class(
-            scoped_session, PERIOD, ComposedScope(user=USER), ids_by_class=ids
-        )
-        platform_session = _CapturingSession()
-        await SpendLogsRepository().sum_for_traffic_classes(platform_session, PERIOD, ids)
-
-        scoped, platform = sql(scoped_session.statements[0]), sql(platform_session.statements[0])
-        for traffic_class in TrafficClass:
-            one_class = sql(traffic_class_predicate(traffic_class, ids.get(traffic_class, ())))
-            assert f"FILTER (WHERE {one_class})" in scoped, traffic_class
-            assert f"FILTER (WHERE {one_class})" in platform, traffic_class
-
-    @pytest.mark.asyncio
-    async def test_the_scope_narrows_the_scan_beside_the_period(self) -> None:
-        session = _CapturingSession()
-        await SpendLogsRepository().sum_for_composed_scope_by_traffic_class(
-            session, PERIOD, ComposedScope(user=USER, project="acme")
-        )
-
-        rendered = sql(session.statements[0])
-        assert f"attr_user_id = '{USER_ID}'" in rendered
-        assert "attr_project = 'acme'" in rendered
-
-    @pytest.mark.asyncio
-    async def test_a_scope_that_can_match_nothing_is_four_measured_zeros_and_costs_no_query(self) -> None:
-        session = _CapturingSession(Decimal("999"))
-        scope = ComposedScope(user=USER, dimension=DimensionScope(SpendDimension.CONVERSATION, "conv-1"))
-
-        totals = await SpendLogsRepository().sum_for_composed_scope_by_traffic_class(session, PERIOD, scope)
-
-        assert totals == dict.fromkeys(TrafficClass, Decimal("0"))
-        assert session.statements == []
-
-
 # ---------------------------------------------------------------------------
 # The ledger adapter
 # ---------------------------------------------------------------------------
@@ -206,7 +146,6 @@ class _StubRepository:
         self._residue = residue or (Decimal("0"), 0)
         self._project_residue = project_residue or (Decimal("0"), 0)
         self.composed_reads = 0
-        self.class_reads = 0
         self.residue_calls: list[tuple[SpendDimension, tuple[str, ...]]] = []
         self.unclassified_calls: list[tuple[tuple[str, ...], object, object]] = []
         self.project_residue_calls = 0
@@ -218,13 +157,6 @@ class _StubRepository:
         self.range_seen = period
         self.ids_seen = dimension_ids
         return self._total
-
-    async def sum_for_composed_scope_by_traffic_class(
-        self, session, period, scope, *, dimension_ids=(), ids_by_class=None
-    ):
-        self.class_reads += 1
-        self.range_seen = period
-        return {cls: self._by_class.get(cls, Decimal("0")) for cls in TrafficClass}
 
     async def sum_for_holder(self, session, holder, period, access=None):
         """The person-total read, answering from the same number the composed read does."""
@@ -294,50 +226,6 @@ class TestTheFloorIsAppliedOnceForTheWholeRange:
 
         assert result.unavailable == TimeRange(PERIOD.start, MID_PERIOD)
         assert repository.range_seen == TimeRange(MID_PERIOD, PERIOD.end)
-
-    @pytest.mark.asyncio
-    async def test_a_rejected_range_yields_no_figure_for_every_class_and_never_a_zero(self) -> None:
-        below_floor = LedgerCoverage(coverage_floor=datetime(2026, 10, 1, tzinfo=timezone.utc), ready=True)
-        led, repository = ledger(coverage=below_floor)
-
-        result = await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert set(result) == set(TrafficClass)
-        assert all(entry.figure is None for entry in result.values())
-        assert all(entry.unavailable == PERIOD for entry in result.values())
-        assert repository.class_reads == 0
-
-    @pytest.mark.asyncio
-    async def test_a_sub_floor_range_carries_zeros_plus_one_range_wide_flag_on_every_class(self) -> None:
-        """Applied once for the range and never per class - a class is not a time interval, so a
-        per-class flag would name an absence no floor describes."""
-        led, _ = ledger(coverage=LedgerCoverage(coverage_floor=MID_PERIOD, ready=True))
-
-        result = await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert all(entry.figure == Decimal("0") for entry in result.values())
-        assert {entry.unavailable for entry in result.values()} == {TimeRange(PERIOD.start, MID_PERIOD)}
-
-
-class TestEveryClassIsPresent:
-    @pytest.mark.asyncio
-    async def test_a_class_the_scope_holds_nothing_for_is_a_measured_zero_beside_a_class_that_does(self) -> None:
-        """A class silently absent reads downstream as a missing series rather than an empty one."""
-        led, _ = ledger(by_class={TrafficClass.CLI: Decimal("3.75")})
-
-        result = await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert set(result) == set(TrafficClass)
-        assert result[TrafficClass.CLI].figure == Decimal("3.75")
-        assert result[TrafficClass.WORKFLOW].figure == Decimal("0")
-        assert result[TrafficClass.WORKFLOW].unavailable is None, "a measured zero carries no absence"
-
-    @pytest.mark.asyncio
-    async def test_one_scan_answers_the_whole_split(self) -> None:
-        led, repository = ledger()
-        await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert repository.class_reads == 1
 
 
 class TestEveryTermsQualificationReachesTheCaller:
@@ -450,61 +338,6 @@ class TestEveryTermsQualificationReachesTheCaller:
         assert not result.partial
 
 
-class TestTheClassSplitCarriesBothKindsOfLabel:
-    @pytest.mark.asyncio
-    async def test_the_scopes_own_label_rides_on_every_class(self) -> None:
-        """It qualifies the row set every class is drawn from: the same unresolvable alias set
-        applies whichever class a row landed in."""
-        led, _ = ledger(project_residue=(Decimal("1"), 1))
-
-        result = await led.aggregate_composed_by_traffic_class(
-            PERIOD, ComposedScope(user=UNBRIDGED_USER, project="acme")
-        )
-
-        for traffic_class, entry in result.items():
-            assert SpendDimension.IDENTITY_BRIDGE in entry.partial, traffic_class
-            assert SpendDimension.PROJECT in entry.partial, traffic_class
-
-    @pytest.mark.asyncio
-    async def test_every_class_carries_the_one_residue_beside_the_scopes_own_label(self) -> None:
-        """The two are different absences over different row sets. Merged into one entry, a residue
-        would claim the scope was complete, or a scope label would claim the split was."""
-        led, _ = ledger(residue=(Decimal("2"), 2), project_residue=(Decimal("1"), 1))
-
-        result = await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(project="acme"))
-
-        for traffic_class, entry in result.items():
-            assert entry.partial[SpendDimension.TRAFFIC_CLASS] == Portion(spend=Decimal("2"), rows=2), traffic_class
-            assert SpendDimension.PROJECT in entry.partial, traffic_class
-
-    @pytest.mark.asyncio
-    async def test_the_residue_is_read_once_for_the_whole_split_and_not_once_per_class(self) -> None:
-        """The rows it names belong to no series, so there is nothing per class to read."""
-        led, repository = ledger(residue=(Decimal("2"), 2))
-        await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert len(repository.unclassified_calls) == 1
-
-    @pytest.mark.asyncio
-    async def test_the_residue_is_read_against_the_assistant_classes_id_set(self) -> None:
-        """The only class the metric store resolves ids for, and a resolved row is not unclassified -
-        so a read that ignored the set would name rows the assistant series already claims."""
-        led, repository = ledger(residue=(Decimal("1"), 1))
-
-        await led.aggregate_composed_by_traffic_class(
-            PERIOD, ComposedScope(user=USER), ids_by_class={TrafficClass.ASSISTANT: ("req-a",)}
-        )
-
-        assert repository.unclassified_calls == [(("req-a",), None, None)]
-
-    @pytest.mark.asyncio
-    async def test_a_class_absent_from_the_id_mapping_is_read_with_no_ids_rather_than_no_filter(self) -> None:
-        led, repository = ledger(residue=(Decimal("1"), 1))
-        await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert repository.unclassified_calls == [((), None, None)]
-
-
 class TestAComposedScopeWithOneTermCannotDriftFromThatTermsOwnRead:
     """The assertion that matters most: one question asked two ways gives one answer.
 
@@ -566,17 +399,6 @@ class TestAComposedScopeWithOneTermCannotDriftFromThatTermsOwnRead:
         assert composed.unavailable == split.unavailable
         # Pinned as a literal too, so the equality cannot be satisfied by both sides being zero.
         assert composed.figure == by_class[traffic_class]
-
-    @pytest.mark.asyncio
-    async def test_both_grains_are_read_over_the_same_admitted_range(self) -> None:
-        """Both floors resolve to one interval, so neither grain sums a range the other excluded."""
-        led, repository = ledger(coverage=LedgerCoverage(coverage_floor=MID_PERIOD, ready=True))
-
-        await led.aggregate_composed(PERIOD, ComposedScope(user=USER))
-        total_range = repository.range_seen
-        await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert repository.range_seen == total_range == TimeRange(MID_PERIOD, PERIOD.end)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("term", [WORKFLOW_TERM, ASSISTANT_TERM])
@@ -699,27 +521,11 @@ class TestTheDefaultLedgerAnswersOnlyAScopeItCanExpressWholly:
         assert result.figure is None
         assert result.unavailable == PERIOD
 
-    @pytest.mark.asyncio
-    async def test_the_class_split_reports_no_figure_for_every_class_without_a_query(self) -> None:
-        """Narrowing the rows does not give this store a traffic-class vocabulary."""
-        led = DefaultSpendLedger([LLMCallClass.CHAT], repository=_NeverAsked())
-        result = await led.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert set(result) == set(TrafficClass)
-        assert all(entry.figure is None for entry in result.values())
-
 
 class TestTheNoopLedgerReportsUnavailableRatherThanZero:
     @pytest.mark.asyncio
     async def test_the_total(self) -> None:
         assert (await _NoopSpendLedger().aggregate_composed(PERIOD, ComposedScope(user=USER))).figure is None
-
-    @pytest.mark.asyncio
-    async def test_every_class(self) -> None:
-        result = await _NoopSpendLedger().aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert set(result) == set(TrafficClass)
-        assert all(entry.figure is None for entry in result.values())
 
 
 # ---------------------------------------------------------------------------
@@ -734,7 +540,6 @@ class _StubLedger:
         self.calls = 0
         self.dimension_ids_seen: list[tuple[str, ...]] = []
         self.class_ids_seen: list[tuple[str, ...]] = []
-        self.ids_by_class_seen: list[dict] = []
 
     async def aggregate_composed(self, period, scope, *, dimension_ids=(), traffic_class_ids=()):
         self.calls += 1
@@ -742,27 +547,16 @@ class _StubLedger:
         self.class_ids_seen.append(traffic_class_ids)
         return SpendResult(figure=self._figure)
 
-    async def aggregate_composed_by_traffic_class(self, period, scope, *, dimension_ids=(), ids_by_class=None):
-        self.calls += 1
-        self.dimension_ids_seen.append(dimension_ids)
-        self.ids_by_class_seen.append(ids_by_class)
-        return {cls: SpendResult(figure=self._figure) for cls in TrafficClass}
-
 
 def registry(mapping):
     return patch("codemie.service.spend.spend_service.ledgers_by_call_class", return_value=mapping)
 
 
 class TestTheFacadeResolvesTheIdSetsItselfAndCombinesOnce:
-    def test_neither_composed_method_admits_a_caller_supplied_id_set(self) -> None:
+    def test_the_composed_method_admits_no_caller_supplied_id_set(self) -> None:
         """A consumer able to narrow a term's selector is how two surfaces come to answer one window
         differently - the freedom this port exists to remove, so it is pinned as a signature."""
         assert list(inspect.signature(SpendService.aggregate_composed).parameters) == ["self", "period", "scope"]
-        assert list(inspect.signature(SpendService.aggregate_composed_by_traffic_class).parameters) == [
-            "self",
-            "period",
-            "scope",
-        ]
 
     @pytest.mark.asyncio
     async def test_two_ledgers_answers_are_summed(self) -> None:
@@ -817,37 +611,6 @@ class TestTheFacadeResolvesTheIdSetsItselfAndCombinesOnce:
 
         assert resolve.await_args.args[0] == DimensionScope(SpendDimension.ASSISTANT, None)
         assert led.class_ids_seen == [("req-1",)]
-
-    @pytest.mark.asyncio
-    async def test_the_class_split_resolves_every_union_class_once_for_the_range(self) -> None:
-        led = _StubLedger(Decimal("2"))
-        with registry({LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led}):
-            with patch.object(SpendService, "_metric_store_ids", return_value=("req-1",)) as resolve:
-                result = await SERVICE.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert resolve.call_count == len(UNION_CLASSES)
-        assert led.ids_by_class_seen == [dict.fromkeys(UNION_CLASSES, ("req-1",))]
-        assert set(result) == set(TrafficClass)
-
-    @pytest.mark.asyncio
-    async def test_a_class_no_ledger_answered_for_is_reported_unavailable_rather_than_absent(self) -> None:
-        """The key set is the closed enum: a class no ledger answered for is still reported."""
-
-        class _DropsOneClass(_StubLedger):
-            async def aggregate_composed_by_traffic_class(self, period, scope, *, dimension_ids=(), ids_by_class=None):
-                answers = await super().aggregate_composed_by_traffic_class(
-                    period, scope, dimension_ids=dimension_ids, ids_by_class=ids_by_class
-                )
-                return {cls: entry for cls, entry in answers.items() if cls is not TrafficClass.DATASOURCE}
-
-        led = _DropsOneClass(Decimal("5"))
-        with registry({LLMCallClass.CHAT: led, LLMCallClass.EMBEDDINGS: led}):
-            with patch.object(SpendService, "_metric_store_ids", return_value=()):
-                result = await SERVICE.aggregate_composed_by_traffic_class(PERIOD, ComposedScope(user=USER))
-
-        assert set(result) == set(TrafficClass)
-        assert result[TrafficClass.DATASOURCE].figure is None
-        assert result[TrafficClass.DATASOURCE].unavailable == PERIOD
 
     @pytest.mark.asyncio
     async def test_a_metric_store_failure_degrades_the_figure_and_never_fails_it(self) -> None:

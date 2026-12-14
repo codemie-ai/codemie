@@ -25,11 +25,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from codemie.enterprise.litellm.spend_ledger import SpendLogsLedger
 from codemie.repository.spend_logs_repository import (
     SpendLogsRepository,
     may_hold_rows,
@@ -37,7 +39,9 @@ from codemie.repository.spend_logs_repository import (
     within,
 )
 from codemie.service.budget.budget_enums import BudgetCategory
-from codemie.service.spend.coverage import SpendDimension, TimeRange
+from codemie.service.spend.coverage import LedgerCoverage, Portion, SpendDimension, TimeRange
+from codemie.service.spend.default_ledger import MONEY_FIELD, DefaultSpendLedger
+from codemie.service.spend.identity_bridge import identity_bridge_portion
 from codemie.service.spend.ledger import (
     HOLDER_BATCH_SIZE,
     PersonalHolder,
@@ -45,8 +49,13 @@ from codemie.service.spend.ledger import (
     ProjectHolder,
     ProjectMemberHolder,
     ReportFilter,
+    TrafficClassTerm,
     UserTerm,
 )
+from codemie.service.spend.legacy_ledger import LEGACY_MONEY_METRICS
+from codemie.service.spend.routing import LLMCallClass
+from codemie.service.spend.traffic_class import TrafficClass, traffic_class_predicate
+from tests.codemie.service.spend.test_default_ledger import MID_PERIOD, _RowSetMetrics
 
 PERIOD = TimeRange(datetime(2026, 8, 1, tzinfo=timezone.utc), datetime(2026, 9, 1, tzinfo=timezone.utc))
 USER = "aaaaaaaa-1111-1111-1111-111111111111"
@@ -361,3 +370,276 @@ class TestTheDefaultLedgerBatch:
         await empty.consumed_for_holders([holder], PERIOD, report_filter=ReportFilter())
 
         assert unfiltered_repo.bodies[0]["query"] == empty_repo.bodies[0]["query"]
+
+
+class TestATrafficClassNarrowsTheHolderStatement:
+    """One person and several people are priced by different statements, and both must be narrowed."""
+
+    @staticmethod
+    async def _grouped(**narrowing) -> str:
+        session = AsyncMock()
+        session.execute.return_value = []
+        people = [PersonTotalHolder(USER, frozenset({"alice"})), PersonTotalHolder("bob", None)]
+        await SpendLogsRepository(postgres_grouped_reads=True).sum_for_holders(session, people, PERIOD, **narrowing)
+        session.execute.assert_awaited_once()
+        return sql(session.execute.call_args.args[0])
+
+    @staticmethod
+    async def _single(**narrowing) -> str:
+        session = _CapturingSession()
+        person = PersonTotalHolder(USER, frozenset({"alice"}))
+        await SpendLogsRepository(postgres_grouped_reads=True).sum_for_holders(session, [person], PERIOD, **narrowing)
+        (statement,) = session.statements
+        return sql(statement)
+
+    @pytest.mark.asyncio
+    async def test_class_narrows_the_grouped_statement(self) -> None:
+        narrowed = await self._grouped(traffic_class=TrafficClass.CLI)
+
+        assert "WITH ORDINALITY" in narrowed
+        assert narrowed.count(f"({sql(traffic_class_predicate(TrafficClass.CLI))})") == 1
+
+    @pytest.mark.asyncio
+    async def test_class_narrows_the_statement_of_one_person(self) -> None:
+        narrowed = await self._single(traffic_class=TrafficClass.CLI)
+
+        assert "FILTER (WHERE" in narrowed
+        assert narrowed.count(f"({sql(traffic_class_predicate(TrafficClass.CLI))})") == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", ["_grouped", "_single"])
+    async def test_the_class_conjunct_is_all_that_a_class_adds(self, read) -> None:
+        statement = getattr(self, read)
+        conjunct = f" AND ({sql(traffic_class_predicate(TrafficClass.CLI))})"
+
+        without_a_class = await statement()
+
+        assert "codemie_origin" not in without_a_class
+        assert (await statement(traffic_class=TrafficClass.CLI)).replace(conjunct, "") == without_a_class
+
+    @pytest.mark.asyncio
+    async def test_a_class_keeps_the_hourly_projection_usable(self) -> None:
+        session = AsyncMock()
+        session.execute.return_value = []
+        people = [PersonTotalHolder(USER, frozenset({"alice"})), PersonTotalHolder("bob", None)]
+
+        await SpendLogsRepository(projection=True, postgres_grouped_reads=True).sum_for_holders(
+            session, people, PERIOD, traffic_class=TrafficClass.CLI
+        )
+
+        rendered = sql(session.execute.call_args.args[0])
+        assert "litellm_spend_hourly.codemie_origin = ANY (ARRAY['cli'])" in rendered
+        assert "litellm_spend_logs" not in rendered
+
+
+class _HolderRepository:
+    """Prices every holder the same and records the class and the residue each read was asked for."""
+
+    def __init__(self) -> None:
+        self.money_reads: list[tuple[TimeRange, TrafficClass | None]] = []
+        self.residue_reads: list[tuple[TimeRange, tuple[str, ...]]] = []
+        self.sessions: list[Any] = []
+
+    async def sum_for_holders(self, session, holders, period, access=None, report_filter=None, traffic_class=None):
+        self.sessions.append(session)
+        self.money_reads.append((period, traffic_class))
+        return {holder: Decimal("4") for holder in holders}
+
+    async def unclassified_residue(self, session, period, resolved_ids, access=None, report_filter=None):
+        self.sessions.append(session)
+        self.residue_reads.append((period, resolved_ids))
+        return Decimal("2.5"), 3
+
+
+class _Session:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+
+class TestTheSpendLogsLedgerQualifiesAClassBatch:
+    """The rows no class claims are missing from a class figure, so the batch names them on every person."""
+
+    PEOPLE = (PersonTotalHolder(USER, frozenset({"alice"})), PersonTotalHolder("bob", frozenset()))
+    UNCLASSIFIED = Portion(spend=Decimal("2.5"), rows=3)
+
+    @staticmethod
+    def _ledger(floor: datetime = datetime(2026, 1, 1, tzinfo=timezone.utc)):
+        repository = _HolderRepository()
+        coverage = LedgerCoverage(coverage_floor=floor, ready=True)
+        return SpendLogsLedger(coverage, session_factory=_Session, repository=repository), repository
+
+    @pytest.mark.asyncio
+    async def test_one_residue_read_qualifies_every_person(self) -> None:
+        ledger, repository = self._ledger()
+
+        results = await ledger.consumed_for_holders(
+            self.PEOPLE, PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI, ("run-1", "run-2"))
+        )
+
+        assert repository.money_reads == [(PERIOD, TrafficClass.CLI)]
+        assert repository.residue_reads == [(PERIOD, ("run-1", "run-2"))]
+        assert repository.sessions[0] is repository.sessions[1]
+        for person in self.PEOPLE:
+            assert results[person].figure == Decimal("4")
+            assert results[person].partial == {SpendDimension.TRAFFIC_CLASS: self.UNCLASSIFIED}
+
+    @pytest.mark.asyncio
+    async def test_without_a_class_no_residue_is_read_or_named(self) -> None:
+        ledger, repository = self._ledger()
+
+        results = await ledger.consumed_for_holders(self.PEOPLE, PERIOD)
+
+        assert repository.money_reads == [(PERIOD, None)]
+        assert repository.residue_reads == []
+        assert all(result.is_exact for result in results.values())
+
+    @pytest.mark.asyncio
+    async def test_an_unresolved_person_keeps_the_bridge_label_beside_the_residue(self) -> None:
+        ledger, _ = self._ledger()
+        unresolved = PersonTotalHolder("carol", None)
+
+        results = await ledger.consumed_for_holders([unresolved], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
+
+        assert results[unresolved].partial == {
+            SpendDimension.IDENTITY_BRIDGE: identity_bridge_portion(),
+            SpendDimension.TRAFFIC_CLASS: self.UNCLASSIFIED,
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_period_below_the_floor_gives_no_figure_and_costs_no_query(self) -> None:
+        ledger, repository = self._ledger(floor=datetime(2026, 10, 1, tzinfo=timezone.utc))
+
+        results = await ledger.consumed_for_holders(self.PEOPLE, PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
+
+        assert [results[person].figure for person in self.PEOPLE] == [None, None]
+        assert [results[person].unavailable for person in self.PEOPLE] == [PERIOD, PERIOD]
+        assert repository.money_reads == [] and repository.residue_reads == []
+
+    @pytest.mark.asyncio
+    async def test_a_crossing_period_reads_the_admitted_part_and_keeps_its_flag(self) -> None:
+        ledger, repository = self._ledger(floor=MID_PERIOD)
+
+        results = await ledger.consumed_for_holders(self.PEOPLE, PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
+
+        admitted = TimeRange(MID_PERIOD, PERIOD.end)
+        assert repository.money_reads == [(admitted, TrafficClass.CLI)]
+        assert repository.residue_reads == [(admitted, ())]
+        for person in self.PEOPLE:
+            assert results[person].figure == Decimal("4")
+            assert results[person].unavailable == TimeRange(PERIOD.start, MID_PERIOD)
+
+
+class TestTheDefaultLedgerNarrowsAClassBatch:
+    """The metric store has a word for one class only, and reads it only where the money is its to report."""
+
+    PERSON = PersonTotalHolder(USER, frozenset({"alice@example.com"}))
+
+    @staticmethod
+    def _ledger(rows: list[dict[str, Any]] | None = None, metric_names: frozenset[str] | None = LEGACY_MONEY_METRICS):
+        store = _RowSetMetrics(rows or [])
+        return DefaultSpendLedger(LLMCallClass, store, metric_names=metric_names), store
+
+    @staticmethod
+    def _row(money: str | None, *, cli: bool = True, **identity: str) -> dict[str, Any]:
+        row = {
+            "metric_name.keyword": "codemie_litellm_proxy_usage",
+            "@timestamp": MID_PERIOD,
+            "attributes.cli_request": cli,
+            **{f"attributes.{name}.keyword": value for name, value in identity.items()},
+        }
+        return row if money is None else {**row, MONEY_FIELD: Decimal(money)}
+
+    @pytest.mark.asyncio
+    async def test_the_cli_clauses_narrow_the_outer_query_and_each_bucket_matches_one_person(self) -> None:
+        ledger, store = self._ledger()
+
+        await ledger.consumed_for_holders([self.PERSON], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
+
+        (body,) = store.bodies
+        names, bounds, *narrowing = body["query"]["bool"]["filter"]
+        assert "terms" in names and "range" in bounds
+        assert narrowing == [
+            {"term": {"metric_name.keyword": "codemie_litellm_proxy_usage"}},
+            {"term": {"attributes.cli_request": True}},
+        ]
+        assert body["aggs"]["holders"]["filters"]["filters"] == {
+            "holder_0": {
+                "bool": {
+                    "filter": [
+                        {
+                            "bool": {
+                                "should": [
+                                    {"term": {"attributes.user_id.keyword": USER}},
+                                    {"terms": {"attributes.user_email.keyword": ["alice@example.com"]}},
+                                ],
+                                "minimum_should_match": 1,
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_figure_is_the_persons_cli_money_by_id_or_alias(self) -> None:
+        ledger, _ = self._ledger(
+            [
+                self._row("3", user_id=USER),
+                self._row("4", user_email="alice@example.com"),
+                self._row("5", user_id=USER, cli=False),
+                self._row("99", user_id="bob"),
+            ]
+        )
+
+        results = await ledger.consumed_for_holders(
+            [self.PERSON], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI)
+        )
+
+        assert results[self.PERSON].figure == Decimal("7")
+        assert results[self.PERSON].is_exact
+
+    @pytest.mark.asyncio
+    async def test_250_people_cost_three_searches(self) -> None:
+        people = [_person(PersonTotalHolder, index) for index in range(250)]
+        ledger, store = self._ledger()
+
+        results = await ledger.consumed_for_holders(people, PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI))
+
+        assert len(store.bodies) == 3
+        assert set(results) == set(people)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("traffic_class", [TrafficClass.WORKFLOW, TrafficClass.ASSISTANT, TrafficClass.DATASOURCE])
+    async def test_a_class_the_store_has_no_word_for_gives_no_figure_and_costs_no_search(self, traffic_class) -> None:
+        ledger, store = self._ledger([self._row("3", user_id=USER)])
+
+        results = await ledger.consumed_for_holders([self.PERSON], PERIOD, class_term=TrafficClassTerm(traffic_class))
+
+        assert results[self.PERSON].figure is None
+        assert results[self.PERSON].unavailable == PERIOD
+        assert store.bodies == []
+
+    @pytest.mark.asyncio
+    async def test_cli_money_outside_the_name_set_gives_no_figure_and_costs_no_search(self) -> None:
+        ledger, store = self._ledger([self._row("3", user_id=USER)], metric_names=None)
+
+        results = await ledger.consumed_for_holders(
+            [self.PERSON], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI)
+        )
+
+        assert results[self.PERSON].figure is None
+        assert store.bodies == []
+
+    @pytest.mark.asyncio
+    async def test_cli_documents_without_a_cost_give_no_figure_rather_than_a_zero(self) -> None:
+        ledger, _ = self._ledger([self._row(None, user_id=USER)])
+
+        results = await ledger.consumed_for_holders(
+            [self.PERSON], PERIOD, class_term=TrafficClassTerm(TrafficClass.CLI)
+        )
+
+        assert results[self.PERSON].figure is None
+        assert results[self.PERSON].unavailable == PERIOD
