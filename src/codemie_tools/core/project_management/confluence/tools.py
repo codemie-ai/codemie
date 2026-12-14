@@ -29,6 +29,7 @@ from codemie_tools.core.project_management.confluence.models import ConfluenceCo
 from codemie_tools.core.project_management.confluence.tools_vars import GENERIC_CONFLUENCE_TOOL
 from codemie_tools.core.project_management.confluence.utils import (
     validate_creds,
+    validate_url,
     prepare_page_payload,
     parse_payload_params,
 )
@@ -106,13 +107,17 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
     def is_safe(self, args: dict) -> bool:
         return self._http_method_is_safe(args)
 
-    def _create_client(self) -> Confluence:
+    def _create_client(self, url_only: bool = False) -> Confluence:
         # OAuth-backed (Atlassian 3LO) settings authenticate with a per-user Bearer token against
         # https://api.atlassian.com/ex/confluence/{cloudId}; PAT settings keep the existing basic auth.
+        # url_only: the Integrations test keeps the origin/main check (URL only), so it is not blocked by token rules.
         if self.config.auth_type == "oauth":
             access_token, base_url = self._resolve_oauth()
             confluence = Confluence(url=base_url, token=access_token, cloud=True)
-            validate_creds(confluence)
+            if url_only:
+                validate_url(confluence)
+            else:
+                validate_creds(confluence, oauth=True)
             return confluence
 
         confluence = Confluence(
@@ -122,7 +127,15 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
             password=self.config.token if self.config.cloud else None,
             cloud=self.config.cloud,
         )
-        validate_creds(confluence)
+        if url_only:
+            validate_url(confluence)
+        else:
+            validate_creds(
+                confluence,
+                cloud=self.config.cloud,
+                token=self.config.token,
+                username=self.config.username,
+            )
         return confluence
 
     def _resolve_oauth(self) -> tuple[str, str]:
@@ -196,7 +209,7 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
         return response.text
 
     def _healthcheck(self):
-        confluence = self._create_client()
+        confluence = self._create_client(url_only=True)
         response = confluence.request(method="GET", path=CONFLUENCE_TEST_URL, params={}, advanced_mode=True)
         if response.status_code != 200:
             raise AssertionError(CONFLUENCE_ERROR_MSG)

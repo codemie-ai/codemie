@@ -1,0 +1,14 @@
+{
+  "decision": "approve",
+  "rationale": "No blocking findings: the edge-case lens raised two candidates, both dismissed (the empty-URL constructor path does not raise in the installed atlassian client; the test-naming note is below the emission floor), recorded in code-review-dismissed.local.md. Acceptance did not run because no spec was supplied and blind/verification-gap are outside the balanced profile, so confidence is low; the standards audit ran with no coverage gap, with 0 deferred and 0 advisory.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "2 subjects in range 00a6a69f3b..HEAD both match the documented EPMCDME-####: Description format"},
+    {"kind": "code-quality", "status": "pass", "notes": "Changed hunks in confluence/tools.py and utils.py use explicit types with PEP 604 unions; no Optional or bare list/dict annotations; changes stay in the Confluence module."},
+    {"kind": "security", "status": "na", "notes": "No security-practices guide in this repo and caller said not to assess it; no concrete security defect in changed hunks (no credential values logged or echoed)."}
+  ],
+  "findings": [],
+  "deferred": []
+}

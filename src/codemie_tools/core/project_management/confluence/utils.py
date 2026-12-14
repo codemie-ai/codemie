@@ -31,10 +31,27 @@ except ModuleNotFoundError:
 logger = logging.getLogger(__name__)
 
 
-def validate_creds(confluence: Confluence):
+def validate_url(confluence: Confluence) -> None:
+    """URL-only check (the origin/main behaviour); used by the Integrations test, which must stay unchanged."""
     if confluence.url is None or confluence.url == "":
         logger.error("Confluence URL is required. Seems there no Confluence credentials provided.")
         raise ToolException("Confluence URL is required. You should provide Confluence credentials in 'Integrations'.")
+
+
+def validate_creds(
+    confluence: Confluence,
+    *,
+    oauth: bool = False,
+    cloud: bool = False,  # noqa: ARG001  # kept: callers pass it; the credential checks that used it are gone
+    token: str | None = None,
+    username: str | None = None,
+) -> None:
+    if confluence.url is None or confluence.url == "":
+        # Credentials configured: the URL is the only thing missing, so say that. Nothing configured: say both.
+        if oauth or token or username:
+            validate_url(confluence)
+        logger.error("Confluence URL and credentials are missing. Seems there no Confluence credentials provided.")
+        raise ToolException("Confluence URL and credentials are missing. You should provide them in 'Integrations'.")
 
 
 def prepare_page_payload(payload: dict) -> dict:

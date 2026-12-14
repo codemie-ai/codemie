@@ -19,32 +19,101 @@ from langchain_core.tools import ToolException
 
 from codemie_tools.core.project_management.confluence.utils import (
     validate_creds,
+    validate_url,
     prepare_page_payload,
     parse_payload_params,
 )
 
 
+# Both URL and credentials absent (combined message).
+URL_MISSING_MSG = "Confluence URL and credentials are missing. You should provide them in 'Integrations'."
+# URL absent while credentials are configured, and the origin/main URL check (validate_url).
+URL_ONLY_MSG = "Confluence URL is required. You should provide Confluence credentials in 'Integrations'."
+
+
+def _confluence(url="https://confluence.example.com"):
+    confluence_mock = MagicMock()
+    confluence_mock.url = url
+    return confluence_mock
+
+
 class TestValidateConfluenceCreds:
     def test_valid_creds(self):
-        confluence_mock = MagicMock()
-        confluence_mock.url = "https://confluence.example.com"
-
         # This should not raise an exception
-        validate_creds(confluence_mock)
+        validate_creds(_confluence(), token="tok")
 
     def test_empty_url(self):
-        confluence_mock = MagicMock()
-        confluence_mock.url = ""
-
-        with pytest.raises(ToolException, match="Confluence URL is required"):
-            validate_creds(confluence_mock)
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=""), token="tok")
+        assert str(exc.value) == URL_ONLY_MSG
 
     def test_none_url(self):
-        confluence_mock = MagicMock()
-        confluence_mock.url = None
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=None), token="tok")
+        assert str(exc.value) == URL_ONLY_MSG
 
-        with pytest.raises(ToolException, match="Confluence URL is required"):
-            validate_creds(confluence_mock)
+    def test_empty_url_with_username_only_gets_url_message(self):
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=""), cloud=True, token=None, username="user@example.com")
+        assert str(exc.value) == URL_ONLY_MSG
+
+    def test_empty_url_without_any_credentials_gets_combined_message(self):
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=""), token=None)
+        assert str(exc.value) == URL_MISSING_MSG
+
+    def test_url_checked_before_token(self):
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=""), token="")
+        assert str(exc.value) == URL_MISSING_MSG
+
+    def test_empty_token_does_not_raise_for_anonymous_read(self):
+        # Integrations with only a URL (anonymous-read Confluence) must still be usable.
+        validate_creds(_confluence(), token="")
+
+    def test_none_token_does_not_raise_for_anonymous_read(self):
+        validate_creds(_confluence(), token=None)
+
+    def test_cloud_empty_username_does_not_raise(self):
+        validate_creds(_confluence(), cloud=True, token="tok", username="")
+
+    def test_cloud_none_username_does_not_raise(self):
+        validate_creds(_confluence(), cloud=True, token="tok", username=None)
+
+    def test_oauth_empty_token_does_not_raise(self):
+        validate_creds(_confluence(), oauth=True, token="")
+
+    def test_oauth_empty_username_does_not_raise(self):
+        validate_creds(_confluence(), oauth=True, cloud=True, token="tok", username="")
+
+    def test_oauth_still_requires_url(self):
+        with pytest.raises(ToolException) as exc:
+            validate_creds(_confluence(url=""), oauth=True)
+        assert str(exc.value) == URL_ONLY_MSG
+
+
+class TestValidateUrl:
+    """validate_url is the origin/main URL-only check, used by the Integrations test."""
+
+    def test_valid_url_passes_without_credentials(self):
+        validate_url(_confluence())  # no token, no username: URL check only
+
+    def test_empty_url_raises_origin_main_message(self):
+        with pytest.raises(ToolException) as exc:
+            validate_url(_confluence(url=""))
+        assert str(exc.value) == URL_ONLY_MSG
+
+    def test_none_url_raises_origin_main_message(self):
+        with pytest.raises(ToolException) as exc:
+            validate_url(_confluence(url=None))
+        assert str(exc.value) == URL_ONLY_MSG
+
+    def test_pat_without_username_does_not_raise(self):
+        validate_creds(_confluence(), cloud=False, token="tok", username=None)
+
+    def test_cloud_pat_token_passed_explicitly_does_not_raise(self):
+        # Cloud PAT: the token argument carries the credential (config.token), so no token-missing error
+        validate_creds(_confluence(), cloud=True, token="tok", username="user@example.com")
 
 
 class TestPreparePagePayload:

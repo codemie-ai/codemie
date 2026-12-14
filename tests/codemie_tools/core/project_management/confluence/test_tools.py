@@ -15,6 +15,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.tools import ToolException
 
 from codemie.configs import config
 from codemie_tools.core.project_management.confluence.tools import GenericConfluenceTool, CONFLUENCE_TEST_URL
@@ -55,7 +56,12 @@ class TestGenericConfluenceTool:
             password=None,
             cloud=confluence_config.cloud,
         )
-        mock_validate_creds.assert_called_once_with(mock_confluence_instance)
+        mock_validate_creds.assert_called_once_with(
+            mock_confluence_instance,
+            cloud=confluence_config.cloud,
+            token=confluence_config.token,
+            username=confluence_config.username,
+        )
         mock_confluence_instance.request.assert_called_once()
         assert "HTTP: GET/rest/api/content/12345 -> 200OK" in response
 
@@ -396,3 +402,77 @@ def markdownify_text(html: str) -> str:
     from markdownify import markdownify
 
     return markdownify(html, heading_style="ATX")
+
+
+URL_ONLY_MSG = "Confluence URL is required. You should provide Confluence credentials in 'Integrations'."
+URL_AND_CREDS_MSG = "Confluence URL and credentials are missing. You should provide them in 'Integrations'."
+
+
+class TestConfluenceHealthcheckAndPerformValidation:
+    """The Integrations test (_healthcheck) keeps the origin/main URL-only check; _perform checks credentials."""
+
+    @staticmethod
+    def _config(**overrides):
+        from codemie_tools.core.project_management.confluence.models import ConfluenceConfig
+
+        values = {"url": "https://confluence.example.com", "token": "abc123", "username": "testuser", "cloud": False}
+        values.update(overrides)
+        return ConfluenceConfig(**values)
+
+    @staticmethod
+    def _client(mock_confluence_class):
+        """Each Confluence(...) call returns a client whose url is the one passed in, and whose GET succeeds."""
+        created = []
+
+        def build(**kwargs):
+            instance = MagicMock()
+            instance.url = kwargs.get("url")
+            instance.request.return_value = MagicMock(status_code=200, text='{"type": "known", "username": "testuser"}')
+            created.append(instance)
+            return instance
+
+        mock_confluence_class.side_effect = build
+        return created
+
+    @patch('codemie_tools.core.project_management.confluence.tools.Confluence')
+    def test_healthcheck_empty_url_raises_origin_main_url_message(self, mock_confluence_class):
+        created = self._client(mock_confluence_class)
+        tool = GenericConfluenceTool(config=self._config(url=""))
+
+        with pytest.raises(ToolException) as exc:
+            tool._healthcheck()
+
+        assert str(exc.value) == URL_ONLY_MSG
+        created[0].request.assert_not_called()
+
+    @patch('codemie_tools.core.project_management.confluence.tools.Confluence')
+    def test_healthcheck_with_url_and_empty_token_proceeds_to_connectivity_check(self, mock_confluence_class):
+        # origin/main behaviour: the token is not checked locally; the request decides.
+        created = self._client(mock_confluence_class)
+        tool = GenericConfluenceTool(config=self._config(token=""))
+
+        tool._healthcheck()
+
+        created[0].request.assert_called_once_with(
+            method="GET", path=CONFLUENCE_TEST_URL, params={}, advanced_mode=True
+        )
+
+    @patch('codemie_tools.core.project_management.confluence.tools.Confluence')
+    def test_perform_empty_url_and_no_credentials_raises_combined_message(self, mock_confluence_class):
+        self._client(mock_confluence_class)
+        tool = GenericConfluenceTool(config=self._config(url="", token="", username=""))
+
+        with pytest.raises(ToolException) as exc:
+            tool._perform("GET", "/rest/api/content/1", "", False)
+
+        assert str(exc.value) == URL_AND_CREDS_MSG
+
+    @patch('codemie_tools.core.project_management.confluence.tools.Confluence')
+    def test_perform_empty_url_with_credentials_raises_url_message(self, mock_confluence_class):
+        self._client(mock_confluence_class)
+        tool = GenericConfluenceTool(config=self._config(url=""))
+
+        with pytest.raises(ToolException) as exc:
+            tool._perform("GET", "/rest/api/content/1", "", False)
+
+        assert str(exc.value) == URL_ONLY_MSG
