@@ -88,6 +88,8 @@ class FileConfig(BaseModel):
         default=1800,
         description="Seconds to wait for a file parse in the shared pool; values <= 0 mean no limit",
     )
+    # Extra extensions rejected on upload; MP4 is always rejected on top of this list (see rest_api/models/index.py).
+    excluded_extensions: list[str] = Field(default_factory=list)
 
 
 class AzureDevOpsWikiConfig(BaseModel):

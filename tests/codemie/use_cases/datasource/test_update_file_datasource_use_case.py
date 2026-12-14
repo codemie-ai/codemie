@@ -68,6 +68,67 @@ def _patch_ability():
 
 
 # ---------------------------------------------------------------------------
+# Retained files under the extension policy (real service, stored index mocked)
+# ---------------------------------------------------------------------------
+
+
+class TestExecuteRetainedExcludedFiles:
+    """An update must not save a datasource that keeps a file the upload policy forbids."""
+
+    @pytest.fixture
+    def real_use_case(self):
+        from codemie.service.datasource.file_datasource_service import FileDatasourceService
+
+        service = MagicMock(wraps=FileDatasourceService)
+        stored = MagicMock()
+        stored.uploaded_files = ["doc.pdf", "clip.mp4"]
+        service.find_or_raise.return_value = stored
+        return UpdateFileDatasourceUseCase(service=service), service
+
+    def _assert_nothing_written(self, service):
+        service.update_metadata_only.assert_not_called()
+        service.upload_and_prepare_files.assert_not_called()
+
+    def test_metadata_only_update_keeping_stored_mp4_is_rejected(self, real_use_case, mock_request, mock_user):
+        use_case, service = real_use_case
+        mock_request.uploaded_files = None  # omitted: everything stored is retained
+        mock_request.description = "new description"
+
+        with patch(_PROCESSOR_PATH) as processor, pytest.raises(ExtendedHTTPException) as exc_info:
+            use_case.execute(mock_request, mock_user, BackgroundTasks(), "req-uuid")
+
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert "clip.mp4" in exc_info.value.details
+        self._assert_nothing_written(service)
+        processor.assert_not_called()
+
+    def test_explicit_retained_list_with_mp4_is_rejected(self, real_use_case, mock_request, mock_user):
+        use_case, service = real_use_case
+        mock_request.uploaded_files = '["doc.pdf", "clip.mp4"]'
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            use_case.execute(mock_request, mock_user, BackgroundTasks(), "req-uuid")
+
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        self._assert_nothing_written(service)
+
+    def test_update_succeeds_once_the_mp4_is_removed(self, real_use_case, mock_request, mock_user):
+        use_case, service = real_use_case
+        mock_request.uploaded_files = '["doc.pdf"]'
+        service.validate_project_change.return_value = None
+        service.upload_and_prepare_files.return_value = MagicMock(
+            all_files_paths=[], new_files_paths=[], uploaded_files=["doc.pdf"]
+        )
+        processor = MagicMock(started_message="Indexing has started")
+
+        with patch(_PROCESSOR_PATH, return_value=processor):
+            result = use_case.execute(mock_request, mock_user, BackgroundTasks(), "req-uuid")
+
+        assert result.message == "Indexing has started"
+        service.upload_and_prepare_files.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
 # Metadata-only path (no file changes)
 # ---------------------------------------------------------------------------
 

@@ -1,0 +1,198 @@
+diff --git a/src/codemie/rest_api/models/index.py b/src/codemie/rest_api/models/index.py
+index 86fe97387..e0a7e9ebb 100644
+--- a/src/codemie/rest_api/models/index.py
++++ b/src/codemie/rest_api/models/index.py
+@@ -1622,6 +1622,42 @@ class UpdateKnowledgeBaseFilesRequest(BaseModel):
+     guardrail_assignments: Optional[List[GuardrailAssignmentItem]] = None
+ 
+ 
++class IndexKnowledgeBaseDisallowedFileTypes(Enum):
++    MP4 = 'mp4'
++
++    @classmethod
++    def values(cls):
++        return [item.value for item in cls]
++
++
++def validate_files_not_disallowed(files):
++    """Reject the whole request when any new file has a disallowed extension."""
++    if files is None:
++        return files
++    disallowed = IndexKnowledgeBaseDisallowedFileTypes.values()
++    offending = [
++        (f.filename, get_file_extension(f.filename or ""))
++        for f in files
++        if get_file_extension(f.filename or "") in disallowed
++    ]
++    if offending:
++        names = ", ".join(name for name, _ in offending)
++        extensions = ", ".join(f".{ext}" for ext in sorted({ext for _, ext in offending}))
++        raise RequestValidationError(
++            [
++                {
++                    "loc": ["files"],
++                    "msg": (
++                        f"Unsupported file type: {names}. Files with extension {extensions} cannot be indexed. "
++                        "Remove them and try again."
++                    ),
++                    "type": "value_error",
++                }
++            ]
++        )
++    return files
++
++
+ class UpdateKnowledgeBaseFileRequest(BaseModel):
+     """Form-based request for PUT /index/knowledge_base/file.
+ 
+@@ -1688,6 +1724,11 @@ class UpdateKnowledgeBaseFileRequest(BaseModel):
+                 )
+         return files
+ 
++    @field_validator("files")
++    @classmethod
++    def validate_files_extensions(cls, files: Optional[List[UploadFile]]) -> Optional[List[UploadFile]]:
++        return validate_files_not_disallowed(files)
++
+ 
+ class UpdateKnowledgeBaseConfluenceRequest(CronExpressionValidatorMixin, BaseModel):
+     name: str = Field(min_length=1, max_length=500)
+@@ -1930,6 +1971,10 @@ class IndexKnowledgeBaseFileRequest(IndexKnowledgeBaseRequest):
+ 
+         return files
+ 
++    @field_validator("files")
++    def validate_files_extensions(cls, files):
++        return validate_files_not_disallowed(files)
++
+ 
+ class GetIndexInfoIDResponse(BaseModel):
+     id: str
+diff --git a/tests/codemie/rest_api/models/test_index_models.py b/tests/codemie/rest_api/models/test_index_models.py
+index a428ca901..76ab79fa4 100644
+--- a/tests/codemie/rest_api/models/test_index_models.py
++++ b/tests/codemie/rest_api/models/test_index_models.py
+@@ -20,6 +20,7 @@ from pydantic import ValidationError
+ 
+ from codemie.configs import config
+ from codemie.rest_api.models.index import (
++    IndexKnowledgeBaseDisallowedFileTypes,
+     IndexKnowledgeBaseFileTypes,
+     IndexKnowledgeBaseFileRequest,
+     IndexKnowledgeBaseRequest,
+@@ -56,6 +57,83 @@ class TestIndexKnowledgeBaseFileTypes:
+             'vsdx',
+         ]
+ 
++    def test_disallowed_types_disjoint_from_allowed(self):
++        assert set(IndexKnowledgeBaseDisallowedFileTypes.values()).isdisjoint(set(IndexKnowledgeBaseFileTypes.values()))
++
++
++def _mk_file(filename, size=1024):
++    f = MagicMock(spec=UploadFile)
++    f.size = size
++    f.filename = filename
++    return f
++
++
++def _msg(names, exts):
++    return (
++        f"Unsupported file type: {names}. Files with extension {exts} cannot be indexed. " "Remove them and try again."
++    )
++
++
++_BASE_ATTRS = {
++    IndexKnowledgeBaseFileRequest: {
++        'name': 'test_name',
++        'project_name': 'test_project_name',
++        'description': 'test_description',
++        'project_space_visible': True,
++        'user': None,
++    },
++    UpdateKnowledgeBaseFileRequest: {'name': 'test_name', 'project_name': 'test_project_name'},
++}
++_REQUESTS = [IndexKnowledgeBaseFileRequest, UpdateKnowledgeBaseFileRequest]
++
++
++@pytest.mark.parametrize("request_cls", _REQUESTS)
++class TestDisallowedExtensions:
++    @pytest.mark.parametrize("filename", ["clip.mp4", "CLIP.MP4", "a.b.mp4"])
++    def test_mp4_rejected(self, request_cls, filename):
++        with pytest.raises(RequestValidationError) as exc_info:
++            request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file(filename)])
++
++        assert exc_info.value.errors()[0]["msg"] == _msg(filename, ".mp4")
++
++    @pytest.mark.parametrize("filename", [".mp4", "clip.mp4.txt", None, ""])
++    def test_not_mp4_accepted(self, request_cls, filename):
++        assert request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file(filename)])
++
++    def test_mixed_lists_only_mp4_names(self, request_cls):
++        files = [_mk_file("one.mp4"), _mk_file("doc.pdf"), _mk_file("two.mp4")]
++        with pytest.raises(RequestValidationError) as exc_info:
++            request_cls(**_BASE_ATTRS[request_cls], files=files)
++
++        assert exc_info.value.errors()[0]["msg"] == _msg("one.mp4, two.mp4", ".mp4")
++
++    def test_distinct_extensions_listed_once(self, request_cls):
++        files = [_mk_file("a.mp4"), _mk_file("b.MP4")]
++        with pytest.raises(RequestValidationError) as exc_info:
++            request_cls(**_BASE_ATTRS[request_cls], files=files)
++
++        assert exc_info.value.errors()[0]["msg"] == _msg("a.mp4, b.MP4", ".mp4")
++
++    def test_oversize_mp4_yields_size_error(self, request_cls):
++        big = _mk_file("clip.mp4", size=config.FILES_STORAGE_MAX_UPLOAD_SIZE + 1)
++        with pytest.raises(RequestValidationError) as exc_info:
++            request_cls(**_BASE_ATTRS[request_cls], files=[big])
++
++        assert "File too large" in exc_info.value.errors()[0]["msg"]
++
++
++class TestUpdateRequestDisallowedExtensions:
++    def test_files_none_accepted(self):
++        assert UpdateKnowledgeBaseFileRequest(**_BASE_ATTRS[UpdateKnowledgeBaseFileRequest], files=None)
++
++    def test_uploaded_files_not_checked(self):
++        request = UpdateKnowledgeBaseFileRequest(
++            **_BASE_ATTRS[UpdateKnowledgeBaseFileRequest],
++            uploaded_files='["old.mp4"]',
++            files=[_mk_file("new.txt")],
++        )
++        assert request
++
+ 
+ class TestIndexKnowledgeBaseFileRequest:
+     @pytest.fixture
+@@ -175,6 +253,7 @@ class TestUpdateKnowledgeBaseFileRequest:
+         mock_files = [MagicMock(spec=UploadFile) for _ in range(10)]
+         for f in mock_files:
+             f.size = 1024
++            f.filename = 'test_file.txt'
+ 
+         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
+ 
+@@ -189,6 +268,7 @@ class TestUpdateKnowledgeBaseFileRequest:
+         mock_files = [MagicMock(spec=UploadFile) for _ in range(20)]
+         for f in mock_files:
+             f.size = 1024
++            f.filename = 'test_file.txt'
+ 
+         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
+ 
+@@ -197,6 +277,7 @@ class TestUpdateKnowledgeBaseFileRequest:
+         mock_files = [MagicMock(spec=UploadFile) for _ in range(2)]
+         for f in mock_files:
+             f.size = 1024
++            f.filename = 'test_file.txt'
+ 
+         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
+ 
+@@ -205,6 +286,7 @@ class TestUpdateKnowledgeBaseFileRequest:
+         mock_files = [MagicMock(spec=UploadFile) for _ in range(3)]
+         for f in mock_files:
+             f.size = 1024
++            f.filename = 'test_file.txt'
+ 
+         with pytest.raises(RequestValidationError) as exc_info:
+             UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)

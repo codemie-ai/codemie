@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-10-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 9,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Single request-model validation change in rest_api/models/index.py, self-contained within one component." },
+    { "dimension": "technical_risk", "reason": "Established extension-validation pattern using get_file_extension; low-risk input validation, rollback trivial, covered by new model tests." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

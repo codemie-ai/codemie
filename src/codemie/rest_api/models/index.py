@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Literal, Optional, List, ClassVar, Dict
 from typing_extensions import Annotated
 from uuid import uuid4
@@ -30,7 +30,7 @@ from pydantic import computed_field, model_validator, BaseModel, Field, field_va
 from codemie.configs import logger, config
 from codemie.core.ability import Ability, Owned, Action
 from codemie.core.models import CreatedByUser, GitRepo, KnowledgeBase, TokensUsage, sanitize_es_index_name
-from codemie.datasource.datasources_config import CONFLUENCE_CONFIG, STORAGE_CONFIG
+from codemie.datasource.datasources_config import CONFLUENCE_CONFIG, FILE_CONFIG, STORAGE_CONFIG
 from codemie.core.utils import get_file_extension, format_file_size
 from codemie.rest_api.models.base import BaseModelWithSQLSupport, PydanticType
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity
@@ -1882,6 +1882,53 @@ class UpdateKnowledgeBaseFilesRequest(BaseModel):
     guardrail_assignments: Optional[List[GuardrailAssignmentItem]] = None
 
 
+# Always rejected, whatever file_loader.excluded_extensions holds: video cannot be indexed, so no config may allow it.
+_BASELINE_EXCLUDED_FILE_EXTENSIONS = frozenset({"mp4"})
+
+
+def _excluded_file_extensions() -> set[str]:
+    """Baseline exclusions plus the normalised (lowercase, no leading dot) file_loader.excluded_extensions."""
+    configured = FILE_CONFIG.excluded_extensions
+    if not isinstance(configured, list | tuple | set):
+        return set(_BASELINE_EXCLUDED_FILE_EXTENSIONS)
+    return _BASELINE_EXCLUDED_FILE_EXTENSIONS | {
+        e.strip().lower().lstrip(".") for e in configured if isinstance(e, str) and e.strip().lstrip(".")
+    }
+
+
+def excluded_filenames(names: Iterable[str | None]) -> list[tuple[str | None, str]]:
+    """``(name, extension)`` of every name whose extension is excluded in file_loader config.
+
+    Shared by the upload validator and the update check on retained files, so both apply one policy.
+    """
+    disallowed = _excluded_file_extensions()
+    # Strip surrounding whitespace so 'clip.mp4 ' cannot dodge the extension check
+    return [
+        (name, get_file_extension((name or "").strip()))
+        for name in names
+        if get_file_extension((name or "").strip()).lower() in disallowed
+    ]
+
+
+def excluded_extensions_message(offending: list[tuple[str | None, str]]) -> str:
+    """User-facing text for the names returned by :func:`excluded_filenames`."""
+    names = ", ".join(str(name) for name, _ in offending)
+    extensions = ", ".join(f".{ext}" for ext in sorted({ext for _, ext in offending}))
+    return f"Files with extension {extensions} are not supported and cannot be indexed: {names}."
+
+
+def validate_files_not_disallowed(files):
+    """Reject the whole request when any new file has an extension excluded in file_loader config."""
+    if files is None:
+        return files
+    offending = excluded_filenames(f.filename for f in files)
+    if offending:
+        raise RequestValidationError(
+            [{"loc": ["files"], "msg": excluded_extensions_message(offending), "type": "value_error"}]
+        )
+    return files
+
+
 class UpdateKnowledgeBaseFileRequest(BaseModel):
     """Form-based request for PUT /index/knowledge_base/file.
 
@@ -1906,6 +1953,9 @@ class UpdateKnowledgeBaseFileRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def validate_files_count(cls, files: Optional[List[UploadFile]]) -> Optional[List[UploadFile]]:
+        # Format first, in the first validator on `files`: an unsupported file must not be reported as a count or
+        # size problem the caller could "fix" by sending less
+        validate_files_not_disallowed(files)
         if files and len(files) > config.FILE_DATASOURCE_MAX_UPLOAD_COUNT:
             raise RequestValidationError(
                 [
@@ -2106,11 +2156,11 @@ class IndexKnowledgeBaseFileTypes(Enum):
 
 
 class IndexKnowledgeBaseFileRequest(IndexKnowledgeBaseRequest):
-    files: List[UploadFile]
+    files: list[UploadFile]
     csv_separator: Optional[str] = None
     csv_start_row: Optional[int] = None
-    csv_rows_per_document: Optional[int] = 1
-    embedding_model: Optional[str] = None
+    csv_rows_per_document: int | None = 1
+    embedding_model: str | None = None
     guardrail_assignments: Optional[str] = None  # noqa: UP007 -- json encoded list of GuardrailAssignmentItem
     include_email_attachments: bool = True
 
@@ -2118,6 +2168,9 @@ class IndexKnowledgeBaseFileRequest(IndexKnowledgeBaseRequest):
 
     @field_validator("files")
     def validate_files_count(cls, files):
+        # Format first, in the first validator on `files`: an unsupported file must not be reported as a count or
+        # size problem the caller could "fix" by sending less
+        validate_files_not_disallowed(files)
         if len(files) < cls.MIN_FILE_COUNT:
             raise RequestValidationError(
                 [
@@ -2142,7 +2195,7 @@ class IndexKnowledgeBaseFileRequest(IndexKnowledgeBaseRequest):
         return files
 
     @staticmethod
-    def check_json_fields(loaded_content: List[Dict[str, str]]):
+    def check_json_fields(loaded_content: list[dict[str, str]]):
         for d in loaded_content:
             if "content" not in d:
                 raise KeyError("missing 'content' key")

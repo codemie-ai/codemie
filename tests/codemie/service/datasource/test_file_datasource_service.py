@@ -27,6 +27,7 @@ from unittest.mock import MagicMock, patch
 
 from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.datasource.datasources_config import FILE_CONFIG
 from codemie.datasource.file.file_datasource_processor import FILE_PATH_DATA_NT
 from codemie.rest_api.security.user import User
 from codemie.service.datasource.file_datasource_service import FileDatasourceService, _validate_json_file
@@ -99,6 +100,42 @@ class TestParseUploadedFiles:
         index.uploaded_files = None
         result = FileDatasourceService.parse_uploaded_files(None, index)
         assert result == []
+
+
+class TestValidateRetainedFiles:
+    @pytest.mark.parametrize("name", ["clip.mp4", "CLIP.MP4", "a.b.mp4", "clip.mp4 ", " clip.mp4\t"])
+    def test_rejects_retained_excluded_extension(self, name):
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            FileDatasourceService.validate_retained_files(["keep.pdf", name])
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert name in exc_info.value.details
+        assert "extension .mp4" in exc_info.value.details
+
+    def test_lists_every_offending_file(self):
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            FileDatasourceService.validate_retained_files(["one.mp4", "doc.pdf", "two.MP4"])
+        assert "one.mp4, two.MP4" in exc_info.value.details
+        assert "doc.pdf" not in exc_info.value.details
+
+    @pytest.mark.parametrize("retained", [[], ["doc.pdf", "notes.txt"], [".mp4", "clip.mp4.txt"]])
+    def test_accepts_files_outside_the_policy(self, retained):
+        FileDatasourceService.validate_retained_files(retained)
+
+    def test_ignores_non_string_entries(self):
+        FileDatasourceService.validate_retained_files([None, 5, {"name": "clip.mp4"}, "doc.pdf"])
+
+    def test_follows_the_configured_list(self, monkeypatch):
+        monkeypatch.setattr(FILE_CONFIG, "excluded_extensions", [".PDF"])
+        with pytest.raises(ExtendedHTTPException):
+            FileDatasourceService.validate_retained_files(["report.pdf"])
+        with pytest.raises(ExtendedHTTPException):
+            FileDatasourceService.validate_retained_files(["clip.mp4"])
+
+    def test_empty_policy_still_blocks_mp4(self, monkeypatch):
+        monkeypatch.setattr(FILE_CONFIG, "excluded_extensions", [])
+        FileDatasourceService.validate_retained_files(["doc.pdf"])
+        with pytest.raises(ExtendedHTTPException):
+            FileDatasourceService.validate_retained_files(["clip.mp4"])
 
 
 # ---------------------------------------------------------------------------

@@ -142,6 +142,7 @@ loaders:
     chunk_size: 1500
     chunk_overlap: 100
     processing_timeout: 1800
+    excluded_extensions: [.mp4]  # Rejected on file upload; separate from code_loader exclusion lists
 
   azure_devops_wiki_loader:
     chunk_size: 1000

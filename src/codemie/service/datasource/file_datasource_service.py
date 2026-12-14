@@ -30,7 +30,13 @@ from codemie.core.models import Application, CreatedByUser
 from codemie.datasource.file.file_datasource_processor import FILE_PATH_DATA_NT
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem
-from codemie.rest_api.models.index import IndexInfo, IndexKnowledgeBaseFileTypes, KnowledgeBaseIndexInfo
+from codemie.rest_api.models.index import (
+    IndexInfo,
+    IndexKnowledgeBaseFileTypes,
+    KnowledgeBaseIndexInfo,
+    excluded_extensions_message,
+    excluded_filenames,
+)
 from codemie.rest_api.security.user import User
 from codemie.service.datasource.zip_utils import ZipExtractionError, expand_zip_file
 
@@ -106,6 +112,23 @@ class FileDatasourceService:
                     help="Ensure uploaded_files is a valid JSON array of file name strings.",
                 )
         return list(index.uploaded_files or [])
+
+    @staticmethod
+    def validate_retained_files(uploaded_files_to_keep: list[str]) -> None:
+        """Reject an update that keeps a file whose extension is excluded in file_loader config.
+
+        New uploads are checked by the request model; this applies the same policy to the files the
+        datasource would keep, so an API client cannot save around a stored file the UI requires removing.
+        """
+        offending = excluded_filenames(name for name in uploaded_files_to_keep if isinstance(name, str))
+        if offending:
+            message = excluded_extensions_message(offending)
+            raise ExtendedHTTPException(
+                code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                message="Unsupported file type",
+                details=message,
+                help="Remove them from uploaded_files and try again.",
+            )
 
     @staticmethod
     def parse_guardrail_assignments(

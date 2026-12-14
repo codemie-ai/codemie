@@ -21,6 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from codemie.configs import config
+from codemie.datasource.datasources_config import FILE_CONFIG, FileConfig
 from codemie.rest_api.models.index import (
     RESPONSE_WITHHELD_FIELDS,
     IndexInfoProviderFields,
@@ -69,6 +70,135 @@ class TestIndexKnowledgeBaseFileTypes:
             'vsdx',
         ]
 
+    def test_file_config_excludes_mp4(self):
+        assert ".mp4" in FILE_CONFIG.excluded_extensions
+
+    def test_file_config_extras_default_to_empty_when_yaml_omits_excluded_extensions(self):
+        assert FileConfig(chunk_size=1500, chunk_overlap=100).excluded_extensions == []
+
+    def test_excluded_extensions_disjoint_from_allowed(self):
+        normalised = {e.strip().lower().lstrip(".") for e in FILE_CONFIG.excluded_extensions}
+        assert normalised.isdisjoint(set(IndexKnowledgeBaseFileTypes.values()))
+
+
+def _mk_file(filename, size=1024):
+    f = MagicMock(spec=UploadFile)
+    f.size = size
+    f.filename = filename
+    return f
+
+
+def _msg(names, exts):
+    return f"Files with extension {exts} are not supported and cannot be indexed: {names}."
+
+
+_BASE_ATTRS = {
+    IndexKnowledgeBaseFileRequest: {
+        'name': 'test_name',
+        'project_name': 'test_project_name',
+        'description': 'test_description',
+        'project_space_visible': True,
+        'user': None,
+    },
+    UpdateKnowledgeBaseFileRequest: {'name': 'test_name', 'project_name': 'test_project_name'},
+}
+_REQUESTS = [IndexKnowledgeBaseFileRequest, UpdateKnowledgeBaseFileRequest]
+
+
+@pytest.mark.parametrize("request_cls", _REQUESTS)
+class TestDisallowedExtensions:
+    @pytest.mark.parametrize(
+        "filename", ["clip.mp4", "CLIP.MP4", "a.b.mp4", "clip.mp4 ", " clip.mp4", " clip.mp4\t", "clip.mp4\n"]
+    )
+    def test_mp4_rejected(self, request_cls, filename):
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file(filename)])
+
+        assert exc_info.value.errors()[0]["msg"] == _msg(filename, ".mp4")
+
+    @pytest.mark.parametrize("filename", [".mp4", "clip.mp4.txt", None, ""])
+    def test_not_mp4_accepted(self, request_cls, filename):
+        assert request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file(filename)])
+
+    def test_mixed_lists_only_mp4_names(self, request_cls):
+        files = [_mk_file("one.mp4"), _mk_file("doc.pdf"), _mk_file("two.mp4")]
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=files)
+
+        assert exc_info.value.errors()[0]["msg"] == _msg("one.mp4, two.mp4", ".mp4")
+
+    def test_distinct_extensions_listed_once(self, request_cls):
+        files = [_mk_file("a.mp4"), _mk_file("b.MP4")]
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=files)
+
+        assert exc_info.value.errors()[0]["msg"] == _msg("a.mp4, b.MP4", ".mp4")
+
+    def test_oversize_mp4_yields_format_error_not_size_error(self, request_cls):
+        big = _mk_file("clip.mp4", size=config.FILES_STORAGE_MAX_UPLOAD_SIZE + 1)
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=[big])
+
+        assert exc_info.value.errors()[0]["msg"] == _msg("clip.mp4", ".mp4")
+
+    def test_over_count_batch_with_mp4_yields_format_error_not_count_error(self, request_cls):
+        files = [_mk_file(f"doc{i}.pdf") for i in range(config.FILE_DATASOURCE_MAX_UPLOAD_COUNT)] + [_mk_file("a.mp4")]
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=files)
+
+        assert exc_info.value.errors()[0]["msg"] == _msg("a.mp4", ".mp4")
+
+    def test_over_count_batch_of_permitted_files_still_yields_count_error(self, request_cls):
+        files = [_mk_file(f"doc{i}.pdf") for i in range(config.FILE_DATASOURCE_MAX_UPLOAD_COUNT + 1)]
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=files)
+
+        assert "Too many files" in exc_info.value.errors()[0]["msg"]
+
+    def test_oversize_permitted_file_still_yields_size_error(self, request_cls):
+        big = _mk_file("doc.pdf", size=config.FILES_STORAGE_MAX_UPLOAD_SIZE + 1)
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=[big])
+
+        assert "File too large" in exc_info.value.errors()[0]["msg"]
+
+
+@pytest.mark.parametrize("request_cls", _REQUESTS)
+class TestConfigDrivenExclusion:
+    def test_patched_excluded_extensions_changes_behaviour(self, request_cls, monkeypatch):
+        monkeypatch.setattr(FILE_CONFIG, "excluded_extensions", [".PDF"])
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file("doc.pdf")])
+        assert exc_info.value.errors()[0]["msg"] == _msg("doc.pdf", ".pdf")
+        with pytest.raises(RequestValidationError) as mp4_exc:
+            request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file("clip.mp4")])
+        assert mp4_exc.value.errors()[0]["msg"] == _msg("clip.mp4", ".mp4")
+
+    @pytest.mark.parametrize("value", ["mp4", None, [], [".PDF"], ["avi"]])
+    def test_mp4_is_rejected_whatever_the_configured_list_holds(self, request_cls, monkeypatch, value):
+        monkeypatch.setattr(FILE_CONFIG, "excluded_extensions", value)
+        with pytest.raises(RequestValidationError) as exc_info:
+            request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file("clip.mp4")])
+        assert exc_info.value.errors()[0]["msg"] == _msg("clip.mp4", ".mp4")
+
+    @pytest.mark.parametrize("value", ["mp4", None, []])
+    def test_malformed_or_empty_blocks_nothing_beyond_the_baseline(self, request_cls, monkeypatch, value):
+        monkeypatch.setattr(FILE_CONFIG, "excluded_extensions", value)
+        assert request_cls(**_BASE_ATTRS[request_cls], files=[_mk_file("doc.pdf")])
+
+
+class TestUpdateRequestDisallowedExtensions:
+    def test_files_none_accepted(self):
+        assert UpdateKnowledgeBaseFileRequest(**_BASE_ATTRS[UpdateKnowledgeBaseFileRequest], files=None)
+
+    def test_uploaded_files_not_checked(self):
+        request = UpdateKnowledgeBaseFileRequest(
+            **_BASE_ATTRS[UpdateKnowledgeBaseFileRequest],
+            uploaded_files='["old.mp4"]',
+            files=[_mk_file("new.txt")],
+        )
+        assert request
+
 
 class TestIndexKnowledgeBaseFileRequest:
     @pytest.fixture
@@ -96,7 +226,7 @@ class TestIndexKnowledgeBaseFileRequest:
             IndexKnowledgeBaseFileRequest(**mock_attrs, files=[])
 
     def test_validate_files_count_high(self, mock_attrs):
-        mock_files = [MagicMock(spec=UploadFile) for _ in range(11)]
+        mock_files = [_mk_file(f"test_file_{i}.txt") for i in range(11)]
 
         with pytest.raises(RequestValidationError):
             IndexKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
@@ -188,11 +318,12 @@ class TestUpdateKnowledgeBaseFileRequest:
         mock_files = [MagicMock(spec=UploadFile) for _ in range(10)]
         for f in mock_files:
             f.size = 1024
+            f.filename = 'test_file.txt'
 
         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
 
     def test_validate_files_count_above_default_limit_raises(self, mock_attrs):
-        mock_files = [MagicMock(spec=UploadFile) for _ in range(11)]
+        mock_files = [_mk_file(f"test_file_{i}.txt") for i in range(11)]
 
         with pytest.raises(RequestValidationError):
             UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
@@ -202,6 +333,7 @@ class TestUpdateKnowledgeBaseFileRequest:
         mock_files = [MagicMock(spec=UploadFile) for _ in range(20)]
         for f in mock_files:
             f.size = 1024
+            f.filename = 'test_file.txt'
 
         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
 
@@ -210,6 +342,7 @@ class TestUpdateKnowledgeBaseFileRequest:
         mock_files = [MagicMock(spec=UploadFile) for _ in range(2)]
         for f in mock_files:
             f.size = 1024
+            f.filename = 'test_file.txt'
 
         assert UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)
 
@@ -218,6 +351,7 @@ class TestUpdateKnowledgeBaseFileRequest:
         mock_files = [MagicMock(spec=UploadFile) for _ in range(3)]
         for f in mock_files:
             f.size = 1024
+            f.filename = 'test_file.txt'
 
         with pytest.raises(RequestValidationError) as exc_info:
             UpdateKnowledgeBaseFileRequest(**mock_attrs, files=mock_files)

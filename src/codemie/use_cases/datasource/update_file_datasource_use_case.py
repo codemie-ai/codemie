@@ -67,6 +67,8 @@ class UpdateFileDatasourceUseCase:
 
         # 2. Parse request parameters that require deserialization.
         uploaded_files_to_keep = self._service.parse_uploaded_files(request.uploaded_files, index)
+        # Files kept from earlier uploads fall under the same extension policy as new uploads.
+        self._service.validate_retained_files(uploaded_files_to_keep)
         guardrail_assignments = self._service.parse_guardrail_assignments(request.guardrail_assignments)
 
         # 3. Compute which files were removed and whether file changes are present.
