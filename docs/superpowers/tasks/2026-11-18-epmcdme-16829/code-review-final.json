@@ -1,0 +1,129 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User reviewed code-review-brief.local.md directly: approve, high confidence, 0 blocking findings. Accepted both advisory findings (CR-001, CR-002) as fix-later per their recommended action; empty fix set, no review-fix round needed."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User reviewed code-review-brief.local.md directly: approve, high confidence, 0 blocking findings. Accepted both advisory findings (CR-001, CR-002) as fix-later per their recommended action; empty fix set, no review-fix round needed."
+    }
+  ],
+  "reviewed_head": "39f04556833abedcfe84098d59fd47ecdccde6fb",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses (the compact-profile roster) ran cleanly with parseable output; 2 advisory findings were verified against current source (an eagerly-evaluated resource.getrlimit call that could abort test-module collection on a rare platform, and a RLIM_INFINITY sentinel shown instead of 'unlimited' in the skip-reason string), 0 deferred, 0 dismissed. AC3 and AC5 remain pending-stage-7 pending an actual test run. Standards review was not expected for the compact profile, so its three rows are na with no coverage gap.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py",
+      "line": 82,
+      "title": "Eager RLIMIT_NPROC read risks collection failure",
+      "problem": "resource.getrlimit(RLIMIT_NPROC) now runs unconditionally inside the eagerly-built skipif reason at module import, not only inside the three test bodies that already call it.",
+      "impact": "If getrlimit(RLIMIT_NPROC) ever raises on a platform where it is unsupported, the whole test module fails to collect instead of only the three numpy tests skipping; low likelihood on the Linux CI host keeps this at minor.",
+      "recommendation": "Read the soft limit in a try/except (or lazily, only when the skip condition is true) before building the reason string so a getrlimit failure cannot abort collection.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py",
+      "line": 82,
+      "title": "Unlimited RLIMIT_NPROC shown as sentinel number",
+      "problem": "When the host's soft RLIMIT_NPROC is unset/unlimited (resource.RLIM_INFINITY), the skip-reason string interpolates the raw sentinel value instead of a meaningful figure. Same root cause as CR-001.",
+      "impact": "The skip reason shows a meaningless huge/negative number instead of 'unlimited', making the cap-vs-limit comparison the message is meant to aid confusing to whoever reads it.",
+      "recommendation": "Map RLIM_INFINITY (or -1) to the string 'unlimited' before interpolating the soft limit into the reason message.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: guard counts threads (/proc/<pid>/task entries) for current UID, not processes",
+      "status": "pass",
+      "notes": "_user_thread_count() sums task entries per numeric /proc/<pid> whose owner matches os.getuid()."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: at/above cap the three named tests skip; reason names measured thread count, cap, and soft RLIMIT_NPROC",
+      "status": "pass",
+      "notes": "skipif condition and reason string are correct by inspection; firing on a real over-cap host is pending-stage-7."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: below the cap, or where /proc is unavailable, the three tests run unchanged and pass",
+      "status": "pending-stage-7",
+      "notes": "Correct by inspection (None/below-cap never satisfies the skip condition); actual pass requires a real test run."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: the PDF test carries the same marker as the PNG and workbook tests",
+      "status": "pass",
+      "notes": "test_filesystem_policy.py:829 adds @_needs_thread_headroom to the PDF test, matching :935 (PNG) and :964 (workbook)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: no other test/src change; full suite shows no new failures; three tests reported passed (not skipped) in CI",
+      "status": "pending-stage-7",
+      "notes": "Diff touches only the test file, .gitignore and doctor.json; CI run evidence is pending-stage-7."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards review not expected for the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards review not expected for the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards review not expected for the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses (the compact-profile roster) ran cleanly with parseable output; 2 advisory findings were verified against current source (an eagerly-evaluated resource.getrlimit call that could abort test-module collection on a rare platform, and a RLIM_INFINITY sentinel shown instead of 'unlimited' in the skip-reason string), 0 deferred, 0 dismissed. AC3 and AC5 remain pending-stage-7 pending an actual test run. Standards review was not expected for the compact profile, so its three rows are na with no coverage gap.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

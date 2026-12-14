@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "generated": "2026-11-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 8,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 8 files changed across 5+ directories (.ai-run/sdlc-factory/, repo root, docs/superpowers/tasks/.../, docs/superpowers/work-items/, tests/.../code_executor/), which maps to L by file count even though only one of the eight (test_filesystem_policy.py) carries a functional code change; the other seven are SDLC Factory process artifacts (doctor.json cache, .gitignore rule, the task's own spec/technical-analysis/complexity-assessment docs, reproduce.sh, and a two-line work-item ledger append)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -162,3 +162,4 @@ output/playwright
 
 # Default results folder of codemie-test-harness (junit.xml, results.json)
 codemie-test-reports/
+.vs/

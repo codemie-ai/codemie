@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "branch": "epmcdme-16829-feature",
+  "head": "39f04556833abedcfe84098d59fd47ecdccde6fb",
+  "runner": "poetry",
+  "started_at": "2026-11-19T22:41:45Z",
+  "completed_at": "2026-11-19T22:58:32Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6728,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10088,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3135,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secret-scan-ci",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 554,
+      "command": "make gitleaks",
+      "exit_code": 1,
+      "notes": "Skip if: Docker is unavailable (per quality-gates.md). Observed: 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine ... The system cannot find the file specified.' Enable by starting Docker Desktop, then re-run `make gitleaks`."
+    },
+    {
+      "id": "secret-scan-precommit",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1678,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 1,
+      "notes": "Self-skip/hard-block, same root cause as secret-scan-ci: 'codemie-gitleaks: Docker daemon is not running' / 'Start Docker Desktop to enable secrets detection locally'. Enable by starting Docker Desktop (or Podman)."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 480510,
+      "command": "poetry run pytest tests/ (run inside WSL Ubuntu scratch venv ~/epmcdme16829/venv, Python 3.12.16, uv-provisioned; equivalent to `make test` since `make` is unavailable in that environment)",
+      "exit_code": 1,
+      "notes": "Retried in the WSL scratch venv per the task's remediation note, since the native Windows Poetry/Rust toolchain cannot build pyroscope-io/msgraph-sdk. Result: 63 failed, 36103 passed, 874 skipped, 5 xfailed, 1 error in 480.51s. All failures/the 1 error trace back to two pre-existing environment gaps in this ad hoc venv, not to the branch diff: (1) the private codemie_enterprise package is absent/not installed as a package here, so every tests/enterprise/mcp_auth/* failure and the test_discovery_cimd_disabled.py collection error is 'ModuleNotFoundError: No module named codemie_enterprise....; codemie_enterprise is not a package'; (2) tests/scripts/test_check_poetry_lock.py::test_a_fresh_lock_passes fails because this venv's packaging library predates packaging.licenses, unrelated to poetry.lock content. The remaining failures (test_langgraph_event_adapter, test_a2ui_frontend_contract vendored-manifest freshness, test_llm_assessment_service, test_attribution, test_project_budget_router) are in files untouched by this branch's diff (git diff --name-only origin/main...HEAD only touches tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py plus docs/.gitignore). Isolated confirmation: poetry run pytest tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py (the file this branch actually changed) passed 64/64 in 10.66s. Per this subagent's literal contract, the gate command's own exit code (1) still records as FAIL; the caller should judge whether these environment-attributable failures block the merge. To get a clean full-suite run: install the private codemie_enterprise package into the test environment and upgrade packaging so packaging.licenses is importable, then re-run."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage (per quality-gates.md); not requested in this run, so not executed."
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 186,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0 with no scan performed: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable by setting SONAR_TOKEN (and SONAR_HOST_URL) env vars, or via .env.local, then re-run `make sonar-local`."
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 7245,
+      "command": "make verify",
+      "exit_code": 1,
+      "notes": "Skip if: environment prerequisites are missing (per quality-gates.md). ruff and license-check prerequisites completed successfully inside this run, but the aggregate halted at the gitleaks step with the same Docker-unavailable error as secret-scan-ci; the test prerequisite was never reached. Not a code-caused failure."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Infra unreachable: requires `docker compose up -d`, superadmin fixtures, and ~/.codemie/test-harness.json. Docker daemon is not running and ~/.codemie/test-harness.json does not exist on this machine. MR compliance gate; skip reason also applies since this is local iteration, not an MR open."
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 124,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0 with no check performed: '[pre-commit] No staged Python files - skipping Ruff format/fix check.' No files are currently staged in this checkout."
+    },
+    {
+      "id": "commit-msg-format",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 252,
+      "command": "bash scripts/git-hooks/commit_msg.sh <msgfile>",
+      "exit_code": 0,
+      "notes": "Checked against the current HEAD commit message (no new commit was created in this run); subject matches the required 'EPMCDME-<n>:' prefix."
+    },
+    {
+      "id": "pre-push-alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 425,
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "(GitLab CI job 'wait-ci-init' in .gitlab-ci.yml, gated on CI_MERGE_REQUEST_TARGET_BRANCH_NAME and external EXPECTED_CONTEXTS: ci-pipeline, compliance-report)",
+      "exit_code": null,
+      "notes": "Mismatch: quality-gates.md's 'After merge' section asserts 'No pipeline in this repository runs these gates' and offers `ls .gitlab-ci.yml .github/workflows` as evidence, but .gitlab-ci.yml now exists at the repo root. Its only job waits for externally-reported GitLab statuses (ci-pipeline, compliance-report) on an MR targeting main; it does not itself run lint/build/test and cannot be reproduced locally without a live GitLab MR context."
+    }
+  ],
+  "failures": {
+    "unit": "FAILED tests/codemie/service/marketplace_management/test_llm_assessment_service.py::test_model_options_respect_what_the_model_declares\nFAILED tests/codemie/service/spend/test_attribution.py::TestTheEnumsAndComposersHaveNotDrifted::test_the_mirrored_project_composer_matches_its_source\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_http_returns_results_and_budgets\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[zero-items]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[over-1000-items]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[negative-max]\nFAILED tests/codemie/rest_api/routers/test_project_budget_router.py::test_bulk_422_for_zero_items_over_1000_and_negative_amounts[negative-soft]\nFAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_enabled_cimd_route_returns_public_document_headers_and_does_not_require_auth\nFAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_enabled_cimd_route_rejects_query_without_echoing_tainted_inputs\nFAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_enabled_cimd_route_sanitizes_invalid_configured_base_url_without_echoing_tainted_values\nFAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_served_document_client_id_includes_api_root_path_and_shares_redirect_uri_prefix\nFAILED tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_served_document_client_id_without_root_path_strips_trailing_slash_base\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_discovered_auth_gate_registration_failures_return_config_error_payload[no_supported_registration_mechanism-attempted_mechanisms0]\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_discovered_auth_gate_registration_failures_return_config_error_payload[dcr_timeout-attempted_mechanisms1]\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_discovered_auth_gate_registration_failures_return_config_error_payload[dcr_unavailable-attempted_mechanisms2]\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_raise_client_error_logs_warning_with_sanitized_details_before_raising\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_oauth2_initiate_logs_info_with_state_prefix_and_authorize_fields\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_oauth2_initiate_info_log_never_contains_full_state\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_saml_initiate_logs_info_with_state_prefix_and_authorize_fields\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_saml_initiate_passes_mcp_config_id_as_required_param\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_static_initiate_survives_malformed_authorize_url\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_returns_retry_header_after_successful_force_refresh\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_retry_401_and_does_not_force_refresh_twice\n... (truncated FAILED list; see notes field for the two root causes and gate-plan/this file's command for full reproduction) ...\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_returns_config_error_snapshot\nFAILED tests/enterprise/mcp_auth/test_oauth2_callback_bridge.py::test_callback_entry_log_state_prefix_joins_to_initiate\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_initiate_route_recovery_attempt_three_returns_auth_required_envelope\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_oauth2_initiate_response_passes_canonical_resource_to_enterprise_builder\nFAILED tests/scripts/test_check_poetry_lock.py::test_a_fresh_lock_passes - AssertionError: assert 1 == 0; stdout: '.../poetry.lock: does not match pyproject.toml - No module named packaging.licenses'\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py - ImportError: cannot import name 'AuthorizationServerMetadataDiscoveryResult' from 'codemie_enterprise.mcp_auth' (unknown location)\n\nRoot-cause grep evidence captured during the run:\n  ImportError while importing test module 'tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py':\n    ImportError: cannot import name 'AuthorizationServerMetadataDiscoveryResult' from 'codemie_enterprise.mcp_auth' (unknown location)\n  tests/codemie/service/spend/test_attribution.py:85: ModuleNotFoundError: No module named 'codemie_enterprise.litellm'; 'codemie_enterprise' is not a package\n  tests/enterprise/mcp_auth/test_private_network_allowlist_bridge.py:71: ModuleNotFoundError: No module named 'codemie_enterprise.mcp_auth.discovery'; 'codemie_enterprise.mcp_auth' is not a package\n  tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py:258: ModuleNotFoundError: No module named 'codemie_enterprise.mcp_auth.models'; 'codemie_enterprise.mcp_auth' is not a package\n  tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py:208: ModuleNotFoundError: No module named 'codemie_enterprise.mcp_auth.discovered_flow'; 'codemie_enterprise.mcp_auth' is not a package\n  tests/scripts/test_check_poetry_lock.py:55: AssertionError: assert chk.main(...) == 0; captured stdout: \"poetry.lock: does not match pyproject.toml - No module named 'packaging.licenses'\"\n\nSummary line: = 63 failed, 36103 passed, 874 skipped, 5 xfailed, 636 warnings, 1 error in 480.51s (0:08:00) =\nEXIT:1\n\nIsolated confirmation run (the file this branch's diff actually changed):\n  poetry run pytest tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py -v\n  ============================= 64 passed in 10.66s ==============================\n"
+  }
+}

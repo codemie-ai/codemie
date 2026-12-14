@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 import resource
 import subprocess
@@ -38,18 +39,22 @@ _COVERAGE_ENV_VARS = frozenset(
 )
 
 
-#: ``build_guarded_python_script``'s default ``max_threads``, which the guard applies to
-#: RLIMIT_NPROC.
-_GUARD_THREAD_CAP = 64
+def _real_uid_of(pid_dir: Path) -> int:
+    """Real UID of a process; RLIMIT_NPROC counts by real UID, which /proc/<pid> ownership (effective) can differ from."""
+    for line in (pid_dir / "status").read_text().splitlines():
+        if line.startswith("Uid:"):
+            return int(line.split()[1])
+    raise OSError(f"no Uid line in {pid_dir}/status")
 
 
-def _user_process_count() -> int | None:
-    """Processes owned by this user, or None where the platform cannot report it.
+def _user_thread_count(proc: Path = Path("/proc")) -> int | None:
+    """Threads owned by this user's real UID, or None where the platform cannot report it.
 
-    RLIMIT_NPROC caps the processes of the *real UID*, not the threads of one process, so the
-    guard's thread cap is only reachable on a host already running fewer processes than the cap.
+    RLIMIT_NPROC caps the real UID's threads, not just its processes, so counting
+    /proc/<pid> entries alone (one per process) undercounts a host running few
+    processes with many threads each. Only threads visible in this ``/proc`` are counted: load from
+    another PID namespace or WSL distro that shares the UID still counts against the limit but is not seen here.
     """
-    proc = Path("/proc")
     if not proc.is_dir():
         return None
     uid = os.getuid()
@@ -58,26 +63,66 @@ def _user_process_count() -> int | None:
         if not entry.name.isdigit():
             continue
         try:
-            count += entry.stat().st_uid == uid
-        except OSError:  # the process exited while we were counting it
+            if _real_uid_of(entry) != uid:
+                continue
+            count += sum(1 for _ in (entry / "task").iterdir())
+        except (OSError, ValueError):  # the process exited while we were counting it
             continue
     return count
 
 
-_USER_PROCESS_COUNT = _user_process_count()
+# Threads the sandbox itself still needs: its interpreter, numpy's import and the pytest worker's own
+# subprocess helpers (OpenBLAS is already held to one thread by the tests). Skipping only at the limit
+# would let a host at soft-1 start the sandbox and fail on the first extra pthread_create.
+_SANDBOX_THREAD_MARGIN = 8
 
-#: Guards the two tests whose customer code imports numpy (directly, or through matplotlib and
-#: openpyxl). Below the cap nothing changes; at or above it every ``pthread_create`` inside the
-#: sandbox fails with EAGAIN, OpenBLAS aborts numpy's import, and the interpreter dies on SIGINT
-#: before a single filesystem decision is made - so the assertion would report the host's process
-#: count, not the policy under test.
-_needs_thread_headroom = pytest.mark.skipif(
-    _USER_PROCESS_COUNT is not None and _USER_PROCESS_COUNT >= _GUARD_THREAD_CAP,
-    reason=(
-        f"this user runs {_USER_PROCESS_COUNT} processes, at or above the guard's RLIMIT_NPROC "
-        f"cap of {_GUARD_THREAD_CAP}, so numpy cannot start a thread inside the sandbox"
-    ),
-)
+
+def _thread_headroom_skip_reason(threads: int | None, soft: int) -> str | None:
+    """Why the numpy sandbox tests cannot run, or None when they can.
+
+    ``soft`` below zero is an unlimited RLIMIT_NPROC; ``threads`` None means the count is unreadable.
+    Both never skip. The comparison is ``>=`` against ``soft - _SANDBOX_THREAD_MARGIN``: the sandbox
+    needs that many more threads, so inside the margin the next ``pthread_create`` already fails.
+    """
+    if soft < 0 or threads is None or threads + _SANDBOX_THREAD_MARGIN < soft:
+        return None
+    return (
+        f"this user runs {threads} threads, within {_SANDBOX_THREAD_MARGIN} of the host RLIMIT_NPROC "
+        f"soft limit of {soft}, so numpy cannot start a thread inside the sandbox"
+    )
+
+
+def _skip_when_spawn_refused(exc: BlockingIOError) -> None:
+    """Skip when the kernel refused to start the sandbox child because the user is out of task slots.
+
+    ``_user_thread_count`` only sees this PID namespace; tasks of the same real UID outside it still count
+    against RLIMIT_NPROC, so the fast-path guard can pass and the spawn itself fail with EAGAIN. Only that
+    refusal skips: any other error, and any failure of a child that did start, still surfaces.
+    """
+    if exc.errno != errno.EAGAIN:
+        raise exc
+    pytest.skip(
+        "the kernel refused to start the sandbox (EAGAIN): this user is out of task slots under the host "
+        f"RLIMIT_NPROC, including tasks this /proc cannot see ({exc})"
+    )
+
+
+@pytest.fixture
+def thread_headroom() -> None:
+    """Skip when the host's RLIMIT_NPROC soft limit is finite and this user's threads are within the sandbox margin of it.
+
+    The guarded tests pass that same soft limit to the sandbox, so at or above it every
+    ``pthread_create`` inside the sandbox fails with EAGAIN, OpenBLAS aborts numpy's import, and the
+    interpreter dies on SIGINT before a single filesystem decision is made - the assertion would
+    report the host's thread count, not the policy under test. An unlimited soft limit never skips.
+    The count is taken when the test starts, not at collection, so threads other xdist workers have
+    started by then are included. Load invisible to this ``/proc`` is not counted (see ``_user_thread_count``),
+    so this check is only the fast path: the guarded tests also skip when the sandbox launch itself is
+    refused with EAGAIN (see ``_skip_when_spawn_refused``).
+    """
+    reason = _thread_headroom_skip_reason(_user_thread_count(), resource.getrlimit(resource.RLIMIT_NPROC)[0])
+    if reason:
+        pytest.skip(reason)
 
 
 def _clean_env() -> dict[str, str]:
@@ -113,6 +158,7 @@ def _run_guarded_as_file_in_workspace(
     *,
     max_threads: int = 64,
     extra_env: dict[str, str] | None = None,
+    skip_on_spawn_refused: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Mirror production invocation: the guarded script is written to a file
     inside the workspace root and executed as `python <file>`, matching
@@ -124,14 +170,20 @@ def _run_guarded_as_file_in_workspace(
     env = _clean_env()
     if extra_env:
         env = {**env, **extra_env}
-    return subprocess.run(
-        [sys.executable, str(script_path)],
-        cwd=workspace_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=workspace_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except BlockingIOError as exc:
+        if not skip_on_spawn_refused:
+            raise
+        _skip_when_spawn_refused(exc)
+        raise  # unreachable: the helper skips or raises
 
 
 def test_guard_allows_relative_write_inside_workspace(tmp_path: Path) -> None:
@@ -821,6 +873,7 @@ def test_guard_lxml_unsafe_user_subclass_and_raw_base_blocked(tmp_path: Path) ->
     assert "raw: None" in result.stdout
 
 
+@pytest.mark.usefixtures("thread_headroom")
 def test_guard_matplotlib_writes_single_and_multipage_pdf(tmp_path: Path) -> None:
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
@@ -844,6 +897,7 @@ def test_guard_matplotlib_writes_single_and_multipage_pdf(tmp_path: Path) -> Non
         "print('saved')\n",
         max_threads=resource.getrlimit(resource.RLIMIT_NPROC)[0],
         extra_env={"OPENBLAS_NUM_THREADS": "1"},
+        skip_on_spawn_refused=True,
     )
 
     assert result.returncode == 0, result.stderr
@@ -926,7 +980,7 @@ def test_guard_sets_mplconfigdir_to_workspace_relative_path(tmp_path: Path) -> N
     assert DENIAL_MARKER not in result.stderr
 
 
-@_needs_thread_headroom
+@pytest.mark.usefixtures("thread_headroom")
 def test_guard_allows_matplotlib_png_generation(tmp_path: Path) -> None:
     """matplotlib.pyplot.savefig must complete without filesystem denials when
     MPLCONFIGDIR resolves to an absolute path inside the workspace.  Subprocess
@@ -946,6 +1000,7 @@ def test_guard_allows_matplotlib_png_generation(tmp_path: Path) -> None:
         # the environment's existing process count, which would crash OpenBLAS/matplotlib.
         max_threads=resource.getrlimit(resource.RLIMIT_NPROC)[0],
         extra_env={"OPENBLAS_NUM_THREADS": "1"},
+        skip_on_spawn_refused=True,
     )
     assert result.returncode == 0
     assert "saved" in result.stdout
@@ -955,7 +1010,7 @@ def test_guard_allows_matplotlib_png_generation(tmp_path: Path) -> None:
     assert fs_denials == [], f"Unexpected filesystem denials: {fs_denials}"
 
 
-@_needs_thread_headroom
+@pytest.mark.usefixtures("thread_headroom")
 def test_guard_allows_openpyxl_to_save_workbook(tmp_path: Path) -> None:
     """openpyxl uses NamedTemporaryFile (absolute path in WORKSPACE_TMP) during
     save and removes it in an atexit handler.  It also calls mimetypes which
@@ -973,6 +1028,7 @@ def test_guard_allows_openpyxl_to_save_workbook(tmp_path: Path) -> None:
         "print('saved')\n",
         max_threads=resource.getrlimit(resource.RLIMIT_NPROC)[0],
         extra_env={"OPENBLAS_NUM_THREADS": "1"},
+        skip_on_spawn_refused=True,
     )
     assert result.returncode == 0
     assert "saved" in result.stdout
@@ -1066,3 +1122,83 @@ def test_prelude_clamps_soft_limit_when_hard_ceiling_is_lower(tmp_path: Path) ->
     )
     assert result.returncode == 0, result.stderr
     assert int(result.stdout.strip()) == 100
+
+
+@pytest.mark.parametrize(
+    ("threads", "soft", "skips"),
+    [
+        (10, 100, False),
+        (91, 100, False),
+        (92, 100, True),
+        (99, 100, True),
+        (100, 100, True),
+        (150, 100, True),
+        (500, -1, False),
+        (None, 100, False),
+    ],
+    ids=["below", "just-below-margin", "at-margin", "just-below-limit", "at-limit", "above", "unlimited", "unreadable"],
+)
+def test_thread_headroom_skip_reason(threads: int | None, soft: int, skips: bool) -> None:
+    reason = _thread_headroom_skip_reason(threads, soft)
+
+    if not skips:
+        assert reason is None
+        return
+    assert reason is not None
+    assert f"{threads} threads" in reason
+    assert f"soft limit of {soft}" in reason
+
+
+def _fake_process(proc: Path, pid: int, uid: int, threads: int) -> None:
+    pid_dir = proc / str(pid)
+    (pid_dir / "task").mkdir(parents=True)
+    for tid in range(threads):
+        (pid_dir / "task" / str(pid + tid)).mkdir()
+    (pid_dir / "status").write_text(f"Name:\tx\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+
+
+def test_user_thread_count_counts_only_own_threads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    _fake_process(tmp_path, 10, uid=1000, threads=3)
+    _fake_process(tmp_path, 20, uid=1000, threads=5)
+    _fake_process(tmp_path, 30, uid=0, threads=40)
+    (tmp_path / "self").mkdir()
+
+    assert _user_thread_count(tmp_path) == 8
+
+
+def test_user_thread_count_skips_process_that_exited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    _fake_process(tmp_path, 10, uid=1000, threads=2)
+    (tmp_path / "20").mkdir()
+
+    assert _user_thread_count(tmp_path) == 2
+
+
+def test_user_thread_count_is_none_without_proc(tmp_path: Path) -> None:
+    assert _user_thread_count(tmp_path / "missing") is None
+
+
+def _refuse_spawn(err: int):
+    def run(*_args, **_kwargs):
+        raise BlockingIOError(err, os.strerror(err))
+
+    return run
+
+
+def test_refused_spawn_skips_a_guarded_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", _refuse_spawn(errno.EAGAIN))
+    with pytest.raises(pytest.skip.Exception, match="EAGAIN"):
+        _run_guarded_as_file_in_workspace(tmp_path, "print(1)", skip_on_spawn_refused=True)
+
+
+def test_refused_spawn_still_fails_an_unguarded_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", _refuse_spawn(errno.EAGAIN))
+    with pytest.raises(BlockingIOError):
+        _run_guarded_as_file_in_workspace(tmp_path, "print(1)")
+
+
+def test_other_spawn_errors_are_not_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", _refuse_spawn(errno.EACCES))
+    with pytest.raises(BlockingIOError):
+        _run_guarded_as_file_in_workspace(tmp_path, "print(1)", skip_on_spawn_refused=True)
