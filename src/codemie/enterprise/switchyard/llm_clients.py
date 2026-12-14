@@ -29,6 +29,7 @@ import litellm
 from pydantic import BaseModel
 
 from codemie.configs import logger
+from codemie.core.direct_provider_guard import guard_direct_provider
 from codemie.enterprise.switchyard.message_format import _neutral_to_litellm_messages
 
 # litellm prints "Provider List: ..." to stdout for every unknown model name.
@@ -138,6 +139,10 @@ class _ClassifierLlmClient:
         response_format: dict[str, object] | type[BaseModel] | None,
     ) -> litellm.ModelResponse | litellm.CustomStreamWrapper:
         from codemie.configs import config as _app_config  # lazy import to avoid circular deps
+
+        if not _app_config.LITE_LLM_URL:
+            # Without api_base the LiteLLM SDK calls OpenAI itself with OPENAI_API_KEY from the environment.
+            guard_direct_provider("chat", "openai", self._model)
 
         try:
             # Prefix "openai/" so litellm knows to use the OpenAI-compatible protocol.

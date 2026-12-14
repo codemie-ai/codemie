@@ -21,7 +21,6 @@ from sqlmodel import Session
 
 from codemie.clients.postgres import get_session, transactional_session
 from codemie.rest_api.dependencies.core import require_core
-from codemie.configs import config
 from codemie.configs.llm_config import ModelStatus
 from codemie.core.exceptions import ExtendedHTTPException, ModelNotSelectableError, ValidationException
 from codemie.core.models import (
@@ -178,17 +177,6 @@ async def update_conversation_final_feedback(
     chat.final_operator_mark = mark
     chat.update()
     return chat
-
-
-@router.get("/speech/config", dependencies=[Depends(admin_access_only)])
-def get_speech_token():
-    service_config = {
-        'token': config.AZURE_SPEECH_SERVICE_KEY,
-        'region': config.AZURE_SPEECH_REGION,
-        'stt_wss_url': f"wss://{config.AZURE_SPEECH_REGION}.stt.speech.microsoft.com/speech/universal/v2",
-        'tts_url': f"https://{config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/avatar/relay/token/v1",
-    }
-    return service_config
 
 
 @router.post(

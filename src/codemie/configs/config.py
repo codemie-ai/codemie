@@ -650,8 +650,6 @@ class Config(BaseSettings):
     ASSISTANT_THREAD_POOL_MAX_WORKERS: int = 60
     ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS: int = Field(default=32, ge=1, le=256)
     CODEMIE_STORAGE_BUCKET_NAME: str = "codemie-global-storage"
-    AZURE_SPEECH_REGION: str = ""
-    AZURE_SPEECH_SERVICE_KEY: str = ""
 
     GITHUB_IDENTIFIERS: list[str] = ["github"]
     GITLAB_IDENTIFIERS: list[str] = ["gitlab"]
@@ -938,6 +936,11 @@ class Config(BaseSettings):
     # A shared asset never runs on the user's non-global personal key, so a budget pays (EPMCDME-16625 AR-11)
     LLM_PROXY_SHARED_ASSET_PROJECT_BUDGET_ROUTING_ENABLED: bool = True
     LLM_PROXY_EMBEDDINGS_DISABLED: bool = False  # Bypass LiteLLM for embeddings, use native providers
+    # Strict proxy mode (EPMCDME-18314): with LLM_PROXY_ENABLED and LLM_PROXY_MODE=lite_llm, forbid direct
+    # provider fallbacks (chat, embeddings, STT, image). Off: each direct fallback logs a warning.
+    LLM_PROXY_STRICT: bool = False
+    # Approved exception for strict mode: keep native embeddings (LLM_PROXY_EMBEDDINGS_DISABLED) allowed.
+    LLM_PROXY_STRICT_ALLOW_NATIVE_EMBEDDINGS: bool = False
     LITE_LLM_URL: str = ""
     LITE_LLM_APP_KEY: str = ""
     # Optional key for proxy endpoints used by coding agents; falls back to LITE_LLM_APP_KEY

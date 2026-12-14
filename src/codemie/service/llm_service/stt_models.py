@@ -24,11 +24,16 @@ class LegacySttModel(LLMModel):
     """STT model from the STT_API_* variables; its type tells client routing that it is not a LiteLLM model."""
 
 
+def configured_stt_model_name() -> str:
+    """Name of the STT model configured through STT_MODEL_NAME (or STT_API_DEPLOYMENT_NAME)."""
+    return config.STT_MODEL_NAME or config.STT_API_DEPLOYMENT_NAME or "default"
+
+
 def build_legacy_stt_model() -> LegacySttModel | None:
     """The single STT model configured through the STT_API_* environment variables, if any."""
     if not config.STT_API_KEY:
         return None
-    name = config.STT_MODEL_NAME or config.STT_API_DEPLOYMENT_NAME or "default"
+    name = configured_stt_model_name()
     return LegacySttModel(
         base_name=name,
         deployment_name=config.STT_API_DEPLOYMENT_NAME or name,
@@ -37,19 +42,23 @@ def build_legacy_stt_model() -> LegacySttModel | None:
     )
 
 
-def merge_stt_models(legacy: LegacySttModel | None, litellm_models: list[LLMModel]) -> list[LLMModel]:
+def merge_stt_models(
+    legacy: LegacySttModel | None, litellm_models: list[LLMModel], default_name: str | None = None
+) -> list[LLMModel]:
     """Env-configured model first, then the LiteLLM ones.
 
     The env-configured model stays the default so deployments that only had STT_API_*
     keep their behavior when LiteLLM audio models are added. On a name clash the
     LiteLLM model wins and takes the first place, so it stays the default.
+
+    ``default_name`` keeps that first place for a LiteLLM model when there is no env model to list,
+    as in strict proxy mode, so turning strict mode on does not change the default model.
     """
-    if legacy is None:
-        return litellm_models
-    clashing = [m for m in litellm_models if m.base_name == legacy.base_name]
+    name = legacy.base_name if legacy is not None else default_name
+    clashing = [m for m in litellm_models if name and m.base_name == name]
     if clashing:
-        return [*clashing, *(m for m in litellm_models if m.base_name != legacy.base_name)]
-    return [legacy, *litellm_models]
+        return [*clashing, *(m for m in litellm_models if m.base_name != name)]
+    return litellm_models if legacy is None else [legacy, *litellm_models]
 
 
 def pick_stt_model(models: list[LLMModel], model_name: str | None = None) -> LLMModel | None:

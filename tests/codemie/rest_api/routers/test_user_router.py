@@ -226,17 +226,20 @@ async def test_get_profile(mock_authenticate, mock_user, user_projects_db):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("api_key, expected", [("key", True), ("", False)])
+@pytest.mark.parametrize("api_key, strict, expected", [("key", False, True), ("", False, False), ("key", True, False)])
 @patch("codemie.rest_api.routers.user.llm_service.get_allowed_audio_transcription_models")
 @patch("codemie.rest_api.routers.user.UserData.get_by_fields")
 @patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 async def test_get_user_data_survives_a_failing_stt_catalog_lookup(
-    mock_authenticate, mock_get_by_fields, mock_stt_models, api_key, expected, mock_user, monkeypatch
+    mock_authenticate, mock_get_by_fields, mock_stt_models, api_key, strict, expected, mock_user, monkeypatch
 ):
-    """The STT flag falls back to the STT_API_* settings when the catalog lookup fails."""
+    """The STT flag falls back to the STT_API_* settings when the catalog lookup fails, unless strict mode forbids them."""
     from codemie.configs import config
 
     monkeypatch.setattr(config, "STT_API_KEY", api_key)
+    monkeypatch.setattr(config, "LLM_PROXY_STRICT", strict)
+    monkeypatch.setattr(config, "LLM_PROXY_ENABLED", strict)
+    monkeypatch.setattr(config, "LLM_PROXY_MODE", "lite_llm" if strict else "internal")
     mock_authenticate.return_value = mock_user
     mock_get_by_fields.return_value = UserData(user_id="user-123", sidebar_view="folders")
     mock_stt_models.side_effect = RuntimeError("LiteLLM unreachable")

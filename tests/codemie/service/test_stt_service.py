@@ -22,6 +22,7 @@ from openai.types.audio import Transcription
 
 from codemie.configs import config
 from codemie.configs.llm_config import CostConfig, LiteLLMModels, LLMModel, SttConfig, llm_config
+from codemie.core.dependecies import get_stt_openai_client as real_stt_factory
 from codemie.core.exceptions import ExtendedHTTPException, UnknownSttModelError
 from codemie.service import stt_service as stt_module
 from codemie.service.llm_service.llm_service import LLMService
@@ -809,3 +810,43 @@ class TestCostDetails:
 
     def test_missing_prices_have_no_cost(self):
         assert _cost_details({"audio_seconds": 6}, None) is None
+
+
+class TestDirectProviderGuard:
+    """EPMCDME-18314: the STT_API_* direct client is refused in strict proxy mode and logged otherwise."""
+
+    def test_unauthenticated_stt_strict_raises_503(self, clients, monkeypatch):
+        from codemie.core.exceptions import DirectProviderDisabledError
+
+        monkeypatch.setattr(config, "LLM_PROXY_STRICT", True)
+
+        with (
+            patch("codemie.core.dependecies.get_stt_openai_client", real_stt_factory),
+            patch("codemie.core.dependecies.AzureOpenAI") as direct_client,
+            pytest.raises(DirectProviderDisabledError) as exc_info,
+        ):
+            stt_service.transcribe(_audio())
+
+        assert exc_info.value.code == 503
+        direct_client.assert_not_called()
+
+    def test_legacy_stt_fallback_warns_when_not_strict(self, clients, caplog):
+        import logging
+
+        _prepare(clients.legacy, _raw())
+        codemie_logger = logging.getLogger("codemie")
+        codemie_logger.addHandler(caplog.handler)
+        caplog.set_level(logging.WARNING)
+        try:
+            with (
+                patch("codemie.core.dependecies.get_stt_openai_client", real_stt_factory),
+                patch("codemie.core.dependecies.AzureOpenAI", return_value=clients.legacy),
+            ):
+                stt_service.transcribe(_audio())
+        finally:
+            codemie_logger.removeHandler(caplog.handler)
+
+        records = [r for r in caplog.records if getattr(r, "purpose", None) == "stt"]
+        assert len(records) == 1
+        assert records[0].provider == "azure_openai"
+        assert records[0].model == "whisper"

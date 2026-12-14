@@ -960,6 +960,19 @@ class TestSearchAndRerankKB:
 
     # _knn_vector_search Error Handling Tests
 
+    def test_knn_vector_search_raises_strict_direct_provider_error(self, mocker, kb_instance):
+        """Strict proxy mode's 503 reaches the caller instead of an empty vector result."""
+        from codemie.core.exceptions import DirectProviderDisabledError
+
+        mocker.patch('codemie.service.search_and_rerank.kb.llm_service')
+        mocker.patch(
+            'codemie.service.search_and_rerank.kb.get_embeddings_model',
+            side_effect=DirectProviderDisabledError("embeddings", "ada"),
+        )
+
+        with pytest.raises(DirectProviderDisabledError):
+            kb_instance._knn_vector_search()
+
     def test_knn_vector_search_error_handling(self, mocker, kb_instance):
         """
         Test that _knn_vector_search handles various exceptions gracefully.

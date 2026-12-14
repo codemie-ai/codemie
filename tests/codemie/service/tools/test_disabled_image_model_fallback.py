@@ -38,6 +38,7 @@ def image_models():
     config = SimpleNamespace(
         IMAGE_GENERATION_MODEL="global-image",
         LLM_PROXY_ENABLED=True,
+        LLM_PROXY_MODE="lite_llm",
         LITE_LLM_URL="https://proxy.example.test",
         LITE_LLM_APP_KEY="test-key",
         OPENAI_API_VERSION="test-version",
@@ -231,3 +232,283 @@ def test_retired_image_model_is_skipped(image_models):
     )
 
     assert result == "assistant-image"
+
+
+IMAGE_BUILDERS = ["_build_image_generator", "_build_workspace_image_generator"]
+
+
+@pytest.fixture
+def strict_proxy():
+    from codemie.configs import config as real_config
+
+    with (
+        patch.object(real_config, "LLM_PROXY_STRICT", True),
+        patch.object(real_config, "LLM_PROXY_ENABLED", True),
+        patch.object(real_config, "LLM_PROXY_MODE", "lite_llm"),
+        patch.object(real_config, "LITE_LLM_URL", "https://litellm.example.test"),
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=True),
+    ):
+        yield
+
+
+@pytest.fixture
+def azure_client():
+    with patch("codemie_tools.data_management.file_system.image_generator.AzureOpenAI") as client:
+        yield client
+
+
+def _user_route_params():
+    from codemie.enterprise.litellm.image_client import LiteLLMImageParams
+
+    return LiteLLMImageParams(
+        api_base="https://litellm.example.test", api_key="user-key", headers={"x-litellm-customer-id": "jdoe"}
+    )
+
+
+@pytest.fixture
+def request_identity():
+    from codemie.configs.logger import current_username, logging_user_id
+    from codemie.core.dependecies import litellm_context
+    from codemie.rest_api.models.settings import LiteLLMContext, LiteLLMCredentials
+
+    context = LiteLLMContext(credentials=LiteLLMCredentials(api_key="user-key"), current_project="proj")
+    tokens = (litellm_context.set(context), current_username.set("jdoe"), logging_user_id.set("u-1"))
+    try:
+        yield context
+    finally:
+        litellm_context.reset(tokens[0])
+        current_username.reset(tokens[1])
+        logging_user_id.reset(tokens[2])
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_generator_uses_user_route(image_models, strict_proxy, azure_client, request_identity, builder):
+    from codemie.core.dependecies import litellm_context
+
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.rest_api.security.user_context.get_current_user", return_value=None),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", return_value=_user_route_params()) as params,
+    ):
+        result = getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+
+        assert result.model_id == "request-image"
+        # Building the toolkit resolves no key, budget or member setup: that waits for an image call.
+        params.assert_not_called()
+        azure_client.assert_not_called()
+
+        # The image call may run where the request context is gone; it uses the identity read at build time.
+        token = litellm_context.set(None)
+        try:
+            result.generate("a cat")
+            result.generate("a dog")
+        finally:
+            litellm_context.reset(token)
+
+    params.assert_called_once()
+    assert params.call_args.args[0] is image_models.models["request"]
+    # The request's LiteLLM context, username and user id reach the route: key and budget attribution.
+    image_context = params.call_args.args[1]
+    assert image_context.credentials == request_identity.credentials
+    assert image_context.current_project == request_identity.current_project
+    assert params.call_args.args[2:] == ("jdoe", "u-1")
+    azure_client.assert_called_once()
+    kwargs = azure_client.call_args.kwargs
+    assert kwargs["azure_endpoint"] == "https://litellm.example.test"
+    assert kwargs["api_key"] == "user-key"
+    assert kwargs["default_headers"] == {"x-litellm-customer-id": "jdoe"}
+    assert image_models.config.AZURE_OPENAI_API_KEY not in [c.kwargs["api_key"] for c in azure_client.call_args_list]
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_generator_raises_when_litellm_not_configured(image_models, strict_proxy, azure_client, builder):
+    from codemie.core.exceptions import DirectProviderDisabledError
+
+    with (
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=False),
+        patch("codemie.enterprise.litellm.get_litellm_image_params") as params,
+        pytest.raises(DirectProviderDisabledError) as exc_info,
+    ):
+        getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+
+    assert exc_info.value.code == 503
+    params.assert_not_called()
+    azure_client.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "litellm_enabled", "reason", "fix"),
+    [
+        ("LLM_PROXY_ENABLED", False, False, "LLM_PROXY_ENABLED is off", "Set LLM_PROXY_ENABLED=true."),
+        ("LLM_PROXY_ENABLED", True, False, "no enterprise LiteLLM package", "enterprise LiteLLM package"),
+        ("LLM_PROXY_MODE", "internal", True, "LLM_PROXY_MODE is 'internal'", "Set LLM_PROXY_MODE=lite_llm."),
+        ("LITE_LLM_URL", "", True, "LITE_LLM_URL is not set", "Set LITE_LLM_URL"),
+    ],
+)
+def test_strict_image_generator_error_names_the_missing_setting(
+    image_models, strict_proxy, azure_client, setting, value, litellm_enabled, reason, fix
+):
+    from codemie.core.exceptions import DirectProviderDisabledError
+
+    with (
+        patch.object(image_models.config, setting, value),
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=litellm_enabled),
+        pytest.raises(DirectProviderDisabledError) as exc_info,
+    ):
+        settings.ToolkitSettingService._build_image_generator(image_models.assistant, image_models.request)
+
+    assert reason in exc_info.value.details
+    assert fix in exc_info.value.help
+    azure_client.assert_not_called()
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_call_fails_alone_when_route_unavailable(image_models, strict_proxy, azure_client, builder):
+    from codemie.core.exceptions import DirectProviderDisabledError
+
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", return_value=None),
+    ):
+        result = getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+        with pytest.raises(DirectProviderDisabledError) as exc_info:
+            result.generate("a cat")
+
+    assert exc_info.value.code == 503
+    azure_client.assert_not_called()
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_setup_error_stays_in_image_call(image_models, strict_proxy, azure_client, builder):
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", side_effect=TimeoutError("member setup")),
+    ):
+        result = getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+        with pytest.raises(TimeoutError):
+            result.generate("a cat")
+
+    azure_client.assert_not_called()
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_model_not_in_catalog(image_models, strict_proxy, azure_client, builder):
+    from codemie.core.exceptions import ModelNotAllowedException
+
+    image_models.request.image_generation_model = "legacy-image-deployment"
+    with (
+        patch.object(
+            llm_service,
+            "get_model_details",
+            side_effect=ModelNotAllowedException("legacy-image-deployment", details="not in catalog"),
+        ),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", return_value=_user_route_params()) as params,
+    ):
+        result = getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+        result.generate("a cat")
+
+    assert result.model_id == "legacy-image-deployment"
+    details = params.call_args.args[0]
+    assert isinstance(details, LLMModel)
+    assert details.base_name == "legacy-image-deployment"
+    assert details.deployment_name == "legacy-image-deployment"
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_azure_image_branch_warns_when_not_strict(image_models, azure_client, caplog, builder):
+    import logging
+
+    configure_provider(image_models.config, "azure")
+    codemie_logger = logging.getLogger("codemie")
+    codemie_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING)
+    try:
+        getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+    finally:
+        codemie_logger.removeHandler(caplog.handler)
+
+    records = [r for r in caplog.records if getattr(r, "purpose", None) == "image_generation"]
+    assert len(records) == 1
+    assert records[0].provider == "azure_openai"
+    assert records[0].model == "request-image"
+
+
+@pytest.fixture
+def litellm_unavailable(image_models, strict_proxy):
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=False),
+    ):
+        yield
+
+
+def test_strict_workspace_image_tool_absent_when_litellm_unavailable(image_models, litellm_unavailable, azure_client):
+    result = settings.ToolkitSettingService.get_workspace_image_generation_tool(
+        image_models.assistant, Mock(), image_models.request
+    )
+
+    assert result is None
+    azure_client.assert_not_called()
+
+
+def test_strict_workspace_toolkit_builds_without_image_generator(image_models, litellm_unavailable):
+    with patch.object(settings, "AgentWorkspaceToolkit") as toolkit:
+        settings.ToolkitSettingService.get_agent_workspace_toolkit(
+            image_models.assistant, "proj", Mock(), "gpt-4.1", "req-1", request=image_models.request
+        )
+
+    assert toolkit.get_toolkit.call_args.kwargs["image_generator"] is None
+
+
+def test_strict_file_system_toolkit_builds_without_image_generator(image_models, litellm_unavailable):
+    assistant = SimpleNamespace(image_generation_model="assistant-image", context=None, id="a-1", project="proj")
+    with (
+        patch.object(settings, "FileSystemToolkit") as toolkit,
+        patch.object(settings, "get_llm_by_credentials", return_value=Mock()),
+        patch.object(settings, "FileRepositoryFactory"),
+        patch.object(settings, "ArtifactPublisherService"),
+        patch("codemie.service.settings.settings.SettingsService.get_file_system_config", return_value=None),
+    ):
+        settings.ToolkitSettingService.get_file_system_toolkit(assistant, "proj", Mock(id="u-1"), "gpt-4.1", "req-1")
+
+    assert toolkit.get_toolkit.call_args.kwargs["image_generator"] is None
+
+
+def test_strict_deferred_edit_forwards_keyword_options(image_models, strict_proxy, azure_client):
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", return_value=_user_route_params()),
+    ):
+        result = settings.ToolkitSettingService._build_workspace_image_generator(
+            image_models.assistant, image_models.request
+        )
+        # The workspace tool passes every edit argument by keyword.
+        result.edit(prompt="add a hat", image=b"png", mask=b"mask", size="1024x1024", output_format="png")
+
+    request = azure_client.return_value.images.edit.call_args.kwargs
+    assert request["prompt"] == "add a hat"
+    assert request["size"] == "1024x1024"
+    assert request["output_format"] == "png"
+    assert request["mask"][0] == "mask.png"
+
+
+@pytest.mark.parametrize("builder", IMAGE_BUILDERS)
+def test_strict_image_budget_does_not_change_the_chat_context(
+    image_models, strict_proxy, azure_client, request_identity, builder
+):
+    def record_image_payer(_details, context, *_):
+        # What the image budget resolver does: record its payer on the context it gets.
+        context.current_project = "image-budget-project"
+        context.budget_outcome_built = True
+        return _user_route_params()
+
+    with (
+        patch.object(llm_service, "get_model_details", return_value=image_models.models["request"]),
+        patch("codemie.enterprise.litellm.get_litellm_image_params", side_effect=record_image_payer) as params,
+    ):
+        result = getattr(settings.ToolkitSettingService, builder)(image_models.assistant, image_models.request)
+        result.generate("a cat")
+
+    assert params.call_args.args[1] is not request_identity
+    assert request_identity.current_project == "proj"
+    assert not request_identity.budget_outcome_built

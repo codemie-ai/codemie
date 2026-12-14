@@ -109,6 +109,20 @@ class TestSetupLiteLLMFeatures:
 
         assert app.state.litellm_models_status == "not_applicable"
 
+    @pytest.mark.parametrize("litellm_enabled", [True, False])
+    def test_checks_strict_mode_at_startup(self, litellm_enabled):
+        """Startup checks LLM_PROXY_STRICT against the proxy settings whether or not LiteLLM is on (EPMCDME-18314)."""
+        app = FastAPI()
+        with (
+            patch.object(main, "is_litellm_enabled", return_value=litellm_enabled),
+            patch.object(main, "_initialize_litellm_models", return_value=True),
+            patch.object(main.config, "LLM_PROXY_BUDGET_CHECK_ENABLED", False),
+            patch("codemie.rest_api.main.check_strict_mode_config") as check,
+        ):
+            main._setup_litellm_features(app)
+
+        check.assert_called_once_with()
+
 
 @pytest.mark.asyncio
 class TestScheduleRecovery:

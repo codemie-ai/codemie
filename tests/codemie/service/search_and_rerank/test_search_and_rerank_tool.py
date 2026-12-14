@@ -288,6 +288,19 @@ class TestSearchAndRerankTool:
 
     @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
     @patch("codemie.service.search_and_rerank.tool.llm_service")
+    def test_knn_vector_search_raises_strict_direct_provider_error(
+        self, mock_llm_service, mock_embeddings, tool_instance
+    ):
+        """Strict proxy mode's 503 reaches the caller instead of an empty tool list."""
+        from codemie.core.exceptions import DirectProviderDisabledError
+
+        mock_embeddings.side_effect = DirectProviderDisabledError("embeddings", "ada")
+
+        with pytest.raises(DirectProviderDisabledError):
+            tool_instance._knn_vector_search()
+
+    @patch("codemie.service.search_and_rerank.tool.get_embeddings_model")
+    @patch("codemie.service.search_and_rerank.tool.llm_service")
     def test_knn_vector_search_embedding_error(self, mock_llm_service, mock_embeddings, tool_instance):
         """Test KNN vector search handles embedding errors gracefully."""
         # Setup mocks to raise exception

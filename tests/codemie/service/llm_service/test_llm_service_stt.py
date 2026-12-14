@@ -208,3 +208,43 @@ class TestLegacySttModel:
 
         monkeypatch.setattr(config, "STT_API_DEPLOYMENT_NAME", "")
         assert service.get_legacy_stt_model().base_name == "default"
+
+
+class TestStrictProxyMode:
+    """EPMCDME-18314: in strict proxy mode the STT_API_* env model is never listed."""
+
+    def test_strict_lists_litellm_stt_models_only(self, service, user, monkeypatch):
+        _enable_env_model(monkeypatch)
+        _enable_litellm(service, monkeypatch, "whisper-az")
+        monkeypatch.setattr(config, "LLM_PROXY_STRICT", True)
+
+        assert _names(service.get_allowed_audio_transcription_models(user)) == ["whisper-az"]
+        assert service.resolve_stt_model(user).base_name == "whisper-az"
+
+    def test_strict_keeps_the_configured_name_as_default(self, service, user, monkeypatch):
+        """Turning strict mode on must not change the default when LiteLLM serves the configured name."""
+        _enable_env_model(monkeypatch, "whisper")
+        _enable_litellm(service, monkeypatch, "other-stt", "whisper")
+        monkeypatch.setattr(config, "LLM_PROXY_STRICT", True)
+
+        assert _names(service.get_allowed_audio_transcription_models(user)) == ["whisper", "other-stt"]
+        assert service.resolve_stt_model(user).base_name == "whisper"
+        assert service.is_legacy_stt_model(service.resolve_stt_model(user)) is False
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_without_env_model_catalog_order_stays_the_default(self, service, user, monkeypatch, strict):
+        """A leftover STT_MODEL_NAME without STT_API_KEY was never a default, so strict mode must not promote it."""
+        monkeypatch.setattr(config, "STT_MODEL_NAME", "whisper")
+        _enable_litellm(service, monkeypatch, "other-stt", "whisper")
+        monkeypatch.setattr(config, "LLM_PROXY_STRICT", strict)
+
+        assert _names(service.get_allowed_audio_transcription_models(user)) == ["other-stt", "whisper"]
+        assert service.resolve_stt_model(user).base_name == "other-stt"
+
+    def test_strict_no_litellm_stt_models_returns_empty(self, service, user, monkeypatch):
+        _enable_env_model(monkeypatch)
+        _enable_litellm(service, monkeypatch)
+        monkeypatch.setattr(config, "LLM_PROXY_STRICT", True)
+
+        assert service.get_allowed_audio_transcription_models(user) == []
+        assert service.resolve_stt_model(user) is None

@@ -90009,33 +90009,6 @@
         ]
       }
     },
-    "/v1/speech/config": {
-      "get": {
-        "operationId": "get_speech_token_v1_speech_config_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [
-          {
-            "user-id": []
-          },
-          {
-            "X-Bind-Key": []
-          }
-        ],
-        "summary": "Get Speech Token",
-        "tags": [
-          "Admin"
-        ]
-      }
-    },
     "/v1/tasks/{id}": {
       "get": {
         "description": "Returns background task by id",
