@@ -29,8 +29,8 @@ COPY hosted-applications/requirements-validator.txt /tmp/requirements-validator.
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements-validator.txt \
     && rm /tmp/requirements-validator.txt \
     && pip uninstall -y pip
-RUN apk add --no-cache chromium=158.0.8127.107-r0
-LABEL org.codemie.chromium-version=158.0.8127.107-r0
+RUN apk add --no-cache chromium=159.0.8154.58-r0
+LABEL org.codemie.chromium-version=159.0.8154.58-r0
 WORKDIR /app
 COPY src/codemie/__init__.py /app/src/codemie/__init__.py
 COPY src/codemie/core/__init__.py /app/src/codemie/core/__init__.py
