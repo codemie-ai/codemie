@@ -18,6 +18,7 @@ import pytest
 from pydantic import ValidationError
 
 from codemie.rest_api.models.project_budget import (
+    BulkMemberOverrideClearRequest,
     BulkMemberOverrideItem,
     BulkMemberOverrideRequest,
     BulkMemberOverrideResponse,
@@ -128,3 +129,17 @@ class TestBulkMemberOverrideResponseModels:
 
         assert response.results[0].code == 404
         assert response.budgets == []
+
+
+class TestBulkMemberOverrideClearRequestValidation:
+    def test_clear_request_rejects_empty_items(self):
+        with pytest.raises(ValidationError):
+            BulkMemberOverrideClearRequest(items=[])
+
+    def test_clear_request_rejects_1001_items(self):
+        with pytest.raises(ValidationError):
+            BulkMemberOverrideClearRequest(items=[{"budget_id": "b-1", "user_id": f"u-{i}"} for i in range(1001)])
+
+    def test_clear_request_rejects_missing_user_id(self):
+        with pytest.raises(ValidationError):
+            BulkMemberOverrideClearRequest(items=[{"budget_id": "b-1"}])

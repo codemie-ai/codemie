@@ -5794,6 +5794,42 @@
         "title": "BulkAssignmentUserItem",
         "type": "object"
       },
+      "BulkMemberOverrideClearItem": {
+        "properties": {
+          "budget_id": {
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "budget_id",
+          "user_id"
+        ],
+        "title": "BulkMemberOverrideClearItem",
+        "type": "object"
+      },
+      "BulkMemberOverrideClearRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BulkMemberOverrideClearItem"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BulkMemberOverrideClearRequest",
+        "type": "object"
+      },
       "BulkMemberOverrideItem": {
         "properties": {
           "allocated_max_budget": {
@@ -46139,6 +46175,54 @@
       }
     },
     "/v1/admin/project-budgets/member-overrides/bulk": {
+      "delete": {
+        "description": "Clear many member allocation overrides, rebalancing each touched budget once.",
+        "operationId": "bulk_clear_member_overrides_v1_admin_project_budgets_member_overrides_bulk_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkMemberOverrideClearRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkMemberOverrideResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Bulk Clear Member Overrides",
+        "tags": [
+          "Project Budgets"
+        ]
+      },
       "post": {
         "description": "Apply many member allocation overrides, rebalancing each touched budget once.",
         "operationId": "bulk_override_member_allocations_v1_admin_project_budgets_member_overrides_bulk_post",

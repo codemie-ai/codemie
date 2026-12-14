@@ -30,6 +30,8 @@ from fastapi.testclient import TestClient
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.main import extended_http_exception_handler
 from codemie.rest_api.models.project_budget import (
+    BulkMemberOverrideClearItem,
+    BulkMemberOverrideClearRequest,
     BulkMemberOverrideItem,
     BulkMemberOverrideRequest,
     BulkMemberOverrideResult,
@@ -42,6 +44,7 @@ from codemie.rest_api.routers.project_budget_router import (
     _build_project_budget_response,
     _can_manage_project_budget_members,
     _ensure_can_manage_project_budget_members,
+    bulk_clear_member_overrides,
     bulk_override_member_allocations,
     clear_member_override,
     group_router,
@@ -1407,3 +1410,172 @@ def test_bulk_422_for_zero_items_over_1000_and_negative_amounts(send_bulk_reques
 
     assert response.status_code == 422
     service_mock.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# bulk member override clear
+# ---------------------------------------------------------------------------
+
+
+def _clear_item(budget_id="b-1", user_id="u-1"):
+    return BulkMemberOverrideClearItem(budget_id=budget_id, user_id=user_id)
+
+
+def _patch_bulk_clear(session, service_mock, project_lookup=None, budget_lookup=None, delete_mock=None):
+    stack = ExitStack()
+    stack.enter_context(
+        patch(
+            f"{_ROUTER_PATH}.BulkMemberOverrideClearRunner.delete_override_budgets",
+            new=delete_mock or AsyncMock(),
+        )
+    )
+    stack.enter_context(patch(f"{_ROUTER_PATH}.get_async_session", side_effect=lambda: mock_session_ctx(session)))
+    stack.enter_context(
+        patch(f"{_SERVICE_PATH}.get_project_budget_project_name", new=project_lookup or _bulk_project_lookup())
+    )
+    stack.enter_context(patch(f"{_SERVICE_PATH}.bulk_clear_member_overrides", new=service_mock))
+    stack.enter_context(patch(f"{_SERVICE_PATH}.get_project_budget", new=budget_lookup or _bulk_budget_lookup()))
+    stack.enter_context(patch(f"{_ROUTER_PATH}.SettingsService.get_enforce_member_spend_limits", return_value=True))
+    return stack
+
+
+@pytest.mark.asyncio
+async def test_bulk_clear_forbidden_for_non_admin():
+    items = [_clear_item("b-1", "u-1"), _clear_item("b-2", "u-2")]
+    service_mock = AsyncMock()
+    session = AsyncMock()
+    project_lookup = _bulk_project_lookup({"b-1": "P", "b-2": "Q"})
+
+    with _patch_bulk_clear(session, service_mock, project_lookup=project_lookup):
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            await bulk_clear_member_overrides(BulkMemberOverrideClearRequest(items=items), project_admin_user(["P"]))
+
+    assert exc_info.value.code == 403
+    service_mock.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bulk_clear_unknown_budget_is_per_item_404():
+    items = [_clear_item("gone", "u-1"), _clear_item("b-1", "u-2")]
+    service_mock = AsyncMock(return_value=({1: _bulk_ok(items[1])}, []))
+    project_lookup = _bulk_project_lookup(
+        {"gone": ExtendedHTTPException(code=404, message="Project budget not found: gone")}
+    )
+
+    with _patch_bulk_clear(AsyncMock(), service_mock, project_lookup=project_lookup):
+        response = await bulk_clear_member_overrides(BulkMemberOverrideClearRequest(items=items), maintainer_user())
+
+    assert [(r.user_id, r.status, r.code) for r in response.results] == [("u-1", "failed", 404), ("u-2", "ok", None)]
+    assert response.results[0].message == "Project budget not found: gone"
+    pairs = service_mock.await_args.args[1]
+    assert [(index, item.user_id) for index, item in pairs] == [(1, "u-2")]
+
+
+@pytest.mark.asyncio
+async def test_bulk_clear_results_in_input_order_and_budgets_only_with_ok():
+    items = [_clear_item("b-1", "u-1"), _clear_item("b-3", "u-9"), _clear_item("b-2", "u-2"), _clear_item("b-1", "u-3")]
+    service_mock = AsyncMock(
+        return_value=(
+            {0: _bulk_ok(items[0]), 1: _bulk_failed(items[1]), 2: _bulk_ok(items[2]), 3: _bulk_ok(items[3])},
+            [],
+        )
+    )
+    budget_lookup = _bulk_budget_lookup()
+    session = AsyncMock()
+
+    with _patch_bulk_clear(session, service_mock, budget_lookup=budget_lookup):
+        response = await bulk_clear_member_overrides(BulkMemberOverrideClearRequest(items=items), maintainer_user())
+
+    assert [(r.budget_id, r.user_id, r.status) for r in response.results] == [
+        ("b-1", "u-1", "ok"),
+        ("b-3", "u-9", "failed"),
+        ("b-2", "u-2", "ok"),
+        ("b-1", "u-3", "ok"),
+    ]
+    assert [b.budget_id for b in response.budgets] == ["b-1", "b-2"]
+    assert [call.args[1] for call in budget_lookup.await_args_list] == ["b-1", "b-2"]
+    assert service_mock.await_args.args[2].id == maintainer_user().id
+    session.commit.assert_awaited_once()
+
+
+def test_bulk_clear_http_delete_with_json_body():
+    app = FastAPI()
+    app.include_router(router)
+    app.add_exception_handler(ExtendedHTTPException, extended_http_exception_handler)
+    app.dependency_overrides[authenticate] = maintainer_user
+    service_mock = AsyncMock(return_value=({0: _bulk_ok(_clear_item("b-1", "u-0"))}, []))
+
+    with (
+        _patch_bulk_clear(AsyncMock(), service_mock),
+        patch.object(CustomerConfig, "is_feature_enabled", return_value=True),
+    ):
+        response = TestClient(app).request(
+            "DELETE", _BULK_PATH, json={"items": [{"budget_id": "b-1", "user_id": "u-0"}]}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"budget_id": "b-1", "user_id": "u-0", "status": "ok"}]
+    assert [b["budget_id"] for b in response.json()["budgets"]] == ["b-1"]
+
+
+@pytest.mark.asyncio
+async def test_bulk_clear_deletes_override_budgets_after_commit_before_response():
+    items = [_clear_item("b-1", "u-1"), _clear_item("b-1", "u-2")]
+    calls = []
+    session = AsyncMock()
+    session.commit = AsyncMock(side_effect=lambda: calls.append("commit"))
+    service_mock = AsyncMock(return_value=({0: _bulk_ok(items[0]), 1: _bulk_ok(items[1])}, ["ovr-1", "ovr-2"]))
+    delete_mock = AsyncMock(side_effect=lambda ids: calls.append(("delete", list(ids))))
+    lookup = _bulk_budget_lookup()
+
+    async def _budget_lookup(*args):
+        calls.append("budget")
+        return await lookup(*args)
+
+    budget_lookup = AsyncMock(side_effect=_budget_lookup)
+
+    with _patch_bulk_clear(session, service_mock, budget_lookup=budget_lookup, delete_mock=delete_mock):
+        await bulk_clear_member_overrides(BulkMemberOverrideClearRequest(items=items), maintainer_user())
+
+    assert calls == ["commit", ("delete", ["ovr-1", "ovr-2"]), "budget"]
+
+
+@pytest.mark.asyncio
+async def test_bulk_clear_failed_commit_deletes_no_override_budget():
+    items = [_clear_item("b-1", "u-1")]
+    session = AsyncMock()
+    session.commit = AsyncMock(side_effect=RuntimeError("commit failed"))
+    service_mock = AsyncMock(return_value=({0: _bulk_ok(items[0])}, ["ovr-1"]))
+    delete_mock = AsyncMock()
+
+    with _patch_bulk_clear(session, service_mock, delete_mock=delete_mock):
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await bulk_clear_member_overrides(BulkMemberOverrideClearRequest(items=items), maintainer_user())
+
+    delete_mock.assert_not_awaited()
+
+
+def test_bulk_clear_failed_after_commit_delete_still_returns_committed_results():
+    app = FastAPI()
+    app.include_router(router)
+    app.add_exception_handler(ExtendedHTTPException, extended_http_exception_handler)
+    app.dependency_overrides[authenticate] = maintainer_user
+    service_mock = AsyncMock(return_value=({0: _bulk_ok(_clear_item("b-1", "u-0"))}, ["ovr-0"]))
+    delete_mock = AsyncMock(side_effect=RuntimeError("provider down"))
+
+    with (
+        _patch_bulk_clear(AsyncMock(), service_mock, delete_mock=delete_mock),
+        patch.object(CustomerConfig, "is_feature_enabled", return_value=True),
+        patch(f"{_ROUTER_PATH}.logger") as logger,
+    ):
+        response = TestClient(app, raise_server_exceptions=False).request(
+            "DELETE", _BULK_PATH, json={"items": [{"budget_id": "b-1", "user_id": "u-0"}]}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"budget_id": "b-1", "user_id": "u-0", "status": "ok"}]
+    assert [b["budget_id"] for b in response.json()["budgets"]] == ["b-1"]
+    logger.warning.assert_called_once_with(
+        "budget_event=bulk_override_after_commit_failed component=project_budget_router error=RuntimeError"
+    )

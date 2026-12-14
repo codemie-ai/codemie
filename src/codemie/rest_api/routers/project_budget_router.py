@@ -14,7 +14,8 @@
 
 from __future__ import annotations
 
-from typing import Any, NoReturn, Optional
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Annotated, Any, NoReturn, Optional
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,9 @@ from codemie.repository.project_budget_repository import (
     project_member_budget_assignment_repository,
 )
 from codemie.rest_api.models.project_budget import (
+    BulkMemberOverrideClearItem,
+    BulkMemberOverrideClearRequest,
+    BulkMemberOverrideItem,
     BulkMemberOverrideRequest,
     BulkMemberOverrideResponse,
     BulkMemberOverrideResult,
@@ -47,6 +51,7 @@ from codemie.rest_api.models.project_budget import (
 from codemie.rest_api.security.authentication import authenticate, maintainer_access_only
 from codemie.rest_api.security.user import User
 from codemie.service.budget.budget_enums import AllocationMode, BudgetCategory
+from codemie.service.budget.bulk_member_override import BulkMemberOverrideClearRunner
 from codemie.service.budget.feature_gate import budget_management_guard
 from codemie.service.budget.budget_models import (
     Budget,
@@ -289,14 +294,21 @@ async def list_project_budgets(
     return PaginatedProjectBudgetListResponse(items=items, total=total, page=page, per_page=per_page)
 
 
-@router.post("/member-overrides/bulk", response_model=BulkMemberOverrideResponse)
-async def bulk_override_member_allocations(
-    payload: BulkMemberOverrideRequest,
-    user: User = Depends(authenticate),
+async def _run_after_commit(after_commit: Callable[[], Awaitable[None]]) -> None:
+    try:
+        await after_commit()
+    except Exception as exc:
+        logger.warning(
+            f"budget_event=bulk_override_after_commit_failed component=project_budget_router error={type(exc).__name__}"
+        )
+
+
+async def _handle_bulk_override_request(
+    user: User,
+    items: Sequence[BulkMemberOverrideItem | BulkMemberOverrideClearItem],
+    operation: Callable[[AsyncSession, list[tuple[int, Any]]], Awaitable[dict[int, BulkMemberOverrideResult]]],
+    after_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> BulkMemberOverrideResponse:
-    """Apply many member allocation overrides, rebalancing each touched budget once."""
-    _require_budgeting_enabled()
-    items = payload.items
     async with get_async_session() as session:
         missing: dict[str, str] = {}
         for budget_id in dict.fromkeys(item.budget_id for item in items):
@@ -324,8 +336,10 @@ async def bulk_override_member_allocations(
                 pending.append((index, item))
 
         if pending:
-            results.update(await project_budget_service.bulk_override_member_allocations(session, pending, user))
+            results.update(await operation(session, pending))
         await session.commit()
+        if after_commit is not None:
+            await _run_after_commit(after_commit)
 
         ordered = [results[index] for index in range(len(items))]
         successful_budget_ids = {r.budget_id for r in ordered if r.status == "ok"}
@@ -339,6 +353,45 @@ async def bulk_override_member_allocations(
             budget, assignment, allocations = await project_budget_service.get_project_budget(session, budget_id)
             budgets.append(_build_project_budget_response(budget, assignment, allocations))
     return BulkMemberOverrideResponse(results=ordered, budgets=budgets)
+
+
+@router.post("/member-overrides/bulk")
+async def bulk_override_member_allocations(
+    payload: BulkMemberOverrideRequest,
+    user: Annotated[User, Depends(authenticate)],
+) -> BulkMemberOverrideResponse:
+    """Apply many member allocation overrides, rebalancing each touched budget once."""
+    _require_budgeting_enabled()
+    return await _handle_bulk_override_request(
+        user,
+        payload.items,
+        lambda session, pending: project_budget_service.bulk_override_member_allocations(session, pending, user),
+    )
+
+
+@router.delete("/member-overrides/bulk")
+async def bulk_clear_member_overrides(
+    payload: BulkMemberOverrideClearRequest,
+    user: Annotated[User, Depends(authenticate)],
+) -> BulkMemberOverrideResponse:
+    """Clear many member allocation overrides, rebalancing each touched budget once."""
+    _require_budgeting_enabled()
+    override_budget_ids: list[str] = []
+
+    async def clear(session: AsyncSession, pending: list[tuple[int, Any]]) -> dict[int, BulkMemberOverrideResult]:
+        results, cleared_override_budget_ids = await project_budget_service.bulk_clear_member_overrides(
+            session, pending, user
+        )
+        override_budget_ids.extend(cleared_override_budget_ids)
+        return results
+
+    # Provider deletes cannot roll back, so they wait until the clears are committed.
+    return await _handle_bulk_override_request(
+        user,
+        payload.items,
+        clear,
+        after_commit=lambda: BulkMemberOverrideClearRunner.delete_override_budgets(override_budget_ids),
+    )
 
 
 @router.get("/{budget_id}", response_model=ProjectBudgetResponse)

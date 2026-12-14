@@ -214,6 +214,7 @@ async def test_phase1_does_not_mutate_orm_rows_or_write():
         patch.object(service, "get_project_budget", new=loader),
         patch.object(service, "_ensure_override_child_budget", new=ensure_child),
         patch(f"{RUNNER_MODULE}.project_member_budget_assignment_repository", repo),
+        patch(f"{SERVICE_MODULE}.project_member_budget_assignment_repository", repo),
         patch(f"{SERVICE_MODULE}.get_active_provider", provider_factory),
     ):
         failed, accepted, _loaded = await BulkMemberOverrideRunner(service).check(
@@ -287,9 +288,10 @@ def _bulk_harness(loaded, reloaded=None):
         patch.object(service, "_ensure_override_child_budget", new=ensure_child),
         patch.object(service, "rebalance_project_budget", new=rebalance),
         patch(f"{RUNNER_MODULE}.project_member_budget_assignment_repository", repo),
-        patch(f"{RUNNER_MODULE}.activity_event_repository.async_insert", new=insert),
+        patch(f"{SERVICE_MODULE}.project_member_budget_assignment_repository", repo),
+        patch(f"{SERVICE_MODULE}.activity_event_repository.async_insert", new=insert),
         patch(f"{SERVICE_MODULE}.get_active_provider", provider_factory),
-        patch(f"{RUNNER_MODULE}.logger") as logger,
+        patch(f"{SERVICE_MODULE}.logger") as logger,
     ):
         yield SimpleNamespace(
             service=service,

@@ -71,7 +71,11 @@ from codemie.service.activity.activity_models import (
     BudgetManagementEvent,
 )
 from codemie.service.activity.activity_repository import activity_event_repository
-from codemie.service.budget.bulk_member_override import BulkMemberOverrideRunner
+from codemie.service.budget.bulk_member_override import (
+    BulkClearOutcome,
+    BulkMemberOverrideClearRunner,
+    BulkMemberOverrideRunner,
+)
 from codemie.service.budget.member_sync_inflight import forget_member_syncs
 from codemie.service.budget.provider import (
     BudgetEnforcementProvider,
@@ -84,6 +88,7 @@ from codemie.service.budget.provider_registry import get_active_provider, is_syn
 if TYPE_CHECKING:
     from codemie.rest_api.security.user import User
     from codemie.rest_api.models.project_budget import (
+        BulkMemberOverrideClearItem,
         BulkMemberOverrideItem,
         BulkMemberOverrideResult,
         CategoryBudgetSpec,
@@ -127,6 +132,26 @@ class ProjectBudgetGroupFullResult:
     @property
     def total_amount(self) -> float:
         return sum(c.budget.max_budget for c in self.categories)
+
+
+@dataclass(frozen=True)
+class SharedChildForClear:
+    """A project budget's shared child row and the equal amounts a cleared member returns to."""
+
+    budget: Budget
+    assignment: ProjectBudgetAssignment | None
+    shared_budget: Budget
+    correct_max: float
+    correct_soft: float
+
+
+@dataclass(frozen=True)
+class ClearedOverride:
+    """A member routed back to the shared budget; the provider override budget is not deleted yet."""
+
+    allocation: ProjectMemberBudgetAssignment
+    shared: SharedChildForClear
+    previous_override_budget_id: str | None
 
 
 class ProjectBudgetService:
@@ -1762,6 +1787,46 @@ class ProjectBudgetService:
             self._validate_member_amounts(allocated_max_budget, allocated_soft_budget)
         except ValidationException as exc:
             raise ExtendedHTTPException(code=400, message=str(exc)) from exc
+        allocation = await self._write_member_override(
+            session,
+            budget=budget,
+            assignment=assignment,
+            budget_id=budget_id,
+            user_id=user_id,
+            allocated_max_budget=allocated_max_budget,
+            allocated_soft_budget=allocated_soft_budget,
+            override_reason=override_reason,
+            actor_id=actor.id,
+        )
+        await self.rebalance_project_budget(session, budget_id, actor)
+        if allocation is None:
+            raise ExtendedHTTPException(code=404, message=f"Member allocation not found for user '{user_id}'")
+        await self._record_member_override(
+            session,
+            budget=budget,
+            assignment=assignment,
+            budget_id=budget_id,
+            user_id=user_id,
+            allocated_max_budget=allocated_max_budget,
+            allocated_soft_budget=allocated_soft_budget,
+            actor=actor,
+        )
+        return allocation
+
+    async def _write_member_override(  # noqa: PLR0913
+        self,
+        session: AsyncSession,
+        *,
+        budget: Budget,
+        assignment: ProjectBudgetAssignment | None,
+        budget_id: str,
+        user_id: str,
+        allocated_max_budget: float,
+        allocated_soft_budget: float,
+        override_reason: str | None,
+        actor_id: str,
+    ) -> ProjectMemberBudgetAssignment | None:
+        """Store a fixed override and route the member to its override child budget; no rebalance or provider sync."""
         allocation = await project_member_budget_assignment_repository.update_member_override(
             session,
             budget_id=budget_id,
@@ -1769,7 +1834,7 @@ class ProjectBudgetService:
             allocated_max_budget=allocated_max_budget,
             allocated_soft_budget=allocated_soft_budget,
             override_reason=override_reason,
-            assigned_by=actor.id,
+            assigned_by=actor_id,
         )
         if allocation is None:
             raise ExtendedHTTPException(code=404, message=f"Member allocation not found for user '{user_id}'")
@@ -1778,11 +1843,11 @@ class ProjectBudgetService:
             main_budget=budget,
             project_name=assignment.project_name if assignment else "",
             user_id=user_id,
-            actor_id=actor.id,
+            actor_id=actor_id,
             allocated_soft_budget=allocated_soft_budget,
             allocated_max_budget=allocated_max_budget,
         )
-        allocation = await project_member_budget_assignment_repository.update_member_budget_routing(
+        return await project_member_budget_assignment_repository.update_member_budget_routing(
             session,
             allocation_id=allocation.id,
             shared_budget_id=allocation.shared_budget_id or build_shared_project_budget_id(budget_id),
@@ -1791,9 +1856,20 @@ class ProjectBudgetService:
             allocation_mode=AllocationMode.FIXED.value,
             override_reason=override_reason,
         )
-        await self.rebalance_project_budget(session, budget_id, actor)
-        if allocation is None:
-            raise ExtendedHTTPException(code=404, message=f"Member allocation not found for user '{user_id}'")
+
+    @staticmethod
+    async def _record_member_override(  # noqa: PLR0913
+        session: AsyncSession,
+        *,
+        budget: Budget,
+        assignment: ProjectBudgetAssignment | None,
+        budget_id: str,
+        user_id: str,
+        allocated_max_budget: float,
+        allocated_soft_budget: float,
+        actor: User,
+    ) -> None:
+        """Insert the override activity event and log its completion."""
         await activity_event_repository.async_insert(
             ActivityEventCreate(
                 domain=ActivityDomain.BUDGET_MANAGEMENT,
@@ -1820,7 +1896,6 @@ class ProjectBudgetService:
             f"allocated_max_budget={allocated_max_budget!r} allocated_soft_budget={allocated_soft_budget!r} "
             f"actor_id={actor.id!r} domain=budget_management"
         )
-        return allocation
 
     async def bulk_override_member_allocations(
         self,
@@ -1831,27 +1906,26 @@ class ProjectBudgetService:
         """Apply member overrides across budgets with one rebalance per touched budget."""
         return await BulkMemberOverrideRunner(self).run(session, items, actor)
 
-    async def clear_member_override(
+    async def bulk_clear_member_overrides(
         self,
         session: AsyncSession,
-        budget_id: str,
-        user_id: str,
+        items: list[tuple[int, BulkMemberOverrideClearItem]],
         actor: User,
-    ) -> ProjectMemberBudgetAssignment:
-        """Clear a fixed member override and rebalance the category."""
-        allocation = await project_member_budget_assignment_repository.clear_member_override(
-            session,
-            budget_id,
-            user_id,
-        )
-        if allocation is None:
-            budget = await budget_repository.get_by_id(session, budget_id)
-            if budget is None or budget.budget_type != BudgetType.PROJECT.value:
-                raise ExtendedHTTPException(code=404, message=f"Project budget not found: {budget_id}")
-            raise ExtendedHTTPException(code=404, message=f"Member allocation not found for user '{user_id}'")
+    ) -> BulkClearOutcome:
+        """Clear member overrides with one rebalance per touched budget; the caller deletes the override budgets."""
+        return await BulkMemberOverrideClearRunner(self).run(session, items, actor)
+
+    async def _shared_child_for_clear(
+        self,
+        session: AsyncSession,
+        *,
+        budget_id: str,
+        actor_id: str,
+        fallback_allocation: ProjectMemberBudgetAssignment,
+    ) -> SharedChildForClear:
         budget, assignment, _allocations = await self.get_project_budget(session, budget_id)
         correct_max, correct_soft = await self._resolve_shared_child_budget_amounts(
-            session, budget=budget, fallback_allocation=allocation
+            session, budget=budget, fallback_allocation=fallback_allocation
         )
         from codemie.service.settings.settings import SettingsService
 
@@ -1867,36 +1941,71 @@ class ProjectBudgetService:
             session,
             main_budget=budget,
             project_name=project_name,
-            actor_id=actor.id,
+            actor_id=actor_id,
             per_member_soft_budget=correct_soft,
             per_member_max_budget=correct_max,
         )
-        provider = get_active_provider()
-        if allocation.override_budget_id:
-            await budget_repository.detach_budget(session, allocation.override_budget_id)
-            await provider.delete_override_budget(override_budget_id=allocation.override_budget_id)
+        return SharedChildForClear(
+            budget=budget,
+            assignment=assignment,
+            shared_budget=shared_budget,
+            correct_max=correct_max,
+            correct_soft=correct_soft,
+        )
+
+    async def _write_cleared_override(
+        self,
+        session: AsyncSession,
+        *,
+        budget_id: str,
+        user_id: str,
+        actor_id: str,
+        shared: SharedChildForClear | None = None,
+    ) -> ClearedOverride:
+        """Route a member back to the shared budget in the database; the caller deletes the provider budget."""
+        allocation = await project_member_budget_assignment_repository.clear_member_override(
+            session,
+            budget_id,
+            user_id,
+        )
+        if allocation is None:
+            budget = await budget_repository.get_by_id(session, budget_id)
+            if budget is None or budget.budget_type != BudgetType.PROJECT.value:
+                raise ExtendedHTTPException(code=404, message=f"Project budget not found: {budget_id}")
+            raise ExtendedHTTPException(code=404, message=f"Member allocation not found for user '{user_id}'")
+        if shared is None:
+            shared = await self._shared_child_for_clear(
+                session, budget_id=budget_id, actor_id=actor_id, fallback_allocation=allocation
+            )
+        previous_override_budget_id = allocation.override_budget_id
+        if previous_override_budget_id:
+            await budget_repository.detach_budget(session, previous_override_budget_id)
         allocation = await project_member_budget_assignment_repository.update_member_budget_routing(
             session,
             allocation_id=allocation.id,
-            shared_budget_id=shared_budget.budget_id,
+            shared_budget_id=shared.shared_budget.budget_id,
             override_budget_id=None,
-            effective_budget_id=shared_budget.budget_id,
+            effective_budget_id=shared.shared_budget.budget_id,
             allocation_mode=AllocationMode.EQUAL.value,
             override_reason=None,
         )
-        member_state = await self._sync_member_allocation(
-            session=session,
-            provider=provider,
+        return ClearedOverride(
             allocation=allocation,
-            budget=budget,
-            effective_max_budget=correct_max,
+            shared=shared,
+            previous_override_budget_id=previous_override_budget_id,
         )
-        await self._persist_child_budget_provider_state(
-            session,
-            budget_id=self._effective_member_budget_id(budget.budget_id, allocation),
-            member_state=member_state,
-        )
-        await self.rebalance_project_budget(session, budget_id, actor)
+
+    async def _record_cleared_override(
+        self,
+        session: AsyncSession,
+        *,
+        budget_id: str,
+        user_id: str,
+        shared: SharedChildForClear,
+        actor: User,
+    ) -> None:
+        budget, assignment = shared.budget, shared.assignment
+        correct_max, correct_soft = shared.correct_max, shared.correct_soft
         await activity_event_repository.async_insert(
             ActivityEventCreate(
                 domain=ActivityDomain.BUDGET_MANAGEMENT,
@@ -1919,7 +2028,37 @@ class ProjectBudgetService:
             f"restored_max_budget={correct_max!r} restored_soft_budget={correct_soft!r} "
             f"actor_id={actor.id!r} domain=budget_management"
         )
-        return allocation
+
+    async def clear_member_override(
+        self,
+        session: AsyncSession,
+        budget_id: str,
+        user_id: str,
+        actor: User,
+    ) -> ProjectMemberBudgetAssignment:
+        """Clear a fixed member override and rebalance the category."""
+        cleared = await self._write_cleared_override(session, budget_id=budget_id, user_id=user_id, actor_id=actor.id)
+        budget = cleared.shared.budget
+        provider = get_active_provider()
+        if cleared.previous_override_budget_id:
+            await provider.delete_override_budget(override_budget_id=cleared.previous_override_budget_id)
+        member_state = await self._sync_member_allocation(
+            session=session,
+            provider=provider,
+            allocation=cleared.allocation,
+            budget=budget,
+            effective_max_budget=cleared.shared.correct_max,
+        )
+        await self._persist_child_budget_provider_state(
+            session,
+            budget_id=self._effective_member_budget_id(budget.budget_id, cleared.allocation),
+            member_state=member_state,
+        )
+        await self.rebalance_project_budget(session, budget_id, actor)
+        await self._record_cleared_override(
+            session, budget_id=budget_id, user_id=user_id, shared=cleared.shared, actor=actor
+        )
+        return cleared.allocation
 
     # ==================== Delete ====================
 

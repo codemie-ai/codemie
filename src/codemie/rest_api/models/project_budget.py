@@ -124,6 +124,15 @@ class BulkMemberOverrideRequest(BaseModel):
     items: list[BulkMemberOverrideItem] = Field(min_length=1, max_length=1000)
 
 
+class BulkMemberOverrideClearItem(BaseModel):
+    budget_id: str
+    user_id: str
+
+
+class BulkMemberOverrideClearRequest(BaseModel):
+    items: list[BulkMemberOverrideClearItem] = Field(min_length=1, max_length=1000)
+
+
 class BulkMemberOverrideResult(BaseModel):
     budget_id: str
     user_id: str
