@@ -21,7 +21,7 @@ Specs follow the envelope's datasource specs: a `type` discriminator, `shared_wi
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from codemie.rest_api.models.index import IndexInfo
 from codemie.service.iac_export.document import ExportError
@@ -31,6 +31,8 @@ from codemie.service.settings.scheduler_settings_service import SchedulerSetting
 
 class DatasourceSpec(BaseModel):
     """Fields shared by every datasource spec. Type modules subclass and add their own."""
+
+    model_config = ConfigDict(extra="forbid")
 
     type: str
     name: str

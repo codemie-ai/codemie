@@ -25,7 +25,7 @@ out (see "Deliberately non-exportable" in the task spec).
 from collections import Counter
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from codemie.core.ability import Action
 from codemie.rest_api.models.assistant import (
@@ -51,11 +51,15 @@ from codemie.service.iac_export.references import ExportScope, NameResolver, ref
 
 
 class ContextSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     context_type: str
     name: str
 
 
 class ToolSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     label: str | None = None
     settings_config: bool = False
@@ -65,6 +69,8 @@ class ToolSpec(BaseModel):
 
 
 class ToolkitSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     toolkit: str
     tools: list[ToolSpec] = Field(default_factory=list)
     label: str = ""
@@ -75,6 +81,8 @@ class ToolkitSpec(BaseModel):
 
 
 class McpConfigSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     command: str | None = None
     url: str | None = None
     args: list[str] = Field(default_factory=list)
@@ -89,6 +97,8 @@ class McpConfigSpec(BaseModel):
 
 
 class McpServerSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     description: str | None = None
     enabled: bool = True
@@ -106,28 +116,38 @@ class McpServerSpec(BaseModel):
 
 
 class PromptVariableSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     key: str
     description: str | None = None
     default_value: str = ""
 
 
 class ToolPermissionsSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     tool_call_policy: str
     allow_override: bool = True
 
 
 class CodeMinionRepositorySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str
     branch: str | None = None
     name: str | None = None
 
 
 class CodeMinionPluginSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     marketplace: str
     plugin: str
 
 
 class CodeMinionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     agent: str
     repositories: list[CodeMinionRepositorySpec] = Field(default_factory=list)
     plugins: list[CodeMinionPluginSpec] = Field(default_factory=list)
@@ -137,6 +157,8 @@ class CodeMinionSpec(BaseModel):
 
 
 class AssistantSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     description: str
     icon_url: str | None = None

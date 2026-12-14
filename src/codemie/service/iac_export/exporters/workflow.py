@@ -24,7 +24,7 @@ the envelope, so a credential there is refused rather than redacted (`_refuse_if
 from collections import Counter
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
@@ -41,7 +41,7 @@ from codemie.service.iac_export.redaction import (
     require_server_name,
 )
 from codemie.service.iac_export.references import NameResolver, reference_access
-from codemie.service.iac_export.workflow_converter import load, to_definition
+from codemie.service.iac_export.workflow_converter import load, to_definition, unknown_fields
 from codemie.service.iac_export.workflow_references import resolve_references
 from codemie.service.workflow_service import WorkflowService
 
@@ -51,14 +51,27 @@ _SECRET_MAPS = ("env", "headers")
 
 
 class CredentialRefEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     key: str
     ref: str
 
 
 class WorkflowSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     start_hint: str | None = None
     workflow: dict[str, Any]
     credential_values: list[CredentialRefEntry] = Field(default_factory=list)
+
+    @field_validator("workflow")
+    @classmethod
+    def _workflow_has_only_declared_fields(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if unknown := unknown_fields(value):
+            raise ValueError(
+                f"workflow carries fields or shapes the document format does not declare: {', '.join(unknown)}"
+            )
+        return value
 
 
 def _as(value: Any, kind: type, redactor, *args) -> Any:

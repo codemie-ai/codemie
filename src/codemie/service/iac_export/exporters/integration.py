@@ -18,7 +18,7 @@
 from typing import Any
 
 from fastapi import status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
@@ -31,11 +31,15 @@ from codemie.service.settings.settings import SettingsService
 
 
 class CredentialRefEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     key: str
     ref: str  # "env:{ALIAS}_{KEY}"
 
 
 class IntegrationSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     project_name: str
     alias: str
     default: bool = False

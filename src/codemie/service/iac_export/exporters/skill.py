@@ -21,7 +21,7 @@ never exported (see "Deliberately non-exportable" in the task spec); applying th
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from codemie.rest_api.models.skill import SkillDetailResponse
 from codemie.service.iac_export.document import ExportDocument, ExportMeta
@@ -29,6 +29,8 @@ from codemie.service.skill_service import SkillService
 
 
 class SkillSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     description: str
     content: str

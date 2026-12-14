@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-11-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Workflow converter and workflow exporter (engine settings, retry/pool config, override_task), plus the shared export document model and the assistant, skill, integration and datasource-base exporters (extra=forbid on every export kind), plus the conformance test harness. This is 6+ components, but all sit in one subsystem (service/iac_export) and follow one repeated pattern." },
+    { "dimension": "file_change_estimate", "reason": "15 files in the diffstat. 2 are local tooling (doctor.json, codemie-cli.config.json) and are not part of the feature, leaving 13 feature files: 7 source files in src/codemie/service/iac_export and 6 test or conformance files. The 3586-line vendored envelope_schema.json was deleted. About 411 lines were added. Most of the churn is the schema deletion, not logic, so the file-count band overstates effort." }
+  ],
+  "red_flags_applied": [
+    "Touches core shared utilities: the shared export document model and the datasource base exporter changed, so Component Scope is L.",
+    "Scope expanded mid-task by user decision (removing the vendored envelope schema dependency across all export kinds). This is captured in Component Scope and File Change Estimate. It is not a clarity penalty, because the final criteria were explicit."
+  ],
+  "split_recommendation": null
+}

@@ -14,37 +14,20 @@
 
 """Guards that exporter output parses in the IaC document envelope, without importing it (see ``conformance.py``).
 
-The per-kind and per-datasource-type exporter tests run ``assert_conforms`` on every document they build; this module
-holds the checks around that: the committed goldens, the schema's own strictness, and the workflow field tables.
+The per-kind and per-datasource-type exporter tests run ``assert_conforms`` on every document they build; this
+module holds the checks around that: the committed goldens, and the hand-coded checks `schema_errors` still owns
+(per-kind-model dispatch, credential-ref format) now that the vendored envelope schema is gone (EPMCDME-16402).
 """
 
 import copy
-import json
 from pathlib import Path
 
 import pytest
 
-from codemie.service.iac_export.workflow_converter import ENVELOPE_FIELDS
-from tests.codemie.service.iac_export.envelope.conformance import SCHEMA, assert_conforms, schema_errors
+from tests.codemie.service.iac_export.envelope.conformance import schema_errors
 
 EXPORTERS_DIR = Path(__file__).parents[1] / "exporters"
 GOLDENS = sorted(EXPORTERS_DIR.glob("*_golden.json"))
-
-# model key in workflow_converter.ENVELOPE_FIELDS -> pydantic model name in the envelope's workflow schema
-WORKFLOW_MODELS = {
-    "assistant": "WorkflowAssistant",
-    "assistant_tool": "WorkflowAssistantTool",
-    "mcp_server": "WorkflowMCPServer",
-    "mcp_config": "MCPServerConfig",
-    "tool": "WorkflowTool",
-    "custom_node": "CustomWorkflowNode",
-    "state": "WorkflowState",
-    "next": "WorkflowNextState",
-    "condition": "WorkflowStateCondition",
-    "switch": "WorkflowStateSwitch",
-    "switch_case": "WorkflowStateSwitchCondition",
-    "retry_policy": "WorkflowRetryPolicy",
-}
 
 
 def test_every_kind_has_a_committed_golden():
@@ -55,11 +38,6 @@ def test_every_kind_has_a_committed_golden():
         "skill",
         "workflow",
     }
-
-
-@pytest.mark.parametrize("golden", GOLDENS, ids=lambda p: p.name)
-def test_golden_documents_parse_in_the_envelope(golden):
-    assert_conforms(json.loads(golden.read_text()))
 
 
 @pytest.fixture
@@ -74,17 +52,29 @@ def test_schema_accepts_a_minimal_document(category_document):
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda d: d["spec"].update(unknown_field=1),
         lambda d: d.pop("version"),
         lambda d: d.update(extra="x"),
         lambda d: d["meta"].update(kind="widget"),
         lambda d: d["spec"].pop("name"),
     ],
-    ids=["unknown spec field", "no version", "unknown top-level key", "unknown kind", "missing required field"],
+    ids=["no version", "unknown top-level key", "unknown kind", "missing required field"],
 )
 def test_schema_rejects_what_the_envelope_rejects(category_document, mutate):
     mutate(category_document)
     assert schema_errors(category_document)
+
+
+def test_unknown_spec_field_is_rejected_for_a_kind_with_an_extra_forbid_model():
+    # `category`'s own model (`CategoryCreateRequest`) deliberately does not forbid extra fields (EPMCDME-16402,
+    # Task 4), so this case is retargeted to `skill`, whose `SkillSpec` does.
+    doc = {
+        "version": "v1",
+        "meta": {"kind": "skill", "name": "s"},
+        "spec": {"name": "s", "description": "d", "content": "c", "project": "p", "visibility": "project"},
+    }
+    assert schema_errors(doc) == []
+    doc["spec"]["unknown_field"] = 1
+    assert schema_errors(doc)
 
 
 def test_datasource_without_a_known_type_is_rejected():
@@ -109,7 +99,31 @@ def test_literal_secret_in_a_credential_slot_is_rejected():
     assert any("credential reference" in e for e in schema_errors(copy.deepcopy(doc)))
 
 
-@pytest.mark.parametrize("model", sorted(WORKFLOW_MODELS))
-def test_workflow_field_tables_match_the_envelope_schema(model):
-    declared = set(SCHEMA["specs"]["workflow"]["$defs"][WORKFLOW_MODELS[model]]["properties"])
-    assert declared == set(ENVELOPE_FIELDS[model]), f"{model}: workflow_converter.ENVELOPE_FIELDS drifted"
+def test_skill_spec_with_an_unmodelled_extra_field_is_rejected():
+    doc = {
+        "version": "v1",
+        "meta": {"kind": "skill", "name": "s"},
+        "spec": {
+            "name": "s",
+            "description": "d",
+            "content": "c",
+            "project": "p",
+            "visibility": "project",
+            "unexpected_field": "x",
+        },
+    }
+    assert schema_errors(doc)
+
+
+def test_jira_datasource_with_an_unmodelled_extra_field_is_rejected():
+    doc = {
+        "version": "v1",
+        "meta": {"kind": "datasource", "name": "d"},
+        "spec": {
+            "type": "knowledge_base_jira",
+            "name": "d",
+            "project_name": "p",
+            "unexpected_field": "x",
+        },
+    }
+    assert schema_errors(doc)

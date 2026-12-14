@@ -27,8 +27,8 @@ import yaml
 
 from codemie.service.iac_export.document import ExportError
 
-# Fields of the envelope's workflow models (codemie_iac -> codemie_sdk.builders.workflow.definition). A test compares
-# these tables with the committed envelope schema, so a drift in the envelope fails loudly.
+# Fields of the envelope's workflow models (codemie_iac -> codemie_sdk.builders.workflow.definition). A test pins the
+# exported definition to these tables, so an engine setting that is declared but not exported fails loudly.
 ENVELOPE_FIELDS: dict[str, list[str]] = {
     "assistant": [
         "id",
@@ -103,6 +103,7 @@ ENVELOPE_FIELDS: dict[str, list[str]] = {
         "state_ids",
         "iter_key",
         "output_key",
+        "override_task",
         "condition",
         "switch",
         "store_in_context",
@@ -117,6 +118,7 @@ ENVELOPE_FIELDS: dict[str, list[str]] = {
     "switch": ["cases", "default"],
     "switch_case": ["condition", "state_id"],
     "retry_policy": ["initial_interval", "backoff_factor", "max_interval", "max_attempts"],
+    "pool_config": ["enabled", "min_size", "max_size", "refill_interval_seconds"],
 }
 
 # Envelope fields that hold platform ids the envelope never resolves back, so they would be written verbatim as ids.
@@ -133,7 +135,15 @@ ENGINE_SWITCHES = (
     "max_iteration_key_output_limit",
     "messages_limit_before_summarization",
     "tokens_limit_before_summarization",
+    "max_concurrency",
+    "recursion_limit",
+    "verbose",
+    "type",
+    "max_nesting_level",
 )
+
+# Top-level composite engine settings, picked through the same model tables as their nested counterparts.
+_TOP_LEVEL_COMPOSITES = ("retry_policy", "pool_config")
 
 # An explicit null here is meaningful: the envelope default for the field is not null.
 _KEEP_NULL = frozenset({"limit_tool_output_tokens"})
@@ -143,6 +153,75 @@ _STATE_TARGETS = ("assistant_id", "custom_node_id", "tool_id")
 def exported_fields(model: str) -> tuple[str, ...]:
     skipped = UNRESOLVED_ID_FIELDS.get(model, frozenset())
     return tuple(f for f in ENVELOPE_FIELDS[model] if f not in skipped)
+
+
+# What a document may carry at the top level besides the engine switches, and which model each structured child follows
+# (`list`: a list of entries, `map`: entries keyed by id, `one`: a single entry). Free-form payloads (`tool_args`,
+# `output_schema`, custom-node `config`, `auth_config`) have no entry here, so their content is not checked.
+_HEADER_FIELDS = ("name", "description", "mode", "shared", "icon_url")
+_TOP_LEVEL_CHILDREN: dict[str, tuple[str, str]] = {
+    "assistants": ("assistant", "map"),
+    "tools": ("tool", "list"),
+    "custom_nodes": ("custom_node", "list"),
+    "states": ("state", "list"),
+    "retry_policy": ("retry_policy", "one"),
+    "pool_config": ("pool_config", "one"),
+}
+_CHILDREN: dict[str, dict[str, tuple[str, str]]] = {
+    "assistant": {"tools": ("assistant_tool", "list"), "mcp_servers": ("mcp_server", "list")},
+    "mcp_server": {"config": ("mcp_config", "one")},
+    "tool": {"tool_access": ("assistant_tool", "list"), "mcp_server": ("mcp_server", "one")},
+    "state": {"next": ("next", "one"), "retry_policy": ("retry_policy", "one")},
+    "next": {"condition": ("condition", "one"), "switch": ("switch", "one")},
+    "switch": {"cases": ("switch_case", "list")},
+}
+
+
+def _entries(value: Any, kind: str, path: str) -> list[tuple[str, Any]]:
+    """The entries of a child that has the declared shape, each with its path."""
+    if kind == "list":
+        return [(f"{path}[{i}]", item) for i, item in enumerate(value)]
+    if kind == "map":
+        return [(f"{path}.{key}", item) for key, item in value.items()]
+    return [(path, value)]
+
+
+_SHAPES = {"list": (list, "a list"), "map": (Mapping, "a mapping"), "one": (Mapping, "an object")}
+
+
+def _walk(value: Any, kind: str, model: str, path: str) -> list[str]:
+    """Problems under one structured child: a child of the wrong shape is reported as a whole, since looking inside it
+    would check keys of something the document format does not read. An unset child has none."""
+    if value is None:
+        return []
+    expected, label = _SHAPES[kind]
+    if not isinstance(value, expected):
+        return [f"{path} (expected {label})"]
+    return [
+        found for entry_path, entry in _entries(value, kind, path) for found in _unknown_in(entry, model, entry_path)
+    ]
+
+
+def _unknown_in(entry: Any, model: str, path: str) -> list[str]:
+    """Paths of the keys of `entry` that the model's field table does not export, including in structured children."""
+    if not isinstance(entry, Mapping):
+        return [f"{path} (expected an object)"]
+    allowed = exported_fields(model)
+    found = [f"{path}.{key}" for key in entry if key not in allowed]
+    for key, (child, kind) in _CHILDREN.get(model, {}).items():
+        found += _walk(entry.get(key), kind, child, f"{path}.{key}")
+    return found
+
+
+def unknown_fields(definition: Mapping[str, Any]) -> list[str]:
+    """What an exported definition carries that the field tables do not declare: the paths of misspelled or newly
+    introduced settings the document format cannot carry, and of children that are not the declared shape (a list where
+    one object belongs). The same tables drive `to_definition`, so they cannot disagree."""
+    allowed = {*_HEADER_FIELDS, *ENGINE_SWITCHES, *_TOP_LEVEL_CHILDREN}
+    found = [key for key in definition if key not in allowed]
+    for key, (child, kind) in _TOP_LEVEL_CHILDREN.items():
+        found += _walk(definition.get(key), kind, child, key)
+    return found
 
 
 def load(yaml_config: str | None) -> dict[str, Any]:
@@ -270,6 +349,10 @@ def _assistants(
 
 def _next(nxt: dict[str, Any]) -> dict[str, Any]:
     out = _pick(nxt, "next")
+    # The stored yaml never passes through `WorkflowNextState`, so its backward-compatibility rule does not run:
+    # the deprecated `keep_history` stands in for `include_in_llm_history` when that one is not set.
+    if nxt.get("keep_history") is not None and nxt.get("include_in_llm_history") is None:
+        out["include_in_llm_history"] = nxt["keep_history"]
     if isinstance(nxt.get("condition"), dict):
         out["condition"] = _pick(nxt["condition"], "condition")
     if isinstance(nxt.get("switch"), dict):
@@ -316,7 +399,7 @@ def to_definition(
     `integrations` maps snapshot integration ids to aliases, `skills` and `datasources` map the ids attached to the
     workflow's assistants to names, `header` carries name/description/mode/shared/icon_url."""
     attached = {"skill_ids": skills or {}, "datasource_ids": datasources or {}}
-    return {
+    out = {
         **header,
         **{k: stored[k] for k in ENGINE_SWITCHES if stored.get(k) is not None},
         "assistants": _assistants(stored, names, integrations, attached),
@@ -324,6 +407,10 @@ def to_definition(
         "custom_nodes": [_pick(n, "custom_node") for n in _dicts(stored.get("custom_nodes"))],
         "states": [_state(s) for s in _dicts(stored.get("states"))],
     }
+    for composite in _TOP_LEVEL_COMPOSITES:
+        if isinstance(stored.get(composite), dict):
+            out[composite] = _pick(stored[composite], composite)
+    return out
 
 
 def render(
@@ -343,6 +430,9 @@ def render(
                 entry[field] = [back[n] for n in entry[field]]
         assistants.append({k: v for k, v in entry.items() if v not in ([], None) or k in _KEEP_NULL})
     switches = {k: definition[k] for k in ENGINE_SWITCHES if definition.get(k) is not None}
+    for composite in _TOP_LEVEL_COMPOSITES:
+        if isinstance(definition.get(composite), dict):
+            switches[composite] = _pick(definition[composite], composite)
     sections = {
         "assistants": assistants,
         "tools": definition.get("tools", []),

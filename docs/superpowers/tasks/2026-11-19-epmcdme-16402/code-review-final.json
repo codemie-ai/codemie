@@ -1,0 +1,150 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after CR-001/CR-002 fix-up; CR-003/CR-004 accepted."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 and CR-002 are blocking fix-now; CR-003 and CR-004 accepted as recommended."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after CR-001/CR-002 fix-up; CR-003/CR-004 accepted."
+    }
+  ],
+  "reviewed_head": "be69cdee1a0e511bf403e729d1ae78d31c18c412",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "No spec existed (acceptance n/a), so confidence is low; 3/4 lenses ran and all candidates were reachability-checked. Two blocking test-coverage gaps in the extra=forbid re-rooting (assistant specs, workflow definition); 2 advisory questions, 0 deferred, 10 dismissed as noise (see code-review-dismissed.local.md).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/iac_export/exporters/assistant.py",
+      "line": 112,
+      "title": "Assistant specs and credential entries accept unknown fields",
+      "problem": "The task re-roots shape strictness in the repo's own spec models via extra=\"forbid\" across all export kinds, but AssistantSpec and its nested specs (ContextSpec, ToolSpec, ToolkitSpec, McpConfigSpec, McpServerSpec, PromptVariableSpec, ToolPermissionsSpec) and both CredentialRefEntry classes (exporters/integration.py, exporters/workflow.py) have no model_config. The deleted schema forbade extras there. test_export_spec_extra_forbidden.py _CASES covers none of them.",
+      "impact": "An exporter regression that emits a stray assistant, toolkit, MCP server or credential-entry field passes assert_conforms in the assistant exporter tests, while the real envelope would reject the document. Reachable: assert_conforms validates assistant specs through AssistantSpec.",
+      "recommendation": "Add model_config = ConfigDict(extra=\"forbid\") to AssistantSpec, its nested specs and both CredentialRefEntry classes; add assistant and CredentialRefEntry cases to _CASES in test_export_spec_extra_forbidden.py.",
+      "status": "fixed",
+      "fix": {
+        "change": "extra=forbid on AssistantSpec, its 7 nested specs and both CredentialRefEntry models",
+        "test": "tests/codemie/service/iac_export/test_export_spec_extra_forbidden.py (10 new cases)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 62,
+      "title": "Workflow definition and new engine settings never shape-checked",
+      "problem": "WorkflowSpec.workflow is dict[str, Any], so extra=\"forbid\" does not look inside the definition. test_workflow_field_tables_match_the_envelope_schema, which pinned ENVELOPE_FIELDS to the envelope's field sets, was deleted with no replacement. This change adds override_task, the pool_config table and nine ENGINE_SWITCHES entries plus the retry_policy/pool_config composites, none of which is checked against anything. The new converter tests assert only against hand-written literals.",
+      "impact": "A misspelled or envelope-unknown engine setting emitted by to_definition/render passes every test and is rejected only at apply time, which is the exact feature this task adds.",
+      "recommendation": "Add a drift guard: pin ENVELOPE_FIELDS (including pool_config and override_task) and ENGINE_SWITCHES to the workflow engine's own config model field set, or validate spec.workflow against typed definition models in assert_conforms.",
+      "status": "fixed",
+      "fix": {
+        "change": "cdk-free drift guard pinning every exported workflow key (engine switches, composites, nested models) to ENGINE_SWITCHES/ENVELOPE_FIELDS; stale schema comment updated",
+        "test": "tests/codemie/service/iac_export/test_workflow_converter.py::test_exported_definition_keys_match_the_envelope_field_tables"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/codemie/service/iac_export/envelope/conformance.py",
+      "line": 53,
+      "title": "Category spec uses the inbound request model",
+      "problem": "_SPEC_BY_KIND maps category to CategoryCreateRequest, an API request model that does not forbid extra fields; the test comment says this is deliberate (Task 4). Unknown fields in a category export are accepted, and conformance is coupled to API validation changes.",
+      "impact": "Narrow: category specs have two fields today, so a stray field is unlikely; workaround is a dedicated CategorySpec model with extra=forbid. Reachability of the intent was not confirmable from the task text.",
+      "recommendation": "Question: is exempting category from extra=forbid intended? If not, introduce an export-owned CategorySpec with extra=\"forbid\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "tests/codemie/service/iac_export/envelope/conformance.py",
+      "line": 104,
+      "title": "Old envelope value constraints no longer enforced",
+      "problem": "The deleted schema also enforced skill name pattern, content minLength 100, description 10-1000 chars, categories maxItems 3, code link/branch lengths, SharePoint https site_url and max_file_size_mb range, and xray jql minLength. schema_errors now checks only unknown fields and required fields; the new skill test accepts description=\"d\" and content=\"c\".",
+      "impact": "An exporter emitting a value the real envelope rejects is not caught offline; the failure surfaces at apply time. The task scoped the change to shape strictness, so dropping value rules may be intended.",
+      "recommendation": "Question: was dropping value constraints intended? If not, add the constraints as Field validators on the in-repo spec models.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in bf8733e8a..HEAD all match the documented EPMCDME-####: Description format (EPMCDME-16402 prefix)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Adjudicated against code-quality.md via static read of hunk windows; Ruff and license-check were not run (tool execution outside the agent's grant)"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Guide .ai-run/guides/security/security-practices.md is absent from the repo and no ref was passed; no standard adjudicated. No credential written to output or logs in the secret-refusal paths."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "No spec existed (acceptance n/a), so confidence is low; 3/4 lenses ran and all candidates were reachability-checked. Two blocking test-coverage gaps in the extra=forbid re-rooting (assistant specs, workflow definition); 2 advisory questions, 0 deferred, 10 dismissed as noise (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

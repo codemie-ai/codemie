@@ -41,6 +41,8 @@ ENVELOPE_VERSION = "v1"
 class ExportMeta(BaseModel):
     """Shared `meta` block: the entity kind and its human-readable name (never an id)."""
 
+    model_config = ConfigDict(extra="forbid")
+
     kind: str
     name: str
 
@@ -54,7 +56,7 @@ class ExportDocument(BaseModel):
     Neither is serialised.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     version: str = ENVELOPE_VERSION
     meta: BaseModel

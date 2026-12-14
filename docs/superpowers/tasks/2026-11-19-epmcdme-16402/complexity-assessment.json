@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Extend the backend workflow export converter to carry engine settings (top-level and next-state fields) with round-trip tests.",
+  "generated": "2026-10-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Extends the existing ENGINE_SWITCHES/ENVELOPE_FIELDS projection in workflow_converter (close precedent), but strict SDK envelope models reject unknown fields, so release ordering with the SDK matters; unset values must stay omitted and meta_states/orphaned_states/meta_iter_state_id must remain excluded. Rated M, no security surface. Calibration examples not consulted."
+    },
+    { "dimension": "component_scope", "reason": "workflow_converter (to_definition, render, field lists) and workflow exporter _build_spec, plus tests." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
