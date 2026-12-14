@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "task": "Backend (codemie) transparent egress: remove PACKAGE_MANAGER_HOSTS, mirrors, git rewrites and gateway hints from the session egress payload; make the unknown-host refusal (AC10) name host, reason and what to ask; pin interceptor-shaped requests through the same decision with tests; npm/PyPI via existing public-host config.",
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 4, "label": "L" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 27,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "XL: sessions service (egress.py, service.py, git_integrations.py), vendored E4 contract (clients/codeminions_contract), integration gateway core (decide, candidates, render, types, audit), gateway_approvals hook and the agentgateway mapping adapter. Four or more components across several subsystems; the gateway decision core is shared." },
+    { "dimension": "requirements_clarity", "reason": "L: the requirements and decisions file are detailed, but the E4 field set the runtime still reads is not agreed (task item 1), the api.anthropic.com public-host choice is open (ask runtime worker), and AC10 gives no fixed wording for the refusal text. Design decisions open, rework risk." },
+    { "dimension": "technical_risk", "reason": "XL: the pinned E4 schema marks mirrors, git, clis, gateway_base as required, so dropping fields fails host.check until a runtime contract lands first (staged rollout). The change sits on caller check and public-host authorization of the gateway (red flag: authz), and there is no test that pushes an interceptor-shaped request through mapping, decide, hook and audit as one flow (edge/error-path coverage gap). Bumped from L to XL." },
+    { "dimension": "file_change_estimate", "reason": "XL: about 11-15 modified files (egress.py, service.py, git_integrations.py, decide/candidates/render/types, gateway_approvals, mapping, vendored contract PIN and schema, config reads) plus 1-2 new test files; test surface about 600 lines (test_egress.py, test_git_rewrites*.py). Technical analysis count, not a diff." },
+    { "dimension": "dependencies", "reason": "L: no new packages; the vendored E4 contract is re-pinned to a new runtime-published version, which needs a compatibility check. Dependency score below the XL example because no new library is introduced." },
+    { "dimension": "affected_layers", "reason": "L: Service (sessions, integration gateway), API (agentgateway adapter, E4 start payload), DB-Persistence (public_hosts column, audit table, caller snapshot) and External (runtime session host, agentgateway). No UI, no schema migration; cross-system concern handled by the runtime-first ordering." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: affects authentication/authorization (caller check and public-host allow in the gateway decision path)",
+    "Technical Risk bumped from L to XL: security-sensitive egress and staged rollout (runtime contract must land before backend payload change)",
+    "Technical Risk bumped (acceptance-case rule): AC10 enumerates refusal cases and no existing template covers the interceptor-shaped request flow as one test"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": null,
+    "ordering_note": "Single repo (codemie): the by-component cut is not mandatory. Refusal and interceptor decision slice is independent and can land first; the egress payload removal waits for the runtime contract to be published and the E4 PIN to be updated (runtime lands first). Public-host config for npm/PyPI is configuration only and goes with the payload slice.",
+    "slices": [
+      {
+        "title": "Refusal for unknown host (AC10) and interceptor-shaped decision tests",
+        "slice_slug": "refusal-decision",
+        "component": "codemie",
+        "feature": "epmcdme-18543-transparent-egress",
+        "scope": "Unknown host under a valid caller is refused with a message naming the host, the reason and what to ask the user; chat gateway.decision and audit row carry it. Tests pin that a request tagged as the interceptor sends it (/i/<host>/<path>, X-Tool-Call-Id) gets the same decision as an explicit /i/ request. Explicit /i/ route unchanged.",
+        "depends_on": null
+      },
+      {
+        "title": "Remove gateway addressing and PACKAGE_MANAGER_HOSTS from session egress payload",
+        "slice_slug": "egress-payload",
+        "component": "codemie",
+        "feature": "epmcdme-18543-transparent-egress",
+        "scope": "Remove PACKAGE_MANAGER_HOSTS, package_mirrors, git_rewrites, integration_target, GitIntegration, git_integrations feeder and the gateway address/direct-access hints from the E4 egress payload and its tests, after the runtime publishes the new contract and the PIN is updated. npm and PyPI registries are added as public hosts via existing customer and CodeMinion config. Egress policy and LLM settings stay.",
+        "depends_on": null
+      }
+    ]
+  }
+}

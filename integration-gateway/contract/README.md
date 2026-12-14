@@ -101,6 +101,10 @@ request. E5 gains the deny reason `public_host_not_allowed` (a public host outsi
 a policy deny, 403) in `e5.schema.json`. Re-pin `catalogue.json`, `schemas/v1/e5.schema.json` and
 `schemas/v1/e8.schema.json`.
 
+2026-12-14 (EPMCDME-18543, git logic removed): the vendored E4 schema is re-pinned to runtime `d47393b` (contract
+identical to `ccc10d6`). `interceptor.git_hosts` is removed; ssh is unsupported and refused at session start. Re-pin
+the vendored E4 schema.
+
 ## Deployment preconditions
 
 1. No `x-codemie-*` header is in the gateway's `allowedRequestHeaders`.
@@ -137,6 +141,10 @@ a policy deny, 403) in `e5.schema.json`. Re-pin `catalogue.json`, `schemas/v1/e5
 9. The backend internal listener loads its mTLS files (`INTEGRATION_GATEWAY_TLS_BUNDLE_PATH`,
    `INTEGRATION_GATEWAY_CLIENT_CA_PATH`) once, at start: rotating them needs a backend pod restart, for example a
    reloader annotation on the deployment that watches the mounted secret.
+10. Before the payload cleanup (slice B) is enabled, the config must be in place: `registry.npmjs.org`,
+   `pypi.org` and `files.pythonhosted.org` are in the customer config's `public_host_groups`, and the agent
+   setup and work groups (`public_hosts.setup`, `public_hosts.work`) reference those groups. Otherwise npm and PyPI
+   in new sessions get `403` (`public_host_not_allowed`).
 
 ## Unavailable answers (503)
 

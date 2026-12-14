@@ -323,7 +323,7 @@ async def test_github_setting_carries_its_api_with_the_api_origin(env: Env) -> N
 
 async def test_settings_the_gateway_never_serves_are_refused_at_resolution(env: Env, monkeypatch) -> None:
     """A GitHub App and a Jira Cloud setting without a username are never released, so they claim no address: the
-    same rule as the save check and the session's git rewrites (CR-002)."""
+    same rule as the save check and the session's git hosts (CR-002)."""
     env.rows = {
         "c": _with(
             _setting("c", url="https://github.com/acme"), app_id="1", private_key="enc:key", auth_type="github_app"

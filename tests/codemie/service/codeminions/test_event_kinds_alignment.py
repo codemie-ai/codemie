@@ -72,7 +72,7 @@ def test_the_paired_input_kinds_map_onto_the_published_turn_input_kinds():
 def test_the_pinned_runtime_defines_agent_state_and_it_is_named():
     first = (ROOT / "PIN").read_text().splitlines()[0]
 
-    assert first == "commit 38ab3b8edec1e87c9f277a3f5f9137452f9e7cc0"
+    assert first == "commit d47393ba4058fb6c00026eed2b53d864a202fa88"
     assert event_kinds.AGENT_STATE == "agent.state"
     assert event_kinds.AGENT_STATE in _schema_kinds()
 

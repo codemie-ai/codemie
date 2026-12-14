@@ -150,22 +150,42 @@ def test_setting_id_count_bounds(field):
     assert field in _errors(exc_info)
 
 
+SSH_REFUSAL = "repository 0: ssh is not supported; use the https address of the repository"
+
+
 def test_strict_check_refuses_other_schemes_and_a_leading_dash_name():
     assert check_repository_entry({"name": "a", "url": GOOD_URL}, 0, strict=True) is None
     assert (
         check_repository_entry({"name": "a", "url": "ftp://h/r"}, 3, strict=True) == "repository 3: url is not allowed"
     )
-    assert (
-        check_repository_entry({"name": "a", "url": "host:org/r"}, 0, strict=True) == "repository 0: url is not allowed"
-    )
+    assert check_repository_entry({"name": "a", "url": "host:org/r"}, 0, strict=True) == SSH_REFUSAL
     assert (
         check_repository_entry({"name": "-a", "url": GOOD_URL}, 0, strict=True) == "repository 0: name is not allowed"
     )
 
 
-def test_session_start_check_keeps_scp_urls_and_a_leading_dash_name():
-    assert check_repository_entry({"name": "-a", "url": "host:org/r"}, 0) is None
-    assert check_repository_entry({"name": "a", "url": "git@host:org/r"}, 0) == "repository 0: url is not allowed"
+def test_session_start_check_refuses_scp_urls_and_keeps_a_leading_dash_name():
+    assert check_repository_entry({"name": "-a", "url": GOOD_URL}, 0) is None
+    assert check_repository_entry({"name": "a", "url": "host:org/r"}, 0) == SSH_REFUSAL
+    assert check_repository_entry({"name": "a", "url": "git@host:org/r"}, 0) == SSH_REFUSAL
+
+
+SSH_URLS = [
+    pytest.param("git@host:org/r", id="scp-with-user"),
+    pytest.param("host:org/r", id="scp-without-user"),
+    pytest.param("ssh://h/r", id="ssh-scheme"),
+    pytest.param("ssh://h:22/r", id="ssh-scheme-port"),
+    pytest.param("ssh://git@h/r", id="ssh-scheme-user"),
+    pytest.param("SSH://h/r", id="ssh-scheme-upper"),
+]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("url", SSH_URLS)
+def test_ssh_urls_get_the_ssh_refusal_without_echoing_the_url(url, strict):
+    message = check_repository_entry({"name": "a", "url": url}, 0, strict=strict)
+    assert message == SSH_REFUSAL
+    assert url not in message
 
 
 USERINFO_URLS = [
@@ -175,7 +195,6 @@ USERINFO_URLS = [
     pytest.param("https://h#x@y/r", id="at-after-fragment"),
     pytest.param("https://u @h/r", id="space-in-user"),
     pytest.param("https:\\\\u:" + "tok@h/r", id="backslash-userinfo"),
-    pytest.param("git@host:org/r", id="scp-with-user"),
     pytest.param("https://h/r?next=https://u:" + "t@x/", id="nested-query-userinfo"),
 ]
 

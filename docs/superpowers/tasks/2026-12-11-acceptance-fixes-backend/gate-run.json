@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18543-Transparent-egress--the-agent-reaches-the-network-at-real-addresses",
+  "head": "1dc1495301975fa75f6ff40d6bb40b743f191565",
+  "runner": "poetry",
+  "started_at": "2026-12-11T20:35:58Z",
+  "completed_at": "2026-12-11T20:38:27Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1893,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "lint-imports: 3 contracts kept; ruff format/check clean. Note: ruff --fix/format run as part of the target."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5094,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 896,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8778,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker gitleaks v8.30.1 dir scan of the working tree: no leaks found."
+    },
+    {
+      "id": "tests-targeted",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 44733,
+      "command": "poetry run pytest tests/codemie/service/codeminions tests/codemie/clients/codeminions_contract -q -rs -p no:cacheprovider",
+      "exit_code": 0,
+      "notes": "Targeted subset of make test per caller scope: 2044 passed, 81 skipped. Skips are PostgreSQL tests (\"Set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database\", unset here) and real-stand integration tests (\"set CODEMINIONS...\" env vars unset). Not PG-verified."
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test",
+      "exit_code": null,
+      "notes": "Skipped per caller scope: full suite excluded (known PostgreSQL failures). Targeted subset ran as tests-targeted."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"<files>\"",
+      "exit_code": null,
+      "notes": "Required-when not met: the diff adds no Alembic migration and no SQL. HOSTED_TEST_DATABASE_URL is unset."
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-acs",
+      "exit_code": null,
+      "notes": "Skip-if holds: the diff touches no src/codemie_acs, tests/codemie_acs or migration paths."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip-if holds: the user did not request coverage."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 58,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" To run locally: export SONAR_TOKEN (or provide it via .env.local) and have sonar-scanner available."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Skipped per caller scope: make verify includes the full make test. Its components ran separately: lint, license, secrets-ci PASS."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "needs the running app"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "FAIL",
+      "duration_ms": 596,
+      "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 1,
+      "notes": "New strict ruff finding: S105 at src/codemie/service/codeminions/sessions/egress.py:36 (CLI_TOKEN_PLACEHOLDER). Ruff reports the base as 23775c3e2465 (origin/main merge base), not the caller-supplied merge_base 63c40231f2."
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 33,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-commit] No staged Python files - skipping Ruff format/fix check.\" Nothing is staged; committed files are covered by lint."
+    },
+    {
+      "id": "secrets-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 444,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: gitleaks reported \"0 commits scanned\" and \"scanned ~0 bytes (0)\", so the staged scan covered nothing. Committed tree is covered by secrets-ci PASS."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 41,
+      "command": "bash scripts/git-hooks/commit_msg.sh <message file of HEAD>",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 227,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "Self-skip: CODEMIE_PREPUSH_ENABLED is unset, so the hook skips pytest and sonar. Full pytest is excluded by caller scope; sonar needs SONAR_TOKEN."
+    }
+  ],
+  "failures": {
+    "ruff-changed": "strict ruff: 1 new issue in this MR's changed Python files (C901,B,SIM,PL,RET,ARG,PTH,UP,S); fix before merging:\n  src/codemie/service/codeminions/sessions/egress.py:36:25: S105 Possible hardcoded password assigned to: \"CLI_TOKEN_PLACEHOLDER\"\n      rule: https://docs.astral.sh/ruff/rules/hardcoded-password-string\nHow to fix: change the code each issue points to (or run its auto-fix command), then push. If a rule does not fit the case, add `# noqa: <rule>  # <reason>` at the end of that line.\nWhy only these: the strict rules apply to what this MR adds or changes; 8 changed Python file(s) checked against the merge base 23775c3e2465; 0 issue(s) these files already had at the merge base are not counted. An issue on a line this MR edits counts as new when ruff reports it differently there (e.g. a name added to an import that already broke the rule).\nEXIT=1 DURATION_MS=596"
+  }
+}

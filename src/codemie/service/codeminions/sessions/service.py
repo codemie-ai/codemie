@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -76,7 +76,6 @@ from codemie.service.codeminions.channel.outbox import AGENT_KIND, ControlMessag
 from codemie.service.codeminions.sessions.egress import (
     EgressNotConfigured,
     EgressPolicy,
-    GitIntegration,
     egress_from_config,
     egress_policy_from_config,
 )
@@ -91,8 +90,8 @@ from codemie.service.codeminions.sessions.errors import (
     message_refusals,
 )
 from codemie.service.codeminions.sessions.events import append_user_event_in, record_user_input_in
-from codemie.service.codeminions.sessions.git_integrations import session_git_integrations
 from codemie.service.codeminions.sessions.session_inserted import after_insert
+from codemie.service.codeminions.sessions.settings_prefixes import check_session_prefixes
 from codemie.service.codeminions.sessions.start_setup import validate_start_setup
 from codemie.service.codeminions.sessions.user_kinds import USER_MESSAGE, FailureReason, revoked_shape
 from codemie.service.codeminions.sessions.replace import PolicyStep, ReplaceRequest, apply_egress_policy, delete_actor
@@ -326,20 +325,17 @@ class CodeMinionsSessionService:
     # --- start ------------------------------------------------------------------------------------------------------
 
     async def start(self, user: User, request: StartRequest) -> SessionView:
-        """Setup check (AC4) -> size check -> the gateway address check over every phase's settings (a 422 when two
-        share an address prefix, before anything is built) -> ``session.start`` payload with its E4 egress,
-        pre-checked ->
-        availability -> session and binding (name recorded before create) -> create -> the egress policy step (AC7;
+        """Setup check (AC4) -> size check -> the prefix-conflict check over every phase's settings (a 422 when two
+        share a gateway address, before anything is built) -> ``session.start`` payload with its E4 egress, pre-checked
+        -> availability -> session and binding (name recorded before create) -> create -> the egress policy step (AC7;
         a failure deletes the actor by uid and fails the start) -> record the actor (guarded on ``starting``) ->
         ``session.start``. The configuration is stored and sent as given."""
         task, configuration = request.task, request.configuration
         validate_start_setup(configuration)
         if _start_bytes(task, configuration) > MAX_START_BYTES:
             raise SessionTooLarge(f"Task plus configuration exceed {MAX_START_BYTES} bytes")
-        git = await asyncio.to_thread(session_git_integrations, user.id, request.project, request.setting_ids)
-        start_payload = self._start_payload(
-            configuration, git, request.model, request.instructions, request.plugins, request.public_hosts
-        )
+        await asyncio.to_thread(check_session_prefixes, user.id, request.project, request.setting_ids)
+        start_payload = self._start_payload(configuration, request.model, request.instructions, request.plugins)
         self._check_agent(task)
         port = await self._available_port()
 
@@ -456,17 +452,14 @@ class CodeMinionsSessionService:
         except InvalidRequest:
             raise InvalidStartSetup("task breaks the session.agent contract") from None
 
-    def _start_payload(  # noqa: PLR0913  # collaborators injected explicitly
+    def _start_payload(
         self,
         configuration: dict[str, Any],
-        git: Sequence[GitIntegration] = (),
         model: str | None = None,
         instructions: str | None = None,
         plugins: list[dict[str, Any]] | None = None,
-        public_hosts: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
-        """The ``session.start`` payload: its E4 ``egress`` (one git rewrite per ``git`` integration, one package mirror
-        per mapped host of the session's ``public_hosts`` groups) plus the stored
+        """The ``session.start`` payload: its E4 ``egress`` (the interceptor's gateway and LLM hosts) plus the stored
         ``repositories``, ``setup``, ``model``, ``instructions`` and ``plugins`` (each only when set and non-blank, the
         model verbatim; the last two top-level, never in the configuration; instructions over ``MAX_START_BYTES`` are
         422), plus ``agent_load_timeout_s`` always (``CODEMINIONS_AGENT_LOAD_TIMEOUT_S``), checked like the send will
@@ -474,7 +467,7 @@ class CodeMinionsSessionService:
         start (503), an oversized one is 422. Nothing is sent that the pre-write check would drop."""
         self._admit_egress_policy()
         try:
-            payload: dict[str, Any] = {"egress": egress_from_config(git, public_hosts)}
+            payload: dict[str, Any] = {"egress": egress_from_config()}
         except EgressNotConfigured as exc:
             logger.error(f"CodeMinions session start refused: egress settings unset {exc.settings}")
             raise CodeMinionsUnavailable(str(exc)) from None

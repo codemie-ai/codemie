@@ -21,111 +21,46 @@ import pytest
 from codemie.clients.codeminions_contract import contract as contract_module
 from codemie.configs import config
 from codemie.service.codeminions.channel.errors import InvalidRequest
-from codemie.service.codeminions.sessions import egress as egress_module
 from codemie.service.codeminions.sessions.egress import (
     EgressNotConfigured,
     EgressRule,
-    GitIntegration,
     egress_from_config,
     egress_policy,
     egress_policy_from_config,
     start_egress,
 )
-from codemie.service.integration_gateway.public_hosts import PublicHostGroups
 from tests.codemie.service.codeminions.channel.fake_host import FakeRouter
 from tests.codemie.service.codeminions.conftest import GATEWAY_BASE, LLM_BASE
 
 
-def test_egress_is_contract_valid_with_no_integrations_yet():
+def test_egress_is_contract_valid_with_only_the_gateway_and_llm_hosts():
     egress = egress_from_config()
 
     assert egress == {
         "gateway_base": GATEWAY_BASE,
         "llm": {"base": LLM_BASE, "key": "placeholder"},
-        "git": {"rewrites": []},
-        "clis": [],
-        "mirrors": [],
+        "clis": [{"name": "gh", "token": "placeholder"}, {"name": "glab", "token": "placeholder"}],
+        "interceptor": {"gateway_host": "gateway.example.invalid", "llm_host": "llm.example.invalid"},
     }
     contract_module.load(contract_module.current()).validate_settings(egress)
     FakeRouter().client().check_message("m-1", "session.start", {"egress": egress}, version=contract_module.current())
 
 
-def test_start_egress_renders_the_given_mirrors_in_order_under_the_gateway():
-    egress = start_egress(
-        f"{GATEWAY_BASE}/",
-        LLM_BASE,
-        mirrors=[("npm", "registry.example.invalid/"), ("pip", "packages.example.invalid:8443/simple/")],
-    )
+def test_egress_drops_git_mirrors_and_cli_base_from_the_shape():
+    egress = egress_from_config()
 
-    assert egress["mirrors"] == [
-        {"manager": "npm", "url": f"{GATEWAY_BASE}/i/registry.example.invalid/"},
-        {"manager": "pip", "url": f"{GATEWAY_BASE}/i/packages.example.invalid:8443/simple/"},
-    ]
+    assert "git" not in egress
+    assert "mirrors" not in egress
+    assert egress["clis"]
+    assert all("base" not in cli for cli in egress["clis"])
 
 
-_GROUPS = PublicHostGroups.of(
-    [
-        ("npm", ["registry.npmjs.org"]),
-        ("npm-again", ["registry.npmjs.org:443"]),
-        ("npm-port", ["registry.npmjs.org:8443"]),
-        ("pip", ["pypi.org", "files.pythonhosted.org"]),
-    ]
-)
+def test_egress_clis_are_gh_then_glab_with_the_placeholder_token():
+    egress = egress_from_config()
 
-
-@pytest.fixture
-def groups(monkeypatch):
-    monkeypatch.setattr(egress_module, "customer_public_hosts", lambda: _GROUPS)
-
-
-def test_egress_from_config_mirrors_npm_for_a_session_group_holding_the_registry(groups):
-    egress = egress_from_config(public_hosts={"setup": ["npm"], "work": []})
-
-    assert egress["mirrors"] == [{"manager": "npm", "url": f"{GATEWAY_BASE}/i/registry.npmjs.org/"}]
-    FakeRouter().client().check_message("m-1", "session.start", {"egress": egress}, version=contract_module.current())
-
-
-@pytest.mark.parametrize(
-    "public_hosts",
-    [
-        None,
-        {"setup": [], "work": []},
-        {"setup": ["pip"], "work": ["pip"]},  # no package manager mapped for these hosts
-        {"setup": ["gone"], "work": []},  # an id the config no longer holds
-        {"setup": [], "work": ["npm-port"]},  # the registry host on another port is not the registry
-    ],
-)
-def test_egress_from_config_has_no_mirror_without_a_mapped_host(groups, public_hosts):
-    assert egress_from_config(public_hosts=public_hosts)["mirrors"] == []
-
-
-def test_egress_from_config_lists_the_registry_once_across_phases_and_groups(groups):
-    egress = egress_from_config(public_hosts={"setup": ["npm", "pip"], "work": ["npm-again", "npm"]})
-
-    assert egress["mirrors"] == [{"manager": "npm", "url": f"{GATEWAY_BASE}/i/registry.npmjs.org/"}]
-
-
-def test_the_package_manager_map_is_npm_only():
-    assert egress_module.PACKAGE_MANAGER_HOSTS == {"registry.npmjs.org": "npm"}
-
-
-def test_egress_git_rewrites_are_one_per_host_with_the_port_as_the_prefix_renders_it():
-    egress = start_egress(
-        GATEWAY_BASE,
-        LLM_BASE,
-        [
-            GitIntegration("a", "https", "gitlab.com", 443),
-            GitIntegration("b", "https", "gitlab.com", 443),
-            GitIntegration("c", "https", "git.corp", 8443),
-        ],
-    )
-
-    assert [(r["integration"], r["url"], r["instead_of"]) for r in egress["git"]["rewrites"]] == [
-        ("a", f"{GATEWAY_BASE}/i/gitlab.com/", "https://gitlab.com/"),
-        ("c", f"{GATEWAY_BASE}/i/git.corp:8443/", "https://git.corp:8443/"),
-    ]
-    assert egress["mirrors"] == []
-    FakeRouter().client().check_message("m-1", "session.start", {"egress": egress}, version=contract_module.current())
+    assert [cli["name"] for cli in egress["clis"]] == ["gh", "glab"]
+    assert {cli["token"] for cli in egress["clis"]} == {"placeholder"}
+    contract_module.load(contract_module.current()).validate_settings(egress)
 
 
 def _check_start(payload: dict) -> None:

@@ -12,23 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The session's git integrations for the E4 ``git.rewrites`` (C127 addressing, EPMCDME-17376).
+"""The session start's prefix-conflict check over the session's settings (EPMCDME-18543).
 
-Read the same way the gateway's sandbox caller kind reads them: the session's setting ids of every phase and the
-session's user (with snapshot) in one session, each id resolved by ``IntegrationResolver.resolve`` for that user and
-project (its access check and its core Api), then the gateway's own exclusion (`gateway_refusal`: a setting the
-gateway never serves claims no address and gets no rewrite). Only an Api that serves git at its primary origin gets a
-rewrite: one whose ``route(primary, <base path>/<repo>.git/info/refs)`` is ``git`` (GitLab and GitHub; GitHub's API
-origins are extras and get none). A missing, foreign or unusable setting is skipped and logged by id, as authz would
-refuse it anyway.
-The rewrite builder (``egress.git_rewrites``) gives two settings on one host one rewrite, naming the one listed in the
-most phases, else the first, so the setup clone and the agent's own git use the same route.
+It exists only for the start-time 422: two usable settings of the session (any phase) that share a gateway address
+raise the 422 of ``prefix_conflict_error``, the same one the save check raises. Nothing else is read or returned here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from sqlmodel import select
 
@@ -37,31 +30,27 @@ from codemie.configs.logger import logger
 from codemie.rest_api.models.settings import Settings
 from codemie.service.codeminions.assistant_settings import check_resolved_prefixes
 from codemie.service.codeminions.gateway_served import gateway_refusal
-from codemie.service.codeminions.sessions.egress import GitIntegration
 from codemie.service.integration_credentials.resolver import IntegrationResolver, ResolvedIntegration
 from codemie.service.integration_gateway.callers import Principal
-from codemie.service.integration_gateway.candidates import host_of
 from codemie.service.user.user_by_id_loader import load_user_by_id
-from codemie_integrations.api import IntegrationApi
 from codemie_integrations.values import Refusal
 
 if TYPE_CHECKING:
     from codemie.rest_api.security.user import User
 
-__all__ = ["PHASES", "session_git_integrations"]
-PHASES = ("setup", "work")  # setup first: its clone runs before the agent
-_GIT_PROBE: Final = "/codemie-probe/repository.git/info/refs"  # a smart-HTTP ref advertisement under the base path
+__all__ = ["check_session_prefixes"]
+_PHASES = ("setup", "work")  # setup first: its clone runs before the agent
 
 
 def _ordered_ids(setting_ids: Mapping[str, Sequence[str]] | None) -> list[str]:
     """Every phase's ids, setup first, each once; ids listed in more phases first (stable)."""
     stored = setting_ids or {}
     seen: list[str] = []
-    for phase in PHASES:
+    for phase in _PHASES:
         for setting_id in stored.get(phase) or ():
             if setting_id and setting_id not in seen:
                 seen.append(setting_id)
-    phases_of = {sid: sum(sid in (stored.get(p) or ()) for p in PHASES) for sid in seen}
+    phases_of = {sid: sum(sid in (stored.get(p) or ()) for p in _PHASES) for sid in seen}
     return sorted(seen, key=lambda sid: -phases_of[sid])
 
 
@@ -78,22 +67,12 @@ def _read(ids: Sequence[str], user_id: str) -> tuple[dict[str, Settings], User |
         return rows, user
 
 
-def _git_integration(setting_id: str, api: IntegrationApi) -> GitIntegration | None:
-    """The rewrite target when the Api serves git at its primary origin, else None."""
-    upstream = api.upstream()
-    if api.route(upstream.primary, f"{upstream.base_path}{_GIT_PROBE}") != "git":
-        return None
-    origin = upstream.primary
-    return GitIntegration(setting_id, origin.scheme, host_of(origin), origin.effective_port)
+def check_session_prefixes(user_id: str, project: str | None, setting_ids: Mapping[str, Sequence[str]] | None) -> None:
+    """Raise the 422 of ``prefix_conflict_error`` when two of the session's usable settings (any phase) share a gateway
+    address. Blocking (one session).
 
-
-def session_git_integrations(
-    user_id: str, project: str | None, setting_ids: Mapping[str, Sequence[str]] | None
-) -> list[GitIntegration]:
-    """The git integrations to rewrite for a session of this user and project. Blocking (one session).
-
-    Raises the 422 of ``prefix_conflict_error`` when two of the session's usable settings (any phase) share a gateway
-    address, or one lies under a catalogue ``allow`` row's host.
+    A missing, foreign or unusable setting, or one the gateway never serves, is skipped and logged by id: it has no
+    address, as authz would refuse it anyway.
     """
     ids = _ordered_ids(setting_ids)
     rows, user = _read(ids, user_id)
@@ -106,6 +85,5 @@ def session_git_integrations(
         if refusal is None:
             usable.append(resolved)
         else:
-            logger.info(f"CodeMinions git rewrite skipped, {refusal.reason}: setting={setting_id}")
+            logger.info(f"CodeMinion git host skipped, {refusal.reason}: setting={setting_id}")
     check_resolved_prefixes(usable, {sid: rows[sid].alias or sid for sid in ids if sid in rows})
-    return [git for resolved in usable if (git := _git_integration(resolved.setting_id, resolved.api)) is not None]

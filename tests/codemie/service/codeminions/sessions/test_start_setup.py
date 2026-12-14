@@ -69,7 +69,6 @@ ACCEPTED = [
     pytest.param(_repo(branch="main"), id="branch"),
     pytest.param({"repositories": [GOOD, {"name": "b", "url": "http://h/b"}]}, id="two-repositories"),
     pytest.param(_repo(name="-repo"), id="name-leading-dash"),
-    pytest.param(_repo(url="host:org/repo"), id="url-scp-form-without-user"),
 ]
 
 # (configuration, expected message)
@@ -92,10 +91,37 @@ REFUSED = [
     pytest.param(_repo(url="https://h/r\x00"), "repository 0: url is not allowed", id="url-nul"),
     pytest.param(_repo(url="https://user@h/r"), "repository 0: url is not allowed", id="url-userinfo"),
     pytest.param(_repo(url="https://u:s3cr3t-tok@h/r"), "repository 0: url is not allowed", id="url-userinfo-secret"),
-    # INTENDED: repository auth comes from the E4 gateway git rewrites, not from the URL, so an scp/SSH URL that
-    # carries a user is refused by design.
-    pytest.param(_repo(url="git@host:org/repo"), "repository 0: url is not allowed", id="url-scp-form-intended"),
-    pytest.param(_repo(url="u:tok@host:path"), "repository 0: url is not allowed", id="url-scp-form-token"),
+    # ssh is refused by design: repository auth comes from the session's git integration, not from the URL.
+    pytest.param(
+        _repo(url="git@host:org/repo"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-scp-form-intended",
+    ),
+    pytest.param(
+        _repo(url="u:tok@host:path"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-scp-form-token",
+    ),
+    pytest.param(
+        _repo(url="host:o/r"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-scp-form-without-user",
+    ),
+    pytest.param(
+        _repo(url="ssh://h/r"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-ssh-scheme",
+    ),
+    pytest.param(
+        _repo(url="ssh://h:22/r"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-ssh-scheme-port",
+    ),
+    pytest.param(
+        _repo(url="ssh://git@h/r"),
+        "repository 0: ssh is not supported; use the https address of the repository",
+        id="url-ssh-scheme-user",
+    ),
     pytest.param(_repo(url="https:\\\\u:tok@h/r"), "repository 0: url is not allowed", id="url-backslash-userinfo"),
     pytest.param(
         _repo(url="https://h/r?next=https://u:" + "t@x/"),

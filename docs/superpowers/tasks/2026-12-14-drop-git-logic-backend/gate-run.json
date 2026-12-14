@@ -1,0 +1,173 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18543-Transparent-egress--the-agent-reaches-the-network-at-real-addresses",
+  "head": "3425e435ee4a8d536fd55ff5fb63d6c8b34499f1",
+  "runner": "poetry",
+  "started_at": "2026-12-14T09:58:34Z",
+  "completed_at": "2026-12-14T10:02:30Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1920,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5180,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 904,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 145,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "Skip-if holds (Docker unavailable). Output: 'Cannot connect to the Docker daemon ... Is the docker daemon running?'. Start Docker to run it locally."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test",
+      "exit_code": null,
+      "notes": "Skipped by caller: full suite excluded (known PostgreSQL failures)."
+    },
+    {
+      "id": "unit-targeted",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 82640,
+      "command": "poetry run pytest tests/codemie/service/codeminions tests/codemie/clients/codeminions_contract tests/codemie/service/integration_gateway tests/codemie/rest_api/models/test_codeminion_config.py tests/codemie/core",
+      "exit_code": 0,
+      "notes": "Self-skip: 6140 passed, 128 skipped. Skip lines: 'Set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database' (56), 'Connection refused' (15), 'Set HOSTED_TEST_SANDBOX_IMAGE for real Docker/Linux renderer tests' (7), plus Docker/Linux, real-stand, ClamAV and /proc-gated skips. Enable locally with HOSTED_TEST_DATABASE_URL, HOSTED_TEST_SANDBOX_IMAGE, HOSTED_TEST_VALIDATOR_ENV, HOSTED_TEST_CLAMD, CODEMINIONS_* stand variables, on Linux for /proc tests. Rerun: second run 70.58s, same counts."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-pg",
+      "exit_code": null,
+      "notes": "Not required: the diff has no Alembic migration and no SQL whose behaviour differs between sqlite and PostgreSQL. HOSTED_TEST_DATABASE_URL is unset."
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-acs",
+      "exit_code": null,
+      "notes": "No changes under src/codemie_acs, tests/codemie_acs or the migrations."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Not requested by caller."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "Not requested by caller; needs Sonar server access and credentials. Not run here."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Composite of ruff, license, gitleaks and test. test is excluded by caller scope; the components are recorded individually above."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "needs the running app"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 595,
+      "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0,
+      "notes": "Hook step 2.a.1 (pre-commit), not covered by a guide gate. 9 changed Python files, no new issues."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 41,
+      "command": "bash scripts/git-hooks/commit_msg.sh docs/superpowers/tasks/2026-12-14-drop-git-logic-backend/gate-logs/commit-msg.txt",
+      "exit_code": 0,
+      "notes": "HEAD subject 'EPMCDME-18543: ...' matches the EPMCDME-<n>: prefix."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 224,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Always-on step of the pre-push hook. Both migration trees have one head."
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 281,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Heavy steps (full pytest, sonar-local) skipped: '[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.' Full pytest excluded by caller scope; sonar needs server access. Enable with CODEMIE_PREPUSH_ENABLED=true."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 701,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: 'codemie-gitleaks: scanning staged changes with podman' then '0 commits scanned.' and 'scanned ~0 bytes (0)'. Nothing is staged, so no content was scanned. The committed change is not covered by this hook; a scan needs staged content or CI."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "external include epm-cdme/codemie-gitlab-templates@0.1.2 /templates/pre-ci-guard.yml",
+      "exit_code": null,
+      "notes": "External template is not available locally; its rules run only for merge_request_event pipelines. Mismatch: the guide's 'After merge' section says no pipeline runs these gates, yet .gitlab-ci.yml exists."
+    }
+  ],
+  "failures": {}
+}

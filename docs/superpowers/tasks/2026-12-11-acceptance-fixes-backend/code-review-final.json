@@ -1,0 +1,21 @@
+{
+  "decision": "approve",
+  "rationale": "Edge-case and acceptance lenses ran with no findings; all required criteria pass, docs criterion is pending-stage-7 and process rows are na. 0 deferred, 0 advisory, 0 dismissed.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    { "kind": "story-ac", "item": "start_egress sends clis = gh and glab with placeholder token", "status": "pass", "notes": "egress.py builds both entries from CLI_NAMES and CLI_TOKEN_PLACEHOLDER; schema const is placeholder" },
+    { "kind": "story-ac", "item": "Docstring no longer says clis is empty", "status": "pass", "notes": "module docstring updated" },
+    { "kind": "story-ac", "item": "Tests updated and validated against the vendored contract", "status": "pass", "notes": "test_egress.py asserts new clis and calls validate_settings" },
+    { "kind": "story-ac", "item": "Docs updated", "status": "pending-stage-7", "notes": "no doc files in the diff; no other docs mention clis in a grep of the repo" },
+    { "kind": "story-ac", "item": "Re-vendor contract README and move PIN, consistency test green", "status": "na", "notes": "not in diff; applies only if the backend vendors the README byte-equal" },
+    { "kind": "story-ac", "item": "Commits prefixed EPMCDME-18543 with Co-Authored-By trailer, no push", "status": "na", "notes": "process step: commit format is not visible in the diff" }
+  ],
+  "standards_review": [
+    { "kind": "commit-format", "status": "na", "notes": "standards audit not expected for this profile" },
+    { "kind": "code-quality", "status": "na", "notes": "standards audit not expected for this profile" },
+    { "kind": "security", "status": "na", "notes": "standards audit not expected for this profile" }
+  ],
+  "findings": [],
+  "deferred": []
+}

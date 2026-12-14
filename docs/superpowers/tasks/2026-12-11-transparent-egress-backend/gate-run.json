@@ -1,0 +1,163 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18543-Transparent-egress--the-agent-reaches-the-network-at-real-addresses",
+  "head": "63c40231f25de5f8d57449563228e7ac936d59bb",
+  "runner": "poetry",
+  "started_at": "2026-12-11T16:56:07Z",
+  "completed_at": "2026-12-11T17:04:17Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1852,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 797,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5080,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 372005,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "48 failed and 9 errors; all 57 are in PostgreSQL-only tests (cli_analytics/postgres/*_pg-style live tests and marketplace_management/test_withdraw_without_users_row_pg.py) failing with asyncpg UndefinedColumnError 'price_meta_enabled' (database schema behind code), not in this branch's changed files. One non-PostgreSQL failure (codeminions_chat/test_user_sessions_act.py::test_a_second_answer_while_the_first_is_waking_the_session_is_refused_and_sends_nothing) passed on isolated rerun (28/28), so it looks flaky."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"<files>\"",
+      "notes": "Required-when not established mechanically: no Alembic migration in the diff; keyword scan found no dialect-specific SQL in changed sources; src/codemie/service/codeminions/sessions/service.py:249 notes a sqlite/PostgreSQL timezone difference, so the caller should rule. HOSTED_TEST_DATABASE_URL is unset, so it could not run here."
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-acs",
+      "notes": "Skip-if path condition holds: no changes under src/codemie_acs, tests/codemie_acs or the migrations. Not run."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "notes": "Skip-if: user did not request coverage."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8794,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 53,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" Enable locally by exporting SONAR_TOKEN and rerunning make sonar-local."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "notes": "Composite of ruff, license-check, gitleaks and test; each is recorded individually above and was not re-run."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 28,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-commit] No staged Python files - skipping Ruff format/fix check.\" Nothing is staged; stage changes to exercise this check."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 523,
+      "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 463,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"0 commits scanned\" and \"scanned ~0 bytes (0)\"; no staged changes, so the scan did no work. The full-tree scan (make gitleaks) passed and covers the working tree. Stage changes to exercise the staged scan."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 188,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 203,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.\" Opt-in. Its pytest step is covered by the test gate and its sonar step by the sonar gate (SONAR_TOKEN unset)."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "notes": "Fires only when a commit is created; this run creates no commit."
+    },
+    {
+      "id": "gitlab-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "(.gitlab-ci.yml include: epm-cdme/codemie-gitlab-templates templates/pre-ci-guard.yml)",
+      "notes": "Included from a remote project template that is not present locally; runs only in MR pipelines. Only GitLab can settle it."
+    }
+  ],
+  "failures": {
+    "test": "Trace ID: - | Span ID: -\nMessage: XrayDatasourceConfig instantiated: chunk_size=1000 chunk_overlap=50 loader_batch_size=50\n\nTimestamp: 2026-12-11 19:56:55 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: SharePointDatasourceConfig instantiated: loader_batch_size=20 loader_timeout=300 chunk_size=2000 chunk_overlap=200 max_file_size_mb=50 max_retries=3 graph_api_version='v1.0' graph_base_url='https://graph.microsoft.com' fetch_timeout_seconds=1800\n\nTimestamp: 2026-12-11 19:56:55 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: SVNDatasourceConfig instantiated: loader_batch_size=250 checkout_timeout_seconds=300 max_file_size_kb=5000\n\nTimestamp: 2026-12-11 19:56:55 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: XWikiDatasourceConfig instantiated: chunk_size=1000 chunk_overlap=50 loader_batch_size=50 loader_max_pages=5000 request_timeout_seconds=30 max_failed_pages_floor=5 max_failed_pages_ratio=0.1\n\nTimestamp: 2026-12-11 19:56:55 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: DatasourceStorageConfig instantiated: embeddings_max_docs_count=20 indexing_bulk_max_chunk_bytes=104857600 indexing_max_retries=2 indexing_error_retry_wait_min_seconds=10 indexing_error_retry_wait_max_seconds=120 indexing_error_retry_wait_multiplier=2 indexing_threads_count=20 processed_documents_threshold=1000 stale_indexing_threshold_seconds=300 stale_indexing_resume_batch_size=5 indexing_heartbeat_interval=10\n\nTimestamp: 2026-12-11 19:56:57 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: BudgetConfig initiated. Config=/Users/yanaasadchaya/orca/workspaces/epmcdme-18543-transparent-egress--the-agent-reaches-the-network-at-real-addresses/codemie/config/budgets/budgets-config.yaml. PredefinedBudgets=[PredefinedBudgetConfig(budget_id='default', name='Default Budget', description='Default platform budget for new LiteLLM customers.', soft_budget=50.0, max_budget=100.0, budget_duration='30d', budget_category='platform'), PredefinedBudgetConfig(budget_id='default_premium_models', name='Default Premium Models Budget', description='Default budget for premium model usage across all platform flows.', soft_budget=10.0, max_budget=20.0, budget_duration='30d', budget_category='premium_models')]\n\nTimestamp: 2026-12-11 19:56:58 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: TokenExchangeService initialized with cache_ttl=600s\n\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/service/codeminions_chat/test_user_sessions_act.py::test_a_second_answer_while_the_first_is_waking_the_session_is_refused_and_sends_nothing\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_stored_rows_serve_every_amount_with_the_option_a_pricing[full-rollup0-live0]\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_stored_rows_serve_every_amount_with_the_option_a_pricing[unpriced-rollup1-live1]\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_stored_rows_serve_every_amount_with_the_option_a_pricing[partial-rollup2-live2]\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_stored_rows_serve_every_amount_with_the_option_a_pricing[zero-rollup3-live3]\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_the_whole_window_is_partial_and_only_the_zero_rate_row_differs_from_live\nERROR tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py::test_existing_shape_4_days_are_served_without_a_rebuild_and_a_developer_filter_stays_live\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_by_an_actor_without_a_users_row_commits_with_a_null_id\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_by_an_actor_with_a_users_row_keeps_the_id\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_without_a_users_row_or_email_records_the_actor_string\n= 48 failed, 51452 passed, 1632 skipped, 6 xfailed, 860 warnings, 9 errors in 360.97s (0:06:00) =\nmake: *** [test] Error 1"
+  }
+}

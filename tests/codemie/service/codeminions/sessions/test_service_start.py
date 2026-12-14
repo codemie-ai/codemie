@@ -39,12 +39,12 @@ from codemie.rest_api.models.codeminions import (
 )
 from codemie.clients.codeminions_contract import contract as contract_module
 from codemie.configs import config
+from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.security.user import User
 from codemie.service.codeminions.channel.errors import InvalidRequest
 from codemie.service.codeminions.channel.outbox import control_message_id
 from codemie.service.codeminions.sessions.errors import InvalidStartSetup
-from codemie.service.codeminions.sessions import service as service_module
-from codemie.service.codeminions.sessions.egress import GitIntegration, egress_from_config, egress_policy_from_config
+from codemie.service.codeminions.sessions.egress import egress_from_config, egress_policy_from_config
 from codemie.service.codeminions.sessions.service import (
     MAX_START_BYTES,
     CodeMinionsSessionService,
@@ -192,25 +192,45 @@ async def test_start_sends_an_empty_repositories_list_as_given(service, fake_hos
     }
 
 
-async def test_start_sends_one_git_rewrite_per_git_integration_of_the_session(service, fake_host, monkeypatch):
-    """C127 (EPMCDME-17376): the session's git integrations, read for its user and project, become the rewrites."""
-    asked = []
-    git = [GitIntegration("set-1", "https", "gitlab.example.com", 443)]
+async def test_start_sends_only_the_gateway_and_llm_hosts_in_the_interceptor_and_no_git_or_mirror_fields(
+    service, fake_host, monkeypatch
+):
+    """The interceptor holds exactly the gateway and LLM hosts; no git hosts, git or mirror fields are sent."""
+    calls: list[tuple] = []
 
-    def integrations(user_id, project, setting_ids):
-        asked.append((user_id, project, setting_ids))
-        return git
+    def prefixes(user_id, project, setting_ids):
+        calls.append((user_id, project, setting_ids))
 
-    monkeypatch.setattr(service_module, "session_git_integrations", integrations)
+    monkeypatch.setattr("codemie.service.codeminions.sessions.service.check_session_prefixes", prefixes)
     setting_ids = {"setup": ["set-1"], "work": ["set-1"]}
 
     await service.start(USER, StartRequest("task", {}, project="p1", setting_ids=setting_ids))
 
-    assert asked == [(USER.id, "p1", setting_ids)]
-    egress = fake_host.calls[0][3]["egress"]
-    assert egress == egress_from_config(git)
-    assert egress["git"]["rewrites"][0]["url"].endswith("/i/gitlab.example.com/")
+    assert calls == [(USER.id, "p1", setting_ids)]
+    payload = fake_host.calls[0][3]
+    egress = payload["egress"]
+    assert set(egress["interceptor"]) == {"gateway_host", "llm_host"}
+    assert "git" not in egress
+    assert "mirrors" not in egress
+    assert "mirrors" not in payload
     contract_module.load(contract_module.current()).validate_settings(egress)
+
+
+async def test_a_prefix_conflict_is_a_422_before_any_row_actor_or_send(
+    service, repo, fake_port, fake_host, monkeypatch
+):
+    def conflict(user_id, project, setting_ids):
+        raise ExtendedHTTPException(code=422, message="Integration settings 'a' and 'b' share the gateway address 'x'")
+
+    monkeypatch.setattr("codemie.service.codeminions.sessions.service.check_session_prefixes", conflict)
+
+    with pytest.raises(ExtendedHTTPException) as refused:
+        await service.start(USER, StartRequest("task", CONFIG, project="p1", setting_ids={"setup": ["a", "b"]}))
+
+    assert refused.value.code == 422
+    assert fake_port.calls == []
+    assert fake_host.calls == []
+    assert repo.list() == []
 
 
 class CheckingHost(FakeHostChannel):
@@ -267,22 +287,15 @@ async def test_start_without_the_session_fields_stores_the_defaults(service, rep
     assert row.tool_call_policy == "approve_for_me"
 
 
-async def test_start_snapshots_the_public_host_group_ids_and_mirrors_their_npm_registry(
-    service, repo, fake_host, monkeypatch
-):
-    """The ids are stored as given (an unknown one kept); the mirrors are resolved from the config at start."""
-    from codemie.service.codeminions.sessions import egress as egress_module
-    from codemie.service.integration_gateway.public_hosts import PublicHostGroups
-
-    groups = PublicHostGroups.of([("npm", ["registry.npmjs.org"]), ("pip", ["pypi.org"])])
-    monkeypatch.setattr(egress_module, "customer_public_hosts", lambda: groups)
+async def test_start_stores_the_public_host_group_ids_and_sends_no_mirror(service, repo, fake_host):
+    """The ids are stored as given (an unknown one kept); the start payload carries no package mirror."""
     public_hosts = {"setup": ["npm"], "work": ["pip", "gone"]}
 
     view = await service.start(USER, StartRequest("task", {}, public_hosts=public_hosts))
 
     assert repo.get(view.id).public_hosts == public_hosts
     egress = fake_host.calls[0][3]["egress"]
-    assert egress["mirrors"] == [{"manager": "npm", "url": f"{egress['gateway_base']}/i/registry.npmjs.org/"}]
+    assert "mirrors" not in egress
     contract_module.load(contract_module.current()).validate_settings(egress)
 
 

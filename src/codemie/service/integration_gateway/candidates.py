@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from codemie.configs import logger
 from codemie.service.integration_gateway.callers import AllowedIntegration
+from codemie.service.integration_gateway.refusal import unknown_host_refusal
 from codemie.service.integration_gateway.types import Deny, DenyReason
 from codemie.service.integration_gateway.urls import address_prefix
 from codemie_integrations.values import Origin
@@ -105,7 +106,8 @@ def match(candidates: Sequence[Candidate], address: str) -> tuple[Candidate, str
         elif len(candidate.prefix) == len(best[0][0].prefix):
             best.append((candidate, rest))
     if not best:
-        return Deny(DenyReason.NO_INTEGRATION, "no allowed integration at this address")
+        host = address.partition("/")[0].lower()
+        return Deny(DenyReason.NO_INTEGRATION, unknown_host_refusal("no_integration", host))
     if len(best) > 1:
         first, second = best[0][0], best[1][0]
         logger.warning(

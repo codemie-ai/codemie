@@ -15,12 +15,9 @@
 """The E4 ``egress`` object of ``session.start`` (contract ``e4-settings.schema.json``).
 
 The object carries the gateway and LLM base URLs from configuration, the LLM key as the contract's fixed placeholder
-(the gateway injects the real one), and one git rewrite per git integration of the session (address by host,
-EPMCDME-17754): ``url.<gateway>/i/<host>[:port]/.insteadOf <scheme>://<host>[:port]/`` with the placeholder bearer as
-that target's ``extraHeader``, so git sends an ``Authorization`` header the platform egress replaces. A session also
-gets one package mirror per host of its public host groups (setup and work, resolved from the customer config at start)
-that ``PACKAGE_MANAGER_HOSTS`` maps to a package manager, at ``<gateway>/i/<host>[:port]/``. No CLIs yet.
-Unset settings are an error, never a silent gap.
+(the gateway injects the real one), ``clis`` naming ``gh`` and ``glab`` with the contract's placeholder token (the
+gateway injects the real credential), and ``interceptor``: the hostnames (no scheme, no port) the egress interceptor
+routes, the gateway's and the LLM's from configuration. Unset settings are an error, never a silent gap.
 """
 
 from __future__ import annotations
@@ -28,26 +25,14 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from codemie.configs import config
-from codemie.service.integration_gateway.public_hosts import (
-    PUBLIC_HOST_SCHEME,
-    PublicHostGroups,
-    customer_public_hosts,
-    origin_of,
-)
-from codemie.service.integration_gateway.urls import address_prefix
 
 LLM_KEY_PLACEHOLDER = "placeholder"  # the contract's const: never a real key
-GIT_EXTRA_HEADER = "Authorization: Bearer placeholder"  # the contract's const: never a real token
-INTEGRATION_ROUTE = "i"  # the gateway's catch-all route: <gateway>/i/<host>[:port]/<real path>
-# Public host -> the package manager whose registry it is, for the session's package mirrors. npm only. Removable once
-# the sandbox reverse proxy lands: the sandbox then reaches public hosts through it with no per-manager configuration.
-PACKAGE_MANAGER_HOSTS = {"registry.npmjs.org": "npm"}
-_PHASES = ("setup", "work")
+CLI_TOKEN_PLACEHOLDER = "placeholder"  # noqa: S105  # the contract's fixed non-secret placeholder for clis[].token
+CLI_NAMES = ("gh", "glab")  # the CLIs the runtime's session_host CLIS table knows; the gateway injects the credential
 
 
 GATEWAY_SETTING = "CODEMINIONS_GATEWAY_BASE_URL"
@@ -92,96 +77,35 @@ class EgressPolicy:
     expiration_seconds: int = POLICY_EXPIRATION_SECONDS
 
 
-@dataclass(frozen=True)
-class GitIntegration:
-    """A git integration setting of the session: its id and the scheme, host and port its repositories live on."""
-
-    setting_id: str
-    scheme: str
-    host: str
-    port: int
+def _hostname(setting: str, url: str) -> str:
+    """The lowercase host name of a base URL (no scheme, no port); ``EgressNotConfigured`` when it has none."""
+    host = urlsplit(url.strip()).hostname
+    if not host:
+        raise EgressNotConfigured([setting], "invalid")
+    return host
 
 
-def _gateway_url(gateway_base: str, prefix: str) -> str:
-    """``<gateway>/i/<address prefix>``: the one rendering of a catch-all route URL."""
-    return f"{gateway_base.rstrip('/')}/{INTEGRATION_ROUTE}/{prefix}"
-
-
-def integration_target(gateway_base: str, scheme: str, host: str, port: int) -> str:
-    """``<gateway>/i/<host>[:port]/``: the gateway URL a host's requests are rewritten to."""
-    return _gateway_url(gateway_base, address_prefix(scheme, host, port, ""))
-
-
-def git_rewrites(gateway_base: str, integrations: Iterable[GitIntegration]) -> list[dict[str, Any]]:
-    """One E4 ``git.rewrites`` entry per distinct ``<scheme>://<host>[:port]/``, in order, naming the first integration
-    on that host."""
-    rewrites = []
-    seen: set[tuple[str, str]] = set()
-    for integration in integrations:
-        prefix = address_prefix(integration.scheme, integration.host, integration.port, "")
-        if (integration.scheme, prefix) in seen:
-            continue
-        seen.add((integration.scheme, prefix))
-        target = integration_target(gateway_base, integration.scheme, integration.host, integration.port)
-        rewrites.append(
-            {
-                "integration": integration.setting_id,
-                "url": target,
-                "instead_of": f"{integration.scheme}://{prefix}",
-                "extra_header": {"url": target, "value": GIT_EXTRA_HEADER},
-            }
-        )
-    return rewrites
-
-
-def start_egress(
-    gateway_base: str,
-    llm_base: str,
-    git: Iterable[GitIntegration] = (),
-    mirrors: Iterable[tuple[str, str]] = (),
-) -> dict[str, Any]:
-    """The ``egress`` object for these base URLs, git integrations and ``(manager, address prefix)`` mirrors; raises
-    ``EgressNotConfigured`` naming each blank base URL."""
-    missing = [
-        name
-        for name, value in (("CODEMINIONS_GATEWAY_BASE_URL", gateway_base), ("CODEMINIONS_LLM_BASE_URL", llm_base))
-        if not value.strip()
-    ]
+def start_egress(gateway_base: str, llm_base: str) -> dict[str, Any]:
+    """The ``egress`` object for these base URLs. Its ``interceptor`` holds the gateway and LLM hostnames only. Raises
+    ``EgressNotConfigured`` naming each blank or host-less base URL."""
+    inputs = (("CODEMINIONS_GATEWAY_BASE_URL", gateway_base), ("CODEMINIONS_LLM_BASE_URL", llm_base))
+    missing = [name for name, value in inputs if not value.strip()]
     if missing:
         raise EgressNotConfigured(missing)
     return {
         "gateway_base": gateway_base,
         "llm": {"base": llm_base, "key": LLM_KEY_PLACEHOLDER},
-        "git": {"rewrites": git_rewrites(gateway_base, git)},
-        "clis": [],
-        "mirrors": [{"manager": manager, "url": _gateway_url(gateway_base, prefix)} for manager, prefix in mirrors],
+        "clis": [{"name": name, "token": CLI_TOKEN_PLACEHOLDER} for name in CLI_NAMES],
+        "interceptor": {
+            "gateway_host": _hostname("CODEMINIONS_GATEWAY_BASE_URL", gateway_base),
+            "llm_host": _hostname("CODEMINIONS_LLM_BASE_URL", llm_base),
+        },
     }
 
 
-def package_mirrors(
-    groups: PublicHostGroups, public_hosts: Mapping[str, Sequence[str]] | None
-) -> list[tuple[str, str]]:
-    """``(manager, address prefix)`` of each host of the session's setup and work groups that ``PACKAGE_MANAGER_HOSTS``
-    maps, sorted by host and once each; a group id ``groups`` does not hold adds nothing."""
-    stored = public_hosts or {}
-    ids = [group_id for phase in _PHASES for group_id in stored.get(phase) or ()]
-    mirrors = []
-    for key in sorted(groups.hosts_of(ids)):
-        origin = origin_of(key)
-        manager = PACKAGE_MANAGER_HOSTS.get(origin.host) if origin.port is None else None
-        if manager is not None:
-            mirrors.append((manager, address_prefix(PUBLIC_HOST_SCHEME, origin.host, origin.effective_port, "")))
-    return mirrors
-
-
-def egress_from_config(
-    git: Iterable[GitIntegration] = (), public_hosts: Mapping[str, Sequence[str]] | None = None
-) -> dict[str, Any]:
-    """``start_egress`` over ``CODEMINIONS_GATEWAY_BASE_URL``, ``CODEMINIONS_LLM_BASE_URL``, these integrations and the
-    package mirrors of the session's public host group ids (``{"setup": [...], "work": [...]}``), resolved from the
-    customer config now."""
-    mirrors = package_mirrors(customer_public_hosts(), public_hosts)
-    return start_egress(config.CODEMINIONS_GATEWAY_BASE_URL, config.CODEMINIONS_LLM_BASE_URL, git, mirrors)
+def egress_from_config() -> dict[str, Any]:
+    """``start_egress`` over ``CODEMINIONS_GATEWAY_BASE_URL`` and ``CODEMINIONS_LLM_BASE_URL``."""
+    return start_egress(config.CODEMINIONS_GATEWAY_BASE_URL, config.CODEMINIONS_LLM_BASE_URL)
 
 
 def _rule(url: str, audience: str, allow_http: bool = False) -> EgressRule | None:

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Backend: stop sending interceptor.git_hosts in the E4 egress object, delete the git host feeder and its call, keep ssh repository URL refusal readable via the repository-url validator, re-vendor the E4 contract at ccc10d6 and move the PIN, and update tests and docs.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Scored L (4) then bumped to XL (5) by the shared-utilities red flag: codeminion_repository_entry.py (core validator) is shared with the CodeMinion config path (codeminion_config.py:81). Also touches sessions/service.py, sessions/egress.py, sessions/start_setup.py, the deleted sessions/git_integrations.py, and the vendored contract plus sync script." },
+    { "dimension": "requirements_clarity", "reason": "Scored L (4): the decisions are recorded, but several points are open. The ssh refusal wording is unspecified and the stated 'keep refusing ssh' does not match current behaviour (ssh://h/r, ssh://h:22/r and scp without user are accepted at session start). The start-time prefix-conflict 422 carried by the feeder needs a preserve-or-drop decision. The re-vendor source (runtime HEAD 805097f vs commit ccc10d6) needs a decision." },
+    { "dimension": "technical_risk", "reason": "Scored L (4): security-adjacent (credential-bearing URL refusal, the message must not echo the value) with a rollback consideration. Existing pattern (check_repository_entry with parametrized ACCEPTED/REFUSED tests) covers most of the work, so no novelty bump. Red flag 'Security requirements' applied and absorbed within L." },
+    { "dimension": "file_change_estimate", "reason": "Scored L (4): about 12 files total across service, core, client contract, scripts, tests and docs. Roughly 9 modified (egress.py, service.py, start_setup.py, codeminion_repository_entry.py, e4-settings.schema.json, PIN, three or more test files, integration-gateway README), 3 deleted (git_integrations.py, test_session_git_hosts.py, test_session_git_hosts_db.py), 0 new, across 3+ directories." },
+    { "dimension": "affected_layers", "reason": "Scored M (3): Service (sessions), Core validator, and External/vendored contract. The HTTP error mapping (codeminions_chat/http_errors.py) is not changed." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utility codeminion_repository_entry.py also used by CodeMinion config validation",
+    "Technical Risk: security-sensitive (credential-bearing URL refusal) noted; absorbed at L, no extra bump"
+  ],
+  "split_recommendation": null
+}

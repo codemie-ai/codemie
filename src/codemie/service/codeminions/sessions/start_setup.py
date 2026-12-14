@@ -17,7 +17,8 @@
 The runtime clones each repository and runs the setup script, so a value that could be read as a git option, carry
 credentials or escape its directory is refused before any row, binding or sandbox exists. A message names the
 repository index and the field only, never the value: a refused URL may hold a secret. Repository auth comes from the
-E4 gateway git rewrites, not the URL, so an scp/SSH URL with a user is refused by design.
+session's git integration (resolved by the sandbox gateway), not the URL, so an scp/SSH URL with a user is
+refused by design.
 """
 
 from __future__ import annotations

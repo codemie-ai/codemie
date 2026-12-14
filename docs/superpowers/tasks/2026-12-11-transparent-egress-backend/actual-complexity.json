@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 23,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches three subsystems: codeminions sessions (egress.py, git_integrations.py, service.py, start_setup.py), integration_gateway (candidates.py, decide.py, public_hosts.py, refusal.py) and the client contract (PIN, e4-settings.schema.json, integration-gateway contract README). Shared contract and authz core are involved." },
+    { "dimension": "technical_risk", "reason": "Authorization and credential release are in the diff: decide.py releases the Authorization header, claims single-use approvals and decides allow/deny for every /i/ request; candidates.py and public_hosts.py own address matching and public-host reservation. Base L (security-sensitive, rollback plan needed) bumped to XL for the authz red flag. The 12 test files were not read, so the edge-case-table bump is not applied." },
+    { "dimension": "file_change_estimate", "reason": "23 files changed (641 insertions, 449 deletions) per diffstat, mapped to XXL by the 16+ rule. The count includes the 12 test files. Total stays L even at XL (total 22)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: affects authorization (decide.py credential release, approval claim, public-host and integration address matching)"
+  ],
+  "split_recommendation": null
+}

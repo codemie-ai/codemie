@@ -1,0 +1,42 @@
+{
+  "decision": "approve",
+  "rationale": "All four lenses and standards ran; no blocking findings. 1 advisory (ssh detection heuristic gaps), 0 deferred, 11 dismissed as noise or spec-directed. Test and lint execution (AC7, AC10, Req 4) is left to Stage 7.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "AC1: start_egress and egress_from_config take no git hosts; interceptor has exactly gateway_host and llm_host", "status": "pass", "notes": "egress.py and e4 schema drop git_hosts; tests assert exact dict"},
+    {"kind": "spec", "item": "AC2: session_git_hosts, _git_host, PHASES, _GIT_PROBE and git_integrations.py gone", "status": "pass", "notes": "renamed to settings_prefixes.py, symbols removed, no remaining references"},
+    {"kind": "spec", "item": "AC3: ssh:// and scp-style URLs refused at session start with readable ssh message", "status": "pass", "notes": "_is_ssh and _field_refusal; message names index only"},
+    {"kind": "spec", "item": "AC4: same refusal on the CodeMinion config path; strict mode still refuses non-http(s)", "status": "pass", "notes": "shared check_repository_entry"},
+    {"kind": "spec", "item": "AC5: https URLs and other currently accepted non-strict URLs still accepted", "status": "pass", "notes": "only url-scp-form-without-user removed, as spec directs"},
+    {"kind": "spec", "item": "AC6: conflicting settings still get prefix-conflict 422 at start before anything is built", "status": "pass", "notes": "service.py start() calls check_session_prefixes before _start_payload"},
+    {"kind": "spec", "item": "AC7: PIN line 1 is d47393b full sha with sync-script hashes; pin and alignment tests pass", "status": "pending-stage-7", "notes": "PIN set; hash match and test run are execution evidence"},
+    {"kind": "spec", "item": "AC8: no git_hosts in src, tests or integration-gateway except dated re-pin entry", "status": "pass", "notes": "only contract/README.md:105"},
+    {"kind": "spec", "item": "AC9: 2026-12-11 task folders carry the dated 2026-12-14 note", "status": "pass", "notes": "the 10 named .md files carry the note"},
+    {"kind": "spec", "item": "AC10: test directories pass and check_ruff_changed.py is clean", "status": "pending-stage-7", "notes": "execution evidence owned by Stage 7"},
+    {"kind": "story-ac", "item": "Req 1: stop sending interceptor.git_hosts", "status": "pass", "notes": "egress.py, service.py _start_payload"},
+    {"kind": "story-ac", "item": "Req 2: remove git host feeder; keep refusing ssh URLs readably", "status": "pass", "notes": "settings_prefixes.py; ssh message without host list"},
+    {"kind": "story-ac", "item": "Req 3: re-vendor E4 contract, move PIN, update README and tests", "status": "pass", "notes": "pins d47393b per spec.md user decision"},
+    {"kind": "story-ac", "item": "Req 4: run codeminions, contract, integration_gateway tests and ruff", "status": "pending-stage-7", "notes": "execution evidence owned by Stage 7"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "all 7 subjects in the range match the documented EPMCDME-####: Description format"},
+    {"kind": "code-quality", "status": "pass", "notes": "new settings_prefixes.py is a separate named module with license header; field checks split into _field_refusal; no rule violation found"},
+    {"kind": "security", "status": "pass", "notes": "no pin or dependency changes in the diff; ssh refusal message names no value, log records setting id only"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/codeminion_repository_entry.py",
+      "line": 52,
+      "title": "ssh detection heuristic has gaps",
+      "problem": "_is_ssh treats any scheme-less value whose head contains ':' (not http/https) as ssh, so C:\\x or localhost:8080/r get the ssh message. Any value containing '://' is ssh only if it starts with ssh://, so git+ssh://h/r and host:o/r://x are not recognised as ssh and pass _url_ok in non-strict mode.",
+      "impact": "Narrow trigger: unusual URL forms only. Misleading message for non-ssh values, and ssh-flavoured URLs not refused readably in non-strict mode. Strict mode still refuses non-http(s).",
+      "recommendation": "Decide the scheme from the text before the first ':' or '/' (reject any scheme containing 'ssh'), and treat scp-like only when no '://' precedes the first '/'."
+    }
+  ],
+  "deferred": []
+}

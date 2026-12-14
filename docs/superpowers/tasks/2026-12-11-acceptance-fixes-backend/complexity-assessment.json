@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Make start_egress send gh and glab placeholder entries in clis instead of an empty list, in one production file (egress.py) with two tests updated.",
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 1, "label": "XS" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 7,
+  "size": "XS",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Acceptance is specific (clis must be gh and glab with the placeholder token, docstring and tests updated). The README and PIN clauses are conditional and resolved in technical-analysis.md section 2c: the backend does not vendor the README, so the PIN does not move. That leaves minor details to confirm, which is S." },
+    { "dimension": "component_scope", "reason": "The change sits in one function (start_egress in src/codemie/service/codeminions/sessions/egress.py) with no layer boundary crossed, so XS. Calibration: the bundled S example (epmcdme-10102, total 11) touches 3 files across API and Service, which is broader than this change, so XS is consistent with it. The bundled XS example (epmcdme-10101, total 6) is a single-file, single-layer change close to this one." },
+    { "dimension": "technical_risk", "reason": "An exact precedent exists: the LLM_KEY_PLACEHOLDER module constant in the same file, and the vendored schema already allows the shape (token const placeholder, no base). The rollback is trivial. The security-sensitive aspect is not a secret, so no auto-bump applies." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

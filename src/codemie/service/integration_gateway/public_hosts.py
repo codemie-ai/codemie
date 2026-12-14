@@ -17,7 +17,7 @@
 A public host is served over https with no credential, GET and HEAD only. Its whole `host[:port]` is reserved: an
 integration address under it never takes part in the match (the lane is picked from the address alone, before the
 caller is known, and the fast lane never releases a credential). Keys are `host[:port]` in address form: lower case,
-the https default port dropped, so `registry.npmjs.org:443` and `registry.npmjs.org` are one host.
+the https default port dropped, so `example.com:443` and `example.com` are one host.
 """
 
 from __future__ import annotations

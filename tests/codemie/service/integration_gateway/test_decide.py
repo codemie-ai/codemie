@@ -37,8 +37,10 @@ from codemie.service.integration_gateway.callers import (
 )
 from codemie.service.integration_gateway.catalogue import Catalogue, Override, PathEntry, Rule, load_catalogue
 from codemie.service.integration_gateway.decide import Decider
+from codemie.service.integration_gateway.lanes import Lane, LaneName
 from codemie.service.integration_gateway.protocol import ProtocolRegistry
 from codemie.service.integration_gateway.public_hosts import PublicHostGroups
+from codemie.service.integration_gateway.refusal import unknown_host_refusal
 from codemie.service.integration_gateway.render import render
 from codemie.service.integration_gateway.seams import AuditRecord, CredentialHandle, DecisionNote
 from codemie.service.integration_gateway.types import (
@@ -232,10 +234,13 @@ class Setup:
         max_in_flight=4,
         catalogue=CATALOGUE,
         public_hosts=None,
+        fast_lane=False,
         **verifier_kw,
     ) -> None:
         self.rec = Recorder()
         self.audit = FakeAudit()
+        # The fast lane public-host requests take in production; off by default, on for the public-host flows.
+        fast = Lane(LaneName.FAST, asyncio.Semaphore(max_in_flight), 0.0, self.audit) if fast_lane else None
         self.sink = FakeSink(self.rec, sink_state)
         self.verifier = FakeVerifier(self.rec, **verifier_kw)
         self.kind = FakeKind(self.rec, self.sink, policy, setup)
@@ -251,6 +256,7 @@ class Setup:
             max_in_flight=max_in_flight,
             clock=lambda: NOW,
             **({"public_hosts": public_hosts} if public_hosts is not None else {}),
+            **({"fast_lane": fast} if fast is not None else {}),
         )
 
 
@@ -497,6 +503,25 @@ async def test_no_allowed_integration_is_no_integration():
     result, _ = await s.decider.decide(_request())
     assert _reason(result) is DenyReason.NO_INTEGRATION
     assert "release" not in s.rec.events
+
+
+@pytest.mark.asyncio
+async def test_unknown_host_refusal_names_the_host_why_and_what_to_ask():
+    s = Setup()
+    s.kind.default = ()
+    hook = _hooked(s)
+    result, _ = await s.decider.decide(_request(tool_call_id="toolu_1"))
+    await s.decider.aclose()
+    assert _reason(result) is DenyReason.NO_INTEGRATION
+    assert result.message == unknown_host_refusal("no_integration", "h.example")
+    assert "h.example" in result.message
+    assert "no integration" in result.message
+    assert "add an integration for h.example" in result.message
+    assert render(result, None).status == 403
+    [record] = _only_call(s)[0]
+    assert (record.decision, record.reason) == ("deny", "no_integration")
+    [note] = hook.notes
+    assert (note.decision, note.reason, note.tool_call_id) == ("deny", "no_integration", "toolu_1")
 
 
 @pytest.mark.asyncio
@@ -2415,6 +2440,42 @@ async def test_public_host_serves_get_and_head(method):
     assert s.releaser.calls == []
 
 
+# npm and PyPI are public hosts by configuration alone: no registry name lives in src.
+PACKAGE_REGISTRY_GROUPS = PublicHostGroups.of([("npm", ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"])])
+PACKAGE_REGISTRY_CASES = [
+    ("registry.npmjs.org", "left-pad/-/left-pad-1.0.0.tgz", "registry.npmjs.org", "/left-pad/-/left-pad-1.0.0.tgz"),
+    ("pypi.org/simple", "requests/", "pypi.org", "/simple/requests/"),
+    (
+        "files.pythonhosted.org/packages",
+        "ab/cd/requests-2.0.tar.gz",
+        "files.pythonhosted.org",
+        "/packages/ab/cd/requests-2.0.tar.gz",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize(("at", "rest", "host", "path"), PACKAGE_REGISTRY_CASES)
+async def test_package_registry_hosts_serve_get_and_head_from_configuration_alone(at, rest, host, path, method):
+    s = Setup(public_hosts=lambda: PACKAGE_REGISTRY_GROUPS)
+    result, _ = await s.decider.decide(_i(rest, at=at, method=method))
+    assert result == Allow(None, Upstream(host, 443, True, path))
+    assert s.releaser.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize(("at", "rest", "host", "path"), PACKAGE_REGISTRY_CASES)
+async def test_package_registry_hosts_write_denied_for_post_and_put_from_configuration_alone(
+    at, rest, host, path, method
+):
+    s = Setup(public_hosts=lambda: PACKAGE_REGISTRY_GROUPS)
+    result, _ = await s.decider.decide(_i(rest, at=at, method=method, body_prefix=BODY))
+    assert _reason(result) is DenyReason.WRITE_DENIED
+    assert s.releaser.calls == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 async def test_pending_public_host_read_under_ask_is_approval_required_with_one_row(method):
@@ -2511,6 +2572,22 @@ async def test_public_host_outside_the_callers_groups_is_public_host_not_allowed
     records, strict, _ = _only_call(s)
     assert strict is False
     assert [(r.decision, r.reason) for r in records] == [("deny", "public_host_not_allowed")]
+
+
+@pytest.mark.asyncio
+async def test_public_host_refusal_names_the_host_why_and_what_to_ask_and_is_one_chat_deny():
+    s = _kinds_setup()
+    s.kind.public_host_groups = ()
+    hook = _hooked(s)
+    result, _ = await s.decider.decide(_registry(tool_call_id="toolu_2"))
+    await s.decider.aclose()
+    assert _reason(result) is DenyReason.PUBLIC_HOST_NOT_ALLOWED
+    assert result.message == unknown_host_refusal("outside_groups", "registry.example")
+    assert "registry.example" in result.message
+    assert "outside this session's groups" in result.message
+    assert "public host group" in result.message
+    [note] = hook.notes
+    assert (note.decision, note.reason, note.tool_call_id) == ("deny", "public_host_not_allowed", "toolu_2")
 
 
 @pytest.mark.asyncio

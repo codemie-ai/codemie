@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "e4-settings.schema.json",
-  "title": "E4 egress settings (v1)",
-  "description": "Everything the session is told about egress: all traffic goes through the gateway, no proxy variables. Part of the session.start payload, under egress. Every URL refuses userinfo; secrets are fixed placeholders because the gateway injects the real ones.",
+  "title": "E4 egress settings (v1): gateway, LLM, interceptor",
+  "description": "Everything the session is told about egress: the gateway and LLM bases and the interceptor's hosts, under egress in the session.start payload. Every URL refuses userinfo; secrets are fixed placeholders because the gateway injects the real ones.",
   "type": "object",
-  "required": ["gateway_base", "llm", "git", "clis", "mirrors"],
+  "required": ["gateway_base", "llm", "clis", "interceptor"],
   "properties": {
     "gateway_base": {
       "$ref": "common.schema.json#/$defs/url",
@@ -18,57 +18,25 @@
         "key": {"const": "placeholder", "description": "LLM API key; always the literal placeholder. The host sends it as `Authorization: Bearer`, and the egress credential rule must replace `Authorization`"}
       }
     },
-    "git": {
-      "type": "object",
-      "required": ["rewrites"],
-      "properties": {
-        "rewrites": {
-          "type": "array",
-          "description": "Per integration: one git url.<url>.insteadOf rewrite and its http.<url>.extraHeader",
-          "items": {
-            "type": "object",
-            "required": ["integration", "url", "instead_of", "extra_header"],
-            "properties": {
-              "integration": {"type": "string", "minLength": 1, "description": "Integration name"},
-              "url": {"$ref": "common.schema.json#/$defs/url", "description": "Gateway target: <gateway_base>/i/<upstream host[:port]><base path>/ (a default port is dropped); git sends requests for instead_of here"},
-              "instead_of": {"$ref": "common.schema.json#/$defs/url", "description": "Integration URL that is rewritten to the gateway target"},
-              "extra_header": {
-                "type": "object",
-                "required": ["url", "value"],
-                "description": "This integration's git http.<url>.extraHeader",
-                "properties": {
-                  "url": {"$ref": "common.schema.json#/$defs/url", "description": "Gateway URL the header applies to, normally this integration's target"},
-                  "value": {"const": "Authorization: Bearer placeholder", "description": "Header value; always the literal placeholder bearer"}
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "clis": {
       "type": "array",
-      "description": "CLI tools pointed at gateway routes",
+      "description": "CLI tools and their placeholder tokens",
       "items": {
         "type": "object",
-        "required": ["name", "base", "token"],
+        "required": ["name", "token"],
         "properties": {
           "name": {"type": "string", "minLength": 1, "description": "CLI name"},
-          "base": {"$ref": "common.schema.json#/$defs/url", "description": "CLI base URL: the gateway route"},
           "token": {"const": "placeholder", "description": "CLI token; always the literal placeholder"}
         }
       }
     },
-    "mirrors": {
-      "type": "array",
-      "description": "Package manager mirrors, each a gateway route",
-      "items": {
-        "type": "object",
-        "required": ["manager", "url"],
-        "properties": {
-          "manager": {"type": "string", "minLength": 1, "description": "Package manager name"},
-          "url": {"$ref": "common.schema.json#/$defs/url", "description": "Mirror URL"}
-        }
+    "interceptor": {
+      "type": "object",
+      "description": "Hosts the egress interceptor routes: the gateway and LLM hosts the resolver and the CA constraint exclude. Hostnames only.",
+      "required": ["gateway_host", "llm_host"],
+      "properties": {
+        "gateway_host": {"type": "string", "pattern": "^[A-Za-z0-9.-]+$", "description": "Gateway host name, no scheme and no port"},
+        "llm_host": {"type": "string", "pattern": "^[A-Za-z0-9.-]+$", "description": "LLM host name, no scheme and no port"}
       }
     },
     "ca": {"type": "string", "minLength": 1, "description": "Optional PEM CA bundle: the platform egress CA, when the gateway is https"}

@@ -1,0 +1,254 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001 CR-002 resolved, targeted verifier approve high confidence; 4 advisory findings left as fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "2 blocking test-coverage findings CR-001 CR-002; 4 advisory"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001 CR-002 resolved, targeted verifier approve high confidence; 4 advisory findings left as fix-later"
+    }
+  ],
+  "reviewed_head": "63c40231f25de5f8d57449563228e7ac936d59bb",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both prior blocking findings are resolved in the changed test files: check_gateway_prefixes tests restored (unserved rows, served prefix conflict) and refusal render tests added for newline and 10 KB hosts in JSON and git forms. Advisory findings were not re-checked.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/codeminions/sessions/test_session_git_hosts.py",
+      "title": "Deleted tests of retained check_gateway_prefixes",
+      "problem": "test_the_save_check_ignores_settings_the_gateway_never_serves and test_the_save_check_still_refuses_two_served_settings_at_one_address were deleted, but check_gateway_prefixes remains (assistant_settings.py:83, called at :153). No remaining test covers the unserved-row filter at line 96; test_assistant_codeminion_save.py covers only same-address clashes.",
+      "impact": "Removing the gateway_refusal filter, or dropping the prefix check, would pass the suite and either refuse valid CodeMinion saves or accept clashing settings.",
+      "recommendation": "Restore tests: unserved rows (GitHub App, Jira 3LO, Jira Cloud without username) raise no prefix conflict, and two served settings at one address still raise prefix_conflict_error.",
+      "status": "resolved",
+      "check_notes": "test_session_git_hosts.py now imports check_gateway_prefixes and tests the unserved-row filter and the two-served-settings prefix conflict (422 message); function still at assistant_settings.py:83.",
+      "fix": {
+        "change": "Restored tests of check_gateway_prefixes: unserved rows raise no prefix conflict; two served settings at one address still raise prefix_conflict_error",
+        "test": "tests/codemie/service/codeminions/sessions/test_session_git_hosts.py::test_the_save_check_ignores_settings_the_gateway_never_serves, ::test_the_save_check_still_refuses_two_served_settings_at_one_address"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/integration_gateway/test_refusal.py",
+      "title": "AC10 refusal tests miss rendered forms",
+      "problem": "The spec requires newline and very long host tests in both JSON and git text-line forms. The newline host is rendered only in git form, the JSON render test uses a plain host, and the long host is checked only on the helper, never through render.",
+      "impact": "A regression in one-line or bounded output of the rendered JSON or git refusal would pass the suite; AC10 is only partly pinned.",
+      "recommendation": "Add tests rendering a newline host and a very long host through both the JSON form and the git text-line form, asserting one line and bounded length.",
+      "status": "resolved",
+      "check_notes": "test_refusal.py adds newline host tests in JSON and git forms and 10 KB host tests in both forms; refusal.py truncates to 253 chars, assertions consistent.",
+      "fix": {
+        "change": "Added newline-host and 10 KB-host tests through both the JSON and git text-line render forms, asserting one line and bounded length",
+        "test": "tests/codemie/service/integration_gateway/test_refusal.py::test_newline_host_is_one_line_in_the_json_form, ::test_newline_host_is_one_line_in_the_git_form, ::test_ten_kilobyte_host_is_bounded_in_the_json_form, ::test_ten_kilobyte_host_is_bounded_in_the_git_form"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/egress.py",
+      "line": 79,
+      "title": "_hostname mishandles IPv6 or malformed URLs",
+      "problem": "_hostname calls urlsplit(url).hostname unguarded. A malformed bracket URL raises ValueError; an IPv6 or underscore host passes through and fails the schema pattern with a generic egress-settings 503.",
+      "impact": "Needs an operator to configure an IPv6, underscore or malformed gateway/LLM base URL; the fix is correcting the config. Reachability beyond that was not traced.",
+      "recommendation": "Catch ValueError and validate the host against the schema pattern, raising EgressNotConfigured with an invalid reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/git_integrations.py",
+      "line": 79,
+      "title": "Git host not validated or normalised",
+      "problem": "_git_host returns upstream.primary.host raw. An IPv6 or underscore host fails the interceptor schema and refuses the whole session start; case variants are not deduped by sorted(set(...)); port and scheme are dropped so same-host integrations on different ports collapse to one entry.",
+      "impact": "Needs a git integration on an uncommon host form, or two on one host with different ports; workaround is removing that setting from the session.",
+      "recommendation": "Lowercase hosts, skip and log hosts that fail the schema pattern, and note that ports collapse to one host.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/integration_gateway/candidates.py",
+      "line": 109,
+      "title": "Address userinfo echoed into refusal text",
+      "problem": "The refusal host is address.partition('/')[0].lower(). For an address with user:pass@host the sanitiser maps @ to ? but the userinfo text is kept in the message, chat event and audit row.",
+      "impact": "The address is supplied by the calling agent itself, so only a secret placed in the address by the caller is echoed to logs and audit; narrow trigger.",
+      "recommendation": "Drop everything up to the last @ in the host part before building the refusal.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/integration_gateway/refusal.py",
+      "title": "Refusal names only session configuration",
+      "problem": "The what-to-ask text says add the host to the session's configuration; the spec says session or CodeMinion configuration.",
+      "impact": "Wording only; a user may not know to change the CodeMinion configuration.",
+      "recommendation": "Question: should the text name the CodeMinion configuration as well as the session's?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "A1 (AC10): unknown host refusal names host, why, what to ask; newline and long host tests in JSON and git forms",
+      "status": "partial",
+      "notes": "Newline host tested only in git form; long host only on the helper; text names session configuration only."
+    },
+    {
+      "kind": "spec",
+      "item": "A2 (AC10): same refusal as gateway.decision deny in chat tied to X-Tool-Call-Id, one audit row",
+      "status": "pass",
+      "notes": "Covered in test_decide.py and interceptor flow."
+    },
+    {
+      "kind": "spec",
+      "item": "A3 (AC10): public host outside groups gets same three-part refusal with chat event and audit row",
+      "status": "pass",
+      "notes": "decide.py uses unknown_host_refusal outside_groups."
+    },
+    {
+      "kind": "spec",
+      "item": "A4 (AC1): interceptor request decided like explicit /i/ in six cases",
+      "status": "pass",
+      "notes": "test_interceptor_flow.py compares result, audit and chat."
+    },
+    {
+      "kind": "spec",
+      "item": "A5 (AC1): bad X-Tool-Call-Id changes no decision",
+      "status": "pass",
+      "notes": "Missing, repeated, over-long, malformed covered."
+    },
+    {
+      "kind": "spec",
+      "item": "A6: explicit /i/<host>/ served as now",
+      "status": "pass",
+      "notes": "Only message text changes."
+    },
+    {
+      "kind": "spec",
+      "item": "A7: refusal reasons unchanged; git text-line shape kept",
+      "status": "pass",
+      "notes": "Asserted in test_refusal.py."
+    },
+    {
+      "kind": "spec",
+      "item": "B1 (AC2, AC7, AC8): PACKAGE_MANAGER_HOSTS and its feeders removed, no compat layer",
+      "status": "pass",
+      "notes": "No leftover references in src."
+    },
+    {
+      "kind": "spec",
+      "item": "B2: vendored E4 schema and PIN updated; payload drops git, mirrors",
+      "status": "pass",
+      "notes": "Tests assert absence."
+    },
+    {
+      "kind": "spec",
+      "item": "B3 (AC7, AC8): npm and PyPI as public hosts via config only",
+      "status": "pass",
+      "notes": "test_package_registry_hosts_* in test_decide.py; no registry host in src."
+    },
+    {
+      "kind": "spec",
+      "item": "B4: EgressPolicy and base URL settings unchanged",
+      "status": "pass",
+      "notes": "Policy code outside the hunks."
+    },
+    {
+      "kind": "spec",
+      "item": "B5: payload valid against updated contract; removed-behavior tests removed, not skipped",
+      "status": "partial",
+      "notes": "Two tests of retained check_gateway_prefixes were deleted."
+    },
+    {
+      "kind": "spec",
+      "item": "B6: payload populates gateway host, LLM host and git hosts with runtime field names",
+      "status": "pass",
+      "notes": "interceptor object matches schema."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 11 subjects in diff_base..HEAD match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new module refusal.py carries the Apache header, typed signatures, own module for the new concern"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security guide is a CVE-remediation guide with no code rules for this change; no concrete security issue seen"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two blocking test gaps: tests of retained check_gateway_prefixes were deleted, and AC10 refusal tests miss the rendered long and newline host forms. 4 advisory findings (inside the findings total), 0 deferred, 13 dismissed; reachability was verified for the source candidates, test-gap claims rest on lens greps.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

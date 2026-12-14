@@ -34,8 +34,6 @@ from codemie.rest_api.models.codeminions import (
     SnapshotReason,
 )
 from codemie.rest_api.security.user import User
-from codemie.service.codeminions.sessions import service as service_module
-from codemie.service.codeminions.sessions.egress import GitIntegration
 from codemie.service.codeminions.sessions.service import CodeMinionsSessionService, StartRequest
 from tests.codemie.service.codeminions.channel.fake_host import FakeRouter
 from tests.codemie.service.codeminions.sessions.conftest import DrainingSnapshotEngine
@@ -112,14 +110,11 @@ async def test_session_start_with_model_passes_the_contract_check(service, fake_
     FakeRouter().client().check_message("m-1", "session.start", call[3], version=contract_module.current())
 
 
-async def test_session_start_carries_no_real_credential(service, fake_host, monkeypatch):
-    git = [GitIntegration("set-1", "https", "gitlab.example.com", 443)]
-    monkeypatch.setattr(service_module, "session_git_integrations", lambda user_id, project, setting_ids: git)
-
+async def test_session_start_carries_no_real_credential(service, fake_host):
     await service.start(USER, StartRequest("task", {}, model=MODEL))
 
     (call,) = _starts(fake_host)
-    assert "Bearer placeholder" in repr(call[3])
+    assert call[3]["egress"]["llm"]["key"] == "placeholder"
     assert call[3]["model"] == MODEL
 
 

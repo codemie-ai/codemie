@@ -742,6 +742,20 @@ async def test_hook_adds_the_tag_only_when_set(engine, sid) -> None:
     assert "tool_call_id" not in tagged
 
 
+async def test_a_refused_unknown_host_is_a_gateway_decision_tagged_with_its_tool_call(engine, sid) -> None:
+    hook = ga.SessionDecisionHook(sid, "work", events=CodeMinionsEventRepository(engine=engine))
+    await hook.decided(_note(reason="no_integration", approval_id=None, request_id=None, tool_call_id="toolu_9"))
+    await hook.decided(
+        _note(reason="public_host_not_allowed", approval_id=None, request_id=None, tool_call_id="toolu_9")
+    )
+
+    first, second = _events(engine, sid)
+    assert [(e.kind, e.payload["decision"], e.payload["reason"], e.payload["parent_id"]) for e in (first, second)] == [
+        ("gateway.decision", "deny", "no_integration", "toolu_9"),
+        ("gateway.decision", "deny", "public_host_not_allowed", "toolu_9"),
+    ]
+
+
 async def _fast_calls(monkeypatch, phase: str, **note_over) -> list[dict]:
     payloads: list[dict] = []
 

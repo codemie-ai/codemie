@@ -18,8 +18,9 @@ The runtime clones each repository, so a value that could be read as a git optio
 directory is refused before anything is stored or started. The message names the position and the field only, never
 the value: a refused URL may hold a secret. Imports nothing from ``rest_api``.
 
-The session start keeps its contract: a name with a leading '-' (a directory, not a git argument) and an scp-like
-URL without a user pass. ``strict`` is the CodeMinion config rule: http(s) URLs only and no leading '-' in a name.
+The session start keeps its contract: a name with a leading '-' (a directory, not a git argument) is refused only in
+strict mode. ``strict`` is the CodeMinion config rule: http(s) URLs only and no leading '-' in a name. In both modes
+ssh URLs (``ssh://...`` and scp-like ``host:path``) are refused with a readable message that names no value.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ _ENTRY_KEYS = frozenset({"name", "url", "branch"})
 _NAME_FORBIDDEN = ("/", "\\", "\x00")
 # Scheme prefixes a repository URL may start with; a pattern to recognise, no request is made here.
 _URL_SCHEMES = ("http://", "https://")  # NOSONAR(S5332)
+_SSH_MESSAGE = "ssh is not supported; use the https address of the repository"
 
 
 def _text(value: Any) -> bool:
@@ -45,6 +47,17 @@ def _name_ok(value: Any, strict: bool) -> bool:
         and not (strict and value.startswith("-"))
         and not any(char in value for char in _NAME_FORBIDDEN)
     )
+
+
+def _is_ssh(value: Any) -> bool:
+    if not _text(value):
+        return False
+    if "://" in value:
+        return value.lower().startswith("ssh://")
+    head = value.split("/", 1)[0]
+    if ":" not in head:
+        return False
+    return head.split(":", 1)[0].lower() not in ("http", "https")
 
 
 def _url_ok(value: Any, strict: bool) -> bool:
@@ -65,6 +78,18 @@ def _branch_ok(value: Any) -> bool:
     return _text(value)
 
 
+def _field_refusal(entry: dict, strict: bool) -> str | None:
+    if not _name_ok(entry.get("name"), strict):
+        return "name is not allowed"
+    if _is_ssh(entry.get("url")):
+        return _SSH_MESSAGE
+    if not _url_ok(entry.get("url"), strict):
+        return "url is not allowed"
+    if "branch" in entry and not _branch_ok(entry["branch"]):
+        return "branch is not allowed"
+    return None
+
+
 def check_repository_entry(entry: Any, index: int, *, strict: bool = False) -> str | None:
     """Return the refusal message for a repository entry, or ``None`` when it may be used."""
     if not isinstance(entry, dict):
@@ -73,10 +98,5 @@ def check_repository_entry(entry: Any, index: int, *, strict: bool = False) -> s
         if key not in _ENTRY_KEYS:
             # The key is client-supplied text; the message names only the position.
             return f"repository {index}: unknown field is not allowed"
-    if not _name_ok(entry.get("name"), strict):
-        return f"repository {index}: name is not allowed"
-    if not _url_ok(entry.get("url"), strict):
-        return f"repository {index}: url is not allowed"
-    if "branch" in entry and not _branch_ok(entry["branch"]):
-        return f"repository {index}: branch is not allowed"
-    return None
+    reason = _field_refusal(entry, strict)
+    return None if reason is None else f"repository {index}: {reason}"

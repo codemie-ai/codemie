@@ -133,6 +133,7 @@ from codemie.service.integration_gateway.public_hosts import (
     no_public_hosts,
     origin_of,
 )
+from codemie.service.integration_gateway.refusal import unknown_host_refusal
 from codemie.service.integration_gateway.seams import (
     AuditCaller,
     AuditRecord,
@@ -180,7 +181,6 @@ AUDIT_SOURCE = "authz"
 # The methods a public host serves. Not the safe-method set: OPTIONS is safe elsewhere but deliberately
 # `write_denied` on a public host.
 _PUBLIC_HOST_METHODS = frozenset({"GET", "HEAD"})
-_NOT_IN_GROUPS = "the host is not in the session's public host groups"
 _INTERNAL = "internal error"
 _UNAVAILABLE = "temporarily unavailable, retry later"
 _UNDELIVERABLE = "credential cannot be delivered"
@@ -769,7 +769,9 @@ class Decider:
         """
         if trace.public_host is not None:
             if trace.public_host not in trace.public.hosts_of(ctx.public_host_groups):
-                return Deny(DenyReason.PUBLIC_HOST_NOT_ALLOWED, _NOT_IN_GROUPS)
+                return Deny(
+                    DenyReason.PUBLIC_HOST_NOT_ALLOWED, unknown_host_refusal("outside_groups", trace.public_host)
+                )
             owner = PublicHost(trace.public_host, origin_of(trace.public_host))
             candidates = [candidate_at(owner, owner.origin, owner.base_path)]
         else:
