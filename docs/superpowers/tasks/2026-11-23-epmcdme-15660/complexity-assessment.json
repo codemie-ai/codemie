@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Enable creation and project sharing of SharePoint data sources with read-only access (EPMCDME-15660).",
+  "generated": "2026-11-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Router (kb_sharepoint), shared IndexInfo/SharePointIndexInfo request models, IaC exporter, triggers consumers, and possibly the SharePointTool and OAuth scope layers, depending on where read-only is enforced." },
+    { "dimension": "requirements_clarity", "reason": "No access-mode concept exists. The indexer already only reads, while the write-capable SharePointTool is not linked to a datasource. Where AC4 is enforced is an unmade product/architecture decision. AC5 says 'project(s)' but the model has one project_name plus a boolean." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the per-type JSON-column option plus project_space_visible sharing, which does not cover authorization enforcement of write prevention. Security-sensitive, no precedent, and router tests for SharePoint are missing." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 8-10 files: models, router, processor/exporter, possibly tool and config, plus new tests. The UI is a sibling repo and is not counted." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped M to L: security/authorization enforcement requirement (AC4, AC6)",
+    "Requirements Clarity set to XL: design decisions on enforcement location unmade"
+  ],
+  "split_recommendation": null
+}

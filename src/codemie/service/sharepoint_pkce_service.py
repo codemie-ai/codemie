@@ -117,7 +117,7 @@ class SharePointPKCEService:
             response.raise_for_status()
             return response.json().get("userPrincipalName", "")
 
-    async def initiate(self, user_id: str, client_id: Optional[str], tenant_id: Optional[str]) -> dict:
+    def initiate(self, user_id: str, client_id: Optional[str], tenant_id: Optional[str], read_only: bool) -> dict:
         effective_client_id = client_id or config.SHAREPOINT_OAUTH_CLIENT_ID
         effective_tenant_id = tenant_id or config.SHAREPOINT_OAUTH_TENANT_ID or "common"
         code_verifier = self._generate_code_verifier()
@@ -130,6 +130,7 @@ class SharePointPKCEService:
                 "client_id": effective_client_id,
                 "tenant_id": effective_tenant_id,
                 "user_id": user_id,
+                "read_only": read_only,
             }
         )
 
@@ -147,7 +148,7 @@ class SharePointPKCEService:
             "client_id": effective_client_id,
             "response_type": "code",
             "redirect_uri": redirect_uri,
-            "scope": config.SHAREPOINT_OAUTH_SCOPES,
+            "scope": config.get_sharepoint_signin_scopes(read_only),
             "state": state,
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
@@ -185,6 +186,8 @@ class SharePointPKCEService:
         tenant_id = state_data.get("tenant_id") or None
         client_id = state_data.get("client_id") or config.SHAREPOINT_OAUTH_CLIENT_ID
         code_verifier = state_data["code_verifier"]
+        # A state stored without the key (written by an older build) falls back to the narrower scopes.
+        read_only = bool(state_data.get("read_only", True))
         redirect_uri = f"{config.CALLBACK_API_BASE_URL}{get_api_root_path()}/v1/sharepoint/oauth/callback"
 
         try:
@@ -197,7 +200,7 @@ class SharePointPKCEService:
                         "code": code,
                         "code_verifier": code_verifier,
                         "redirect_uri": redirect_uri,
-                        "scope": config.SHAREPOINT_OAUTH_SCOPES,
+                        "scope": config.get_sharepoint_signin_scopes(read_only),
                     },
                 )
                 token_data = token_response.json()

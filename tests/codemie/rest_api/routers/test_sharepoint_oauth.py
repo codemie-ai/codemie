@@ -454,3 +454,96 @@ def test_status_disabled_returns_503(monkeypatch):
     monkeypatch.setattr("codemie.rest_api.routers.sharepoint_oauth.config.SHAREPOINT_PKCE_ENABLED", False)
     response = client.get("/v1/sharepoint/oauth/status/any-state")
     assert response.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# Read-only scope tests
+# ---------------------------------------------------------------------------
+
+
+def _scope_of(auth_url: str) -> str:
+    from urllib.parse import parse_qs, urlparse
+
+    return parse_qs(urlparse(auth_url).query)["scope"][0]
+
+
+def test_initiate_read_only_requests_read_scopes(mock_redis):
+    response = client.post("/v1/sharepoint/oauth/initiate", json={"read_only": True})
+    assert response.status_code == 200
+    scope = _scope_of(response.json()["auth_url"])
+    assert "ReadWrite" not in scope
+    assert "Sites.Read.All" in scope
+    assert json.loads(mock_redis.set.call_args[0][1])["read_only"] is True
+
+
+def test_initiate_default_keeps_configured_scopes_for_integration_sign_in(mock_redis):
+    """An integration sign-in sends no read_only and must keep the write scopes the agent tool needs."""
+    response = client.post("/v1/sharepoint/oauth/initiate", json={})
+    assert _scope_of(response.json()["auth_url"]) == config.SHAREPOINT_OAUTH_SCOPES
+    assert json.loads(mock_redis.set.call_args[0][1])["read_only"] is False
+
+
+def test_initiate_read_only_false_keeps_configured_scopes(mock_redis):
+    response = client.post("/v1/sharepoint/oauth/initiate", json={"read_only": False})
+    assert _scope_of(response.json()["auth_url"]) == config.SHAREPOINT_OAUTH_SCOPES
+    assert json.loads(mock_redis.set.call_args[0][1])["read_only"] is False
+
+
+def test_callback_exchange_uses_read_scope_from_state(httpx_mock):
+    mock_redis = MagicMock()
+    state_value = json.dumps(
+        {"code_verifier": "v", "client_id": "c", "tenant_id": "", "user_id": "test_user_id", "read_only": True}
+    ).encode()
+    mock_redis.getdel.return_value = state_value
+    mock_redis.set.return_value = True
+    httpx_mock.add_response(
+        method="POST",
+        url="https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        json={"access_token": "tok", "token_type": "Bearer"},
+    )
+    httpx_mock.add_response(method="GET", url="https://graph.microsoft.com/v1.0/me?$select=userPrincipalName", json={})
+
+    with patch.object(sharepoint_oauth._pkce_service, "_redis", mock_redis):
+        client.get("/v1/sharepoint/oauth/callback?code=c&state=s")
+
+    from urllib.parse import parse_qs
+
+    sent = next(r for r in httpx_mock.get_requests() if r.method == "POST")
+    assert "ReadWrite" not in parse_qs(sent.content.decode())["scope"][0]
+
+
+def test_device_initiate_read_only_requests_read_scopes(httpx_mock):
+    from urllib.parse import parse_qs
+
+    httpx_mock.add_response(
+        method="POST",
+        url="https://login.microsoftonline.com/common/oauth2/v2.0/devicecode",
+        json={"user_code": "U", "verification_uri": "https://x", "device_code": "d"},
+    )
+    response = client.post("/v1/sharepoint/oauth/device/initiate", json={"read_only": True})
+    assert response.status_code == 200
+    assert "ReadWrite" not in parse_qs(httpx_mock.get_requests()[0].content.decode())["scope"][0]
+
+
+def test_device_initiate_default_sends_configured_scopes(httpx_mock):
+    from urllib.parse import parse_qs
+
+    httpx_mock.add_response(
+        method="POST",
+        url="https://login.microsoftonline.com/common/oauth2/v2.0/devicecode",
+        json={"user_code": "U", "verification_uri": "https://x", "device_code": "d"},
+    )
+    client.post("/v1/sharepoint/oauth/device/initiate", json={})
+    assert parse_qs(httpx_mock.get_requests()[0].content.decode())["scope"][0] == config.SHAREPOINT_OAUTH_SCOPES
+
+
+def test_device_initiate_read_only_false_sends_configured_scopes(httpx_mock):
+    from urllib.parse import parse_qs
+
+    httpx_mock.add_response(
+        method="POST",
+        url="https://login.microsoftonline.com/common/oauth2/v2.0/devicecode",
+        json={"user_code": "U", "verification_uri": "https://x", "device_code": "d"},
+    )
+    client.post("/v1/sharepoint/oauth/device/initiate", json={"read_only": False})
+    assert parse_qs(httpx_mock.get_requests()[0].content.decode())["scope"][0] == config.SHAREPOINT_OAUTH_SCOPES

@@ -678,6 +678,8 @@ class Config(BaseSettings):
     # Delegated scopes are bounded by the signed-in user's own SharePoint permissions, so this
     # grants no access the user does not already have. Requires admin consent once per tenant.
     SHAREPOINT_OAUTH_SCOPES: str = "Sites.ReadWrite.All Files.ReadWrite.All offline_access User.Read"
+    # Scopes requested for data sources flagged read-only: no write permission is ever granted.
+    SHAREPOINT_OAUTH_READ_ONLY_SCOPES: str = "Sites.Read.All Files.Read.All offline_access User.Read"
 
     # Google OAuth (Authorization Code + PKCE). Requires Redis (state is stored there), so in
     # Standalone this stays disabled unless Redis is also configured — see redis_configured().
@@ -1477,6 +1479,10 @@ class Config(BaseSettings):
                 "IDP_MANAGED_ENABLED=true cannot be used with IDP_PROVIDER=local: the local provider accepts only "
                 "platform tokens, so the sync job cannot authenticate. Set IDP_PROVIDER to an external provider."
             )
+
+    def get_sharepoint_signin_scopes(self, read_only: bool = False) -> str:
+        """Scopes to request at SharePoint sign-in: read-only ones when the data source is read-only."""
+        return self.SHAREPOINT_OAUTH_READ_ONLY_SCOPES if read_only else self.SHAREPOINT_OAUTH_SCOPES
 
     @computed_field
     @property

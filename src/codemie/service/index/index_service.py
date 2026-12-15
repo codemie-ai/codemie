@@ -22,7 +22,14 @@ from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.core.ability import Ability
 from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoader
 from codemie.datasource.loader.git_loader import GitBatchLoader
-from codemie.rest_api.models.index import RESPONSE_WITHHELD_FIELDS, IndexInfo, IndexListItem, SortKey, SortOrder
+from codemie.rest_api.models.index import (
+    RESPONSE_WITHHELD_FIELDS,
+    IndexInfo,
+    IndexListItem,
+    SortKey,
+    SortOrder,
+    sharepoint_read_only_fields,
+)
 from codemie.rest_api.models.provider import Provider, ProviderAiceDatasource
 from codemie.rest_api.security.user import User
 from codemie.service.constants import FullDatasourceTypes
@@ -349,5 +356,7 @@ class IndexStatusService:
         index_dict = index.model_dump(exclude=RESPONSE_WITHHELD_FIELDS)
         index_dict["cron_expression"] = cron_expression
         index_dict["timezone"] = timezone
+        if index.sharepoint is not None:
+            index_dict.update(sharepoint_read_only_fields(index.sharepoint))
 
         return index_dict

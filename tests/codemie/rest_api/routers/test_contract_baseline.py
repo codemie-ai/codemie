@@ -165,6 +165,7 @@ def _kb_index_mock() -> MagicMock:
 def _kb_patches(stack: ExitStack, found: list | None):
     lookup = _patch_index(stack, "KnowledgeBaseIndexInfo.filter_by_project_and_repo")
     lookup.return_value = found
+    _patch_index(stack, "Ability.can", return_value=True)
     _enter_index(stack, "_validate_project_change", "_update_datasource_scheduler", "SettingsService")
     return lookup
 

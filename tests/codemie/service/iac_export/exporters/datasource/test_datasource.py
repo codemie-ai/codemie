@@ -247,11 +247,10 @@ def _sharepoint(**kw) -> IndexInfo:
         include_lists=True,
         max_file_size_mb=20,
         files_filter="*.docx",
-        auth_type="oauth_custom",
         oauth_client_id="client-1",
         oauth_tenant_id="tenant-1",
         access_token="LIVE-TOKEN-VALUE",
-        **kw,
+        **{"auth_type": "oauth_custom", **kw},
     )
     return _index("knowledge_base_sharepoint", sharepoint=info, embeddings_model="emb-1")
 
@@ -265,6 +264,15 @@ def test_sharepoint_spec_covers_every_update_field():
     assert spec["embedding_model"] == "emb-1"
     assert spec["auth_type"] == "oauth_custom"
     assert spec["setting_id"] == "My Integration"
+
+
+def test_sharepoint_spec_exports_read_only():
+    assert _export(_sharepoint(read_only=True))["spec"]["read_only"] is True
+    assert _export(_sharepoint(read_only=False))["spec"]["read_only"] is False
+
+
+def test_sharepoint_integration_auth_does_not_export_an_unenforced_read_only():
+    assert _export(_sharepoint(auth_type="integration"))["spec"].get("read_only") is None
 
 
 def test_sharepoint_token_is_never_exported():

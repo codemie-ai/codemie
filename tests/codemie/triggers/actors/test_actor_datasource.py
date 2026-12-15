@@ -856,6 +856,48 @@ class TestResumeSharepoint:
 
         mock_processor.resume.assert_called_once()
 
+    def test_forwards_stored_read_only_to_processor(self):
+        from codemie.triggers.actors.datasource import _resume_sharepoint
+
+        index_info = _make_index_info("knowledge_base_sharepoint")
+        sp_info = MagicMock()
+        sp_info.auth_type = "integration"
+        sp_info.site_url = "https://tenant.sharepoint.com/sites/test"
+        sp_info.max_file_size_mb = 50
+        sp_info.files_filter = ""
+        sp_info.read_only = False
+        index_info.sharepoint = sp_info
+
+        with (
+            patch(
+                "codemie.triggers.actors.datasource.SettingsService.get_sharepoint_creds",
+                return_value=MagicMock(),
+            ),
+            patch("codemie.triggers.actors.datasource.SharePointDatasourceProcessor") as mock_proc_class,
+        ):
+            _resume_sharepoint(index_info, MagicMock(id="u1"), "req-1")
+
+        assert mock_proc_class.call_args.kwargs["sp_config"].read_only is False
+
+    def test_legacy_oauth_row_resumes_unverified_and_not_enforced(self):
+        """A row stored before read_only_verified existed must not report enforced access after a resume."""
+        from codemie.rest_api.models.index import SharePointIndexInfo
+        from codemie.triggers.actors.datasource import _resume_sharepoint
+
+        index_info = _make_index_info("knowledge_base_sharepoint")
+        index_info.sharepoint = SharePointIndexInfo(
+            site_url="https://tenant.sharepoint.com/sites/test", auth_type="oauth_custom", read_only=True
+        )
+
+        with (
+            patch("codemie.triggers.actors.datasource._get_sharepoint_oauth_creds", return_value=MagicMock()),
+            patch("codemie.triggers.actors.datasource.SharePointDatasourceProcessor") as mock_proc_class,
+        ):
+            _resume_sharepoint(index_info, MagicMock(id="u1"), "req-1")
+
+        sp_config = mock_proc_class.call_args.kwargs["sp_config"]
+        assert sp_config.read_only_verified is False
+
 
 class TestReindexActorStampsTriggeredAt:
     """Each reindex actor must stamp last_reindex_triggered_at before any processor logic.
@@ -1037,6 +1079,7 @@ class TestReindexActorStampsTriggeredAt:
             auth_type="integration",
             oauth_client_id=None,
             oauth_tenant_id=None,
+            read_only=False,
         )
 
         with patch.object(IndexInfo, "find_by_id", return_value=payload.index_info):
@@ -1044,6 +1087,7 @@ class TestReindexActorStampsTriggeredAt:
 
         mock_stamp.assert_called_once_with(payload.index_info.id)
         payload.index_info.update.assert_not_called()
+        assert mock_processor_cls.call_args.kwargs["sp_config"].read_only is False
 
 
 class TestEarlyReturnsReportFailedOutcome:

@@ -505,3 +505,149 @@ class TestOtpMatches:
             assert IndexInfoProviderFields.otp_matches("a", "a") is True
 
         compare.assert_called_once_with(b"a", b"a")
+
+
+class TestSharePointReadOnly:
+    def test_defaults_to_full_access_when_not_stored(self):
+        from codemie.rest_api.models.index import SharePointIndexInfo
+
+        info = SharePointIndexInfo.model_validate({"site_url": "https://t.sharepoint.com/sites/x"})
+        assert info.read_only is False
+
+    def test_update_fields_none_keeps_stored_value(self):
+        from codemie.rest_api.models.index import IndexInfo, SharePointIndexInfo
+
+        index = MagicMock(sharepoint=SharePointIndexInfo(site_url="https://t.sharepoint.com/sites/x", read_only=False))
+        with patch("codemie.rest_api.models.index.flag_modified"):
+            IndexInfo._update_sharepoint_fields(index, read_only=None)
+        assert index.sharepoint.read_only is False
+
+    def test_update_fields_changes_value(self):
+        from codemie.rest_api.models.index import IndexInfo, SharePointIndexInfo
+
+        index = MagicMock(sharepoint=SharePointIndexInfo(site_url="https://t.sharepoint.com/sites/x"))
+        with patch("codemie.rest_api.models.index.flag_modified"):
+            IndexInfo._update_sharepoint_fields(index, read_only=False)
+        assert index.sharepoint.read_only is False
+
+    def test_requests_default_read_only_to_none(self):
+        from codemie.rest_api.models.index import (
+            IndexKnowledgeBaseSharePointRequest,
+            UpdateKnowledgeBaseSharePointRequest,
+        )
+
+        create = IndexKnowledgeBaseSharePointRequest(
+            name="name-1", project_name="p", description="d", site_url="https://t.sharepoint.com/s"
+        )
+        update = UpdateKnowledgeBaseSharePointRequest(name="n", project_name="p")
+        assert create.read_only is None
+        assert update.read_only is None
+
+
+class TestIndexListItemReadOnly:
+    @staticmethod
+    def _item(**sharepoint):
+        from codemie.rest_api.models.index import IndexListItem, SharePointIndexInfo
+
+        sp = (
+            SharePointIndexInfo(site_url="https://t.sharepoint.com/sites/x", read_only=True, **sharepoint)
+            if sharepoint
+            else None
+        )
+        return IndexListItem(
+            id="1", project_name="p", repo_name="r", index_type="knowledge_base_sharepoint", sharepoint=sp
+        )
+
+    def test_integration_auth_is_not_enforced(self):
+        item = self._item(auth_type="integration", read_only_verified=True)
+        assert item.read_only_enforced is False
+
+    @pytest.mark.parametrize("auth_type", ["oauth_codemie", "oauth_custom"])
+    def test_verified_oauth_is_enforced(self, auth_type):
+        assert self._item(auth_type=auth_type, read_only_verified=True).read_only_enforced is True
+
+    @pytest.mark.parametrize("auth_type", ["oauth_codemie", "oauth_custom"])
+    def test_unverified_oauth_is_not_enforced(self, auth_type):
+        assert self._item(auth_type=auth_type).read_only_enforced is False
+
+    def test_read_write_is_never_enforced(self):
+        from codemie.rest_api.models.index import IndexListItem, SharePointIndexInfo
+
+        sp = SharePointIndexInfo(
+            site_url="https://t.sharepoint.com/sites/x",
+            auth_type="oauth_codemie",
+            read_only=False,
+            read_only_verified=True,
+        )
+        item = IndexListItem(id="1", project_name="p", repo_name="r", index_type="t", sharepoint=sp)
+        assert item.read_only_enforced is False
+
+    def test_row_stored_without_read_only_reports_full_access(self):
+        from codemie.rest_api.models.index import IndexListItem, SharePointIndexInfo
+
+        sp = SharePointIndexInfo.model_validate({"site_url": "https://t.sharepoint.com/sites/x"})
+        item = IndexListItem(id="1", project_name="p", repo_name="r", index_type="t", sharepoint=sp)
+        assert item.read_only is False
+
+    def test_legacy_oauth_row_stays_unenforced_through_the_list_round_trip(self):
+        """The list service re-wraps `model_dump()`, which materializes defaults; that must not read as verified."""
+        from codemie.rest_api.models.index import IndexListItem, SharePointIndexInfo
+
+        sp = SharePointIndexInfo.model_validate(
+            {"site_url": "https://t.sharepoint.com/sites/x", "auth_type": "oauth_custom"}
+        )
+        item = IndexListItem(id="1", project_name="p", repo_name="r", index_type="t", sharepoint=sp)
+        assert item.read_only is False
+        assert item.read_only_enforced is False
+        again = IndexListItem(**item.model_dump())
+        assert again.read_only_enforced is False
+
+    def test_non_sharepoint_item_has_no_read_only(self):
+        from codemie.rest_api.models.index import IndexListItem
+
+        item = IndexListItem(id="1", project_name="p", repo_name="r", index_type="t")
+        assert item.read_only is None
+        assert item.read_only_enforced is False
+
+
+class TestReadOnlyVerifiedLifecycle:
+    @staticmethod
+    def _index(**sp):
+        from codemie.rest_api.models.index import SharePointIndexInfo
+
+        return MagicMock(
+            sharepoint=SharePointIndexInfo(
+                site_url="https://t.sharepoint.com/sites/x",
+                auth_type="oauth_codemie",
+                read_only_verified=True,
+                **{"read_only": True, **sp},
+            )
+        )
+
+    def _update(self, index, **kwargs):
+        from codemie.rest_api.models.index import IndexInfo
+
+        # A MagicMock index would stub the helper too; bind the real one
+        index._clear_read_only_verification = lambda *a: IndexInfo._clear_read_only_verification(index, *a)
+        with patch("codemie.rest_api.models.index.flag_modified"):
+            IndexInfo._update_sharepoint_fields(index, **kwargs)
+
+    def test_unrelated_update_keeps_verification(self):
+        index = self._index()
+        self._update(index, site_url="https://t.sharepoint.com/sites/y", read_only=True, auth_type="oauth_codemie")
+        assert index.sharepoint.read_only_verified is True
+
+    def test_changing_auth_type_clears_verification(self):
+        index = self._index()
+        self._update(index, auth_type="oauth_custom")
+        assert index.sharepoint.read_only_verified is False
+
+    def test_changing_read_only_clears_verification(self):
+        index = self._index()
+        self._update(index, read_only=False)
+        assert index.sharepoint.read_only_verified is False
+
+    def test_defaults_to_unverified(self):
+        from codemie.rest_api.models.index import SharePointIndexInfo
+
+        assert SharePointIndexInfo(site_url="https://t.sharepoint.com/sites/x").read_only_verified is False

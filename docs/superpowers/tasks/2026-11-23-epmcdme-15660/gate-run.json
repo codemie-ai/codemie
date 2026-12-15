@@ -1,0 +1,10 @@
+{"schema":1,"branch":"EPMCDME-15660","head":"542b1ed4be1ff566377fb59f35c5384963614830","runner":"poetry","started_at":"2026-11-24T00:00:00Z","completed_at":"2026-11-24T00:20:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":2000,"command":"make ruff","exit_code":0,"notes":"no files changed"},
+{"id":"build","source":"guide","status":"PASS","duration_ms":3000,"command":"make build","exit_code":0},
+{"id":"license-check","source":"guide","status":"PASS","duration_ms":1000,"command":"make license-check","exit_code":0},
+{"id":"secrets","source":"guide","status":"SKIPPED","duration_ms":1000,"command":"make gitleaks","exit_code":2,"notes":"Docker daemon not running (colima socket missing): 'failed to connect to the docker API'. Guide Skip-if: Docker unavailable. Start colima to run locally; CI/reviewers still owe this check."},
+{"id":"unit","source":"guide","status":"PASS","duration_ms":224000,"command":"make test","exit_code":0,"notes":"Run 1 (HEAD 542b1ed4be): 1 failed, 38176 passed. Run 2: 38177 passed, 777 skipped, 6 xfailed. The one failure, tests/codemie/agents/test_langgraph_event_adapter.py::test_two_calls_with_one_id_in_one_message_get_two_steps (AssertionError: assert 'read_tool EXECUTED' in 'write_tool EXECUTED 1 \\n\\n'), is flaky: it passed in isolation, in tests/codemie/agents on the branch and on origin/main, and in the full rerun. The 12 live-Postgres cli_analytics tests did not fail (skipped)."},
+{"id":"alembic-heads","source":"hook","status":"PASS","duration_ms":1000,"command":"poetry run python scripts/check_alembic_heads.py --merge-with origin/main","exit_code":0,"notes":"pre-push hook; make check-alembic itself fails because bare 'python' is not on PATH"},
+{"id":"pre-push-sonar","source":"hook","status":"N/A","command":"make sonar-local","notes":"opt-in via CODEMIE_PREPUSH_ENABLED and needs Sonar credentials"}
+],"failures":{}}

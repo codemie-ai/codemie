@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 19,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Read-only flag touches SharePoint processor, index models, kb_sharepoint and OAuth routers, PKCE service, IaC exporter and trigger actor." },
+    { "dimension": "technical_risk", "reason": "Access enforcement and OAuth token reconciliation are security-sensitive, and the work extends the contract baselines (openapi, IaC envelope schema)." },
+    { "dimension": "file_change_estimate", "reason": "19 files changed (9 source, 10 test/baseline), 788 insertions; diffstat maps to XXL, though most volume is tests." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: authorization/access enforcement (read-only) and OAuth token handling"
+  ],
+  "split_recommendation": null
+}

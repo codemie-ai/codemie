@@ -897,13 +897,17 @@ class TestSharePointFullReindexRunToken:
     @staticmethod
     def _call(kb_index, request_kwargs=None):
         from codemie.rest_api.models.index import UpdateKnowledgeBaseSharePointRequest
+        from codemie.rest_api.routers.index import kb_sharepoint as kb_sharepoint_module
         from codemie.rest_api.routers.index.kb_sharepoint import update_knowledge_base_sharepoint
 
         request = UpdateKnowledgeBaseSharePointRequest(name="sp", project_name="proj", **(request_kwargs or {}))
         raw_request = MagicMock()
         raw_request.state.user = MagicMock(id="u1")
         raw_request.state.uuid = "req-1"
-        return update_knowledge_base_sharepoint(request, raw_request, MagicMock(), full_reindex=True)
+        # The route now requires WRITE ability; these rows are bare mocks, not Owned instances
+        with patch.object(kb_sharepoint_module, "Ability") as ability:
+            ability.return_value.can.return_value = True
+            return update_knowledge_base_sharepoint(request, raw_request, MagicMock(), full_reindex=True)
 
     @staticmethod
     def _kb_index():

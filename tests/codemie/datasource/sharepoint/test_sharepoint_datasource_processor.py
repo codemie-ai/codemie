@@ -596,6 +596,45 @@ class TestSharePointProcessorIndexUpdate:
         assert processor.index.sharepoint.site_url == "https://tenant.sharepoint.com/sites/testsite"
 
 
+class TestSharePointProcessorReadOnlyPersistence:
+    """The configured read_only flag is stored on the index in every _init_index branch."""
+
+    @staticmethod
+    def _processor(sharepoint_credentials, index_info=None):
+        return SharePointDatasourceProcessor(
+            datasource_name="ds",
+            user=User(id="1", username="testuser"),
+            project_name="p",
+            credentials=sharepoint_credentials,
+            sp_config=SharePointProcessorConfig(site_url="https://tenant.sharepoint.com/sites/s", read_only=False),
+            index_info=index_info,
+        )
+
+    @patch("codemie.datasource.sharepoint.sharepoint_datasource_processor.llm_service")
+    @patch("codemie.rest_api.models.index.IndexInfo.new")
+    def test_new_index_stores_read_only(self, mock_index_new, _llm, sharepoint_credentials):
+        processor = self._processor(sharepoint_credentials)
+        with patch.object(processor, "_assign_and_sync_guardrails"):
+            processor._init_index()
+        assert mock_index_new.call_args.kwargs["sharepoint"].read_only is False
+
+    def test_existing_index_update_stores_read_only(self, sharepoint_credentials):
+        index = MagicMock()
+        index.sharepoint = SharePointIndexInfo(site_url="https://tenant.sharepoint.com/sites/s", read_only=True)
+        processor = self._processor(sharepoint_credentials, index_info=index)
+        with patch.object(processor, "_assign_and_sync_guardrails"):
+            processor._init_index()
+        assert index.sharepoint.read_only is False
+
+    def test_existing_index_without_sharepoint_stores_read_only(self, sharepoint_credentials):
+        index = MagicMock()
+        index.sharepoint = None
+        processor = self._processor(sharepoint_credentials, index_info=index)
+        with patch.object(processor, "_assign_and_sync_guardrails"):
+            processor._init_index()
+        assert index.sharepoint.read_only is False
+
+
 class TestSharePointProcessorChunk:
     """Test document chunk processing."""
 

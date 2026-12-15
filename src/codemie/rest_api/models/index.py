@@ -202,6 +202,11 @@ class SharePointIndexInfo(BaseModel):
     auth_type: Literal["integration", "oauth_codemie", "oauth_custom"] = "integration"
     oauth_client_id: Optional[str] = None  # Azure app client ID for oauth_custom
     oauth_tenant_id: Optional[str] = None  # Azure AD tenant ID for single-tenant custom apps
+    # Data source is bound to a read-only token scope. Absent in stored rows (created before the flag) means False:
+    # full access, exactly as before. Every create path stores an explicit value.
+    read_only: bool = False
+    # True only once an OAuth token passed the read-only scope check at create or reindex. Absent means unverified.
+    read_only_verified: bool = False
     # OAuth token fields — populated at indexing start for watchdog resume support
     access_token: str = ""  # Stored only for oauth_codemie / oauth_custom auth types
     expires_at: int = 0  # Unix timestamp; 0 means unknown / not set
@@ -212,6 +217,22 @@ class SharePointIndexInfo(BaseModel):
         if not v.startswith(_HTTPS_SCHEME):
             raise ValueError(_SITE_URL_SCHEME_ERROR)
         return v
+
+
+def sharepoint_read_only_fields(sharepoint: "SharePointIndexInfo") -> dict[str, bool]:
+    """Derived response fields for a SharePoint source, shared by the list and the details responses.
+
+    Enforced only when an OAuth token passed the scope check (read_only_verified); legacy rows never did, and
+    integration auth is declared, not enforced.
+    """
+    return {
+        "read_only": sharepoint.read_only,
+        "read_only_enforced": (
+            sharepoint.auth_type in ("oauth_codemie", "oauth_custom")
+            and sharepoint.read_only
+            and sharepoint.read_only_verified
+        ),
+    }
 
 
 class IndexListItem(BaseModel):
@@ -245,6 +266,18 @@ class IndexListItem(BaseModel):
     sharepoint: Optional[SharePointIndexInfo] = None
     aice_datasource_id: Optional[str] = None
     cron_expression: Optional[str] = None
+    # Derived from `sharepoint` (never stored): the flag, and whether the token scope enforces it.
+    # Only OAuth auth binds the flag to the token; integration auth is declared, not enforced.
+    read_only: Optional[bool] = None
+    read_only_enforced: bool = False
+
+    @model_validator(mode="after")
+    def _derive_sharepoint_read_only(self) -> "IndexListItem":
+        if self.sharepoint is not None:
+            fields = sharepoint_read_only_fields(self.sharepoint)
+            self.read_only = fields["read_only"]
+            self.read_only_enforced = fields["read_only_enforced"]
+        return self
 
 
 class IndexInfoProviderFields(BaseModel):
@@ -979,6 +1012,14 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         if space is not None or wiki is not None:
             flag_modified(self, 'xwiki')
 
+    def _clear_read_only_verification(self, auth_type: Optional[str], read_only: Optional[bool]) -> None:
+        """A changed auth type or access mode means the stored token no longer vouches for the flag."""
+        sp = self.sharepoint
+        auth_changed = auth_type is not None and auth_type != sp.auth_type
+        mode_changed = read_only is not None and read_only != sp.read_only
+        if auth_changed or mode_changed:
+            sp.read_only_verified = False
+
     def _update_sharepoint_fields(self, **kwargs) -> None:
         """Update SharePoint-specific fields."""
         if not self.sharepoint:
@@ -993,6 +1034,7 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
         auth_type = kwargs.get("auth_type")
         oauth_client_id = kwargs.get("oauth_client_id")
         oauth_tenant_id = kwargs.get("oauth_tenant_id")
+        read_only = kwargs.get("read_only")
 
         if site_url is not None:
             self.sharepoint.site_url = site_url
@@ -1006,12 +1048,15 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             self.sharepoint.max_file_size_mb = max_file_size_mb
         if files_filter is not None:
             self.sharepoint.files_filter = files_filter
+        self._clear_read_only_verification(auth_type, read_only)
         if auth_type is not None:
             self.sharepoint.auth_type = auth_type
         if oauth_client_id is not None:
             self.sharepoint.oauth_client_id = oauth_client_id
         if oauth_tenant_id is not None:
             self.sharepoint.oauth_tenant_id = oauth_tenant_id
+        if read_only is not None:
+            self.sharepoint.read_only = read_only
 
         flag_modified(self, 'sharepoint')
 
@@ -1797,6 +1842,7 @@ class IndexKnowledgeBaseSharePointRequest(CronExpressionValidatorMixin, IndexKno
     access_token: Optional[str] = None  # OAuth delegated token (not stored)
     oauth_client_id: Optional[str] = None  # Custom Azure app client ID (oauth_custom only)
     oauth_tenant_id: Optional[str] = None  # Azure AD tenant ID for single-tenant custom apps
+    read_only: bool | None = None  # None: full access on create, unchanged on update
 
     @field_validator("site_url")
     @classmethod
@@ -2111,7 +2157,8 @@ class UpdateKnowledgeBaseSharePointRequest(CronExpressionValidatorMixin, BaseMod
     auth_type: Optional[Literal["integration", "oauth_codemie", "oauth_custom"]] = None
     access_token: Optional[str] = None  # OAuth delegated token for this reindex run
     oauth_client_id: Optional[str] = None  # Custom Azure app client ID (oauth_custom only)
-    oauth_tenant_id: Optional[str] = None  # Azure AD tenant ID for single-tenant custom apps
+    oauth_tenant_id: str | None = None  # Azure AD tenant ID for single-tenant custom apps
+    read_only: bool | None = None  # None keeps the stored value
 
     @field_validator("site_url")
     @classmethod
@@ -2157,8 +2204,8 @@ class IndexKnowledgeBaseFileTypes(Enum):
 
 class IndexKnowledgeBaseFileRequest(IndexKnowledgeBaseRequest):
     files: list[UploadFile]
-    csv_separator: Optional[str] = None
-    csv_start_row: Optional[int] = None
+    csv_separator: str | None = None
+    csv_start_row: int | None = None
     csv_rows_per_document: int | None = 1
     embedding_model: str | None = None
     guardrail_assignments: Optional[str] = None  # noqa: UP007 -- json encoded list of GuardrailAssignmentItem

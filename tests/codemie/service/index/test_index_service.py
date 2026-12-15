@@ -272,6 +272,36 @@ def test_enrich_index_with_schedule_no_schedule(mock_get, mock_index_info):
 
 
 @pytest.mark.parametrize(
+    ("auth_type", "read_only", "verified", "enforced"),
+    [
+        ("oauth_custom", True, True, True),
+        ("oauth_codemie", True, False, False),
+        ("integration", True, False, False),
+        ("oauth_custom", False, False, False),
+    ],
+)
+@patch(
+    "codemie.service.settings.scheduler_settings_service.SchedulerSettingsService.get_scheduler_settings_for_datasources"
+)
+def test_enrich_index_with_schedule_adds_sharepoint_read_only_fields(
+    mock_get, mock_index_info, auth_type, read_only, verified, enforced
+):
+    """The details response carries the same derived fields as the list item, so the UI can show enforcement."""
+    mock_get.return_value = {}
+    mock_index_info.sharepoint = SharePointIndexInfo(
+        site_url="https://t.sharepoint.com/sites/x",
+        auth_type=auth_type,
+        read_only=read_only,
+        read_only_verified=verified,
+    )
+
+    result = IndexStatusService.enrich_index_with_schedule(mock_index_info)
+
+    assert result["read_only"] is read_only
+    assert result["read_only_enforced"] is enforced
+
+
+@pytest.mark.parametrize(
     ("denied", "line"),
     [(["site pages", "lists"], "#### Skipped Without Access: site pages, lists\n"), ([], None)],
 )

@@ -81,6 +81,8 @@ class SharePointProcessorConfig:
     oauth_tenant_id: str | None = None
     description: str = field(default="")
     project_space_visible: bool = False
+    read_only: bool = True
+    read_only_verified: bool = False
 
 
 class SharePointDatasourceProcessor(BaseDatasourceProcessor):
@@ -143,6 +145,8 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
         self.setting_id = setting_id
         self.embedding_model = embedding_model
         self.project_space_visible = sp_config.project_space_visible
+        self.read_only = sp_config.read_only
+        self.read_only_verified = sp_config.read_only_verified
 
         # Log content type configuration
         logger.info(
@@ -259,6 +263,8 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
                     auth_type=self.auth_type,
                     oauth_client_id=self.oauth_client_id,
                     oauth_tenant_id=self.oauth_tenant_id,
+                    read_only=self.read_only,
+                    read_only_verified=self.read_only_verified,
                     access_token=_encrypt_oauth_token(self.credentials.access_token or ""),
                     expires_at=self.credentials.expires_at or 0,
                 ),
@@ -280,6 +286,8 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
                     auth_type=self.auth_type,
                     oauth_client_id=self.oauth_client_id,
                     oauth_tenant_id=self.oauth_tenant_id,
+                    read_only=self.read_only,
+                    read_only_verified=self.read_only_verified,
                     access_token=_encrypt_oauth_token(self.credentials.access_token or ""),
                     expires_at=self.credentials.expires_at or 0,
                 )
@@ -294,6 +302,8 @@ class SharePointDatasourceProcessor(BaseDatasourceProcessor):
                 self.index.sharepoint.auth_type = self.auth_type
                 self.index.sharepoint.oauth_client_id = self.oauth_client_id
                 self.index.sharepoint.oauth_tenant_id = self.oauth_tenant_id
+                self.index.sharepoint.read_only = self.read_only
+                self.index.sharepoint.read_only_verified = self.read_only_verified
                 self.index.sharepoint.access_token = _encrypt_oauth_token(self.credentials.access_token or "")
                 self.index.sharepoint.expires_at = self.credentials.expires_at or 0
 
