@@ -83,7 +83,13 @@ class ProjectListQuery:
         ),
     ] = None
     budget_category: Annotated[
-        BudgetCategory | None, Query(description="Filter assigned project budgets by category")
+        BudgetCategory | None,
+        Query(
+            description=(
+                "Select which projects are listed: those with an active budget in this category. "
+                "Does not affect the budget rows returned for each listed project."
+            )
+        ),
     ] = None
     sort_by: Annotated[
         Literal["name", "created_at"] | None,

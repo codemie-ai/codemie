@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved; 0 findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved; 0 findings"
+    }
+  ],
+  "reviewed_head": "5758dbb5dfba5a1a7498ff27e4e3d1744ea714e0",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "The edge-case lens ran and returned no findings. Acceptance was skipped (no spec), so criteria were not audited, and confidence is low. Standards were not part of this profile. 0 deferred, 0 advisory, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "The edge-case lens ran and returned no findings. Acceptance was skipped (no spec), so criteria were not audited, and confidence is low. Standards were not part of this profile. 0 deferred, 0 advisory, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

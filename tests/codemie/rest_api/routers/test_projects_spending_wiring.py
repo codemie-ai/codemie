@@ -179,7 +179,7 @@ class TestProjectDetailSpending:
 
         response = await _get_project_detail(_project("proj-a"), _user("admin-1", is_admin=True))
 
-        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-a"], budget_category=None)
+        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-a"])
         spending_io.removed.assert_awaited_once_with(spending_io.session, ["proj-a"])
         assert response.spending.current_spending == 1.5
         assert response.spending.budget_limit == 6.0
@@ -234,7 +234,7 @@ class TestProjectListSpending:
 
         response = await _list_projects(projects, user)
 
-        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-admin"], budget_category=None)
+        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-admin"])
         spending_io.removed.assert_awaited_once_with(spending_io.session, ["proj-admin"])
         assert response.data[0].spending.model_dump() == {
             "current_spending": 1.5,
@@ -260,4 +260,4 @@ class TestProjectListSpending:
 
         await _list_projects(projects, _user("admin-1", is_admin=True))
 
-        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-a", "proj-b"], budget_category=None)
+        spending_io.assigned.assert_awaited_once_with(spending_io.session, ["proj-a", "proj-b"])

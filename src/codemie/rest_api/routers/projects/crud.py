@@ -40,7 +40,6 @@ from codemie.rest_api.routers.projects._common import (
 from codemie.rest_api.security.idp_lock import require_no_idp_lock
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
-from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.budget.feature_gate import is_budget_enforcement_active, is_budget_management_enabled
 from codemie.service.project import cli_analytics_policy
 from codemie.service.project.project_service import project_service
@@ -111,19 +110,12 @@ def _ensure_project_budget_list_supported() -> None:
         )
 
 
-def _budget_category_value(budget_category: BudgetCategory | None) -> str | None:
-    return budget_category.value if budget_category is not None else None
-
-
-async def _attach_assigned_budget_summaries(
-    items: list[ProjectListItem],
-    budget_category: BudgetCategory | None,
-) -> None:
+async def _attach_assigned_budget_summaries(items: list[ProjectListItem]) -> None:
     project_names = [item.name for item in items]
     if not project_names:
         return
 
-    budget_rows_by_project = await assigned_budget_rows(project_names, _budget_category_value(budget_category))
+    budget_rows_by_project = await assigned_budget_rows(project_names)
     removed_rows_by_project = await removed_budget_rows(project_names)
 
     # Each summary starts with an absent figure and is filled in below, once the whole holder set
@@ -221,6 +213,9 @@ async def list_projects(
     Response includes user_count, admin_count, and optional resource counters for each project.
     When include_spending=true, compact spending summaries are added for manageable projects
     (global admins and project admins only).
+
+    budget_category selects which projects are listed (those with an active budget in that category);
+    it does not trim the budget rows returned for each listed project.
     """
     if query.has_assigned_budgets or query.budget_category is not None:
         _ensure_project_budget_list_supported()
@@ -237,7 +232,7 @@ async def list_projects(
     items = [ProjectListItem(**_with_visible_cli_analytics(scope, proj)) for proj in enriched_projects]
 
     if query.include_budgets and is_budget_management_enabled() and is_budget_enforcement_active():
-        await _attach_assigned_budget_summaries(items, query.budget_category)
+        await _attach_assigned_budget_summaries(items)
 
     if query.include_spending and is_budget_management_enabled():
         await attach_project_spending_summaries(items, enriched_projects, user)

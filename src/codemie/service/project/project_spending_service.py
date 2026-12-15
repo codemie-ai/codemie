@@ -261,9 +261,7 @@ def manageable_project_names(enriched_projects: list[dict[str, Any]], user: User
     ]
 
 
-async def assigned_budget_rows(
-    project_names: list[str], budget_category: str | None = None
-) -> dict[str, list[ProjectAssignedBudgetSummaryRow]]:
+async def assigned_budget_rows(project_names: list[str]) -> dict[str, list[ProjectAssignedBudgetSummaryRow]]:
     """The projects' assigned budget rows, read again if reconciling an overdue reset instant moved any.
 
     Every period on these screens is derived from the row's stored reset instant, so the rows are
@@ -271,14 +269,14 @@ async def assigned_budget_rows(
     """
     async with get_async_session() as async_session:
         rows_by_project = await project_budget_assignment_repository.get_assigned_budget_summaries_for_projects(
-            async_session, project_names, budget_category=budget_category
+            async_session, project_names
         )
     rows = [row for project_rows in rows_by_project.values() for row in project_rows]
     if not await daily_budget_reset_reconciliation_service.refresh_overdue(rows):
         return rows_by_project
     async with get_async_session() as async_session:
         return await project_budget_assignment_repository.get_assigned_budget_summaries_for_projects(
-            async_session, project_names, budget_category=budget_category
+            async_session, project_names
         )
 
 

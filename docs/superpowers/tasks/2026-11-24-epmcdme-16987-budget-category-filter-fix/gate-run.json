@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16987_budget_category_filter_fix",
+  "head": "a16578b7a667aeb9dc1600d2fabebee97743524e",
+  "runner": "poetry",
+  "started_at": "2026-11-24T16:20:06Z",
+  "completed_at": "2026-11-24T16:25:44.889718Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 18000,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 293000,
+      "command": "make test",
+      "exit_code": 0
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "Needs Sonar server/credentials; runs in pre-push hook locally; not run here."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Needs docker stack and fixtures; MR-only gate."
+    }
+  ],
+  "failures": {}
+}

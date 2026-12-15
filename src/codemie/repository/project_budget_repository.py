@@ -237,9 +237,8 @@ class ProjectBudgetAssignmentRepository:
         self,
         session: AsyncSession,
         project_names: list[str],
-        budget_category: str | None = None,
     ) -> dict[str, list[ProjectAssignedBudgetSummaryRow]]:
-        """Return compact budget summaries for the given projects.
+        """Return compact budget summaries for the given projects, across every budget category.
 
         Budget policy only: what was spent is not selected here. A repository whose subject is
         budgets does not read the spend ledger - the caller fills the figure in through the spend
@@ -300,8 +299,6 @@ class ProjectBudgetAssignmentRepository:
             )
             .order_by(ProjectBudgetAssignment.project_name.asc(), Budget.budget_category.asc())
         )
-        if budget_category is not None:
-            stmt = stmt.where(ProjectBudgetAssignment.budget_category == budget_category)
 
         result = await session.execute(stmt)
         summaries: dict[str, list[ProjectAssignedBudgetSummaryRow]] = {}

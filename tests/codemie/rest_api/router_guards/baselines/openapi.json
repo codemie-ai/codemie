@@ -83987,7 +83987,7 @@
     },
     "/v1/projects": {
       "get": {
-        "description": "List projects visible to current user with pagination and search.\n\nStory 16: Project Management API - List endpoint with pagination.\n\nRegular users see only projects they are members of.\nSuper admins see all projects (personal + shared).\n\nResponse includes user_count, admin_count, and optional resource counters for each project.\nWhen include_spending=true, compact spending summaries are added for manageable projects\n(global admins and project admins only).",
+        "description": "List projects visible to current user with pagination and search.\n\nStory 16: Project Management API - List endpoint with pagination.\n\nRegular users see only projects they are members of.\nSuper admins see all projects (personal + shared).\n\nResponse includes user_count, admin_count, and optional resource counters for each project.\nWhen include_spending=true, compact spending summaries are added for manageable projects\n(global admins and project admins only).\n\nbudget_category selects which projects are listed (those with an active budget in that category);\nit does not trim the budget rows returned for each listed project.",
         "operationId": "list_projects_v1_projects_get",
         "parameters": [
           {
@@ -84102,7 +84102,7 @@
             }
           },
           {
-            "description": "Filter assigned project budgets by category",
+            "description": "Select which projects are listed: those with an active budget in this category. Does not affect the budget rows returned for each listed project.",
             "in": "query",
             "name": "budget_category",
             "required": false,
@@ -84115,7 +84115,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Filter assigned project budgets by category",
+              "description": "Select which projects are listed: those with an active budget in this category. Does not affect the budget rows returned for each listed project.",
               "title": "Budget Category"
             }
           },

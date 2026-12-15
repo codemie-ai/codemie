@@ -206,9 +206,13 @@ async def test_get_assigned_budget_summaries_for_projects_groups_rows_by_project
     ]
     session.execute = AsyncMock(return_value=result_mock)
 
-    result = await repo.get_assigned_budget_summaries_for_projects(session, ["proj-a"], budget_category="cli")
+    with pytest.raises(TypeError):
+        await repo.get_assigned_budget_summaries_for_projects(session, ["proj-a"], budget_category="cli")
+
+    result = await repo.get_assigned_budget_summaries_for_projects(session, ["proj-a"])
 
     statement = session.execute.call_args.args[0]
+    assert "budget_category =" not in str(statement.whereclause)
     assert "budget_created_at" in statement.selected_columns
     assert "budget_spend_reset_at" in statement.selected_columns
 

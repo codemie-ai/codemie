@@ -773,6 +773,105 @@ class TestProjectsVisibilityEndpoints:
 
     @patch("codemie.service.budget.feature_gate.config")
     @patch("codemie.service.budget.feature_gate.get_active_provider")
+    @patch("codemie.rest_api.routers.projects.crud.spend_service")
+    @patch("codemie.rest_api.routers.projects.crud.assigned_budget_rows", new_callable=AsyncMock)
+    @patch("codemie.rest_api.routers.projects.crud.removed_budget_rows", new_callable=AsyncMock)
+    @patch("codemie.rest_api.routers.projects.crud.get_session")
+    @patch("codemie.rest_api.routers.projects.crud.project_visibility_service")
+    @pytest.mark.anyio
+    async def test_budget_category_selects_projects_but_does_not_trim_budget_rows(
+        self,
+        mock_visibility_service,
+        mock_get_session,
+        mock_removed_rows,
+        mock_assigned_rows,
+        mock_spend_service,
+        mock_get_active_provider,
+        mock_config,
+        regular_user,
+    ):
+        """EPMCDME-16987: the category picks the projects; each listed project keeps every budget row."""
+        mock_config.LLM_PROXY_BUDGET_CHECK_ENABLED = True
+        mock_get_active_provider.return_value = SimpleNamespace(provider_name="litellm")
+        mock_get_session.return_value.__enter__.return_value = MagicMock()
+        mock_visibility_service.list_visible_projects_paginated.return_value = (
+            [
+                {
+                    "name": name,
+                    "description": "desc",
+                    "project_type": "shared",
+                    "created_by": "owner-1",
+                    "created_at": datetime(2026, 2, 10, tzinfo=UTC),
+                    "user_count": 3,
+                    "admin_count": 1,
+                }
+                for name in ("proj-a", "proj-empty")
+            ],
+            2,
+        )
+
+        def _row(budget_id: str, category: str, soft: float, max_: float) -> SimpleNamespace:
+            return SimpleNamespace(
+                project_name="proj-a",
+                budget_id=budget_id,
+                name=f"{category} budget",
+                budget_category=category,
+                soft_budget=soft,
+                max_budget=max_,
+                budget_duration="30d",
+                budget_reset_at="2099-04-23T10:10:00Z",
+                provider_sync_status="ok",
+                member_count=0,
+                allocated_member_budget_total=0.0,
+                budget_created_at=None,
+                budget_spend_reset_at=None,
+            )
+
+        mock_assigned_rows.return_value = {
+            "proj-a": [
+                _row("b-platform", "platform", 1.0, 2.0),
+                _row("b-cli", "cli", 3.0, 4.0),
+                _row("b-premium", "premium_models", 5.0, 6.0),
+            ]
+        }
+        mock_removed_rows.return_value = {}
+        mock_spend_service.consumed_for_holders = AsyncMock(
+            side_effect=lambda holders, period: {h: SpendResult(figure=Decimal("1")) for h in holders}
+        )
+
+        with patch("codemie.rest_api.routers.projects.crud.is_budget_management_enabled", return_value=True):
+            result = await list_projects(
+                query=ProjectListQuery(
+                    search=None,
+                    page=0,
+                    per_page=20,
+                    include_counters=True,
+                    include_spending=False,
+                    include_budgets=True,
+                    has_assigned_budgets=False,
+                    cli_analytics_enabled=None,
+                    budget_category=BudgetCategory.CLI,
+                    sort_by=None,
+                    sort_order="asc",
+                    cost_center_ids=None,
+                ),
+                user=regular_user,
+            )
+
+        by_name = {item.name: item for item in result.data}
+        rows = by_name["proj-a"].budgets
+        assert [b.budget_id for b in rows] == ["b-platform", "b-cli", "b-premium"]
+        assert [(b.soft_budget, b.max_budget) for b in rows] == [(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]
+        # A project with no budget rows keeps an empty list; no phantom rows appear.
+        assert by_name["proj-empty"].budgets == []
+        mock_assigned_rows.assert_awaited_once_with(["proj-a", "proj-empty"])
+        # The category still selects which projects are listed.
+        assert (
+            mock_visibility_service.list_visible_projects_paginated.call_args.kwargs["filters"].budget_category == "cli"
+        )
+
+    @patch("codemie.service.budget.feature_gate.config")
+    @patch("codemie.service.budget.feature_gate.get_active_provider")
     @patch("codemie.rest_api.routers.projects.crud.get_session")
     @patch("codemie.rest_api.routers.projects.crud.project_visibility_service")
     @pytest.mark.anyio
@@ -938,7 +1037,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         assert items[0].budgets[0].current_spending is None
         # The blank must say why it is blank: a missing number alone reads as "nothing was spent".
@@ -961,7 +1060,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         assert items[0].budgets[0].current_spending == 0.0
         mock_spend_service.consumed_for_holders.assert_awaited_once_with([self.HOLDER], self.PERIOD)
@@ -981,7 +1080,7 @@ class TestAssignedBudgetSpendFigures:
         mock_spend_service.consumed_for_holders = AsyncMock()
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         assert items[0].budgets[0].current_spending is None
         # Never asked is the same fact to a reader as no figure available, and is reported as such.
@@ -1005,7 +1104,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         summary = items[0].budgets[0]
         assert summary.current_spending == pytest.approx(7.25)
@@ -1035,7 +1134,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         summary = items[0].budgets[0]
         assert summary.current_spending == pytest.approx(5.0)
@@ -1063,7 +1162,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         summary = items[0].budgets[0]
         assert summary.current_spending == pytest.approx(5.0)
@@ -1089,7 +1188,7 @@ class TestAssignedBudgetSpendFigures:
             return_value={self.HOLDER: SpendResult(figure=Decimal("1"))}
         )
 
-        await _attach_assigned_budget_summaries([self._item()], budget_category=None)
+        await _attach_assigned_budget_summaries([self._item()])
 
         mock_spend_service.consumed_for_holders.assert_awaited_once_with(
             [self.HOLDER], TimeRange(_CREATED_MID_PERIOD, self.PERIOD.end)
@@ -1113,7 +1212,7 @@ class TestAssignedBudgetSpendFigures:
             return_value={self.HOLDER: SpendResult(figure=Decimal("1"))}
         )
 
-        await _attach_assigned_budget_summaries([self._item()], budget_category=None)
+        await _attach_assigned_budget_summaries([self._item()])
 
         mock_spend_service.consumed_for_holders.assert_awaited_once_with([self.HOLDER], self.PERIOD)
 
@@ -1136,7 +1235,7 @@ class TestAssignedBudgetSpendFigures:
         )
         items = [self._item()]
 
-        await _attach_assigned_budget_summaries(items, budget_category=None)
+        await _attach_assigned_budget_summaries(items)
 
         summary = items[0].budgets[0]
         assert summary.current_spending == pytest.approx(5.0)
@@ -3974,10 +4073,10 @@ class TestAssignedBudgetRowsAreReconciledBeforeUse:
             ),
             patch("codemie.service.project.project_spending_service.get_async_session", self._session()),
         ):
-            assert await assigned_budget_rows(["proj-a"], "cli") is current
+            assert await assigned_budget_rows(["proj-a"]) is current
 
         assert list(refresh.await_args.args[0]) == stale["proj-a"]
-        assert read.await_args.kwargs == {"budget_category": "cli"}
+        assert [(c.args[1:], c.kwargs) for c in read.await_args_list] == [((["proj-a"],), {})] * 2
 
     @pytest.mark.anyio
     async def test_rows_are_read_once_when_nothing_moved(self) -> None:
@@ -4016,9 +4115,9 @@ class TestEveryProjectScreenReadsItsRowsThroughTheReconciledSeam:
             patch("codemie.rest_api.routers.projects.crud.assigned_budget_rows", AsyncMock(return_value={})) as seam,
             patch("codemie.rest_api.routers.projects.crud.removed_budget_rows", AsyncMock(return_value={})),
         ):
-            await _attach_assigned_budget_summaries([SimpleNamespace(name="proj-a", budgets=None)], BudgetCategory.CLI)
+            await _attach_assigned_budget_summaries([SimpleNamespace(name="proj-a", budgets=None)])
 
-        seam.assert_awaited_once_with(["proj-a"], "cli")
+        seam.assert_awaited_once_with(["proj-a"])
 
     @pytest.mark.anyio
     async def test_the_list_spending_summaries(self) -> None:
@@ -4241,7 +4340,7 @@ class TestRemovedCategorySpend:
         )
         item = SimpleNamespace(name="proj-a", budgets=None)
 
-        await _attach_assigned_budget_summaries([item], None)
+        await _attach_assigned_budget_summaries([item])
 
         (budget,) = item.budgets
         assert (budget.budget_id, budget.current_spending) == ("budget-new", pytest.approx(7.25))
