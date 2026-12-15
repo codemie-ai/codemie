@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Backend-only endpoint letting a project administrator set their project as the default project of 1-100 members, all-or-nothing, gated on an assigned project budget.",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches project membership router, request/response models, default-project service, UserProjectRepository, budget assignment read and feature gate, and activity events; a multi-user atomic variant of the single-user default write is new." },
+    { "dimension": "technical_risk", "reason": "Closest patterns are the single-user set_default (per-user session, per-user FOR UPDATE) and bulk membership removal (validate-all then apply). Neither covers all-or-nothing multi-user default writes with deterministic lock ordering, 409 index-race rollback of the whole request, or a budget gate from a sync route (the existing sync-to-async bridge is fail-open, wrong for a gate). AC enumerates edge/error cases (AC4-AC7, AC10) with no existing test template for them." },
+    { "dimension": "file_change_estimate", "reason": "About 5-7 source files modified (router, models, service, repository, activity models, possibly budget repository) plus 2-3 new test files across routers/service/repository directories." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

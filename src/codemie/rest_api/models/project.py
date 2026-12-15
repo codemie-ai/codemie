@@ -338,6 +338,24 @@ class BulkAssignmentRequest(BaseModel):
     )
 
 
+class BulkSetDefaultRequest(BaseModel):
+    """Request body - members whose default project becomes the path project."""
+
+    user_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        description="User IDs to set the project as default for (1-100)",
+    )
+
+
+class BulkSetDefaultResponse(BaseModel):
+    """Response for bulk set-default: the project and how many members were set."""
+
+    project: str
+    updated: int
+
+
 class ProjectUpdateResponse(BaseModel):
     """Response after successful project update."""
 

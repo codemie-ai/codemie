@@ -71,6 +71,7 @@ OPEN_BY_DESIGN = {
     ("PUT", "/v1/admin/users/budgets/bulk"),
     ("POST", "/v1/admin/users/{user_id}/budgets/reset"),
     ("PUT", "/v1/admin/users/{user_id}/budgets"),
+    ("POST", "/v1/projects/{projectName}/assignments/default"),
     ("PATCH", "/v1/projects/{projectName}"),
     ("PATCH", "/v1/projects/{projectName}/allowed-models"),
     ("PUT", "/v1/projects/{projectName}/user-model-overrides/{userId}"),

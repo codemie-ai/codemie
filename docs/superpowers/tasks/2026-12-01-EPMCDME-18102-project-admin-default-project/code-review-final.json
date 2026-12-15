@@ -1,0 +1,178 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 resolved; CR-002 wont-fix. Mutation check: removing validation call fails 3 of 4 write_path tests."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now; CR-002 wont-fix (same check as single-user path, NG4)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 resolved; CR-002 wont-fix. Mutation check: removing validation call fails 3 of 4 write_path tests."
+    }
+  ],
+  "reviewed_head": "a61344cd3a9060a89f05d72c198c2faa978aeb75",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001 resolved: new tests run the real _validate_default_targets inside _write_default_project and assert 404/409 for non-member, deactivated and unknown users, plus a valid-write path. Advisory CR-002 was not in the fix set and is not re-checked.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/project/test_project_assignment_service_default.py",
+      "line": 616,
+      "title": "Validation call in write path is untested",
+      "problem": "_Write.run patches _validate_default_targets, the validation tests call the helper directly, and test_async_session_closed_before_to_thread patches _write_default_project whole. No test runs the real _write_default_project with real validation (regression-gap).",
+      "impact": "If the _validate_default_targets call at project_assignment_service.py:623 is deleted or moved after the writes, all tests still pass. Deactivated members would silently get a default project and the uniform 404 would change, exposing which ids exist. Reachability of the regression was not exercised by running tests.",
+      "recommendation": "Add a test of _write_default_project that leaves _validate_default_targets unpatched (or asserts it is called once, before the first set_default) and checks that a non-member, deactivated or unknown user yields the uniform 404 or 409 and set_default is never called.",
+      "status": "resolved",
+      "check_notes": "test file changed; new tests call real _write_default_project with only require_active_user and repository reads patched, so removing the validate call at service:623 makes the 404/409 tests fail",
+      "fix": {
+        "change": "Added tests running real _validate_default_targets inside _write_default_project",
+        "test": "tests/codemie/service/project/test_project_assignment_service_default.py::test_write_path_*"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/project/project_assignment_service.py",
+      "line": 632,
+      "title": "409 mapping relies on message text",
+      "problem": "IntegrityError is mapped to 409 only when the constraint name appears in str(e.orig); otherwise the error is re-raised.",
+      "impact": "Narrow trigger: a driver message without the constraint name turns a concurrent-default conflict into a 500 instead of a 409; the transaction is still rolled back. Workaround: retry.",
+      "recommendation": "Also check getattr(e.orig, 'diag', None).constraint_name == _ONE_DEFAULT_INDEX.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Same str(e.orig) constraint check as the single-user path (UserAccessService._change_default_project); changing it only here would make the two paths diverge, and changing the platform path is out of scope (story NG4).",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Route POST /v1/projects/{projectName}/assignments/default, user_ids 1-100",
+      "status": "pass",
+      "notes": "route delegates to service; model bounds set"
+    },
+    {
+      "kind": "spec",
+      "item": "Authorization via _authorize_project_access, 404 for non-admin",
+      "status": "pass",
+      "notes": "dependency reused, test present"
+    },
+    {
+      "kind": "spec",
+      "item": "No require_no_idp_lock on route",
+      "status": "pass",
+      "notes": "asserted by test"
+    },
+    {
+      "kind": "spec",
+      "item": "Gate order: budget enabled, not personal, active assignment, fail closed",
+      "status": "pass",
+      "notes": "tests for each gate"
+    },
+    {
+      "kind": "spec",
+      "item": "Request validation: duplicates, malformed, active user, membership with uniform 404",
+      "status": "pass",
+      "notes": "_validate_default_targets and service checks"
+    },
+    {
+      "kind": "spec",
+      "item": "Write in one transaction, sorted ids, one commit, 409 on unique index",
+      "status": "pass",
+      "notes": "_write_default_project"
+    },
+    {
+      "kind": "spec",
+      "item": "Already-default members counted, cache invalidated, logged",
+      "status": "pass",
+      "notes": "returns len(user_ids)"
+    },
+    {
+      "kind": "spec",
+      "item": "Response {project, updated}",
+      "status": "pass",
+      "notes": "BulkSetDefaultResponse"
+    },
+    {
+      "kind": "spec",
+      "item": "Audit log line per user after commit, no activity event",
+      "status": "pass",
+      "notes": "logger.info after commit"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1-AC10 and non-goals NG1-NG5",
+      "status": "pass",
+      "notes": "no fail or partial criteria; AC9 suite run is Stage 7"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New code is typed, uses X | None style, and adds the bulk set-default behavior to project_assignment_service.py and membership.py, which already own project assignment; no documented rule is broken. New test files exist for models, router and service."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Route uses the _authorize_project_access dependency; user ids are format-validated, deduplicated and capped at 100; missing users and non-members share one 404 that does not reveal which ids exist; logs carry ids only, with no credentials."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; acceptance passed every criterion. One blocking test gap: no test exercises the real validation inside _write_default_project. 1 advisory, 0 deferred, 13 dismissed as noise or already handled (see code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "auth",
+      "public-api"
+    ]
+  },
+  "advisory_status": []
+}

@@ -5963,6 +5963,45 @@
         "title": "BulkMemberOverrideResult",
         "type": "object"
       },
+      "BulkSetDefaultRequest": {
+        "description": "Request body - members whose default project becomes the path project.",
+        "properties": {
+          "user_ids": {
+            "description": "User IDs to set the project as default for (1-100)",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "User Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "user_ids"
+        ],
+        "title": "BulkSetDefaultRequest",
+        "type": "object"
+      },
+      "BulkSetDefaultResponse": {
+        "description": "Response for bulk set-default: the project and how many members were set.",
+        "properties": {
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "updated"
+        ],
+        "title": "BulkSetDefaultResponse",
+        "type": "object"
+      },
       "BulkUserBudgetSetRequest": {
         "description": "Request body for bulk-setting budget assignments on multiple users.\n\nMirrors UserBudgetAssignRequest but for N users at once.\nPass null as the budget_id value to clear a category assignment.",
         "properties": {
@@ -85140,6 +85179,67 @@
           }
         ],
         "summary": "Bulk Assign Users To Project",
+        "tags": [
+          "Projects"
+        ]
+      }
+    },
+    "/v1/projects/{projectName}/assignments/default": {
+      "post": {
+        "description": "Make this project the default project of the listed members (all-or-nothing).\n\nProject admins and super admins only; everyone else gets 404.",
+        "operationId": "bulk_set_default_project_v1_projects__projectName__assignments_default_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectName",
+            "required": true,
+            "schema": {
+              "title": "Projectname",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkSetDefaultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkSetDefaultResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Bulk Set Default Project",
         "tags": [
           "Projects"
         ]

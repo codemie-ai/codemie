@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, UploadFile
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -29,6 +30,8 @@ from codemie.rest_api.models.project import (
     BulkAssignmentRequest,
     BulkAssignmentResponse,
     BulkAssignmentResultItem,
+    BulkSetDefaultRequest,
+    BulkSetDefaultResponse,
     CsvImportRowResult,
     CsvImportValidationResponse,
     ProjectAssignmentRequest,
@@ -316,3 +319,22 @@ def bulk_remove_users_from_project(
         total=len(results),
         results=[BulkAssignmentResultItem(**r) for r in results],
     )
+
+
+@router.post("/projects/{projectName}/assignments/default", response_model=BulkSetDefaultResponse)
+async def bulk_set_default_project(
+    request: Request,
+    body: BulkSetDefaultRequest,
+    project_name: Annotated[str, Path(alias="projectName")],
+    authorized_project: Annotated[Application, Depends(_authorize_project_access)],
+):
+    """Make this project the default project of the listed members (all-or-nothing).
+
+    Project admins and super admins only; everyone else gets 404.
+    """
+    from codemie.service.project.project_assignment_service import project_assignment_service
+
+    updated = await project_assignment_service.bulk_set_default_project(
+        authorized_project, body.user_ids, request.state.user
+    )
+    return BulkSetDefaultResponse(project=project_name, updated=updated)

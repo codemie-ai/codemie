@@ -23,12 +23,16 @@ from typing import Optional
 import asyncio
 from datetime import UTC, datetime, timezone
 
+from fastapi import status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, select
 
 from codemie.clients.postgres import get_async_session
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
+from codemie.repository.project_budget_repository import project_budget_assignment_repository
 from codemie.repository.user_project_repository import user_project_repository
 from codemie.repository.user_repository import user_repository
 from codemie.service.user.active_user import require_active_user
@@ -50,6 +54,7 @@ from codemie.service.budget.budget_models import (
     build_shared_project_budget_id,
 )
 from codemie.service.budget.budget_resolution_service import _resolution_cache
+from codemie.service.budget.feature_gate import ensure_budget_management_enabled
 from codemie.service.budget.provider_registry import get_active_provider
 from codemie.service.budget.shared_project_budget import (
     ensure_shared_project_budget_row,
@@ -60,6 +65,8 @@ from codemie.service.budget.shared_project_budget import (
 _USER_NOT_FOUND = "User not found"
 _VERIFY_USER_ID_HELP = "Verify the user ID and try again"
 _PERSONAL_PROJECT_MEMBERSHIP = "Cannot modify membership of a personal project"
+_NO_PROJECT_ACCESS = "User does not have access to this project"
+_ONE_DEFAULT_INDEX = "uix_user_projects_one_default"
 
 
 class ProjectAssignmentService:
@@ -275,6 +282,21 @@ class ProjectAssignmentService:
             )
 
     @staticmethod
+    def _reject_duplicate_user_ids(user_ids: list[str]) -> None:
+        """Reject a request that lists the same user_id more than once"""
+        if len(user_ids) == len(set(user_ids)):
+            return
+        from collections import Counter
+
+        duplicates = sorted(uid for uid, count in Counter(user_ids).items() if count > 1)
+        raise ExtendedHTTPException(
+            code=400,
+            message="Duplicate user IDs in request",
+            details=f"Duplicate user_ids: {duplicates}",
+            help="Each user_id must appear only once in the request",
+        )
+
+    @staticmethod
     def _validate_user_id_format(user_id: str) -> None:
         """Validate user_id is a non-blank string (ids are not always UUIDs, e.g. remapped ones)"""
         if not user_id or not user_id.strip():
@@ -481,16 +503,7 @@ class ProjectAssignmentService:
 
         # Check for duplicate user_ids in request
         user_ids = [u["user_id"] for u in users]
-        if len(user_ids) != len(set(user_ids)):
-            from collections import Counter
-
-            duplicates = sorted(uid for uid, count in Counter(user_ids).items() if count > 1)
-            raise ExtendedHTTPException(
-                code=400,
-                message="Duplicate user IDs in request",
-                details=f"Duplicate user_ids: {duplicates}",
-                help="Each user_id must appear only once in the request",
-            )
+        ProjectAssignmentService._reject_duplicate_user_ids(user_ids)
 
         # Validate all UUID formats
         for user_id in user_ids:
@@ -595,6 +608,98 @@ class ProjectAssignmentService:
         return results
 
     @staticmethod
+    def _validate_default_targets(session: Session, project_name: str, user_ids: list[str]) -> None:
+        """Every listed user must exist, be active and be a member of the project.
+
+        Unknown users and non-members share one 404 without ids, so the response does not
+        reveal which ids exist.
+        """
+        not_found = ExtendedHTTPException(
+            code=404,
+            message="One or more users not found in this project",
+            help="Verify all users are active members of this project",
+        )
+        for user_id in user_ids:
+            try:
+                require_active_user(session, user_id, user_repository)
+            except ExtendedHTTPException as e:
+                if e.code == status.HTTP_404_NOT_FOUND:
+                    raise not_found from None
+                raise
+        memberships = user_project_repository.get_by_users_and_project(session, user_ids, project_name)
+        if set(user_ids) - set(memberships.keys()):
+            raise not_found
+
+    def _write_default_project(self, project_name: str, user_ids: list[str], actor: User) -> int:
+        """Validate all targets, set the default for each in one transaction, then invalidate and log.
+
+        Runs in a worker thread. Any failure rolls back every user; cache invalidation and
+        logging happen only after the commit.
+        """
+        from codemie.clients.postgres import get_session
+        from codemie.service.user.authentication_service import invalidate_user_from_cache
+
+        with get_session() as session:
+            self._validate_default_targets(session, project_name, user_ids)
+            try:
+                for user_id in user_ids:
+                    if user_project_repository.set_default(session, user_id, project_name) is None:
+                        session.rollback()
+                        raise ExtendedHTTPException(code=404, message=_NO_PROJECT_ACCESS)
+                session.commit()
+            except IntegrityError as e:
+                session.rollback()
+                if _ONE_DEFAULT_INDEX not in str(e.orig):
+                    raise
+                raise ExtendedHTTPException(
+                    code=409, message="Default project changed concurrently — please retry"
+                ) from e
+            except (StaleDataError, ObjectDeletedError) as e:
+                session.rollback()
+                raise ExtendedHTTPException(code=404, message=_NO_PROJECT_ACCESS) from e
+
+        for user_id in user_ids:
+            invalidate_user_from_cache(user_id)
+            logger.info(
+                f"default_project_set: actor_user_id={actor.id}, target_user_id={user_id}, "
+                f"project_name={project_name!r}, domain=user_management"
+            )
+        return len(user_ids)
+
+    async def bulk_set_default_project(self, project: Application, user_ids: list[str], actor: User) -> int:
+        """Make `project` the default project of every listed member (all-or-nothing).
+
+        Gate order: budget management enabled, project not personal, project has an active
+        budget assignment (a failing read rejects the request). Then request validation and
+        the write, which runs in a worker thread after the async session is closed.
+
+        Returns:
+            Number of members whose default is now the project.
+        """
+        project_name = project.name
+        ensure_budget_management_enabled()
+        if project.project_type == Application.ProjectType.PERSONAL:
+            raise ExtendedHTTPException(
+                code=400,
+                message="Cannot set a personal project as default through project administration",
+                help="Choose a shared project",
+            )
+        async with get_async_session() as async_session:
+            assignments = await project_budget_assignment_repository.get_active_for_project(async_session, project_name)
+        if not assignments:
+            raise ExtendedHTTPException(
+                code=400,
+                message="Project has no active budget assignment",
+                help="Assign a budget to the project before setting it as default",
+            )
+
+        ProjectAssignmentService._reject_duplicate_user_ids(user_ids)
+        for user_id in user_ids:
+            ProjectAssignmentService._validate_user_id_format(user_id)
+
+        return await asyncio.to_thread(self._write_default_project, project_name, sorted(user_ids), actor)
+
+    @staticmethod
     def bulk_remove_users_from_project(
         session: Session,
         project: Application,
@@ -633,17 +738,7 @@ class ProjectAssignmentService:
         ProjectAssignmentService._reject_if_creator(session, project, user_ids, project_name)
 
         # Check for duplicate user_ids in request
-        unique_ids = set(user_ids)
-        if len(user_ids) != len(unique_ids):
-            from collections import Counter
-
-            duplicates = sorted(uid for uid, count in Counter(user_ids).items() if count > 1)
-            raise ExtendedHTTPException(
-                code=400,
-                message="Duplicate user IDs in request",
-                details=f"Duplicate user_ids: {duplicates}",
-                help="Each user_id must appear only once in the request",
-            )
+        ProjectAssignmentService._reject_duplicate_user_ids(user_ids)
 
         # Validate all UUID formats
         for user_id in user_ids:
