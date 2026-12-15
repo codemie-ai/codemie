@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Return the creator's display name alongside the raw created_by ID for Cost Centers (list and detail) and their linked projects, via a shared batched resolver reused with Budgets.",
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Cost-center router (cost_centers.py list and detail, now async), response models (rest_api/models/cost_center.py), the new shared resolver service/user/creator_names.py, and the Budgets delegate budget_service.py (five budget_router call sites) with the user_repository.aget_users_by_ids primitive. Scored XL because the shared resolver is generalised across two features (shared-utility red flag applied)." },
+    { "dimension": "technical_risk", "reason": "Refactors an existing Budgets path onto the shared resolver. Import cycle forced a deferred import (budget_service.py:350-352). Two handlers changed from sync to async. Lookup failure silently yields an empty map (creator_names.py:50-52). Username fallback and inclusion of deactivated users need a spec decision. Existing Budgets resolver pattern and creator_names tests reduce novelty." },
+    { "dimension": "file_change_estimate", "reason": "About 6 source files modified or added (cost_centers.py, cost_center.py models, budget_service.py, creator_names.py new, budget_router.py, user_repository.py usage), plus 2-3 test files and the OpenAPI baseline. Single area (routers, models, service) with budget and user packages touched, so 8-10 modified-equivalent files and 2-3 new is the L band." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are concrete and testable. Open items remain: username fallback versus empty name when the user has no display name, whether deactivated users resolve, and POST/PATCH responses returning no name. These are M-level gaps." },
+    { "dimension": "affected_layers", "reason": "API (routers, response models), Service (cost-center read guard, budget delegate, creator_names), and DB-Persistence (read-only user lookup). No schema change, so M." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches a shared utility (creator_names resolver) now used by both Budgets and Cost Centers"
+  ],
+  "split_recommendation": null
+}

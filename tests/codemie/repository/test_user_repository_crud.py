@@ -29,6 +29,7 @@ from datetime import datetime, UTC
 from unittest.mock import AsyncMock
 
 from sqlmodel import Session
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from codemie.repository.user_repository import UserRepository
@@ -993,3 +994,112 @@ class TestUserRepositoryAsyncGetUsersByIds:
         assert await user_repository.aget_users_by_ids(async_db_session, set()) == {}
         assert await user_repository.aget_users_by_ids(async_db_session, {"system"}) == {}
         async_db_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_statement_filters_soft_deleted_and_keeps_deactivated(
+        self, user_repository, async_db_session, mocker
+    ):
+        """Rules pinned without PostgreSQL: soft-deleted rows are filtered in SQL, deactivated rows are not."""
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        await user_repository.aget_users_by_ids(async_db_session, {str(uuid4()), str(uuid4())})
+
+        statement = async_db_session.execute.call_args.args[0]
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        # The SELECT list names every UserDB column, is_active included, so only the WHERE clause is checked.
+        where_clause = sql.split("WHERE", 1)[1]
+        assert "deleted_at IS NULL" in where_clause
+        assert "is_active" not in where_clause
+
+    @pytest.mark.asyncio
+    async def test_only_non_uuid_values_never_execute_a_query(self, user_repository, async_db_session):
+        async_db_session.execute = AsyncMock()
+
+        assert await user_repository.aget_users_by_ids(async_db_session, {"alice@example.com"}) == {}
+        async_db_session.execute.assert_not_called()
+
+
+class TestUserRepositoryAsyncGetUsersByExactIds:
+    """aget_users_by_exact_ids: exact User.id match with no UUID pre-filter, sharing the chunked helper."""
+
+    @pytest.mark.asyncio
+    async def test_non_uuid_ids_are_sent_to_one_batched_query(self, user_repository, async_db_session, mocker):
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        await user_repository.aget_users_by_exact_ids(async_db_session, {"dana@example.com", "legacy-not-a-uuid"})
+
+        async_db_session.execute.assert_awaited_once()
+        sql = str(
+            async_db_session.execute.call_args.args[0].compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        assert "dana@example.com" in sql
+        assert "legacy-not-a-uuid" in sql
+
+    @pytest.mark.asyncio
+    async def test_returns_rows_keyed_by_their_stored_id(self, user_repository, async_db_session, sample_user, mocker):
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = [sample_user]
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        result = await user_repository.aget_users_by_exact_ids(async_db_session, {sample_user.id, "not-a-uuid"})
+
+        assert result == {sample_user.id: sample_user}
+
+    @pytest.mark.asyncio
+    async def test_empty_set_skips_query(self, user_repository, async_db_session):
+        async_db_session.execute = AsyncMock()
+
+        assert await user_repository.aget_users_by_exact_ids(async_db_session, set()) == {}
+        async_db_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_statement_filters_soft_deleted_and_keeps_deactivated(
+        self, user_repository, async_db_session, mocker
+    ):
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        await user_repository.aget_users_by_exact_ids(async_db_session, {"legacy-not-a-uuid"})
+
+        statement = async_db_session.execute.call_args.args[0]
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        where_clause = sql.split("WHERE", 1)[1]
+        assert "deleted_at IS NULL" in where_clause
+        assert "is_active" not in where_clause
+
+    @pytest.mark.asyncio
+    async def test_chunks_ids_across_max_query_arguments(self, user_repository, async_db_session, mocker):
+        mocker.patch("codemie.repository.user_repository.MAX_POSTGRES_QUERY_ARGUMENTS", 2)
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        await user_repository.aget_users_by_exact_ids(async_db_session, {"a", "b", "c", "d", "e"})
+
+        assert async_db_session.execute.await_count == 3  # 5 ids at 2 per chunk: 2 + 2 + 1
+
+    @pytest.mark.asyncio
+    async def test_matches_on_id_only_not_on_email_or_username(self, user_repository, async_db_session, mocker):
+        """The statement binds the requested values to UserDB.id alone; email and username are never compared."""
+        mock_result = mocker.MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        async_db_session.execute = AsyncMock(return_value=mock_result)
+
+        await user_repository.aget_users_by_exact_ids(async_db_session, {"carol@example.com"})
+
+        sql = str(
+            async_db_session.execute.call_args.args[0].compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        where_clause = sql.split("WHERE", 1)[1]
+        assert "users.id IN" in where_clause
+        assert "email" not in where_clause
+        assert "username" not in where_clause

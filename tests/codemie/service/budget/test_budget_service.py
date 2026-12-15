@@ -1634,7 +1634,7 @@ class TestResolveCreatorNames:
         svc = _make_service()
         budgets = [_make_budget(created_by="user-1")]
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=AsyncMock(return_value={"user-1": _user_row("user-1", "Alice Smith", "alice")}),
         ):
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1646,7 +1646,7 @@ class TestResolveCreatorNames:
         svc = _make_service()
         budgets = [_make_budget(created_by="user-1")]
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=AsyncMock(return_value={"user-1": _user_row("user-1", None, "alice")}),
         ):
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1662,7 +1662,7 @@ class TestResolveCreatorNames:
         ]
         query_mock = AsyncMock(return_value={})
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=query_mock,
         ):
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1675,7 +1675,7 @@ class TestResolveCreatorNames:
         svc = _make_service()
         budgets = [_make_budget(created_by="user-missing")]
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=AsyncMock(return_value={}),
         ):
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1689,7 +1689,7 @@ class TestResolveCreatorNames:
         svc = _make_service()
         budgets = [_make_budget(created_by="deleted-user-1")]
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=AsyncMock(return_value={}),
         ) as query_mock:
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1706,7 +1706,7 @@ class TestResolveCreatorNames:
         ]
         query_mock = AsyncMock(return_value={"user-1": _user_row("user-1", "Alice Smith", "alice")})
         with patch(
-            "codemie.service.budget.budget_service.user_repository.aget_users_by_ids",
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
             new=query_mock,
         ):
             result = await svc.resolve_creator_names(AsyncMock(), budgets)
@@ -1716,3 +1716,43 @@ class TestResolveCreatorNames:
         ids_arg = call_args[1] if len(call_args) > 1 else call_kwargs["user_ids"]
         assert ids_arg == {"user-1"}
         assert result == {"user-1": "Alice Smith"}
+
+
+class TestResolveCreatorNamesErrorPropagation:
+    @pytest.mark.asyncio
+    async def test_lookup_error_reaches_the_caller_and_is_not_swallowed(self):
+        """Budgets keeps its request session: a failing lookup must raise to the caller, not return an empty map."""
+        svc = _make_service()
+        budgets = [_make_budget(created_by="user-1")]
+        with patch(
+            "codemie.service.user.creator_names.user_repository.aget_users_by_ids",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            with pytest.raises(RuntimeError, match="db down"):
+                await svc.resolve_creator_names(AsyncMock(), budgets)
+
+
+class TestCreatorNameImportOrder:
+    """Real import order in a fresh interpreter: a circular import only shows up when no module was imported before."""
+
+    @staticmethod
+    def _import_in_fresh_interpreter(module: str):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[4]
+        result = subprocess.run(
+            [sys.executable, "-c", f"import {module}"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert result.returncode == 0, f"import {module} failed:\n{result.stderr[-2000:]}"
+
+    def test_budget_service_imports_in_a_fresh_interpreter(self):
+        self._import_in_fresh_interpreter("codemie.service.budget.budget_service")
+
+    def test_creator_names_imports_first_in_a_fresh_interpreter(self):
+        self._import_in_fresh_interpreter("codemie.service.user.creator_names")

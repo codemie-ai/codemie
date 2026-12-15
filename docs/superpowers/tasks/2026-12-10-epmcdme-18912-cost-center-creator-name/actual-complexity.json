@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the Cost Centers router (detail and list handlers), the cost_center response models, BudgetService.resolve_creator_names, and the new shared resolver service/user/creator_names.py that both Budgets and Cost Centers now call. Three to four components across the API and Service layers, with a shared utility involved." },
+    { "dimension": "technical_risk", "reason": "Adds a batched user lookup (user_repository.aget_users_by_ids) that exposes creator display names to admin, maintainer and auditor readers. Existing precedent is the Budgets resolver (EPMCDME-15628), which is extended and extracted rather than invented. Adds fail-open degradation (lookup_creator_names) and a deferred import to avoid a circular import. The tests pin the edge cases (soft-deleted, deactivated, non-UUID, system, lookup failure) with error-path assertions, and the existing test patterns cover them. Scored L for moderate security exposure of user names plus the fail-open design." },
+    { "dimension": "file_change_estimate", "reason": "11 files changed (diffstat: 11 files, 782 insertions, 56 deletions). Roughly 7 modified and about 4 new (creator_names.py, test_creator_names.py, test_cost_centers_creator_names.py, test_user_repository_aget_users_by_ids_pg.py), spanning the rest_api, service/budget, service/user and repository test directories. Falls in the 11-15 band, which maps to XL." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

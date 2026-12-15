@@ -45,6 +45,7 @@ from codemie.service.budget.cost_center_budget_summary import (
 )
 from codemie.service.budget.budget_enums import BudgetCategory
 from codemie.service.cost_center_service import cost_center_service
+from codemie.service.user.creator_names import lookup_creator_names
 
 
 class LinkedProjectBudgetItem(BaseModel):
@@ -121,56 +122,79 @@ def create_cost_center(
 
 
 @router.get("", response_model=PaginatedCostCenterListResponse)
-def list_cost_centers(
+async def list_cost_centers(
     search: str | None = Query(default=None),
     page: int = Query(default=0, ge=0),
     per_page: int = Query(default=20, ge=10, le=100),
     user: User = Depends(authenticate),
     _: None = Depends(admin_or_maintainer_or_auditor_access),
 ):
-    with get_session() as session:
-        cost_centers, total = cost_center_service.list_paginated(
-            session,
-            user=user,
-            search=search,
-            page=page,
-            per_page=per_page,
-        )
-        return PaginatedCostCenterListResponse(
-            data=_serialize_cost_centers(session, cost_centers),
-            pagination=PaginationInfo(total=total, page=page, per_page=per_page),
-        )
+    def _load_page() -> tuple[list[CostCenterResponse], int]:
+        with get_session() as session:
+            cost_centers, total = cost_center_service.list_paginated(
+                session,
+                user=user,
+                search=search,
+                page=page,
+                per_page=per_page,
+            )
+            return _serialize_cost_centers(session, cost_centers), total
+
+    data, total = await run_in_threadpool(_load_page)
+    creator_names = await lookup_creator_names((item.created_by for item in data), exact_ids=True)
+    return PaginatedCostCenterListResponse(
+        data=[item.model_copy(update={"created_by_name": creator_names.get(item.created_by)}) for item in data],
+        pagination=PaginationInfo(total=total, page=page, per_page=per_page),
+    )
 
 
 @router.get("/{costCenterId}", response_model=CostCenterDetailResponse)
-def get_cost_center_detail(
+# The path segment is camelCase for API compatibility; the handler argument stays snake_case via Path(alias=...),
+# so Sonar S8411 (path parameter missing from signature) is a false positive here.
+async def get_cost_center_detail(  # NOSONAR
     cost_center_id: UUID = Path(alias="costCenterId"),
     user: User = Depends(authenticate),
     _: None = Depends(admin_or_maintainer_or_auditor_access),
 ):
-    with get_session() as session:
-        cost_center = cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id)
-        projects = application_repository.list_projects_by_cost_center_id(session, cost_center.id)
-        member_counts = application_repository.get_project_member_counts_bulk(
-            session, [project.name for project in projects]
-        )
-        linked_projects = [
-            LinkedProjectResponse(
-                name=project.name,
-                display_name=project.display_name,
-                description=project.description,
-                project_type=project.project_type,
-                created_by=project.created_by,
-                created_at=project.date,
-                user_count=member_counts.get(project.name, (0, 0))[0],
-                admin_count=member_counts.get(project.name, (0, 0))[1],
-                cost_center_id=project.cost_center_id,
-                cost_center_name=cost_center.name,
+    def _load_detail() -> CostCenterDetailResponse:
+        with get_session() as session:
+            cost_center = cost_center_service.get_for_read_or_404(session, user=user, cost_center_id=cost_center_id)
+            projects = application_repository.list_projects_by_cost_center_id(session, cost_center.id)
+            member_counts = application_repository.get_project_member_counts_bulk(
+                session, [project.name for project in projects]
             )
-            for project in projects
-        ]
-        response = _serialize_cost_centers(session, [cost_center])[0]
-        return CostCenterDetailResponse(**response.model_dump(), projects=linked_projects)
+            linked_projects = [
+                LinkedProjectResponse(
+                    name=project.name,
+                    display_name=project.display_name,
+                    description=project.description,
+                    project_type=project.project_type,
+                    created_by=project.created_by,
+                    created_at=project.date,
+                    user_count=member_counts.get(project.name, (0, 0))[0],
+                    admin_count=member_counts.get(project.name, (0, 0))[1],
+                    cost_center_id=project.cost_center_id,
+                    cost_center_name=cost_center.name,
+                )
+                for project in projects
+            ]
+            response = _serialize_cost_centers(session, [cost_center])[0]
+            return CostCenterDetailResponse(**response.model_dump(), projects=linked_projects)
+
+    response = await run_in_threadpool(_load_detail)
+    # One batched lookup for the cost center's creator and every linked project's creator.
+    creator_names = await lookup_creator_names(
+        [response.created_by, *(project.created_by for project in response.projects)], exact_ids=True
+    )
+    return response.model_copy(
+        update={
+            "created_by_name": creator_names.get(response.created_by),
+            "projects": [
+                project.model_copy(update={"created_by_name": creator_names.get(project.created_by)})
+                for project in response.projects
+            ],
+        }
+    )
 
 
 @router.get("/{costCenterId}/budget-rollup", response_model=CostCenterBudgetSummary)

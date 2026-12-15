@@ -80,6 +80,7 @@ class TestCostCenterRouter:
         assert response.name == "epm-cdme"
         assert response.project_count == 0
 
+    @patch("codemie.rest_api.routers.cost_centers.lookup_creator_names", new=AsyncMock(return_value={}))
     @patch("codemie.rest_api.routers.cost_centers.get_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
@@ -101,11 +102,14 @@ class TestCostCenterRouter:
         )
         mock_cost_center_service.list_paginated.return_value = ([cost_center], 1)
 
-        response = list_cost_centers(search="epm", page=0, per_page=20, user=_super_admin(), _=None)
+        import asyncio
+
+        response = asyncio.run(list_cost_centers(search="epm", page=0, per_page=20, user=_super_admin(), _=None))
 
         assert response.pagination.total == 1
         assert response.data[0].name == "epm-cdme"
 
+    @patch("codemie.rest_api.routers.cost_centers.lookup_creator_names", new=AsyncMock(return_value={}))
     @patch("codemie.rest_api.routers.cost_centers.get_session")
     @patch("codemie.rest_api.routers.cost_centers.application_repository")
     @patch("codemie.rest_api.routers.cost_centers.cost_center_service")
@@ -139,7 +143,9 @@ class TestCostCenterRouter:
         mock_application_repository.get_project_member_counts_bulk.return_value = {"data-pipeline": (3, 1)}
         mock_application_repository.count_active_projects_by_cost_center_id.return_value = 1
 
-        response = get_cost_center_detail(cost_center_id=cost_center_id, user=_super_admin(), _=None)
+        import asyncio
+
+        response = asyncio.run(get_cost_center_detail(cost_center_id=cost_center_id, user=_super_admin(), _=None))
 
         assert response.id == cost_center_id
         assert response.project_count == 1

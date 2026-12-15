@@ -1,0 +1,340 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted CR-001 as resolved: fix is test-only; the cited source is unchanged; the new default-run tests pin the filter. CR-002, CR-004, CR-007 fixed; CR-003, CR-005, CR-006, CR-008 accepted or deferred as fix-later."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted CR-001 as resolved: fix is test-only; the cited source is unchanged; the new default-run tests pin the filter. CR-002, CR-004, CR-007 fixed; CR-003, CR-005, CR-006, CR-008 accepted or deferred as fix-later."
+    }
+  ],
+  "reviewed_head": "ee97d1d4965cbd2ac7c866047d4a9344064ac679",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check: CR-001, the only blocking id in fix_set_ids, stays unresolved because its cited source path user_repository.py is not in changed_files, which kind code requires; the new default-run tests read as pinning the rule but were not executed here, and the PostgreSQL test skips and is not counted. CR-002, CR-004 and CR-007 advisories resolved; CR-002 by the user-decided deletion of docs/tickets/EPMCDME-18912.md. Budget not exhausted.",
+  "confidence": "high",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/user_repository.py",
+      "line": 690,
+      "title": "Soft-delete and deactivated-user name rules not pinned by default tests",
+      "problem": "aget_users_by_ids filters deleted_at (line 690) and keeps deactivated users, and the new name contract relies on both. The only assertions of those rules are in test_user_repository_aget_users_by_ids_pg.py, which skips without HOSTED_TEST_DATABASE_URL. Default-run tests mock aget_users_by_ids, so dropping the deleted_at filter or adding an is_active filter would pass the default test run.",
+      "impact": "Cost-center list and detail could show names of soft-deleted users or hide names of deactivated ones with no failing default test. The spec requires both behaviours.",
+      "recommendation": "Add a default-run test that exercises the real aget_users_by_ids query without PostgreSQL (capture the compiled statement) and asserts deleted_at IS NULL is applied and no is_active predicate is added. Keep the PostgreSQL test as the full check.",
+      "status": "wont-fix",
+      "check_notes": "Fix-up adds default-run tests at tests/codemie/repository/test_user_repository_crud.py:998-1014 that compile the real statement (user_repository.py:690: id IN chunk AND deleted_at IS NULL, no is_active) and assert deleted_at IS NULL in WHERE and no is_active there. The non-UUID-only test asserts no query runs. Read, not executed; the PG file still skips. Status is unresolved because the cited source path user_repository.py is not in changed_files, which kind code requires.",
+      "fix": {
+        "change": "Added default-run tests that compile the aget_users_by_ids statement with the postgresql dialect and assert deleted_at IS NULL is in the WHERE clause, no is_active predicate, and non-UUID-only input never executes a query",
+        "test": "tests/codemie/repository/test_user_repository_crud.py::TestUserRepositoryAsyncGetUsersByIds::test_statement_filters_soft_deleted_and_keeps_deactivated; ::test_only_non_uuid_values_never_execute_a_query"
+      },
+      "disposition": {
+        "rationale": "fix is test-only; the cited source is unchanged; the new default-run tests pin the filter",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "docs/tickets/EPMCDME-18912.md",
+      "line": 17,
+      "title": "Ticket doc says deactivated users give null",
+      "problem": "Line 17 says ids that resolve to no active user give null. The resolver and the spec keep deactivated users and return their names.",
+      "impact": "A reader of the ticket gets the wrong rule for deactivated creators.",
+      "recommendation": "Reword so that only deleted, unknown, non-UUID, empty and system ids give null, and state that deactivated users keep their name.",
+      "status": "resolved",
+      "check_notes": "docs/tickets/EPMCDME-18912.md is absent (deleted per user decision); the stale deactivated-user line no longer exists.",
+      "fix": {
+        "change": "Removed docs/tickets/EPMCDME-18912.md with git rm (staged)",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "custom gate choice",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/creator_names.py",
+      "line": 51,
+      "title": "Budgets name for empty username now null",
+      "problem": "The shared resolver drops falsy names (line 52). The former Budgets resolver returned user.name or user.username unfiltered, so a user with empty name and empty username mapped to an empty string. It is now absent from the map, and budget_router.py:58 yields null.",
+      "impact": "Narrow trigger: needs an empty username. BudgetResponse created_by_name is Optional, so the response shape holds; only the empty-string value changes, and no test pins it.",
+      "recommendation": "Confirm null is the intended Budgets value, or pin it with a Budgets test and note it in the ticket.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "empty username or name resolves to None, not an empty string, per the settled decision",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/creator_names.py",
+      "line": 51,
+      "title": "Redundant or None before truthiness filter",
+      "problem": "`user.name or user.username or None` followed by `if name` filters the same falsy values twice, so the two steps can drift apart.",
+      "impact": "No behaviour today. A future edit to one step can silently change what the filter drops.",
+      "recommendation": "Drop the `or None` and keep one truthiness check.",
+      "status": "resolved",
+      "check_notes": "creator_names.py:51 now `user.name or user.username`; a single truthiness filter remains at :52.",
+      "fix": {
+        "change": "Dropped the redundant or None in the creator name expression; the truthiness filter on the next line is unchanged",
+        "test": "tests/codemie/service/user/test_creator_names.py (existing empty-name and username-fallback tests)"
+      },
+      "disposition": {
+        "rationale": "custom gate choice",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/creator_names.py",
+      "line": 65,
+      "title": "Name lookup has no timeout",
+      "problem": "lookup_creator_names awaits its own session with no bound. A hung session delays the list and detail response it was meant not to affect. The degradation covers exceptions only, not delay.",
+      "impact": "Needs a hung database to trigger; reachability of a hang is not confirmed.",
+      "recommendation": "Bound the lookup with asyncio.wait_for, or rely on a statement timeout, and document the choice.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/creator_names.py",
+      "line": 65,
+      "title": "Second DB session per request, pool sizing unchecked",
+      "problem": "lookup_creator_names opens its own async session beside the sync get_session used for the main read in list_cost_centers and get_cost_center_detail. The diff shows no pool sizing.",
+      "impact": "Possible pool contention under load. Unverified.",
+      "recommendation": "Confirm pool limits for both engines under load.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/creator_names.py",
+      "line": 68,
+      "title": "Warning log carries raw exception repr",
+      "problem": "error={exc!r} can include SQL text and bound parameters, which here are user ids.",
+      "impact": "Only on lookup failure. User ids reach the logs; not a credential leak.",
+      "recommendation": "Log the exception type and a short message only.",
+      "status": "resolved",
+      "check_notes": "creator_names.py:68 logs error_type only; new test pins the message without the raw exception text.",
+      "fix": {
+        "change": "Lookup failure warning now logs type(exc).__name__ and id count instead of the exception repr",
+        "test": "tests/codemie/service/user/test_creator_names.py::test_lookup_creator_names_warning_logs_error_type_and_id_count_only"
+      },
+      "disposition": {
+        "rationale": "custom gate choice",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/budget/test_budget_service.py",
+      "line": 1745,
+      "title": "Import-order tests assume package importable from repo root",
+      "problem": "TestCreatorNameImportOrder runs a fresh interpreter from the repo root without PYTHONPATH (lines 1747-1749). It passes only when codemie is importable from there.",
+      "impact": "Environment-dependent failures. Reachability in CI not confirmed.",
+      "recommendation": "Set PYTHONPATH from the test's own source path, or document the install requirement.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Known creator's name on cost-center list, detail and linked projects",
+      "status": "pass",
+      "notes": "routers/cost_centers.py:115-120 list; :177-190 detail and linked projects"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Up to 100 cost centers resolved in one batched lookup",
+      "status": "pass",
+      "notes": "routers/cost_centers.py:116 single lookup; TestListCostCentersSingleBatch asserts one await"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Unresolvable creator gives a successful request with an empty name",
+      "status": "pass",
+      "notes": "creator_names.py:52 drops unresolved ids; lookup_creator_names returns {} on failure"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Auditor, maintainer and administrator get names with no extra permissions",
+      "status": "pass",
+      "notes": "existing admin_or_maintainer_or_auditor_access guards kept; no permission added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Create or edit leaves stored creator information unchanged",
+      "status": "pass",
+      "notes": "no write path changed; create and update responses carry no name"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Budgets and Cost Centers share one resolver, not a copy",
+      "status": "pass",
+      "notes": "service/user/creator_names.py is shared; budget_service.py:352-354 delegates"
+    },
+    {
+      "kind": "story-ac",
+      "item": "API baseline regenerated",
+      "status": "pass",
+      "notes": "openapi.json adds created_by_name on three schemas"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Check codemie-sdk for consumers of the cost center responses",
+      "status": "na",
+      "notes": "Out of scope per task: SDK model and frontend excluded. Not a required criterion."
+    },
+    {
+      "kind": "spec",
+      "item": "created_by_name is a read-only Optional[str] on CostCenterResponse and LinkedProjectResponse",
+      "status": "pass",
+      "notes": "rest_api/models/cost_center.py:45-56"
+    },
+    {
+      "kind": "spec",
+      "item": "Known creator's name on list, detail and linked projects",
+      "status": "pass",
+      "notes": "TestCostCenterDetailCreatorNames; routers/cost_centers.py:115-120 and :177-190"
+    },
+    {
+      "kind": "spec",
+      "item": "List resolves one page in one lookup; detail resolves cost center and linked-project creators in one batch",
+      "status": "pass",
+      "notes": "routers/cost_centers.py:116 and :179-181"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-UUID, soft-deleted or unknown creator gives null; raw value never returned as name",
+      "status": "pass",
+      "notes": "creator_names.py:51-52; user_repository.py:686, 690. Default-run pin gap is CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "Deactivated and external, not soft-deleted creators resolve a name",
+      "status": "pass",
+      "notes": "no is_active filter in code; PG test asserts it but skips without DB URL (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "Name is user.name, or user.username when display name is empty, including email-form",
+      "status": "pass",
+      "notes": "creator_names.py:51; rule approved at spec gate"
+    },
+    {
+      "kind": "spec",
+      "item": "Lookup failure returns 200 with null names and a creator_names_lookup_failed warning",
+      "status": "pass",
+      "notes": "creator_names.py:64-69"
+    },
+    {
+      "kind": "spec",
+      "item": "Budgets lookup error propagates unchanged to the caller",
+      "status": "pass",
+      "notes": "creator_names.py:40-52 has no try; budget_service.py:352-354 does not catch"
+    },
+    {
+      "kind": "spec",
+      "item": "Names for auditor, maintainer and administrator without extra permissions",
+      "status": "pass",
+      "notes": "existing role guards on both read handlers"
+    },
+    {
+      "kind": "spec",
+      "item": "Create or edit leaves stored creator information unchanged",
+      "status": "pass",
+      "notes": "create and update return created_by_name None"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 4 commit subjects in 00a6a69f3b..HEAD match the documented EPMCDME-####: Description format in git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "code-quality.md read in full; new creator_names.py has license header, future annotations and typed public functions; no documented rule violated in reviewed windows."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Absent standard: no security guide and no security ArtifactRef. Auth dependencies intact; lookup logs id count and exception repr only, no credentials."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "request-changes on one major gap: the soft-delete and deactivated-user rules (user_repository.py:690) are pinned only by the PostgreSQL test, which skips without HOSTED_TEST_DATABASE_URL, so a default run would not catch a regression. 7 advisory findings, 0 deferred, 7 candidates dismissed. All four lenses and standards ran with no coverage gap; the SDK consumer check is out of scope per the task.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

@@ -32,7 +32,6 @@ from codemie.configs.config import PredefinedBudgetConfig
 from codemie.core.event_loop import run_in_background
 from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.repository.budget_repository import budget_repository
-from codemie.repository.user_repository import user_repository
 from codemie.service.activity.activity_attributes import build_change_attributes
 from codemie.service.activity.activity_models import (
     ActivityDomain,
@@ -347,17 +346,12 @@ class BudgetService:
         return budget
 
     async def resolve_creator_names(self, session: AsyncSession, budgets: list[Budget]) -> dict[str, str]:
-        """Batch-resolve created_by user ids to display names in a single lookup.
+        """Batch-resolve created_by user ids to display names (shared resolver, EPMCDME-18912)."""
+        # Deferred: codemie.service.user's package __init__ imports user_management_service, which imports
+        # this module, so a module-level import here is circular.
+        from codemie.service.user.creator_names import resolve_creator_names as resolve_shared_creator_names
 
-        Skips "system" and empty created_by values. Ids that cannot be resolved to an
-        active user — unknown or soft-deleted — are left out of the returned mapping,
-        since aget_users_by_ids filters out deleted_at IS NOT NULL rows.
-        """
-        creator_ids = {b.created_by for b in budgets if b.created_by and b.created_by != "system"}
-        if not creator_ids:
-            return {}
-        users = await user_repository.aget_users_by_ids(session, creator_ids)
-        return {user_id: (user.name or user.username) for user_id, user in users.items()}
+        return await resolve_shared_creator_names(session, (b.created_by for b in budgets))
 
     async def update_budget(
         self,

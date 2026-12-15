@@ -683,10 +683,21 @@ class UserRepository:
 
     async def aget_users_by_ids(self, session: AsyncSession, user_ids: set[str]) -> dict[str, UserDB]:
         """Get non-deleted users by IDs in batched queries (async). Non-UUID ids are ignored."""
-        valid_ids = [uid for uid in user_ids if self._is_uuid(uid)]
+        return await self._aget_non_deleted_users_by_ids(session, [uid for uid in user_ids if self._is_uuid(uid)])
+
+    async def aget_users_by_exact_ids(self, session: AsyncSession, user_ids: set[str]) -> dict[str, UserDB]:
+        """Get non-deleted users whose stored ``User.id`` equals one of the ids (async), in batched queries.
+
+        Unlike aget_users_by_ids, ids are not checked for UUID format, because local-auth users can be stored
+        with non-UUID ids. Matches on ``User.id`` only, never on email or username.
+        """
+        return await self._aget_non_deleted_users_by_ids(session, list(user_ids))
+
+    async def _aget_non_deleted_users_by_ids(self, session: AsyncSession, ids: list[str]) -> dict[str, UserDB]:
+        """Shared chunked ``id IN (...) AND deleted_at IS NULL`` lookup. Runs no query for an empty list."""
         users: dict[str, UserDB] = {}
-        for start in range(0, len(valid_ids), MAX_POSTGRES_QUERY_ARGUMENTS):
-            chunk = valid_ids[start : start + MAX_POSTGRES_QUERY_ARGUMENTS]
+        for start in range(0, len(ids), MAX_POSTGRES_QUERY_ARGUMENTS):
+            chunk = ids[start : start + MAX_POSTGRES_QUERY_ARGUMENTS]
             statement = select(UserDB).where(UserDB.id.in_(chunk), UserDB.deleted_at.is_(None))
             result = await session.execute(statement)
             users.update({u.id: u for u in result.scalars().all()})

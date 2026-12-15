@@ -42,6 +42,7 @@ class LinkedProjectResponse(BaseModel):
     description: Optional[str] = None
     project_type: str
     created_by: Optional[str] = None
+    created_by_name: Optional[str] = None
     created_at: Optional[datetime] = None
     user_count: int
     admin_count: int
@@ -52,8 +53,9 @@ class LinkedProjectResponse(BaseModel):
 class CostCenterResponse(BaseModel):
     id: UUID
     name: str
-    description: Optional[str] = None
+    description: str | None = None
     created_by: str
+    created_by_name: str | None = None
     created_at: datetime
     project_count: int
 
