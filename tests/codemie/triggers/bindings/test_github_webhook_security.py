@@ -146,43 +146,51 @@ class TestGitHubWebhookSecurity:
         assert metadata["hook_id"] == "42"
 
     def test_validate_event_type_allowed(self):
-        """Test event type validation with allowed events."""
+        """Allowed event types pass without raising."""
         request = MagicMock(spec=Request)
         request.headers = {"X-GitHub-Event": "push"}
 
-        allowed_events = ["push", "pull_request"]
-        # Should not raise exception - returns None on success
-        GitHubWebhookSecurity.validate_event_type(request, allowed_events)
-        # If we got here without exception, validation succeeded
+        assert GitHubWebhookSecurity.validate_event_type(request, ["push", "pull_request"]) is None
 
     def test_validate_event_type_not_allowed(self):
-        """Test rejection of event types not in allowed list."""
+        """Event types outside the allowed list are rejected with HTTP 400 (unchanged behavior)."""
         request = MagicMock(spec=Request)
         request.headers = {"X-GitHub-Event": "release", "X-GitHub-Delivery": "test-123"}
 
-        allowed_events = ["push", "pull_request"]
-
         with pytest.raises(HTTPException) as exc_info:
-            GitHubWebhookSecurity.validate_event_type(request, allowed_events)
+            GitHubWebhookSecurity.validate_event_type(request, ["push", "pull_request"])
 
         assert exc_info.value.status_code == 400
-        assert "not allowed" in exc_info.value.detail
+        assert "release" in exc_info.value.detail
 
     def test_validate_event_type_no_filter(self):
-        """Test that all events are allowed when filter is None."""
+        """All events are allowed when the filter is None."""
         request = MagicMock(spec=Request)
         request.headers = {"X-GitHub-Event": "any_event"}
 
-        # Should not raise exception when no filter configured
-        GitHubWebhookSecurity.validate_event_type(request, None)
+        assert GitHubWebhookSecurity.validate_event_type(request, None) is None
 
     def test_validate_event_type_empty_filter(self):
-        """Test that all events are allowed when filter is empty list."""
+        """All events are allowed when the filter is an empty list."""
         request = MagicMock(spec=Request)
         request.headers = {"X-GitHub-Event": "any_event"}
 
-        # Should not raise exception when filter is empty
-        GitHubWebhookSecurity.validate_event_type(request, [])
+        assert GitHubWebhookSecurity.validate_event_type(request, []) is None
+
+    def test_apply_json_path_filter_no_expression_passes(self):
+        """No expression configured means the JSON-path filter passes unconditionally."""
+        assert GitHubWebhookSecurity.apply_json_path_filter(b'{"action": "opened"}', None) == (True, None)
+        assert GitHubWebhookSecurity.apply_json_path_filter(b'{"action": "opened"}', "") == (True, None)
+
+    def test_apply_json_path_filter_matches(self):
+        """A matching JSON-path expression returns (True, None)."""
+        payload = b'{"action": "opened", "pull_request": {"draft": false}}'
+        assert GitHubWebhookSecurity.apply_json_path_filter(payload, "$.action") == (True, None)
+
+    def test_apply_json_path_filter_no_match(self):
+        """A non-matching JSON-path expression returns (False, None) — a genuine no-match."""
+        payload = b'{"action": "closed"}'
+        assert GitHubWebhookSecurity.apply_json_path_filter(payload, "$[?(@.action=='opened')]") == (False, None)
 
     def test_constant_time_comparison(self, github_webhook_secret, sample_payload):
         """Test that signature comparison uses constant-time algorithm."""

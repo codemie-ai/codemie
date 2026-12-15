@@ -19,8 +19,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException, Request
 
+from codemie.service.monitoring.webhook_monitoring_service import WebhookMonitoringService
 from codemie.service.settings.settings import SettingsService
 from codemie.service.workflow_service import WorkflowService
+from codemie.triggers.bindings import webhook_json_path_filter
 from codemie.triggers.bindings.webhook import ResourceType, WebhookService
 
 
@@ -146,20 +148,174 @@ class TestGitHubWebhookIntegration:
 
     @pytest.mark.asyncio
     async def test_github_webhook_event_filtering(self, create_github_webhook_request, github_webhook_setting):
-        """Test that only allowed event types are processed."""
+        """An event type outside the configured filter is still rejected with HTTP 400
+        (behavior unchanged from before the JSON-path filter was added)."""
         webhook_id = "github-pr-webhook-123"
         request, raw_payload = create_github_webhook_request()
         background_tasks = MagicMock()
 
-        # Change event to something not in filter
         request.headers["X-GitHub-Event"] = "release"  # Not in allowed: pull_request,push
 
         with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
             with pytest.raises(HTTPException) as exc_info:
                 WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
 
+        assert exc_info.value.status_code == 400
+        background_tasks.add_task.assert_not_called()
+
+    @staticmethod
+    def _with_json_path_filter(setting, expression):
+        """Return a new credential side_effect overlaying GITHUB_JSON_PATH_FILTER
+        onto the fixture's existing lookups, without recursing into itself."""
+        base_side_effect = setting.credential.side_effect
+
+        def _side_effect(key):
+            if key == WebhookService.GITHUB_JSON_PATH_FILTER:
+                return expression
+            return base_side_effect(key)
+
+        return _side_effect
+
+    @pytest.mark.asyncio
+    async def test_github_webhook_json_path_filter_no_match_acks_200(
+        self, create_github_webhook_request, github_webhook_setting
+    ):
+        """A configured JSON-path filter that doesn't match must ACK 200, not dispatch."""
+        webhook_id = "github-pr-webhook-123"
+        request, raw_payload = create_github_webhook_request()
+        background_tasks = MagicMock()
+
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(@.action=='closed')]"
+        )
+
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            response = WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
+
+            assert response.message == WebhookService.WEBHOOK_EVENT_FILTERED
+            background_tasks.add_task.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_github_webhook_json_path_filter_compile_error_tagged_distinctly(
+        self, create_github_webhook_request, github_webhook_setting
+    ):
+        """CR-007/CR-009: a filter that fails to (re)compile at evaluation time must
+        ACK 200 like a genuine no-match, but the verification metric must tag it
+        with a distinct error_cause so it doesn't masquerade as a legitimate
+        non-match in monitoring."""
+        webhook_id = "github-pr-webhook-123"
+        request, raw_payload = create_github_webhook_request()
+        background_tasks = MagicMock()
+
+        # A filter expression that could not have passed save-time validation
+        # (compile_filter would reject it) simulates a persisted expression that
+        # later fails to recompile, e.g. after a library upgrade — see CR-004/CR-007.
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(unterminated"
+        )
+
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            with patch.object(WebhookMonitoringService, 'send_webhook_invocation_metric') as mock_metric:
+                response = WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
+
+        assert response.message == WebhookService.WEBHOOK_EVENT_FILTERED
+        background_tasks.add_task.assert_not_called()
+
+        json_path_calls = [
+            call
+            for call in mock_metric.call_args_list
+            if "github_json_path_filter" in call.kwargs["additional_attributes"].get("error_cause", "")
+        ]
+        assert len(json_path_calls) == 1
+        assert (
+            json_path_calls[0].kwargs["additional_attributes"]["error_cause"] == "github_json_path_filter_compile_error"
+        )
+
+    @pytest.mark.asyncio
+    async def test_github_webhook_json_path_filter_match_dispatches(
+        self, create_github_webhook_request, github_webhook_setting
+    ):
+        """A configured JSON-path filter that matches must dispatch normally."""
+        webhook_id = "github-pr-webhook-123"
+        request, raw_payload = create_github_webhook_request()
+        background_tasks = MagicMock()
+
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(@.action=='opened')]"
+        )
+
+        workflow = MagicMock()
+        workflow.created_by.user_id = "user-123"
+        workflow.created_by.name = "Test User"
+        workflow.created_by.username = "testuser"
+        workflow.project = "test-project"
+
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            with patch.object(WorkflowService, 'get_workflow', return_value=workflow):
+                with patch('codemie.rest_api.routers.utils.run_in_thread_pool'):
+                    response = WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
+
+                    assert response.message == WebhookService.WEBHOOK_INVOKED_SUCCESSFULLY
+                    background_tasks.add_task.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_github_webhook_json_path_filter_oversized_payload_not_dispatched(
+        self, create_github_webhook_request, github_webhook_setting, monkeypatch
+    ):
+        """A payload too large for the JSON-path filter to evaluate fails closed:
+        ACKed with 200, not dispatched, and tagged distinctly in the metric."""
+        monkeypatch.setattr(webhook_json_path_filter, "MAX_FILTER_PAYLOAD_BYTES", 10)
+
+        webhook_id = "github-pr-webhook-123"
+        request, raw_payload = create_github_webhook_request()
+        background_tasks = MagicMock()
+
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(@.action=='opened')]"
+        )
+
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            with patch.object(WebhookMonitoringService, 'send_webhook_invocation_metric') as mock_metric:
+                response = WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
+
+        assert response.message == WebhookService.WEBHOOK_EVENT_FILTERED
+        background_tasks.add_task.assert_not_called()
+
+        causes = [
+            call.kwargs.get("additional_attributes", {}).get("error_cause") for call in mock_metric.call_args_list
+        ]
+        assert "github_json_path_filter_payload_too_large" in causes
+
+    @pytest.mark.asyncio
+    async def test_github_webhook_both_filters_and_semantics(
+        self, create_github_webhook_request, github_webhook_setting
+    ):
+        """The event-type filter and the JSON-path filter are AND'd: either one
+        failing must skip dispatch (JSON-path: 200 ACK; event type: 400)."""
+        webhook_id = "github-pr-webhook-123"
+        background_tasks = MagicMock()
+
+        # Event filter passes ("pull_request" is allowed), JSON-path filter fails.
+        request, raw_payload = create_github_webhook_request()
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(@.action=='closed')]"
+        )
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            response = WebhookService.invoke_webhook_logic(request, webhook_id, background_tasks, raw_payload)
+            assert response.message == WebhookService.WEBHOOK_EVENT_FILTERED
+            background_tasks.add_task.assert_not_called()
+
+        # Event filter fails ("release" not allowed), JSON-path filter would pass.
+        request2, raw_payload2 = create_github_webhook_request()
+        request2.headers["X-GitHub-Event"] = "release"
+        github_webhook_setting.credential.side_effect = self._with_json_path_filter(
+            github_webhook_setting, "$[?(@.action=='opened')]"
+        )
+        with patch.object(SettingsService, 'retrieve_setting', return_value=github_webhook_setting):
+            with pytest.raises(HTTPException) as exc_info:
+                WebhookService.invoke_webhook_logic(request2, webhook_id, background_tasks, raw_payload2)
             assert exc_info.value.status_code == 400
-            assert "not allowed" in exc_info.value.detail
+            background_tasks.add_task.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_github_webhook_missing_secret_config(self, create_github_webhook_request):

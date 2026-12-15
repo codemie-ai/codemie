@@ -19,6 +19,7 @@ from typing import Optional
 from fastapi import HTTPException, Request, status
 
 from codemie.configs import logger
+from codemie.triggers.bindings.webhook_json_path_filter import evaluate_filter_with_cause
 
 
 class GitHubWebhookSecurity:
@@ -236,6 +237,27 @@ class GitHubWebhookSecurity:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=cls.ERROR_EVENT_NOT_ALLOWED.format(event_type)
             )
+
+    @classmethod
+    def apply_json_path_filter(cls, raw_payload: bytes, expression: str | None) -> tuple[bool, str | None]:
+        """
+        Evaluate the configured JSON-path filter against the raw webhook body.
+
+        Args:
+            raw_payload: Raw request body as bytes
+            expression: A jsonpath-ng.ext expression, or None/empty if unconfigured
+
+        Returns:
+            (matched, error_cause): matched is True if unconfigured, or the
+            expression matches the payload; False if configured but no match
+            (never raises — see evaluate_filter_with_cause). error_cause is
+            None for a clean match/no-match, or a distinct string identifying
+            why evaluation could not run to a genuine match/no-match (payload
+            too large, compile failure, evaluation exception).
+        """
+        if not expression:
+            return True, None
+        return evaluate_filter_with_cause(raw_payload, expression)
 
     @classmethod
     def extract_github_metadata(cls, request: Request) -> dict:

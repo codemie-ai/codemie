@@ -30,6 +30,7 @@ from codemie.service.settings.settings_request_validator import (
     validate_git_request,
     validate_ms_teams_request,
     validate_timezone_value,
+    validate_webhook_request,
 )
 from codemie_tools.base.models import CredentialTypes
 
@@ -584,3 +585,232 @@ def test_validate_git_request_rejects_unknown_auth_type():
         validate_git_request(request)
     assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert "Invalid auth_type" in exc_info.value.message
+
+
+# ---------------------------------------------------------------------------
+# EPMCDME-13797 — reject a malformed github_json_path_filter at settings-save time
+# ---------------------------------------------------------------------------
+
+
+def _webhook_request(credential_values, project_name="proj1"):
+    return SettingRequest(
+        project_name=project_name,
+        alias="my-webhook",
+        credential_type=CredentialTypes.WEBHOOK,
+        credential_values=credential_values,
+    )
+
+
+@pytest.fixture
+def _workflow_ownership_ok():
+    """Bypass the resource-ownership DB lookup so these tests isolate the
+    github_json_path_filter validation step added to validate_webhook_request."""
+    with patch("codemie.service.workflow_service.WorkflowService.belongs_to_project", return_value=True):
+        yield
+
+
+def test_validate_webhook_request_rejects_invalid_json_path_filter(_workflow_ownership_ok):
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$[?(unterminated"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_validate_webhook_request_accepts_valid_json_path_filter(_workflow_ownership_ok):
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_webhook_secret", value="s3cr3t"),
+            CredentialValues(key="github_json_path_filter", value="$.pull_request.draft"),
+        ]
+    )
+
+    # Should not raise.
+    validate_webhook_request(request)
+
+
+def test_validate_webhook_request_allows_missing_json_path_filter(_workflow_ownership_ok):
+    """Backward compatibility — no filter configured at all."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+        ]
+    )
+
+    # Should not raise.
+    validate_webhook_request(request)
+
+
+def test_validate_webhook_request_rejects_oversized_json_path_filter(_workflow_ownership_ok):
+    """CR-002: an excessively long expression is rejected at save time, not
+    silently persisted and re-parsed on every future delivery."""
+    from codemie.triggers.bindings.webhook_json_path_filter import MAX_FILTER_EXPRESSION_LENGTH
+
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$." + "a" * MAX_FILTER_EXPRESSION_LENGTH),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_validate_webhook_request_rejects_unsupported_root_filter_chain(_workflow_ownership_ok):
+    """CR-005: a root-anchored filter chained with a second filter compiles
+    but can never match once wrapped — reject it at save time instead of
+    letting the webhook silently stop triggering forever."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$[?(@.a)][?(@.b)]"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_validate_webhook_request_rejects_root_filter_chained_via_intersect(_workflow_ownership_ok):
+    """CR-006: an intersect combinator joining two root-anchored filters has
+    the same unwrappable shape as the chained-filter case above."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$[?(@.a)] & $[?(@.b)]"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_validate_webhook_request_rejects_regex_match_operator(_workflow_ownership_ok):
+    """CR-005/CR-009: the '=~' regex-match operator is rejected at save time
+    to close off the CPU-exhaustion vector before it can be persisted."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$[?(@.branch=~'^feature/.*$')]"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_validate_webhook_request_accepts_literal_containing_regex_operator_substring(_workflow_ownership_ok):
+    """CR-005: a literal comparison value containing the text '=~' is not
+    the regex-match operator and must not be misflagged."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_webhook_secret", value="s3cr3t"),
+            CredentialValues(key="github_json_path_filter", value="$[?(@.branch=='feature/a=~b')]"),
+        ]
+    )
+
+    # Should not raise.
+    validate_webhook_request(request)
+
+
+def test_validate_webhook_request_rejects_non_string_json_path_filter(_workflow_ownership_ok):
+    """CR-003: a non-string filter value must be rejected with 422, not crash
+    with an unhandled TypeError from compile_filter's len() call."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_webhook_secret", value="s3cr3t"),
+            CredentialValues(key="github_json_path_filter", value=123),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+# ---------------------------------------------------------------------------
+# Code review (MR !4243) — a configured JSON path filter is only evaluated on
+# the signature-verified GitHub path, so saving one without a webhook secret
+# would silently never run; reject that combination at save time.
+# ---------------------------------------------------------------------------
+
+
+def test_validate_webhook_request_rejects_json_path_filter_without_secret(_workflow_ownership_ok):
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$.pull_request.draft"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "webhook secret" in exc_info.value.message.lower()
+
+
+def test_validate_webhook_request_rejects_json_path_filter_with_empty_secret(_workflow_ownership_ok):
+    """An empty-string secret must be treated the same as a missing one."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_webhook_secret", value=""),
+            CredentialValues(key="github_json_path_filter", value="$.pull_request.draft"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "webhook secret" in exc_info.value.message.lower()
+
+
+def test_validate_webhook_request_malformed_filter_reported_even_without_secret(_workflow_ownership_ok):
+    """Compile validity is reported independently of the secret requirement,
+    so a user fixing a syntax error does not first need to guess that a
+    secret is also missing."""
+    request = _webhook_request(
+        [
+            CredentialValues(key="resource_type", value="workflow"),
+            CredentialValues(key="resource_id", value="wf-1"),
+            CredentialValues(key="github_json_path_filter", value="$[?(unterminated"),
+        ]
+    )
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        validate_webhook_request(request)
+
+    assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert exc_info.value.message == "Invalid GitHub JSON path filter"

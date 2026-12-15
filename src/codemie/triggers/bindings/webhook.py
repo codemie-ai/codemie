@@ -68,6 +68,7 @@ class WebhookService:
     # GitHub webhook security (signature-based verification)
     GITHUB_WEBHOOK_SECRET = "github_webhook_secret"
     GITHUB_EVENT_FILTER = "github_event_filter"
+    GITHUB_JSON_PATH_FILTER = "github_json_path_filter"
     GITHUB_REQUIRE_SHA256 = "github_require_sha256"
 
     # GitLab webhook security (plaintext token verification)
@@ -274,10 +275,10 @@ class WebhookService:
         Returns:
             True if the request should be dispatched to the resource handler.
             False if the request authenticated but was filtered out and must be
-            ACKed with 200 without invoking the resource handler (currently only
-            reached by the GitLab MR-action filter). Providers such as GitLab
-            auto-deactivate webhook endpoints after repeated non-2xx responses,
-            so filtered events must not surface as 4xx.
+            ACKed with 200 without invoking the resource handler — reached by the
+            GitLab MR-action filter and the GitHub JSON-path filter. Providers such
+            as GitLab auto-deactivate webhook endpoints after repeated non-2xx
+            responses, so filtered events must not surface as 4xx.
 
         Raises:
             HTTPException: On authentication failure (401 for token/signature
@@ -315,14 +316,19 @@ class WebhookService:
     def _verify_github_signature(
         cls, request: Request, setting, raw_payload: bytes, webhook_id: str, github_secret: str
     ) -> bool:
-        """Verify GitHub webhook signature and event type.
+        """Verify GitHub webhook signature, then apply the event-type and JSON-path filters.
 
         Returns:
-            True when the signature is valid and the event passes the filter
-            — the request should be dispatched to the resource handler.
+            True — signature valid and the JSON-path filter passes (or is
+            unconfigured) — dispatch to the resource handler.
+            False — signature valid but the JSON-path filter did not match, or
+            could not be evaluated (oversized payload, broken expression). This
+            is an authenticated filter-out: the caller ACKs with 200 without
+            invoking the resource handler.
 
         Raises:
-            HTTPException: If signature verification fails.
+            HTTPException: 401 for signature verification failure, 400 when the
+            event type is not in the configured event filter (unchanged behavior).
         """
         try:
             require_sha256 = setting.credential(cls.GITHUB_REQUIRE_SHA256)
@@ -337,6 +343,30 @@ class WebhookService:
             if event_filter:
                 allowed_events = [e.strip() for e in event_filter.split(',') if e.strip()]
                 GitHubWebhookSecurity.validate_event_type(request, allowed_events)
+
+            json_path_filter = setting.credential(cls.GITHUB_JSON_PATH_FILTER)
+            if json_path_filter:
+                matched, error_cause = GitHubWebhookSecurity.apply_json_path_filter(raw_payload, json_path_filter)
+                if not matched:
+                    logger.info(
+                        "GitHub JSON path filter did not match for WebhookID '%s' (cause: %s). "
+                        "Acknowledging with 200 without invoking resource.",
+                        webhook_id,
+                        error_cause or "no_match",
+                    )
+                    cls._send_verification_metric(
+                        webhook_id,
+                        setting,
+                        success=True,
+                        verification_method="github_signature",
+                        additional_attributes={
+                            "error_cause": f"github_json_path_filter_{error_cause}"
+                            if error_cause
+                            else "github_json_path_filter_no_match",
+                            "json_path_filter": json_path_filter,
+                        },
+                    )
+                    return False
 
             github_metadata = GitHubWebhookSecurity.extract_github_metadata(request)
             logger.info(

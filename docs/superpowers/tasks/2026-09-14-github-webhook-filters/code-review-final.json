@@ -1,0 +1,58 @@
+{
+  "decision": "request-changes",
+  "rationale": "A decision_needed gap: the new validation tightening (regex-operator ban, AST allowlist, root-filter-chain shape) has no migration/audit path for github_json_path_filter values already persisted under the prior MR (!4243), so an existing customer's webhook can silently fail-closed after this ships (CR-001); a patch-level test gap leaves the event-filter monitoring metric unasserted while its sibling json-path-filter metric is tested (CR-002). 8 candidates were verified against the real code and dismissed as noise: the dict-payload size-guard gap is unreachable (no caller ever passes a dict), per-delivery recompilation, a dead combinator-classification branch, the secret-required-with-filter rule (confirmed consistent with this system's existing full-replace credential-update semantics), a docs omission, vars(node) AST-walk fragility, unbounded error_cause cardinality, and duplicate-credential-key resolution order (validator and evaluation-time credential() both resolve first-match identically). No lens failed and the standards audit (commit-format, code-quality, security) is clean with no coverage gap, but the open decision_needed caps confidence at low.",
+  "confidence": "low",
+  "risk_flags": ["breaking-change"],
+  "business_review": [
+    {"kind": "story-ac", "item": "A webhook Settings row can store an optional github_json_path_filter expression alongside github_event_filter", "status": "partial", "notes": "GITHUB_JSON_PATH_FILTER credential added; validator additionally requires github_webhook_secret present in the same save request — verified consistent with existing full-replace credential-update semantics, not a defect"},
+    {"kind": "story-ac", "item": "On webhook receipt, evaluate github_json_path_filter before dispatch; non-match returns 2xx, no execution", "status": "pass", "notes": "webhook.py checks apply_json_path_filter and returns False before dispatch; covered by test_github_webhook_json_path_filter_no_match_acks_200"},
+    {"kind": "story-ac", "item": "Match semantics are existence-based (false/0/empty/null still match; only absent path is non-match)", "status": "pass", "notes": "len(matches) > 0 semantics; covered by test_evaluate_filter_bare_path_matches_false_value"},
+    {"kind": "story-ac", "item": "If github_event_filter is also set, both filters must pass (AND) to dispatch", "status": "pass", "notes": "both evaluated sequentially, False on either mismatch; covered by test_github_webhook_both_filters_and_semantics"},
+    {"kind": "story-ac", "item": "If neither filter is set, behavior is unchanged from today", "status": "pass", "notes": "validate_event_type and apply_json_path_filter both short-circuit True when unconfigured"},
+    {"kind": "story-ac", "item": "An invalid github_json_path_filter expression is rejected at settings-save time with 4xx; never persisted", "status": "pass", "notes": "settings_request_validator catches ValueError from compile_filter and raises 422 before persistence"},
+    {"kind": "story-ac", "item": "A malformed body or a legitimate no-match is filtered-out (2xx), never 4xx/5xx", "status": "pass", "notes": "_parse_body never raises; evaluate_filter_with_cause never raises"},
+    {"kind": "story-ac", "item": "The existing GitHub header event-type filter's filtered-out path also returns 2xx instead of 400", "status": "pass", "notes": "validate_event_type no longer raises; webhook.py converts False into a 2xx ack"},
+    {"kind": "story-ac", "item": "Filtered-out events are distinguishable from auth failures in webhook monitoring metrics", "status": "pass", "notes": "filter-outs use success=True with distinct error_cause values vs. success=False for signature failure; see CR-002 for a test gap on one branch"},
+    {"kind": "story-ac", "item": "docs/webhook-configuration.md documents the new field, its syntax, and interaction with github_event_filter", "status": "pass", "notes": "new section added; the secret-required save-time rule is not documented there but this is below the blocking floor"},
+    {"kind": "story-ac", "item": "Existing GitLab filtering and GitHub signature verification behavior are unaffected", "status": "pass", "notes": "gitlab_webhook_security.py untouched; signature-verification block unchanged, only filter logic extended after it"},
+    {"kind": "spec", "item": "Root-anchored filter predicates must be wrapped in [body]; other shapes stay unwrapped, detected structurally via AST", "status": "pass", "notes": "needs_root_wrap/_root_filter_chain_shape classify by AST node type; covered by regression tests"},
+    {"kind": "spec", "item": "evaluate_filter must always operate on copy.deepcopy(body), never the live parsed object", "status": "pass", "notes": "deep-copies before parsed_expr.find(); covered by mutation-regression tests"},
+    {"kind": "spec", "item": "Docs must call out the array-field vs. object-field filter-syntax distinction", "status": "pass", "notes": "doc diff adds the exact distinction with both examples"},
+    {"kind": "spec", "item": "New GitHub payload fixtures must reflect real/verified GitHub delivery shapes", "status": "na", "notes": "no fixture/conftest.py changes in this diff's changed files; could not be audited"},
+    {"kind": "spec", "item": "Non-Goal: no codemie-ui changes", "status": "pass", "notes": "diff contains no frontend files"},
+    {"kind": "spec", "item": "Non-Goal: no GitLab wiring for the new shared filter utility", "status": "pass", "notes": "gitlab_webhook_security.py not present in the diff"},
+    {"kind": "spec", "item": "Non-Goal: no change to signature verification, rate limiting, or legacy/no-security branches", "status": "pass", "notes": "diff only adds a filter branch after existing signature verification"},
+    {"kind": "spec", "item": "Non-Goal: no Alembic migration — new field is a JSONB credential_values key", "status": "pass", "notes": "no migration file in the diff; GITHUB_JSON_PATH_FILTER is just a new credential key"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "All 14 commit subjects in range use 'EPMCDME-13797: Description'; the one lockfile-only 'update lock file' commit has no code change and is not a blocking violation."},
+    {"kind": "code-quality", "status": "pass", "notes": "New filter logic extracted into its own module per Module Cohesion guidance; webhook.py and settings_request_validator.py growth is each file's core responsibility, not an unrelated concern appended; modern type hints used throughout."},
+    {"kind": "security", "status": "pass", "notes": "No secrets logged; regex operator and jsonpath-ng.ext extensions rejected at compile time via AST allowlist to block CPU-exhaustion vectors; payload-size and expression-length bounds cap evaluation cost; strict UTF-8 decode with fail-closed fallback to no-match."}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/settings/settings_request_validator.py",
+      "line": 315,
+      "title": "No migration path for filters invalidated by new validation rules",
+      "problem": "This change tightens github_json_path_filter validation (regex-operator ban, AST node allowlist, root-filter-chain shape check) at compile_filter, but validate_github_json_path_filter only runs on an incoming save/update request — nothing re-validates a github_json_path_filter value already persisted under the prior MR (!4243).",
+      "impact": "A webhook configured before this change with an expression that is now disallowed (e.g. using '=~' or a set combinator) will fail-closed at every delivery (compile_error) with only a log line visible to an admin, silently stopping a workflow that previously fired correctly.",
+      "recommendation": "Decide and implement a remediation strategy — e.g. a startup/maintenance sweep that calls compile_filter against every persisted github_json_path_filter and surfaces the ones that now fail, so admins are not left to discover this via silent non-delivery."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/triggers/bindings/webhook.py",
+      "line": 322,
+      "title": "No test asserts the event-filter monitoring metric",
+      "problem": "The event-type filter's no-match branch sends a _send_verification_metric call tagging additional_attributes with error_cause='github_event_filter_no_match' and event_filter=<value>, but no test in the suite patches or inspects this call's content — every existing test on this branch only checks response.message and that dispatch was skipped.",
+      "impact": "If this error_cause string is changed, mistyped, or the metric call on this branch is dropped or altered in a future change, monitoring that distinguishes a benign event-filter-out from other causes would silently misreport, with no test failure to catch it — in contrast to the sibling json-path-filter branch, which is asserted.",
+      "recommendation": "Add a test, mirroring test_github_webhook_json_path_filter_compile_error_tagged_distinctly's pattern, that asserts additional_attributes == {\"error_cause\": \"github_event_filter_no_match\", \"event_filter\": <value>} on the metric call from this branch."
+    }
+  ]
+}

@@ -325,6 +325,56 @@ def validate_webhook_request(request: SettingRequest) -> None:
     if resource_type == "datasource" and datasource is not None:
         validate_datasource_type_for_webhook(datasource)
 
+    validate_github_json_path_filter(request)
+
+
+def validate_github_json_path_filter(request: SettingRequest) -> None:
+    """
+    Reject a malformed `github_json_path_filter` expression before it is persisted,
+    and require a `github_webhook_secret` alongside it.
+
+    Args:
+        request: The setting request
+
+    Raises:
+        ExtendedHTTPException: 422 if a configured expression fails to compile, or if
+            a filter is configured without a webhook secret
+    """
+    from codemie.triggers.bindings.webhook_json_path_filter import compile_filter
+
+    expression = next((c.value for c in request.credential_values if c.key == "github_json_path_filter"), None)
+    if not expression:
+        return
+
+    try:
+        compile_filter(expression)
+    except ValueError as e:
+        raise ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message="Invalid GitHub JSON path filter",
+            details=str(e),
+            help="Provide a valid jsonpath-ng expression, e.g. $.pull_request.draft or $[?(@.action=='opened')].",
+        ) from e
+
+    # The JSON-path filter is only read on the signature-verified GitHub path
+    # (WebhookService._verify_github_signature); without a secret configured, the
+    # request falls through to the no-security path, which never looks at the
+    # filter, so a saved filter would silently never run and every delivery would
+    # dispatch unfiltered. Rejecting the combination at save time, rather than
+    # applying the filter on the unsigned path too, keeps "filtered" meaning
+    # "authenticated and evaluated" — an unsigned request has no guarantee the
+    # payload the filter sees is the one GitHub actually sent.
+    secret = next((c.value for c in request.credential_values if c.key == "github_webhook_secret"), None)
+    if not secret:
+        raise ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message="GitHub JSON path filter requires a webhook secret",
+            details="The GitHub JSON path filter is only evaluated on the signature-verified "
+            "path; without 'github_webhook_secret' configured, the filter would never run and "
+            "every delivery would dispatch unfiltered.",
+            help="Configure a GitHub webhook secret alongside the JSON path filter, or clear the filter.",
+        )
+
 
 TEAMS_BOT_INTEGRATION_FEATURE = "teamsBotIntegration"
 

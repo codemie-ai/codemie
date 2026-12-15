@@ -127,6 +127,39 @@ async def test_invoke_webhook_logic_handle_workflow(mock_request, mock_backgroun
             assert response.message == WebhookService.WEBHOOK_INVOKED_SUCCESSFULLY
 
 
+@pytest.mark.asyncio
+async def test_filtered_github_event_does_not_invoke_workflow(mock_request, mock_background_tasks):
+    """A filtered-out event (verify_security_header returns False) must ACK 200
+    without ever scheduling the resource handler — no workflow invocation task."""
+    webhook_id = "test_webhook"
+    setting = MagicMock()
+    setting.credential.side_effect = lambda key: {
+        "webhook_id": webhook_id,
+        WebhookService.SECURE_HEADER_NAME: None,
+        WebhookService.SECURE_HEADER_VALUE: None,
+        WebhookService.GITHUB_WEBHOOK_SECRET: None,
+        WebhookService.RESOURCE_TYPE: ResourceType.WORKFLOW.value,
+        WebhookService.RESOURCE_ID: "workflow_id",
+        WebhookService.IS_ENABLED: True,
+    }.get(key)
+    setting.project_name = "test_project"
+    setting.user_id = "test_user"
+    setting.alias = "test_alias"
+
+    with patch.object(SettingsService, 'retrieve_setting', return_value=setting):
+        with patch.object(WebhookService, 'verify_security_header', return_value=False):
+            with patch('codemie.triggers.bindings.webhook.invoke_workflow') as mock_invoke_workflow:
+                with patch.object(WebhookService, 'handle_workflow') as mock_handle_workflow:
+                    response = WebhookService.invoke_webhook_logic(
+                        mock_request, webhook_id, mock_background_tasks, b'{}'
+                    )
+
+                    assert response.message == WebhookService.WEBHOOK_EVENT_FILTERED
+                    mock_handle_workflow.assert_not_called()
+                    mock_invoke_workflow.assert_not_called()
+                    mock_background_tasks.add_task.assert_not_called()
+
+
 @pytest.fixture
 def datasource_fixture():
     from codemie.rest_api.models.index import IndexInfo

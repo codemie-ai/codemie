@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Add reusable JSON-path based webhook event filtering for GitHub triggers, extending the existing GitLab-style provider-specific event filter pattern.",
+  "generated": "2026-09-14T12:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches GitHubWebhookSecurity's filter logic, the webhook.py dispatch composition, a new shared/provider-agnostic filter-evaluation utility implied by the design constraint, and a new settings-save-time validation hook in SettingsService — 4 components across the security/dispatch and settings/persistence layers, with a genuinely new abstraction (generic path evaluator), comparable to the L-band 'Add Provider with Configuration UI' precedent (Provider + CLI + Config + Registry) rather than the XL cloud-integration precedent, which spans a true full stack plus a new external system." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are extensive and well-specified (13 ACs), but core design decisions remain open per the technical analysis: how to reconcile the ticket's 'provider-agnostic' constraint with the codebase's currently provider-specific filter pattern, whether to also fix the existing GitHub header-filter's non-conforming 400-response behavior, and how backend work here aligns with the UI-facing ACs that likely live in the separate codemie-ui repository not visible to this analysis." },
+    { "dimension": "technical_risk", "reason": "Auto-bump per the security-gap rule: the closest existing pattern (GitLabWebhookSecurity's apply_mr_action_filter, a closed-set string allowlist) does not cover the security-sensitive aspect of this work — safely validating and evaluating arbitrary user-supplied JSON path expressions against untrusted webhook bodies. No real JSONPath engine exists in the codebase or as a direct dependency today (only dot-notation prior art, only transitive JSONPath-family packages), so this introduces new dependency/supply-chain surface plus a new validation mechanism, echoing the prior EPMCDME-8384 defect class where a body-shape assumption silently passed all synthetic tests." },
+    { "dimension": "file_change_estimate", "reason": "Estimated ~7-9 modified files (github_webhook_security.py, webhook.py, settings.py, docs/webhook-configuration.md, pyproject.toml/poetry.lock, several existing test files) plus 2-4 new files (a shared filter-evaluation utility, new JSON-path test module, possibly new fixtures) across 3+ directories (triggers/bindings, service/settings, tests/triggers/bindings, docs)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to XL: closest existing precedent (GitLab's flat MR-action allowlist) does not cover safe validation/evaluation of arbitrary user-supplied JSON path expressions against untrusted webhook bodies, and no JSONPath engine is a direct dependency today."
+  ],
+  "split_recommendation": null
+}
