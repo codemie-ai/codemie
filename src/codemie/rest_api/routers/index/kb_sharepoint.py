@@ -23,7 +23,6 @@ from fastapi import APIRouter, BackgroundTasks, status
 from starlette.requests import Request
 
 from codemie.configs import logger
-from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import (
     BaseResponse,
@@ -47,7 +46,6 @@ from codemie.rest_api.models.index import (
     UpdateKnowledgeBaseSharePointRequest,
     KnowledgeBaseIndexInfo,
 )
-from codemie.rest_api.routers.utils import raise_forbidden
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.settings import Settings, SharePointCredentials
 from codemie.service.settings.base_settings import SearchFields
@@ -64,8 +62,6 @@ from codemie.rest_api.routers.index._common import (
     _index_unique_check,
     _kb_demo_user_check,
     _validate_project_change,
-    validate_sharepoint_token_scope,
-    validate_sharing_fields_change,
 )
 
 
@@ -97,7 +93,6 @@ def index_knowledge_base_sharepoint(
     _kb_demo_user_check(user)
 
     auth_type = request.auth_type or "integration"
-    read_only = bool(request.read_only)  # omitted means full access, as before the flag existed
     if auth_type in ("oauth_codemie", "oauth_custom"):
         if not request.access_token:
             raise ExtendedHTTPException(
@@ -106,7 +101,6 @@ def index_knowledge_base_sharepoint(
                 details="access_token is required when auth_type is 'oauth_codemie' or 'oauth_custom'",
                 help=INVALID_INPUT_PARAMETERS_HELP,
             )
-        validate_sharepoint_token_scope(request.access_token, read_only)
         sharepoint_creds = SharePointCredentials(
             auth_type="oauth",
             access_token=request.access_token,
@@ -152,8 +146,6 @@ def index_knowledge_base_sharepoint(
             auth_type=auth_type,
             oauth_client_id=request.oauth_client_id,
             oauth_tenant_id=request.oauth_tenant_id,
-            read_only=read_only,
-            read_only_verified=auth_type in ("oauth_codemie", "oauth_custom") and read_only,
         ),
         setting_id=request.setting_id,
         request_uuid=raw_request.state.uuid,
@@ -170,7 +162,6 @@ def _get_sharepoint_creds_for_reindex(
     request: UpdateKnowledgeBaseSharePointRequest,
     user: User,
     kb_index: KnowledgeBaseIndexInfo,
-    effective_read_only: bool = True,
 ) -> tuple[SharePointCredentials, str]:
     """Resolve SharePoint credentials and effective auth type for reindex."""
     stored_auth_type = kb_index.sharepoint.auth_type or "integration"
@@ -183,7 +174,6 @@ def _get_sharepoint_creds_for_reindex(
                 details="access_token is required when auth_type is 'oauth_codemie' or 'oauth_custom'",
                 help=INVALID_INPUT_PARAMETERS_HELP,
             )
-        validate_sharepoint_token_scope(request.access_token, effective_read_only)
         creds = SharePointCredentials(
             auth_type="oauth",
             access_token=request.access_token,
@@ -204,7 +194,6 @@ def _create_sharepoint_processor_for_reindex(  # noqa: PLR0913  # existing helpe
     kb_index: KnowledgeBaseIndexInfo,
     credentials: SharePointCredentials,
     effective_auth_type: str,
-    effective_read_only: bool,
     cron_expression_provided: bool,
     request_uuid: str,
     run_token: str | None = None,
@@ -248,11 +237,6 @@ def _create_sharepoint_processor_for_reindex(  # noqa: PLR0913  # existing helpe
             oauth_tenant_id=(
                 request.oauth_tenant_id if request.oauth_tenant_id is not None else kb_index.sharepoint.oauth_tenant_id
             ),
-            read_only=effective_read_only,
-            # The token in this request passed the scope check before the processor was built
-            read_only_verified=bool(request.access_token)
-            and effective_auth_type in ("oauth_codemie", "oauth_custom")
-            and effective_read_only,
         ),
         setting_id=request.setting_id if request.setting_id is not None else kb_index.setting_id,
         index_info=kb_index,
@@ -375,10 +359,7 @@ def _raise_precheck_failed(details: str) -> NoReturn:
 
 
 def _recovery_precheck(
-    request: UpdateKnowledgeBaseSharePointRequest,
-    user: User,
-    kb_index: KnowledgeBaseIndexInfo,
-    effective_read_only: bool,
+    request: UpdateKnowledgeBaseSharePointRequest, user: User, kb_index: KnowledgeBaseIndexInfo
 ) -> tuple[SharePointCredentials | None, str, str | None]:
     """Run the connection check with the merged stored and requested values.
 
@@ -396,9 +377,7 @@ def _recovery_precheck(
                 effective_auth_type,
                 build_sharepoint_auth_message(site_url, SHAREPOINT_TOKEN_MISSING_CAUSE, oauth=True),
             )
-        credentials, effective_auth_type = _get_sharepoint_creds_for_reindex(
-            request, user, kb_index, effective_read_only
-        )
+        credentials, effective_auth_type = _get_sharepoint_creds_for_reindex(request, user, kb_index)
         SharePointDatasourceProcessor.check_sharepoint_connection(
             credentials=credentials,
             site_url=site_url,
@@ -416,13 +395,12 @@ def _recovery_precheck(
     return credentials, effective_auth_type, None
 
 
-def _restart_fetch_after_recovery_save(  # noqa: PLR0913  # effective_read_only joins the existing arguments
+def _restart_fetch_after_recovery_save(
     request: UpdateKnowledgeBaseSharePointRequest,
     user: User,
     kb_index: KnowledgeBaseIndexInfo,
     credentials: SharePointCredentials,
     effective_auth_type: str,
-    effective_read_only: bool,
     raw_request: Request,
     background_tasks: BackgroundTasks,
 ) -> BaseResponse:
@@ -435,7 +413,6 @@ def _restart_fetch_after_recovery_save(  # noqa: PLR0913  # effective_read_only 
         kb_index,
         credentials,
         effective_auth_type,
-        effective_read_only,
         False,
         raw_request.state.uuid,
         run_token=run_token,
@@ -461,7 +438,6 @@ def _update_sharepoint_index_config(
         auth_type=request.auth_type,
         oauth_client_id=request.oauth_client_id,
         oauth_tenant_id=request.oauth_tenant_id,
-        read_only=request.read_only,
         reset_error=False,
         setting_id=request.setting_id,
         embeddings_model=request.embedding_model,
@@ -470,9 +446,9 @@ def _update_sharepoint_index_config(
     )
 
 
-def _run_recovery_precheck(request, user, kb_index, effective_read_only: bool) -> tuple:
+def _run_recovery_precheck(request, user, kb_index) -> tuple:
     """Run the recovery pre-check. Details the user must fix mark the row Error; the save gets a 422."""
-    credentials, auth_type, error_text = _recovery_precheck(request, user, kb_index, effective_read_only)
+    credentials, auth_type, error_text = _recovery_precheck(request, user, kb_index)
     if error_text is None:
         return credentials, auth_type
     if IndexInfo.rotate_run_token(kb_index.id, error_text=error_text, unchanged_row=kb_index) is None:
@@ -491,40 +467,6 @@ def _update_sharepoint_scheduler(request, user, kb_index) -> None:
         )
         return
     _update_datasource_scheduler(user.id, kb_index, request.cron_expression, timezone=request.timezone)
-
-
-def _validate_read_only_update(
-    request: UpdateKnowledgeBaseSharePointRequest, kb_index: KnowledgeBaseIndexInfo, full_reindex: bool = False
-) -> bool:
-    """Reconcile the read_only flag with the token sent on update; return the effective flag.
-
-    Changing the flag on OAuth auth needs a fresh token, applied by a reindex (a plain save does not store it),
-    and any OAuth token sent is checked against it.
-    """
-    stored_read_only = kb_index.sharepoint.read_only if kb_index.sharepoint else False
-    effective_read_only = request.read_only if request.read_only is not None else stored_read_only
-    stored_auth_type = kb_index.sharepoint.auth_type if kb_index.sharepoint else "integration"
-    effective_auth_type = request.auth_type if request.auth_type is not None else stored_auth_type
-    if effective_auth_type not in ("oauth_codemie", "oauth_custom"):
-        return effective_read_only
-
-    if request.read_only is not None and request.read_only != stored_read_only and not request.access_token:
-        raise ExtendedHTTPException(
-            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
-            details="Changing read-only access needs a new Microsoft sign-in. Re-authenticate, then save.",
-            help=INVALID_INPUT_PARAMETERS_HELP,
-        )
-    if request.read_only is not None and request.read_only != stored_read_only and not full_reindex:
-        raise ExtendedHTTPException(
-            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
-            details="Changing read-only access is applied by Save & Reindex, which installs the new Microsoft sign-in.",
-            help=INVALID_INPUT_PARAMETERS_HELP,
-        )
-    if request.access_token:
-        validate_sharepoint_token_scope(request.access_token, effective_read_only)
-    return effective_read_only
 
 
 @router.put("/index/knowledge_base/sharepoint", status_code=status.HTTP_200_OK, response_model=BaseResponse)
@@ -552,38 +494,13 @@ def update_knowledge_base_sharepoint(
 
     kb_index = kb_search_results[0]
 
-    if not Ability(user).can(Action.WRITE, kb_index):
-        raise_forbidden("update")
-
-    validate_sharing_fields_change(
-        user,
-        kb_index,
-        read_only=request.read_only,
-        project_space_visible=request.project_space_visible,
-        new_project_name=request.new_project_name,
-    )
     _validate_project_change(request.new_project_name, request.project_name, request.name, user)
-    effective_read_only = _validate_read_only_update(request, kb_index, full_reindex)
-
-    # Resolve and validate reindex credentials before persisting anything, so a 422 leaves no partial update.
-    reindex_creds: tuple[SharePointCredentials, str] | None = None
-    if full_reindex:
-        if kb_index.sharepoint is None:
-            raise ExtendedHTTPException(
-                code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
-                details=(
-                    "SharePoint configuration not found for this datasource. Provide all required fields explicitly."
-                ),
-                help=INVALID_INPUT_PARAMETERS_HELP,
-            )
-        reindex_creds = _get_sharepoint_creds_for_reindex(request, user, kb_index, effective_read_only)
 
     recovery_credentials = None
     recovery_auth_type = ""
     is_recovery = not full_reindex and _detect_recovery_save(request, user, kb_index)
     if is_recovery:
-        recovery_credentials, recovery_auth_type = _run_recovery_precheck(request, user, kb_index, effective_read_only)
+        recovery_credentials, recovery_auth_type = _run_recovery_precheck(request, user, kb_index)
 
     # A plain save writes config only: a concurrent fetch sweep or rotation owns the run state
     # (Fetching/Error, text, stored OAuth token). The reindex and recovery paths reset it next.
@@ -596,18 +513,19 @@ def update_knowledge_base_sharepoint(
             _update_sharepoint_scheduler(request, user, kb_index)
         if is_recovery:
             return _restart_fetch_after_recovery_save(
-                request,
-                user,
-                kb_index,
-                recovery_credentials,
-                recovery_auth_type,
-                effective_read_only,
-                raw_request,
-                background_tasks,
+                request, user, kb_index, recovery_credentials, recovery_auth_type, raw_request, background_tasks
             )
         return BaseResponse(message=EDIT_SUCCESSFUL)
 
-    credentials, effective_auth_type = reindex_creds
+    if kb_index.sharepoint is None:
+        raise ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
+            details="SharePoint configuration not found for this datasource. Provide all required fields explicitly.",
+            help=INVALID_INPUT_PARAMETERS_HELP,
+        )
+
+    credentials, effective_auth_type = _get_sharepoint_creds_for_reindex(request, user, kb_index)
     # Rotate only once every check has passed, so a rejected request leaves the running job alone
     run_token = IndexInfo.rotate_run_token(kb_index.id)
     datasource_processor = _create_sharepoint_processor_for_reindex(
@@ -616,7 +534,6 @@ def update_knowledge_base_sharepoint(
         kb_index,
         credentials,
         effective_auth_type,
-        effective_read_only,
         cron_expression_provided,
         raw_request.state.uuid,
         run_token=run_token,

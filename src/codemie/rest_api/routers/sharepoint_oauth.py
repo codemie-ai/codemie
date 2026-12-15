@@ -51,9 +51,6 @@ def _require_pkce_enabled() -> None:
 class InitiatePKCERequest(BaseModel):
     client_id: Optional[str] = None
     tenant_id: Optional[str] = None
-    read_only: bool = (
-        False  # True asks for read-only scopes (data sources). Omitted keeps the integration's write scopes.
-    )
 
 
 @router.post("/initiate")
@@ -62,7 +59,7 @@ async def initiate_pkce(
     user: User = Depends(authenticate),
 ) -> JSONResponse:
     _require_pkce_enabled()
-    result = _pkce_service.initiate(user.id, request.client_id, request.tenant_id, request.read_only)
+    result = await _pkce_service.initiate(user.id, request.client_id, request.tenant_id)
     return JSONResponse(content=result)
 
 
@@ -141,9 +138,6 @@ def _sanitize_device_error(error: str) -> str:
 class InitiateDeviceCodeRequest(BaseModel):
     client_id: Optional[str] = None
     tenant_id: Optional[str] = None
-    read_only: bool = (
-        False  # True asks for read-only scopes (data sources). Omitted keeps the integration's write scopes.
-    )
 
 
 class PollDeviceCodeRequest(BaseModel):
@@ -170,7 +164,7 @@ async def initiate_device_code(
                 _device_url(request.tenant_id),
                 data={
                     "client_id": effective_client_id,
-                    "scope": config.get_sharepoint_signin_scopes(request.read_only),
+                    "scope": config.SHAREPOINT_OAUTH_SCOPES,
                 },
             )
             response.raise_for_status()

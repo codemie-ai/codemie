@@ -41,7 +41,6 @@ class SharePointSpec(DatasourceSpec):
     auth_type: Literal["integration", "oauth_codemie", "oauth_custom"] | None = None
     oauth_client_id: str | None = None
     oauth_tenant_id: str | None = None
-    read_only: bool | None = None
     embedding_model: str | None = None
 
 
@@ -64,8 +63,6 @@ class SharePointExporter:
             auth_type=sp.auth_type,
             oauth_client_id=sp.oauth_client_id,
             oauth_tenant_id=sp.oauth_tenant_id,
-            # With integration auth the flag is declared but not enforced, so it is not exported as a guarantee.
-            read_only=None if sp.auth_type == "integration" else sp.read_only,
             embedding_model=index.embeddings_model,
         )
 

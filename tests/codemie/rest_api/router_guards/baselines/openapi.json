@@ -16131,17 +16131,6 @@
             "default": false,
             "title": "Project Space Visible"
           },
-          "read_only": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Read Only"
-          },
           "setting_id": {
             "anyOf": [
               {
@@ -16438,11 +16427,6 @@
             ],
             "title": "Client Id"
           },
-          "read_only": {
-            "default": false,
-            "title": "Read Only",
-            "type": "boolean"
-          },
           "tenant_id": {
             "anyOf": [
               {
@@ -16538,11 +16522,6 @@
               }
             ],
             "title": "Client Id"
-          },
-          "read_only": {
-            "default": false,
-            "title": "Read Only",
-            "type": "boolean"
           },
           "tenant_id": {
             "anyOf": [
@@ -35343,17 +35322,6 @@
               }
             ],
             "title": "Project Space Visible"
-          },
-          "read_only": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Read Only"
           },
           "setting_id": {
             "anyOf": [

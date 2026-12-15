@@ -91,19 +91,14 @@ def env():
     with (
         patch(f"{MODULE}.KnowledgeBaseIndexInfo.filter_by_project_and_repo", return_value=[kb]),
         patch(f"{MODULE}._validate_project_change"),
-        # The route now needs WRITE ability on the data source; these mocks are not Owned rows
-        patch(f"{MODULE}.Ability") as ability,
         patch(f"{MODULE}._update_datasource_scheduler") as scheduler,
         patch(f"{MODULE}.SettingsService") as settings,
         patch(f"{MODULE}.IndexInfo") as index_info,
         patch(f"{MODULE}.SharePointDatasourceProcessor") as processor,
     ):
-        ability.return_value.can.return_value = True
         index_info.rotate_run_token.return_value = "new-token"
         settings.retrieve_setting.return_value = MagicMock(update_date=STARTED - timedelta(hours=1))
-        yield MagicMock(
-            kb=kb, ability=ability, scheduler=scheduler, settings=settings, index_info=index_info, processor=processor
-        )
+        yield MagicMock(kb=kb, scheduler=scheduler, settings=settings, index_info=index_info, processor=processor)
 
 
 def _put(client, headers, body, **params):
@@ -184,49 +179,12 @@ def test_oauth_recovery_site_lookup_401_is_422_with_typed_text(client, headers, 
     text = "Cannot sign in to SharePoint site x because the Microsoft sign-in token is missing. Save & Reindex."
     env.processor.check_sharepoint_connection.side_effect = SharePointAuthException(text)
 
-    # "tok" is not a JWT, so the read-only scope check (covered in test_kb_sharepoint.py) is out of scope here
-    with patch(f"{MODULE}._parse_jwt_exp", return_value=1), patch(f"{MODULE}.validate_sharepoint_token_scope"):
+    with patch(f"{MODULE}._parse_jwt_exp", return_value=1):
         response = _put(client, headers, {"access_token": "tok"})
 
     assert response.status_code == 422
     assert response.json()["error"]["details"] == text
     env.index_info.rotate_run_token.assert_called_once_with("idx-1", error_text=text, unchanged_row=env.kb)
-    env.kb.update_index.assert_not_called()
-
-
-def _jwt(scp: str) -> str:
-    import base64
-    import json
-
-    def part(data: dict) -> str:
-        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-
-    return f"{part({'alg': 'none'})}.{part({'scp': scp})}.sig"
-
-
-def test_outsider_is_rejected_before_the_recovery_precheck_touches_the_row(client, headers, env):
-    """A stuck-Fetching row must not be marked Error, nor have its run token rotated, by a caller without WRITE."""
-    env.ability.return_value.can.return_value = False
-
-    response = _put(client, headers, _site_change())
-
-    assert response.status_code == 403
-    env.processor.check_sharepoint_connection.assert_not_called()
-    env.index_info.rotate_run_token.assert_not_called()
-    env.kb.update_index.assert_not_called()
-
-
-def test_write_scope_token_is_rejected_before_the_recovery_precheck_touches_the_row(client, headers, env):
-    env.kb.sharepoint = SharePointIndexInfo(
-        site_url=SITE, auth_type="oauth_codemie", read_only=True, read_only_verified=True
-    )
-
-    response = _put(client, headers, {"access_token": _jwt("Sites.ReadWrite.All Files.ReadWrite.All")})
-
-    assert response.status_code == 422
-    assert "write scopes" in response.json()["error"]["details"]
-    env.processor.check_sharepoint_connection.assert_not_called()
-    env.index_info.rotate_run_token.assert_not_called()
     env.kb.update_index.assert_not_called()
 
 

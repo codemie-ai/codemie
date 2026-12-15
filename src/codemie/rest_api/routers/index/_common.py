@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import base64
-import json
 from typing import Optional
 
 from elasticsearch.exceptions import NotFoundError
@@ -236,98 +234,3 @@ def _require_full_reindex_for_embedding_model(
         ),
         help="Re-send the request with full_reindex=true to change the embedding model.",
     )
-
-
-def validate_sharing_fields_change(
-    user: User,
-    index_info: IndexInfo,
-    *,
-    read_only: bool | None,
-    project_space_visible: bool | None,
-    new_project_name: str | None,
-) -> None:
-    """Raise 403 unless owner, project admin or platform admin when a sent value differs from the stored one.
-
-    `None` means unchanged. A project move is checked against the current project's roles;
-    `_validate_project_change` still checks the target project.
-
-    Known limitation: only `read_only`, `project_space_visible` and the project are guarded. A member with
-    WRITE can still change `auth_type`, `setting_id` and the access token of a shared source, because
-    refreshing credentials is an existing member workflow. A token that does not match `read_only` is
-    still rejected by `validate_sharepoint_token_scope`.
-    """
-    stored_read_only = index_info.sharepoint.read_only if index_info.sharepoint else False
-    changes_sharing = (
-        (read_only is not None and read_only != stored_read_only)
-        or (project_space_visible is not None and project_space_visible != index_info.project_space_visible)
-        or (new_project_name is not None and new_project_name != index_info.project_name)
-    )
-    if not changes_sharing:
-        return
-    if index_info.is_owned_by(user) or index_info.is_managed_by(user) or user.is_admin:
-        return
-    raise ExtendedHTTPException(
-        code=status.HTTP_403_FORBIDDEN,
-        message=ACCESS_DENIED_MESSAGE,
-        details=(
-            "Only the owner, a project admin or a platform admin can change read_only, "
-            "project_space_visible or the project of a data source."
-        ),
-        help=CHECK_PERMISSIONS_MESSAGE,
-    )
-
-
-def _decode_jwt_claims(token: str) -> dict[str, object]:
-    """Decode a JWT payload without verifying the signature; empty dict when it cannot be decoded."""
-    try:
-        payload_b64 = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
-    except Exception:
-        return {}
-    return claims if isinstance(claims, dict) else {}
-
-
-_WRITE_SCOPE_MARKERS = ("readwrite", "manage", "fullcontrol")
-
-
-def _token_scopes(access_token: str) -> list[str]:
-    """Delegated scopes (`scp`) and application roles (`roles`) of an unverified token."""
-    claims = _decode_jwt_claims(access_token)
-    roles = claims.get("roles")
-    role_list = [str(role) for role in roles] if isinstance(roles, list) else []
-    return str(claims.get("scp") or "").split() + role_list
-
-
-def validate_sharepoint_token_scope(access_token: str, read_only: bool) -> None:
-    """Raise 422 when a read-only data source gets a token that is write-capable or whose scopes are unknown.
-
-    Write-capable means a scope containing ReadWrite, Manage or FullControl (case-insensitive).
-
-    This is a sanity check, not a security boundary: the token signature is not verified and a write
-    scope with any other name passes. Microsoft's consent screen and the app registration decide what
-    the token can really do.
-    """
-    if not read_only:
-        return
-    scopes = _token_scopes(access_token)
-    if not scopes:
-        raise ExtendedHTTPException(
-            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
-            details=(
-                "The data source is read-only but the scopes of the access token cannot be determined. "
-                "Sign in again with read-only access or set read_only to false."
-            ),
-            help=INVALID_INPUT_PARAMETERS_HELP,
-        )
-    write_scopes = [scope for scope in scopes if any(marker in scope.lower() for marker in _WRITE_SCOPE_MARKERS)]
-    if write_scopes:
-        raise ExtendedHTTPException(
-            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            message=INCORRECT_DATASOURCE_SETUP_MESSAGE,
-            details=(
-                "The data source is read-only but the access token grants write scopes "
-                f"({', '.join(write_scopes)}). Sign in again with read-only access or set read_only to false."
-            ),
-            help=INVALID_INPUT_PARAMETERS_HELP,
-        )

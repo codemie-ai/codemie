@@ -23,6 +23,11 @@ from codemie.service import sharepoint_pkce_service as sharepoint_pkce_service_m
 from codemie.service.sharepoint_pkce_service import SharePointPKCEService
 
 
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
 def _service_with_failing_redis():
     redis = MagicMock()
     redis.set.side_effect = Exception("redis down")
@@ -31,25 +36,27 @@ def _service_with_failing_redis():
     return SharePointPKCEService(redis_client=redis, encryption_service=encryption)
 
 
-def test_initiate_raises_502_on_redis_failure_outside_standalone():
+@pytest.mark.anyio
+async def test_initiate_raises_502_on_redis_failure_outside_standalone():
     """Non-Standalone: unchanged generic 502."""
     service = _service_with_failing_redis()
 
     with patch.object(sharepoint_pkce_service_module.config, "STANDALONE", False):
         with pytest.raises(ExtendedHTTPException) as exc_info:
-            service.initiate("user-1", "client-id", "tenant-id", read_only=False)
+            await service.initiate("user-1", "client-id", "tenant-id")
 
     assert exc_info.value.code == 502
     assert exc_info.value.message == "Failed to initiate authentication"
 
 
-def test_initiate_raises_503_on_redis_failure_in_standalone():
+@pytest.mark.anyio
+async def test_initiate_raises_503_on_redis_failure_in_standalone():
     """Standalone: same 503 message as its sibling handle_callback."""
     service = _service_with_failing_redis()
 
     with patch.object(sharepoint_pkce_service_module.config, "STANDALONE", True):
         with pytest.raises(ExtendedHTTPException) as exc_info:
-            service.initiate("user-1", "client-id", "tenant-id", read_only=False)
+            await service.initiate("user-1", "client-id", "tenant-id")
 
     assert exc_info.value.code == 503
     assert exc_info.value.message == "Authentication service temporarily unavailable. Please try again."
