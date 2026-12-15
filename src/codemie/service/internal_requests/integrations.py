@@ -15,16 +15,18 @@
 
 import asyncio
 import json
+from enum import StrEnum
 
 from codemie_tools.base.models import CredentialTypes
 from fastapi import Request, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from codemie.clients.postgres import get_async_session, get_session
 from codemie.configs import logger
+from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.repository.application_repository import application_repository
-from codemie.rest_api.models.settings import Settings
+from codemie.rest_api.models.settings import ProjectSetting, Settings
 from codemie.rest_api.security.user import User
 from codemie.service.activity.activity_models import (
     ActivityDomain,
@@ -39,6 +41,7 @@ from codemie.service.internal_requests.base import (
     VerifiedControlPlaneRequest,
 )
 from codemie.service.internal_requests.encryption import SealBinding, SealedFields
+from codemie.service.settings.settings import SettingsService
 from codemie.service.settings.settings_index_service import SettingsIndexService
 from codemie.service.user.user_by_id_loader import aload_user_by_id
 
@@ -60,20 +63,26 @@ class IntegrationResolveError(ExtendedHTTPException):
         super().__init__(code=code, message=message, details=details, expected=expected)
 
 
-class IntegrationNotFoundError(IntegrationResolveError):
-    event_type = IntegrationEvent.NOT_FOUND
-
-    def __init__(self) -> None:
-        super().__init__(status.HTTP_404_NOT_FOUND, "No integration matches the request", "no_integration_match")
-
-
-class UnknownPrincipalError(IntegrationResolveError):
-    """The user the caller acts for does not exist or is deactivated."""
+class IntegrationAccessDeniedError(IntegrationResolveError):
+    """The principal may not read the integrations: `details` names why, in a fixed code that quotes no value."""
 
     event_type = IntegrationEvent.DENIED
+    reason: str = "no_integration_access"
 
     def __init__(self) -> None:
-        super().__init__(status.HTTP_403_FORBIDDEN, "Access denied")
+        super().__init__(status.HTTP_403_FORBIDDEN, "Access denied", self.reason)
+
+
+class UnknownPrincipalError(IntegrationAccessDeniedError):
+    """The user the caller acts for does not exist or is deactivated."""
+
+    reason = "principal_inactive"
+
+
+class ProjectAccessDeniedError(IntegrationAccessDeniedError):
+    """The project does not exist or the principal cannot see it: one answer for both, so a name cannot be probed."""
+
+    reason = "no_project_access"
 
 
 class IntegrationResolveFailedError(IntegrationResolveError):
@@ -99,10 +108,39 @@ class CallerRun(BaseModel):
     kind: str | None = Field(default=None, max_length=64)
 
 
+class PrincipalKind(StrEnum):
+    """Whose credential made the Control Plane name the principal.
+
+    `user` and `creator` are people: the principal reads only what CodeMie lets them read. `project` and `service` are
+    CodeMie service tokens an operator configured on the Control Plane: a project's token (CP_CODEMIE_TOKEN_<PROJECT>)
+    or the deployment's one with sign-in off (CP_CODEMIE_TOKEN). Those runs act for the deployment, not for a person."""
+
+    USER = "user"
+    CREATOR = "creator"
+    PROJECT = "project"
+    SERVICE = "service"
+
+
+class ActingAs(BaseModel):
+    """Signed with the body, as every body field is (the signature covers its SHA-256)."""
+
+    kind: PrincipalKind = PrincipalKind.USER
+    # the CodeMie project the token belongs to: required for `project`, ignored otherwise
+    project: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _project_token_names_its_project(self) -> "ActingAs":
+        if self.kind == PrincipalKind.PROJECT and not self.project:
+            raise ValueError("a project token names its project")
+        return self
+
+
 class ResolveRequest(BaseModel):
     project: str = Field(min_length=1, max_length=255)
     credential_type: CredentialTypes
     run: CallerRun
+    # an older Control Plane sends none: its principal is checked as a person's
+    acting_as: ActingAs = Field(default_factory=ActingAs)
 
 
 class ResolvedIntegration(BaseModel):
@@ -124,7 +162,7 @@ class SignedResolveCall(BaseModel):
 
 
 class InternalIntegrationsService(InternalRequestServiceBase):
-    """List and seal a project's integrations for a signed Control Plane call: the Control Plane reads them all."""
+    """List and seal the project integrations the run principal can read, for a signed Control Plane call."""
 
     async def run(self, request: Request) -> list[ResolvedIntegration]:
         key_path = control_plane_verifier.key_path(request.headers, self.origin)
@@ -141,7 +179,7 @@ class InternalIntegrationsService(InternalRequestServiceBase):
         principal: User | None = None
         try:
             principal = await self._load_principal(call.application.principal_id)
-            resolved = await asyncio.to_thread(self._resolve_for, call)
+            resolved = await asyncio.to_thread(self._resolve_for, principal, call)
         except IntegrationResolveError as refusal:
             await self._record(call, refusal.event_type, principal=principal)
             raise
@@ -168,19 +206,57 @@ class InternalIntegrationsService(InternalRequestServiceBase):
             raise UnknownPrincipalError
         return lookup.user
 
-    def _resolve_for(self, call: SignedResolveCall) -> list[ResolvedIntegration]:
-        """Blocking: every stored integration of the type in the project is read, decrypted and sealed (KMS calls).
-        A project with none answers an empty list; one that does not exist is not found."""
+    def _resolve_for(self, principal: User, call: SignedResolveCall) -> list[ResolvedIntegration]:
+        """Blocking: the integrations of the type the principal can read are decrypted and sealed (KMS calls).
+        A visible project with none answers an empty list; stored ones the principal cannot read are refused."""
         request = call.request
+        exempt = self._acts_for_the_deployment(request)
+        if exempt is None or not (
+            self._project_exists(request.project) if exempt else self._can_see_project(principal, request.project)
+        ):
+            raise ProjectAccessDeniedError
         stored = Settings.get_by_project_names([request.project], credential_type=request.credential_type)
-        if not stored and not self._project_exists(request.project):
-            raise IntegrationNotFoundError
-        return [self._seal(setting, call) for setting in stored]
+        if not stored:
+            return []
+        ability = Ability(principal)
+        readable = [
+            setting
+            for setting in stored
+            if (exempt or ability.can(Action.READ, ProjectSetting(setting)))
+            and not SettingsService.is_budget_integration_hidden_from(setting, principal)
+        ]
+        if not readable:
+            raise IntegrationAccessDeniedError
+        return [self._seal(setting, call) for setting in readable]
+
+    @staticmethod
+    def _acts_for_the_deployment(request: ResolveRequest) -> bool | None:
+        """True when the run acts on a service token, so the principal's own project rights are not asked; None when a
+        project token asks for another project than its own.
+
+        Trust: only the Control Plane holds the signing key, and the kind travels in the signed body, so nobody but the
+        Control Plane can claim it. It is trusted to say which token it used, as it is trusted with the principal; the
+        tokens are an operator's configuration, not a person's sign-in. What EPMCDME-18571 closed is a person (a run's
+        starter or a schedule's creator) reading a project they are not in, and those runs still get every check.
+        A project's token is good for that project alone."""
+        acting = request.acting_as
+        if acting.kind == PrincipalKind.SERVICE:
+            return True
+        if acting.kind == PrincipalKind.PROJECT:
+            return True if acting.project == request.project else None
+        return False
 
     @staticmethod
     def _project_exists(name: str) -> bool:
         with get_session() as session:
             return application_repository.get_active_by_name(session, name) is not None
+
+    @staticmethod
+    def _can_see_project(principal: User, name: str) -> bool:
+        """The lookup ignores case, so only the exact name counts: settings are stored under it."""
+        with get_session() as session:
+            project = application_repository.get_visible_project(session, name, principal.id, principal.is_admin)
+        return project is not None and project.name == name
 
     @staticmethod
     def _seal(setting: Settings, call: SignedResolveCall) -> ResolvedIntegration:
@@ -257,5 +333,7 @@ class InternalIntegrationsService(InternalRequestServiceBase):
                 "credential_type": request.credential_type.value,
                 "run_id": request.run.id,
                 "run_kind": request.run.kind,
+                "principal_kind": request.acting_as.kind.value,
+                "principal_project": request.acting_as.project,
             },
         )

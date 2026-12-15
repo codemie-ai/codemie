@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -29,7 +29,7 @@ from codemie.service.internal_requests.encryption import ApplicationKeyCrypto, S
 from codemie.service.encryption.base_encryption_service import Base64EncryptionService
 from codemie.service.internal_requests import integrations as integration
 from codemie.service.settings.base_settings import BaseSettingsService
-from codemie.service.internal_requests.integrations import AuditUnavailableError
+from codemie.service.internal_requests.integrations import AuditUnavailableError, IntegrationAccessDeniedError
 from codemie.service.internal_requests.integrations import ResolveRequest, SignedResolveCall
 from codemie.service.settings.settings import SettingsService
 
@@ -46,7 +46,15 @@ def dependencies(monkeypatch):
     async def get_session():
         yield session
 
+    @contextmanager
+    def get_sync_session():
+        yield session
+
     monkeypatch.setattr(integration, "get_async_session", get_session)
+    monkeypatch.setattr(integration, "get_session", get_sync_session)
+    monkeypatch.setattr(
+        integration.application_repository, "get_visible_project", Mock(return_value=SimpleNamespace(name="demo"))
+    )
     monkeypatch.setattr(integration, "aload_user_by_id", AsyncMock(return_value=SimpleNamespace(user=user)))
     monkeypatch.setattr(Settings, "get_by_project_names", query)
     monkeypatch.setattr(integration.activity_event_repository, "async_insert", insert)
@@ -54,7 +62,7 @@ def dependencies(monkeypatch):
     return SimpleNamespace(query=query, insert=insert, release=release, commit=session.commit)
 
 
-def make_call(credential_type, selector):
+def make_call(credential_type, selector, acting_as=None):
     crypto = Mock(spec=ApplicationKeyCrypto)
     crypto.seal.return_value = SealedFields(alg="alg", wrapped_key="wrapped", iv="iv", ciphertext="sealed", tag="tag")
     return SignedResolveCall(
@@ -63,6 +71,7 @@ def make_call(credential_type, selector):
         ),
         request=ResolveRequest.model_validate(
             {"project": "demo", "credential_type": credential_type, "selector": selector, "run": {"id": "run-123"}}
+            | ({"acting_as": acting_as} if acting_as else {})
         ),
     )
 
@@ -104,17 +113,32 @@ async def test_resolve_returns_all_candidates_and_keeps_stored_values_encrypted(
 
 
 @pytest.mark.asyncio
-async def test_resolve_releases_every_integration_of_the_project_platform_budget_keys_included(dependencies):
+async def test_resolve_denies_platform_budget_keys_to_project_members(dependencies):
     url = "https://llm.example.com"
     call = make_call(CredentialTypes.LITE_LLM, {"url": url})
-    budget = f"{SettingsService.PROJECT_BUDGET_ALIAS_PREFIX}private"
-    dependencies.query.return_value = [setting(budget, url, CredentialTypes.LITE_LLM)]
+    dependencies.query.return_value = [
+        setting(f"{SettingsService.PROJECT_BUDGET_ALIAS_PREFIX}private", url, CredentialTypes.LITE_LLM)
+    ]
+
+    with pytest.raises(IntegrationAccessDeniedError):
+        await integration.InternalIntegrationsService(origin=InternalRequestOrigins.CONTROL_PLANE).resolve(call)
+
+    call.application.crypto.seal.assert_not_called()
+    dependencies.release.assert_not_awaited()
+    event, _ = dependencies.insert.call_args.args
+    assert event.event_type == IntegrationEvent.DENIED
+
+
+@pytest.mark.asyncio
+async def test_resolve_leaves_out_platform_budget_keys_and_releases_the_rest_to_a_member(dependencies):
+    url = "https://llm.example.com"
+    call = make_call(CredentialTypes.LITE_LLM, {"url": url})
+    budget = setting(f"{SettingsService.PROJECT_BUDGET_ALIAS_PREFIX}private", url, CredentialTypes.LITE_LLM)
+    dependencies.query.return_value = [budget, setting("team-llm", url, CredentialTypes.LITE_LLM)]
 
     result = await integration.InternalIntegrationsService(origin=InternalRequestOrigins.CONTROL_PLANE).resolve(call)
 
-    assert [item.setting_id for item in result] == [budget]
-    event, _ = dependencies.release.call_args.args
-    assert event.event_type == IntegrationEvent.RELEASED
+    assert [item.setting_id for item in result] == ["team-llm"]
 
 
 @pytest.mark.asyncio
@@ -133,3 +157,17 @@ async def test_resolve_refuses_to_release_when_audit_commit_fails(dependencies, 
     dependencies.release.assert_awaited_once()
     logger.info.assert_not_called()
     assert "internal database error" not in str(logger.error.call_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acting_as", [{"kind": "service"}, {"kind": "project", "project": "demo"}])
+async def test_a_service_token_run_still_never_gets_platform_budget_keys(dependencies, monkeypatch, acting_as):
+    url = "https://llm.example.com"
+    monkeypatch.setattr(integration.application_repository, "get_active_by_name", Mock(return_value=object()))
+    budget = setting(f"{SettingsService.PROJECT_BUDGET_ALIAS_PREFIX}private", url, CredentialTypes.LITE_LLM)
+    dependencies.query.return_value = [budget, setting("team-llm", url, CredentialTypes.LITE_LLM)]
+    call = make_call(CredentialTypes.LITE_LLM, {"url": url}, acting_as)
+
+    result = await integration.InternalIntegrationsService(origin=InternalRequestOrigins.CONTROL_PLANE).resolve(call)
+
+    assert [item.setting_id for item in result] == ["team-llm"]

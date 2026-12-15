@@ -51,6 +51,16 @@ PATH = "/v1/internal/integrations/resolve"
 PROJECT = "demo"
 LONG_KEY = "-----BEGIN KEY-----\n" + "A" * 400 + "\n-----END KEY-----"  # well over the 190 bytes of one RSA block
 NOT_FOUND_BODY = {"error": {"message": "Not Found", "details": None, "help": None}}
+# the users table: u1 in demo, u2 in another project, boss a platform admin and keeper a platform maintainer in none
+MEMBERSHIPS = {"u1": [PROJECT], "u2": ["other"], "boss": [], "keeper": []}
+ADMINS = {"boss"}
+MAINTAINERS = {"keeper"}
+# the projects table
+PROJECTS = {PROJECT, "other"}
+
+
+def _denied(reason: str) -> dict:
+    return {"error": {"message": "Access denied", "details": reason, "help": None}}
 
 
 def _public_pem(key) -> bytes:
@@ -126,14 +136,14 @@ def audit():
 def _user_row(user_id, active=True):
     return SimpleNamespace(
         id=user_id, username=user_id, name=f"Name {user_id}", email=f"{user_id}@example.com", picture="",
-        user_type="regular", is_admin=False, is_maintainer=False, is_auditor=False, project_limit=None,
+        user_type="regular", is_admin=user_id in ADMINS, is_maintainer=user_id in MAINTAINERS, is_auditor=False, project_limit=None,
     )  # fmt: skip
 
 
 @pytest.fixture
 def users():
-    """The users table behind the real loader: u1 in demo, u2 in another project, 'gone' deactivated, others unknown."""
-    rows = {"u1": ["demo"], "u2": ["other"]}
+    """The users table behind the real loader: MEMBERSHIPS, 'gone' deactivated, others unknown."""
+    rows = MEMBERSHIPS
     inactive = {"gone"}
 
     async def active(_session, user_id):
@@ -190,13 +200,22 @@ def stored():
 
 @pytest.fixture
 def projects():
-    """The projects table: only PROJECT exists."""
+    """The projects table behind the visibility lookup: case-insensitive like the real one, members or admins only."""
+
+    def visible(_session, name, user_id, is_admin):
+        found = next((p for p in PROJECTS if p.lower() == name.lower()), None)
+        if found is None or not (is_admin or found in MEMBERSHIPS.get(user_id, [])):
+            return None
+        return SimpleNamespace(name=found)
 
     def active_by_name(_session, name):
-        return SimpleNamespace(name=name) if name == PROJECT else None
+        return SimpleNamespace(name=name) if name in PROJECTS else None
 
-    with patch.object(service_module.application_repository, "get_active_by_name", side_effect=active_by_name):
-        yield
+    with (
+        patch.object(service_module.application_repository, "get_visible_project", side_effect=visible) as mock,
+        patch.object(service_module.application_repository, "get_active_by_name", side_effect=active_by_name),
+    ):
+        yield mock
 
 
 @pytest.fixture
@@ -343,21 +362,15 @@ def test_a_project_with_no_integration_of_the_type_answers_an_empty_list(client,
     assert ready.types == [IntegrationEvent.NOT_FOUND]
 
 
-def test_an_unknown_project_is_404_with_a_fixed_body_and_a_not_found_event(client, ready, stored, cp_key):
-    response = _post(client, cp_key, _body(project="nowhere"))
+@pytest.mark.parametrize("project", ["nowhere", "other", "DEMO"])
+def test_an_unknown_invisible_or_differently_cased_project_gets_one_and_the_same_403(client, ready, cp_key, project):
+    with _stored(_setting(project="other")) as query:
+        response = _post(client, cp_key, _body(project=project))
 
-    assert response.status_code == 404
-    assert response.json() == {
-        "error": {"message": "No integration matches the request", "details": "no_integration_match", "help": None}
-    }
-    assert ready.types == [IntegrationEvent.NOT_FOUND]
-
-
-def test_another_projects_integration_is_not_resolved(client, ready, cp_key):
-    with _stored():
-        response = _post(client, cp_key, _body(project="other"))
-
-    assert response.status_code == 404 and ready.types == [IntegrationEvent.NOT_FOUND]
+    assert (response.status_code, response.json()) == (403, _denied("no_project_access"))
+    query.assert_not_called()
+    (event,) = ready.events
+    assert event.event_type == IntegrationEvent.DENIED and event.actor_id == "u1"
 
 
 def test_lists_all_integrations_of_the_requested_type_and_project(client, ready, cp_key):
@@ -398,19 +411,120 @@ def test_a_body_that_is_not_json_is_422_after_a_valid_signature(client, ready, s
 # --- principal ------------------------------------------------------------------------------------------------------
 
 
-def test_a_principal_outside_the_project_still_gets_its_integrations(client, ready, stored, cp_key):
-    response = _post(client, cp_key, principal="u2")
+def test_a_principal_outside_the_project_is_403_recorded_as_denied_and_gets_no_values(client, ready, stored, cp_key):
+    with patch.object(SettingsIndexService, "_decrypt_fields") as decrypt:
+        response = _post(client, cp_key, principal="u2")
+
+    assert (response.status_code, response.json()) == (403, _denied("no_project_access"))
+    assert "sealed_fields" not in response.text and LONG_KEY not in response.text
+    decrypt.assert_not_called()
+    (event,) = ready.events
+    assert event.event_type == IntegrationEvent.DENIED and event.actor_id == "u2" and event.entity_id is None
+
+
+@pytest.mark.parametrize("acting_as", [{"kind": "user"}, {"kind": "creator"}, {"kind": "creator", "project": PROJECT}])
+def test_a_person_outside_the_project_is_refused_whatever_project_their_run_names(
+    client, ready, stored, cp_key, acting_as
+):
+    response = _post(client, cp_key, _body(acting_as=acting_as), principal="u2")
+
+    assert (response.status_code, response.json()) == (403, _denied("no_project_access"))
+    (event,) = ready.events
+    assert event.event_type == IntegrationEvent.DENIED and event.attributes["principal_kind"] == acting_as["kind"]
+
+
+@pytest.mark.parametrize("acting_as", [{"kind": "service"}, {"kind": "project", "project": PROJECT}])
+def test_a_service_token_run_outside_the_project_is_released_and_recorded_with_its_kind(
+    client, ready, stored, cp_key, acting_as
+):
+    response = _post(client, cp_key, _body(acting_as=acting_as), principal="u2")
 
     assert response.status_code == 200 and [item["setting_id"] for item in response.json()] == ["id-gl"]
     (event,) = ready.events
     assert event.event_type == IntegrationEvent.RELEASED and event.actor_id == "u2"
+    assert event.attributes["principal_kind"] == acting_as["kind"]
+    assert event.attributes["principal_project"] == acting_as.get("project")
+
+
+def test_a_project_token_asking_for_another_project_is_refused(client, ready, stored, cp_key):
+    response = _post(client, cp_key, _body(acting_as={"kind": "project", "project": "other"}), principal="u2")
+
+    assert (response.status_code, response.json()) == (403, _denied("no_project_access"))
+    assert ready.types == [IntegrationEvent.DENIED]
+
+
+@pytest.mark.parametrize("acting_as", [{"kind": "service"}, {"kind": "project", "project": "nowhere"}])
+def test_a_service_token_run_for_an_unknown_project_gets_the_same_403(client, ready, stored, cp_key, acting_as):
+    response = _post(client, cp_key, _body(project="nowhere", acting_as=acting_as), principal="u2")
+
+    assert (response.status_code, response.json()) == (403, _denied("no_project_access"))
+
+
+def test_a_deactivated_principal_is_refused_on_a_service_token_too(client, ready, stored, cp_key):
+    response = _post(client, cp_key, _body(acting_as={"kind": "service"}), principal="gone")
+
+    assert (response.status_code, response.json()) == (403, _denied("principal_inactive"))
+
+
+def test_a_kind_changed_after_signing_is_401_and_releases_nothing(client, ready, stored, cp_key):
+    signed = _body(acting_as={"kind": "user"})
+    tampered = _body(acting_as={"kind": "service"})
+
+    response = client.post(PATH, content=tampered, headers=_sign(cp_key, signed, principal="u2"))
+
+    assert response.status_code == 401 and ready.events == []
+
+
+@pytest.mark.parametrize("acting_as", [{"kind": "project"}, {"kind": "robot"}, {"kind": "project", "project": ""}])
+def test_an_unusable_kind_is_422(client, ready, stored, cp_key, acting_as):
+    assert _post(client, cp_key, _body(acting_as=acting_as)).status_code == 422
+
+
+def test_a_platform_admin_outside_the_project_gets_every_integration(client, ready, cp_key):
+    with _stored(_setting("host"), _setting("group", url="https://gitlab.example.com/team")):
+        response = _post(client, cp_key, principal="boss")
+
+    assert response.status_code == 200 and {item["alias"] for item in response.json()} == {"host", "group"}
+    assert ready.types == [IntegrationEvent.RELEASED, IntegrationEvent.RELEASED]
+    assert {event.actor_id for event in ready.events} == {"boss"}
+
+
+def test_a_platform_maintainer_outside_the_project_gets_every_integration(client, ready, cp_key):
+    with _stored(_setting("host"), _setting("group", url="https://gitlab.example.com/team")):
+        response = _post(client, cp_key, principal="keeper")
+
+    assert response.status_code == 200 and {item["alias"] for item in response.json()} == {"host", "group"}
+    assert ready.types == [IntegrationEvent.RELEASED, IntegrationEvent.RELEASED]
+
+
+def test_a_member_gets_only_the_integrations_they_can_read(client, ready, cp_key):
+    readable = _setting("gl")
+    unreadable = _setting("hidden")
+    real_can = service_module.Ability.can
+
+    def can(ability, action, resource):
+        return resource._setting is not unreadable and real_can(ability, action, resource)
+
+    with _stored(readable, unreadable), patch.object(service_module.Ability, "can", can):
+        response = _post(client, cp_key)
+
+    assert response.status_code == 200 and [item["alias"] for item in response.json()] == ["gl"]
+    assert ready.types == [IntegrationEvent.RELEASED]
+
+
+def test_a_member_who_can_read_none_of_the_stored_integrations_is_403_naming_the_integration(client, ready, cp_key):
+    with _stored(_setting()), patch.object(service_module.Ability, "can", return_value=False):
+        response = _post(client, cp_key)
+
+    assert (response.status_code, response.json()) == (403, _denied("no_integration_access"))
+    assert ready.types == [IntegrationEvent.DENIED]
 
 
 @pytest.mark.parametrize("principal", ["ghost", "gone"])
 def test_unknown_or_deactivated_principal_is_403_with_the_real_audit_event(client, ready, stored, cp_key, principal):
     response = _post(client, cp_key, principal=principal)
 
-    assert response.status_code == 403 and response.json()["error"]["message"] == "Access denied"
+    assert (response.status_code, response.json()) == (403, _denied("principal_inactive"))
     (event,) = ready.events
     assert event.event_type == IntegrationEvent.DENIED
     assert event.actor_id is None and event.actor_email is None and event.attributes["principal"] == principal
@@ -444,7 +558,8 @@ def test_a_refusal_whose_event_cannot_be_stored_keeps_its_answer(client, ready, 
     ready.fail_all = True
 
     assert _post(client, cp_key, principal="ghost").status_code == 403
-    assert _post(client, cp_key, _body(project="nowhere")).status_code == 404
+    assert _post(client, cp_key, _body(project="nowhere")).status_code == 403
+    assert _post(client, cp_key, principal="u2").status_code == 403
 
 
 def test_a_decrypt_failure_is_a_clean_500_recorded_as_failed_without_the_cause_in_the_log(
