@@ -1,0 +1,344 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round: CR-001, CR-002, CR-005, CR-007 resolved; CR-003, CR-004, CR-006 deferred"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User disposed 7 findings: fix-now CR-001 (docs), CR-002, CR-005, CR-007; fix-later CR-003, CR-004, CR-006"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round: CR-001, CR-002, CR-005, CR-007 resolved; CR-003, CR-004, CR-006 deferred"
+    }
+  ],
+  "reviewed_head": "62341a9dfe22b970a429fd3e78ed9944a7e29018",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The one blocking finding (CR-001, decision_needed) has a mapped human decision with rationale, and spec.md, plan.md and mr-body.md now state that input_schema gets the schema scanner and output_schema keeps its legacy export. The three fix-set advisories (CR-002, CR-005, CR-007) are resolved in source and tests at HEAD; CR-006 and the other advisories were not in the fix set. Tests were not run here, since Stage 7 owns execution.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 211,
+      "title": "Spec and code disagree on schema secret scope",
+      "problem": "spec.md (non-goals line 31, open risks line 52) says state input_schema and output_schema both go through the existing key-name secret check and that no other redaction logic is added. The code checks only input_schema (workflow.py:211-213), leaves output_schema to the token-shape final scan (test_legacy_state_output_schema_keeps_a_key_name_value pins this), and adds a JSON-Schema-aware scanner (_refuse_schema_secret and the _SCHEMA_* tables). The MR body also claims output_schema is now covered.",
+      "impact": "Either a key-name secret in a state output_schema exports verbatim, against the spec and the MR description, or the spec, plan and MR body misstate the shipped behavior. Reviewers and the apply side rely on them. Code paths confirmed by reading the source.",
+      "recommendation": "Decide the intent: either run output_schema through the same key-name check (and replace the legacy output_schema test), or update spec.md, plan.md and mr-body.md to say output_schema keeps its legacy export and the schema scanner is intended.",
+      "status": "decided",
+      "check_notes": "Decision mapped in fix_evidence (option B, with rationale), bound to reviewed_head equal to HEAD. spec.md lines 31 and 52, plan.md lines 16 and 91 and mr-body.md lines 11, 16 and 17 now describe input_schema scanning and the legacy output_schema export.",
+      "fix": {
+        "change": "spec.md, plan.md and mr-body.md now say input_schema uses the schema scanner and output_schema keeps its legacy export",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Option B: keep the JSON-Schema-aware scanner on input_schema; output_schema keeps its legacy export; update spec.md, plan.md and mr-body.md",
+        "rationale": "User decided at the review gate: fix CR-001 in the docs. The code and test_legacy_state_output_schema_keeps_a_key_name_value stay; the three documents now describe the shipped behavior."
+      },
+      "disposition": {
+        "rationale": "user chose docs-side fix: spec, plan and MR body updated to say output_schema keeps its legacy export",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 222,
+      "title": "Duplicate JSON keys hide values from the scan",
+      "problem": "_parse_schema uses json.loads, which keeps only the last of duplicate keys, while the exported input_schema is the original text. A schema such as {\"default\": \"<secret>\", \"default\": \"x\"} scans clean but exports the first value.",
+      "impact": "Trigger is narrow: an author-written schema with a repeated key under a credential-named property; token-shaped values are still caught by the final scan, only key-name secrets slip through. Workaround: remove the duplicate.",
+      "recommendation": "Parse with an object_pairs_hook that scans or rejects duplicate keys so every value in the exported text is judged.",
+      "status": "resolved",
+      "check_notes": "workflow.py:218-241 parses with object_pairs_hook=_unique_keys and refuses a repeated key with an ExportError that names the key and omits the value; test added.",
+      "fix": {
+        "change": "_parse_schema parses with an object_pairs_hook and refuses a repeated key with an ExportError that names the key and the state",
+        "test": "test_state_input_schema_with_a_repeated_key_is_refused_without_the_value"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now: reject duplicate JSON keys",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 223,
+      "title": "Deeply nested input_schema escapes as RecursionError",
+      "problem": "_parse_schema catches only ValueError; json.loads on very deeply nested text raises RecursionError, and _refuse_schema_secret recurses without a depth bound. The failure escapes as a raw exception instead of ExportError.",
+      "impact": "Trigger is a schema nested about a thousand levels deep, which is unrealistic; the export then fails with a 500 rather than a clear refusal. Nothing leaks.",
+      "recommendation": "Catch RecursionError next to ValueError in _parse_schema and raise ExportError, or cap depth in _refuse_schema_secret.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "user deferred: save path enforces a 32-level depth limit",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 241,
+      "title": "Secret default under $defs is not judged by property name",
+      "problem": "$defs/definitions children are scanned with no property name, so a default/const/enum literal there is not judged by the name of the credential-named property that $refs it.",
+      "impact": "Trigger is a credential-named property that $refs a $defs entry holding the literal secret default; token-shaped literals are still caught by the final scan. Narrow, and reachability of such schemas in practice is unconfirmed.",
+      "recommendation": "Scan $defs/definitions children with the name of each property that $refs them, or judge their default/const/enum by every referencing property name.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "user deferred: $ref is left unresolved by the contract parser; scope to be documented",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/exporters/workflow.py",
+      "line": 252,
+      "title": "dependentRequired refuses a benign credential-named list",
+      "problem": "dependentRequired falls into the final else branch, so {\"password\": [\"confirm_password\"]} is judged as a value under a secret-named key. A non-empty list under a secret name counts as a secret in redact_free_form. The array form of dependencies under a named property has the same effect.",
+      "impact": "A benign schema with a password confirmation dependency aborts the whole export; workaround is to drop dependentRequired. Rare input.",
+      "recommendation": "Treat dependentRequired (and array-form dependencies) like required: skip the name-based check and scan list elements by token shape only.",
+      "status": "resolved",
+      "check_notes": "workflow.py:257-266 judges dependentRequired and list-form dependencies by token shape only; parametrized test covers the three password dependency shapes.",
+      "fix": {
+        "change": "dependentRequired and array-form dependencies are scanned by token shape only, like required",
+        "test": "test_state_input_schema_with_a_credential_named_dependency_list_exports_unchanged"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now: benign dependentRequired blocks export",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/workflow_converter.py",
+      "line": 145,
+      "title": "Header keys and values are coupled by position only",
+      "problem": "The header is built with zip(WORKFLOW_HEADER_KEYS, values, strict=True), where the key tuple lives in workflow_converter.py and the values tuple in the exporter. strict=True guards length only and the drift test compares sets, so reordering the keys would swap name, description, mode and the rest. render also relies on WORKFLOW_SECTIONS order while special-casing assistants.",
+      "impact": "No wrong behavior today: the order matches. The golden test would likely catch a swap but nothing pins the order directly.",
+      "recommendation": "Pin the header key order in a test, or build the header from a name-keyed mapping.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "user deferred: golden test catches a swap",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/iac_export/exporters/test_workflow.py",
+      "line": 530,
+      "title": "No test for a token in a non-JSON input_schema",
+      "problem": "The only non-JSON test uses benign text ('not json {') and passes whether or not the final scan runs, so the documented fallback of non-JSON text to the final credential scan is never asserted to refuse anything.",
+      "impact": "Low likelihood: the output_schema token-shape test exercises the same string scan on valid JSON, so the mechanism works today. A future change to the scan could leave non-JSON schemas unchecked with the tests green.",
+      "recommendation": "Add a test with schema text '{\"default\": \"ghp_' + 'a1B2c3D4' * 5 + '\", ' (invalid JSON) expecting ExportError from to_canonical_bytes naming input_schema.",
+      "status": "resolved",
+      "check_notes": "test_state_input_schema_that_is_not_json_still_gets_the_credential_scan asserts ExportError naming input_schema for a truncated JSON schema holding a ghp_ token.",
+      "fix": {
+        "change": "added a regression test for a token in non-JSON input_schema text",
+        "test": "test_state_input_schema_that_is_not_json_still_gets_the_credential_scan"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now: add regression test",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/iac_export/exporters/assistant.py",
+      "line": 245,
+      "title": "Assistant exporter drops the new effort field",
+      "problem": "The regenerated snapshot declares effort on the assistant spec and the Assistant entity stores it, but _scalar_fields never carries it and no drift test covers the assistant spec, so apply resets reasoning effort.",
+      "preexisting": "The assistant exporter never exported effort; this change only regenerated the snapshot."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Workflow-level save_validation, runtime_validation, require_input_contracts added to ENGINE_SWITCHES",
+      "status": "pass",
+      "notes": "ENGINE_SWITCHES carries the three keys; render restores them; order test present"
+    },
+    {
+      "kind": "spec",
+      "item": "State-level input_schema, save_validation, runtime_validation added to ENVELOPE_FIELDS[state]",
+      "status": "pass",
+      "notes": "Covered by test_contract_keys_are_exported_with_unchanged_values"
+    },
+    {
+      "kind": "spec",
+      "item": "Values exported as stored, no coercion or validation",
+      "status": "pass",
+      "notes": "No coercion code added"
+    },
+    {
+      "kind": "spec",
+      "item": "Snapshot regenerated from codemie-sdk-python 0.1.728 or later in the same commit as the list change",
+      "status": "pass",
+      "notes": "List and snapshot are in the same diff"
+    },
+    {
+      "kind": "spec",
+      "item": "NOT_EXPORTED_FIELDS mapping, each entry with a comment naming the SDK release",
+      "status": "partial",
+      "notes": "Contents match; only one comment above the assistant entry. Documentation only, dismissed below-floor"
+    },
+    {
+      "kind": "spec",
+      "item": "Both drift tests compare declared properties with carried keys plus NOT_EXPORTED_FIELDS",
+      "status": "pass",
+      "notes": "Both go through _drift with NOT_EXPORTED_FIELDS"
+    },
+    {
+      "kind": "spec",
+      "item": "Workflow-level drift check with one named source for header keys and key-naming message",
+      "status": "pass",
+      "notes": "WORKFLOW_HEADER_KEYS and WORKFLOW_SECTIONS; _drift names each key"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-1: six contract keys exported with unchanged values, covered by a fixture test",
+      "status": "pass",
+      "notes": "test_contract_keys_are_exported_with_unchanged_values"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-2: render(export) == stored yaml_config and the export passes assert_conforms",
+      "status": "pass",
+      "notes": "Same fixture test; CLI step belongs in the MR description"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-3: workflow without the six keys exports byte-identical output",
+      "status": "pass",
+      "notes": "Golden file unchanged; not-exported fields stay out"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-4: workflow-level drift detected with key-naming message",
+      "status": "pass",
+      "notes": "Workflow-definition test plus three _drift unit tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-5: snapshot _generated_from holds the codemie-cdk commit",
+      "status": "pass",
+      "notes": "_generated_from c11f2c87...; MR naming is outside the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no pass-through of unknown keys; fixed lists stay",
+      "status": "pass",
+      "notes": "Only fixed-list additions"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new redaction logic beyond passing state input_schema and output_schema through the existing key-name check",
+      "status": "fail",
+      "notes": "New JSON-Schema-aware scanner added in exporters/workflow.py; see CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "State input_schema and output_schema are both passed through the key-name secret check",
+      "status": "partial",
+      "notes": "Only input_schema is checked; output_schema keeps legacy export, pinned by a test; see CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no type validation or coercion of contract values on export",
+      "status": "pass",
+      "notes": "No validation added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: per-model drift check changes only to add NOT_EXPORTED_FIELDS",
+      "status": "pass",
+      "notes": "Routed through the _drift helper with equivalent set semantics"
+    },
+    {
+      "kind": "spec",
+      "item": "Open risk: every exporter's conformance test runs against the new snapshot",
+      "status": "pending-stage-7",
+      "notes": "Snapshot is in the diff; remaining proof is the full-suite conformance run"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in the range all match the documented EPMCDME-####: Description format of .ai-run/guides/standards/git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed src files (exporters/workflow.py 320 lines, workflow_converter.py 378 lines) are under the ~500-line module-cohesion threshold; new functions are typed with modern unions, no Optional or bare generics, license headers intact; the schema scan stays in the exporter module that owns secret refusal"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "checked against .ai-run/guides/development/security-patterns.md (no .ai-run/guides/security/security-practices.md exists in the repo); export path adds a fail-closed schema secret refusal and logs nothing; a non-JSON state input_schema skips the key-name check and is left to the final scan in document.py, which the task spec accepts as a documented non-goal; no injection, path or credential-logging issue seen in the changed source"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Decision needed (CR-001): the spec says state output_schema gets the key-name secret check and no new redaction logic is added, but the code checks only input_schema and adds a new schema scanner. All four lenses and standards ran; 6 advisory minors (scanner edge cases, one test gap) are inside the 7 findings. 1 deferred (assistant exporter never carries `effort`, see code-review-deferred.local.md), 7 dismissed as noise.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "data-contract"
+    ]
+  }
+}

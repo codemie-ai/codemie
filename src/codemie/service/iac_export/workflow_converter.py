@@ -93,6 +93,9 @@ ENVELOPE_FIELDS: dict[str, list[str]] = {
         "retry_policy",
         "interrupt_before",
         "output_schema",
+        "input_schema",
+        "save_validation",
+        "runtime_validation",
         "tool_args",
         "resolve_dynamic_values_in_prompt",
         "result_as_human_message",
@@ -129,7 +132,7 @@ UNRESOLVED_ID_FIELDS: dict[str, frozenset[str]] = {
     "state": frozenset({"workflow_id"}),
 }
 
-# Top-level engine switches of the stored yaml that the envelope's `WorkflowDefinition` models.
+# Top-level engine switches and contract keys of the stored yaml that the envelope's `WorkflowDefinition` models.
 ENGINE_SWITCHES = (
     "enable_summarization_node",
     "max_iteration_key_output_limit",
@@ -140,10 +143,17 @@ ENGINE_SWITCHES = (
     "verbose",
     "type",
     "max_nesting_level",
+    "save_validation",
+    "runtime_validation",
+    "require_input_contracts",
 )
 
 # Top-level composite engine settings, picked through the same model tables as their nested counterparts.
 _TOP_LEVEL_COMPOSITES = ("retry_policy", "pool_config")
+
+# The header keys of a workflow definition (taken from the entity row) and its list/map sections (taken from the yaml).
+WORKFLOW_HEADER_KEYS = ("name", "description", "mode", "shared", "icon_url")
+WORKFLOW_SECTIONS = ("assistants", "tools", "custom_nodes", "states")
 
 # An explicit null here is meaningful: the envelope default for the field is not null.
 _KEEP_NULL = frozenset({"limit_tool_output_tokens"})
@@ -158,7 +168,6 @@ def exported_fields(model: str) -> tuple[str, ...]:
 # What a document may carry at the top level besides the engine switches, and which model each structured child follows
 # (`list`: a list of entries, `map`: entries keyed by id, `one`: a single entry). Free-form payloads (`tool_args`,
 # `output_schema`, custom-node `config`, `auth_config`) have no entry here, so their content is not checked.
-_HEADER_FIELDS = ("name", "description", "mode", "shared", "icon_url")
 _TOP_LEVEL_CHILDREN: dict[str, tuple[str, str]] = {
     "assistants": ("assistant", "map"),
     "tools": ("tool", "list"),
@@ -217,7 +226,7 @@ def unknown_fields(definition: Mapping[str, Any]) -> list[str]:
     """What an exported definition carries that the field tables do not declare: the paths of misspelled or newly
     introduced settings the document format cannot carry, and of children that are not the declared shape (a list where
     one object belongs). The same tables drive `to_definition`, so they cannot disagree."""
-    allowed = {*_HEADER_FIELDS, *ENGINE_SWITCHES, *_TOP_LEVEL_CHILDREN}
+    allowed = {*WORKFLOW_HEADER_KEYS, *ENGINE_SWITCHES, *_TOP_LEVEL_CHILDREN}
     found = [key for key in definition if key not in allowed]
     for key, (child, kind) in _TOP_LEVEL_CHILDREN.items():
         found += _walk(definition.get(key), kind, child, key)
@@ -435,8 +444,6 @@ def render(
             switches[composite] = _pick(definition[composite], composite)
     sections = {
         "assistants": assistants,
-        "tools": definition.get("tools", []),
-        "custom_nodes": definition.get("custom_nodes", []),
-        "states": definition.get("states", []),
+        **{k: definition.get(k, []) for k in WORKFLOW_SECTIONS if k != "assistants"},
     }
     return yaml.safe_dump({**switches, **{k: v for k, v in sections.items() if v}}, sort_keys=False)

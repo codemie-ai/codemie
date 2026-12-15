@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 16,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 10,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Credential-refusal scanning of JSON Schema state input_schema (workflow exporter _refuse_schema_secret, _parse_schema with repeated-key detection, dependencies/dependentRequired handling) is security-sensitive with no exact precedent for schema-aware scanning; the closest pattern (_refuse_if_secret for free-form parts) does not cover declaration-vs-instance distinction, so risk is bumped. Edge cases (repeated keys, benign dependencies) are enumerated and covered by new error-path tests." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 10 files (1058 insertions, 36 deletions), which maps to L; only two production files (exporters/workflow.py, workflow_converter.py) plus envelope schema fixture and conformance/exporter tests are listed in changed_files, the rest being task artifacts." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk: security/credential-handling requirement (refusing key-name secrets in workflow state schemas on export) with no reusable schema-aware scanner",
+    "Technical Risk: enumerated edge cases (repeated keys, dependencies/dependentRequired variants) without an existing parameterized template"
+  ],
+  "split_recommendation": null
+}

@@ -18,9 +18,11 @@ Catalog assistants are referenced by name, MCP secrets are `env:` references and
 envelope's workflow models declare (see "Deliberately non-exportable" in the task spec). Inside an inline MCP
 `config` / `mcp_connect_url` / `command`, every literal value becomes a reference by position (`redact_positional*`),
 same as the assistant exporter; `tool_args`, state `tool_args` and custom-node `config` have no credential slot in
-the envelope, so a credential there is refused rather than redacted (`_refuse_if_secret`).
+the envelope, so a credential there is refused rather than redacted (`_refuse_if_secret`). State input schemas
+use the same check on literal values within their declarations.
 """
 
+import json
 from collections import Counter
 from typing import Any
 
@@ -41,13 +43,33 @@ from codemie.service.iac_export.redaction import (
     require_server_name,
 )
 from codemie.service.iac_export.references import NameResolver, reference_access
-from codemie.service.iac_export.workflow_converter import load, to_definition, unknown_fields
+from codemie.service.iac_export.workflow_converter import WORKFLOW_HEADER_KEYS, load, to_definition, unknown_fields
 from codemie.service.iac_export.workflow_references import resolve_references
 from codemie.service.workflow_service import WorkflowService
 
 workflow_service = WorkflowService()
 
 _SECRET_MAPS = ("env", "headers")
+_SCHEMA_PROPERTY_MAPS = ("properties", "patternProperties")
+_SCHEMA_MAPS = (*_SCHEMA_PROPERTY_MAPS, "$defs", "definitions", "dependentSchemas", "dependencies")
+_SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems", "items")
+_SCHEMA_LITERAL_KEYWORDS = ("default", "const", "enum", "example", "examples")
+# A credential name in free-form arguments (an OAuth code), but an ordinary input field in a schema (a country code).
+_SCHEMA_PLAIN_NAMES = frozenset({"code"})
+_SCHEMA_CHILDREN = (
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "items",
+    "not",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+)
 
 
 class CredentialRefEntry(BaseModel):
@@ -203,7 +225,115 @@ def _redact_free_form_parts(definition: dict[str, Any], ident: str) -> dict[str,
     for state in definition.get("states") or []:
         if "tool_args" in state:
             _refuse_if_secret(state["tool_args"], ident, f"tool_args of state '{state.get('id')}'")
+        where = f"input_schema of state '{state.get('id')}'"
+        try:
+            input_schema = _parse_schema(state.get("input_schema"), ident, where)
+            if input_schema is not None:
+                _refuse_schema_secret(input_schema, ident, where)
+        except RecursionError:
+            raise ExportError(f"Workflow '{ident}' has {where} nested too deeply to check for credentials") from None
     return out
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`json.loads` keeps the last of a repeated key, so a scan of the parsed value would miss the earlier ones."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise _RepeatedKeyError
+    return dict(pairs)
+
+
+class _RepeatedKeyError(ValueError):
+    pass
+
+
+def _parse_schema(value: Any, ident: str, where: str) -> Any:
+    """A state schema is stored as JSON text; text that is not JSON is left to the final credential scan."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value, object_pairs_hook=_unique_keys)
+    except _RepeatedKeyError:
+        # The key is not named: in an example object it can be any text, a credential included.
+        raise ExportError(
+            f"Workflow '{ident}' has a repeated key in {where}; the export cannot tell which value applies"
+        ) from None
+    except ValueError:
+        return None
+
+
+def _refuse_schema_map_secret(
+    keyword: str, mapping: dict[str, Any], ident: str, where: str, property_name: str | None
+) -> None:
+    """Scan a keyword whose value maps names to subschemas (`properties`, `$defs`, `dependentSchemas`, ...)."""
+    for name, child in mapping.items():
+        if keyword in _SCHEMA_PROPERTY_MAPS:
+            _refuse_schema_secret(child, ident, where, name)
+        elif keyword == "dependencies" and isinstance(child, list):
+            _refuse_if_secret(child, ident, where)
+        elif keyword in ("dependentSchemas", "dependencies"):
+            _refuse_schema_secret(child, ident, where, property_name)
+        else:
+            _refuse_schema_secret(child, ident, where)
+
+
+def _refuse_dependent_required_secret(mapping: dict[str, Any], ident: str, where: str) -> None:
+    """Property names mapped to lists of other property names: judged by token shape only, like `required`."""
+    for names in mapping.values():
+        _refuse_if_secret(names, ident, where)
+
+
+def _refuse_schema_list_secret(children: list[Any], ident: str, where: str, property_name: str | None) -> None:
+    for child in children:
+        _refuse_schema_secret(child, ident, where, property_name)
+
+
+def _without_plain_names(value: Any) -> Any:
+    """The value with every plain-named entry reduced to its content, so only that content is judged."""
+    if isinstance(value, dict):
+        return [
+            _without_plain_names(child)
+            if str(name).lower() in _SCHEMA_PLAIN_NAMES
+            else {name: _without_plain_names(child)}
+            for name, child in value.items()
+        ]
+    if isinstance(value, list):
+        return [_without_plain_names(child) for child in value]
+    return value
+
+
+def _refuse_schema_literals(keyword: str, value: Any, ident: str, where: str, property_name: str | None) -> None:
+    """`default`, `const`, `enum` and the examples are instance values: judged against the property's name, if any,
+    and the names inside them."""
+    literals = value if keyword in ("enum", "examples") and isinstance(value, list) else [value]
+    for literal in literals:
+        instance = literal if property_name is None else {property_name: literal}
+        _refuse_if_secret(_without_plain_names(instance), ident, where)
+
+
+def _refuse_schema_keyword(keyword: str, value: Any, ident: str, where: str, property_name: str | None) -> None:
+    if keyword in _SCHEMA_MAPS and isinstance(value, dict):
+        _refuse_schema_map_secret(keyword, value, ident, where, property_name)
+    elif keyword == "dependentRequired" and isinstance(value, dict):
+        _refuse_dependent_required_secret(value, ident, where)
+    elif keyword in _SCHEMA_LISTS and isinstance(value, list):
+        _refuse_schema_list_secret(value, ident, where, property_name)
+    elif keyword in _SCHEMA_CHILDREN and isinstance(value, dict | bool):
+        _refuse_schema_secret(value, ident, where, None if keyword == "propertyNames" else property_name)
+    elif keyword in _SCHEMA_LITERAL_KEYWORDS:
+        _refuse_schema_literals(keyword, value, ident, where, property_name)
+    else:
+        _refuse_if_secret({keyword: value}, ident, where)
+
+
+def _refuse_schema_secret(schema: Any, ident: str, where: str, property_name: str | None = None) -> None:
+    """Scan JSON Schema declarations separately from the instance values they can contain."""
+    if not isinstance(schema, dict):
+        _refuse_if_secret(schema if property_name is None else {property_name: schema}, ident, where)
+        return
+
+    for keyword, value in schema.items():
+        _refuse_schema_keyword(keyword, value, ident, where, property_name)
 
 
 def _redact_secrets(definition: dict[str, Any], ident: str) -> dict[str, Any]:
@@ -242,17 +372,8 @@ def _credential_entries(definition: dict[str, Any], workflow_name: str) -> list[
 def _build_spec(wf: WorkflowConfig, resolver: NameResolver) -> WorkflowSpec:
     stored = load(wf.yaml_config)
     names, integrations, skills, datasources = resolve_references(resolver, stored, wf.project)
-    header = {
-        k: v
-        for k, v in {
-            "name": wf.name,
-            "description": wf.description,
-            "mode": wf.mode.value,
-            "shared": wf.shared,
-            "icon_url": wf.icon_url,
-        }.items()
-        if v is not None
-    }
+    values = (wf.name, wf.description, wf.mode.value, wf.shared, wf.icon_url)
+    header = {k: v for k, v in zip(WORKFLOW_HEADER_KEYS, values, strict=True) if v is not None}
     definition = _redact_secrets(to_definition(stored, names, integrations, header, skills, datasources), wf.name)
     return WorkflowSpec(
         start_hint=wf.start_hint,
