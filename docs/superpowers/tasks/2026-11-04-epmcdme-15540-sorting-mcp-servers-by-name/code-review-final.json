@@ -1,0 +1,150 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the fresh review of the current branch against the amended spec: approve, 0 findings."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fresh review of the current branch with CR-001 and CR-002 let stand for the reasons recorded in the dispositions."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fresh review of the current branch: approve, 0 findings, after the spec was amended to drop the live PostgreSQL test and the page cap was added."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fresh review of the current branch against the amended spec: approve, 0 findings."
+    }
+  ],
+  "reviewed_head": "69fb7127f4df717c62bdb6f9946e7f206483d068",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; every acceptance criterion passes and no blocking finding survived. 15 candidates dismissed as noise, handled, or below the emission floor; nothing deferred.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: no sort params gives usage_count desc, name COLLATE C, id",
+      "status": "pass",
+      "notes": "default order asserted in repository tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: sort_by=name&sort_order=desc returns Z to A case-insensitively",
+      "status": "pass",
+      "notes": "lower(name) desc, id asc"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: sort_by=name&sort_order=asc returns A to Z; ORDER BY differs from default",
+      "status": "pass",
+      "notes": "asserted by separate constants"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: letter case never affects sort_by=name order",
+      "status": "pass",
+      "notes": "lower() for name sort; COLLATE C asserted for default"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: pages concatenate with no duplicates or gaps",
+      "status": "pass",
+      "notes": "id ascending final key"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: sort_order ignored without sort_by; invalid values return 422",
+      "status": "pass",
+      "notes": "repository and router tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: filters preserved, total equals filtered count, LIKE wildcards literal",
+      "status": "pass",
+      "notes": "shared _apply_filters"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: OpenAPI snapshot includes sort_by and sort_order",
+      "status": "pass",
+      "notes": "openapi.json updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: tests cover ORDER BY, filter, pagination, service, router; no live DB test",
+      "status": "pass",
+      "notes": "three test modules added"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 4/8/9: SQL-level filter/sort/paging, shared filters, one session",
+      "status": "pass",
+      "notes": "count without ORDER BY"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 7/10/11: repository with private sort map, single sort-key alias, docstring updated",
+      "status": "pass",
+      "notes": "MCPConfigSortBy shared"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: response shape unchanged",
+      "status": "pass",
+      "notes": "_to_response unchanged"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in the review range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new repository module has license header, future annotations, typed signatures and X | None unions; new concern placed in its own module; no documented rule broken in the inspected files"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "list filters use parameterized ilike with escaped wildcards; sort key is limited to a Literal and mapped via a fixed column map; no credential logging or hardcoded secrets seen"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran; every acceptance criterion passes and no blocking finding survived. 15 candidates dismissed as noise, handled, or below the emission floor; nothing deferred.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

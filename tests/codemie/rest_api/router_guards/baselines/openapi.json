@@ -82424,6 +82424,41 @@
             }
           },
           {
+            "description": "Sort key; name is the only one",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "name",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sort key; name is the only one",
+              "title": "Sort By"
+            }
+          },
+          {
+            "description": "Sort direction; ignored without sort_by",
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "description": "Sort direction; ignored without sort_by",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
+            }
+          },
+          {
             "description": "Admins and maintainers only: order by linked assistants + skills + workflows, descending or ascending (ties by name). Ignored for other users; the default is name order.",
             "in": "query",
             "name": "sort_by_usage",

@@ -29,9 +29,11 @@ from fastapi import status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import CreatedByUser
+from codemie.repository.mcp_config_repository import mcp_config_repository
 from codemie.enterprise.mcp_auth.dependencies import (
     _is_missing_required_value,
     has_any_credentials_for_auth_config,
@@ -44,8 +46,10 @@ from codemie.rest_api.models.mcp_config import (
     MCPConfig,
     MCPConfigCloneRequest,
     MCPConfigCreateRequest,
+    MCPConfigListFilters,
     MCPConfigListResponse,
     MCPConfigResponse,
+    MCPConfigSortBy,
     MCPServerConfigData,
     MCPConfigUpdateRequest,
     MCPConfigTestResponse,
@@ -853,9 +857,13 @@ class MCPConfigService:
         *,
         include_counts: bool,
         sort_by_usage: Optional[Literal["asc", "desc"]] = None,
+        sort_by: MCPConfigSortBy | None = None,
+        sort_order: Literal["asc", "desc"] = "asc",
     ) -> MCPConfigListResponse:
         """
-        List MCP configurations with filtering and pagination.
+        List MCP configurations with filtering, sorting and pagination.
+
+        Filtering, sorting and paging run in SQL through one session: the count and the page use the same filters.
 
         Args:
             user: Requesting user
@@ -870,54 +878,41 @@ class MCPConfigService:
             search: Search in name and description
             is_public: Filter by public/private status (None = all)
             active_only: Only return active configurations
+            sort_by: Sort key; None keeps the default order (name in code-point order, then id)
+            sort_order: Direction for sort_by; ignored when sort_by is None. sort_by_usage, when honoured, wins.
 
         Returns:
             Paginated list of MCP configurations
         """
         logger.info(f"Listing MCP configs, page: {page}, per_page: {per_page}")
 
-        # Build filter criteria
-        filters: Dict[str, Any] = {}
+        filters = MCPConfigListFilters(
+            category=category,
+            search=search,
+            is_public=is_public,
+            active_only=active_only,
+        )
 
-        if active_only:
-            filters["is_active"] = True
-
-        if is_public is not None:
-            filters["is_public"] = is_public
-
-        # Get all configs matching base filters
-        all_configs = MCPConfig.get_all_by_fields(filters) if filters else list(MCPConfig.get_all())
-
-        # Apply category filter
-        if category:
-            all_configs = [config for config in all_configs if category in config.categories]
-
-        # Apply search filter
-        if search:
-            search_lower = search.lower()
-            all_configs = [
-                config
-                for config in all_configs
-                if (
-                    search_lower in config.name.lower()
-                    or (config.description and search_lower in config.description.lower())
-                )
-            ]
-
-        # Name order first: the default, the tie-break and the fallback when counts are unavailable
-        all_configs.sort(key=lambda x: x.name)
+        use_usage_sort = bool(include_counts and sort_by_usage)
         counts: dict[str, dict[str, int] | None] | None = None
-        if include_counts and sort_by_usage and all_configs:
-            counts = cls._sort_by_usage(all_configs, sort_by_usage)
 
-        # Apply pagination
-        total = len(all_configs)
-        start = page * per_page
-        end = start + per_page
-        paginated_configs = all_configs[start:end]
+        with get_session() as session:
+            total = mcp_config_repository.count_configs(session, filters)
+            # Usage order needs the counts of every match before paging, so it reads all matches and pages in memory.
+            rows = mcp_config_repository.query_configs(
+                session,
+                filters,
+                0 if use_usage_sort else page,
+                max(total, 1) if use_usage_sort else per_page,
+                sort_by=sort_by,
+                sort_order=sort_order,
+            )
 
-        # Convert to response models
-        config_responses = [cls._to_response(config) for config in paginated_configs]
+        if use_usage_sort and rows:
+            counts = cls._sort_by_usage(rows, sort_by_usage)
+            rows = rows[page * per_page : (page + 1) * per_page]
+
+        config_responses = [cls._to_response(row) for row in rows]
         if include_counts:
             cls._apply_linked_counts(config_responses, counts)
 

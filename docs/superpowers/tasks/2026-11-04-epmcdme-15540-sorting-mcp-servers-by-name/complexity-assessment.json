@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add case-insensitive, full-dataset name sorting (sort_by/sort_order, default name ascending) to GET /v1/mcp-configs via MCPConfigService.list_configs, reusing the users/projects sorting conventions.",
+  "generated": "2026-11-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "The ticket contradicts itself on the third 'none / server order' state: Scenarios 3/4 say one thing and AC 3 says another, and comments 2-4 change the default. The only existing server order is usage_count desc, which conflicts with the 'default ascending by name' requirement. The users reference has no unsorted state, while projects has a date-desc default. Someone has to decide what 'none' means and whether changing the default on a shared endpoint is acceptable to consumers outside this repo, such as the assistant MCP picker." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is user management sorting (UserRepository _SORT_COLUMN_MAP with func.lower, Literal sort params), which fits the param contract well. The MCP list differs: it sorts in Python after a full read, with no repository layer, and the projects name sort is case-sensitive, so it cannot be reused. Base score S. Bumped to M because the AC lists edge cases (mixed casing, special characters, consistency across pages) and no test exists for the MCP list path; the only precedent is the users SQL-compilation ORDER BY test. Not security-sensitive and easy to roll back." },
+    { "dimension": "component_scope", "reason": "Two components (list_mcp_configs router handler and MCPConfigService.list_configs) on the API and Service layers, with the MCPConfig active-record model underneath. The pattern is clear. This agrees with the bundled M example epmcdme-10203 (router + service + data access)." },
+    { "dimension": "file_change_estimate", "reason": "About 3-4 modified files (mcp_config router, mcp_config_service, possibly the MCPConfig model or docstring, OpenAPI snapshot baseline) plus 1-2 new test files (service and router sort tests) across 3 directories (routers, service, tests). This lands at the low end of M." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

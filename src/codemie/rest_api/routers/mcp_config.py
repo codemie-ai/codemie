@@ -18,11 +18,12 @@ REST API router for MCP Server Configuration Catalog.
 Provides CRUD endpoints for managing shareable MCP server configurations.
 """
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Body, status, Depends, Query
 
 from codemie.configs.logger import logger
 from codemie.rest_api.models.mcp_config import (
+    MCPConfigSortBy,
     MCPConfigCloneRequest,
     MCPConfigCreateRequest,
     MCPConfigUpdateRequest,
@@ -159,21 +160,27 @@ def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list en
     search: Optional[str] = Query(None, description="Search in name and description"),
     is_public: Optional[bool] = Query(None, description="Filter by public/private status"),
     active_only: bool = Query(True, description="Only return active configurations"),
-    sort_by_usage: Literal["asc", "desc"] | None = Query(
-        None,
-        description=(
-            "Admins and maintainers only: order by linked assistants + skills + workflows, descending or ascending "
-            "(ties by name). Ignored for other users; the default is name order."
+    sort_by: Annotated[MCPConfigSortBy | None, Query(description="Sort key; name is the only one")] = None,
+    sort_order: Annotated[Literal["asc", "desc"], Query(description="Sort direction; ignored without sort_by")] = "asc",
+    sort_by_usage: Annotated[
+        Literal["asc", "desc"] | None,
+        Query(
+            description=(
+                "Admins and maintainers only: order by linked assistants + skills + workflows, descending or "
+                "ascending (ties by name). Ignored for other users; the default is name order."
+            ),
         ),
-    ),
+    ] = None,
 ) -> MCPConfigListResponse:
     """
-    List MCP server configurations with filtering and pagination.
+    List MCP server configurations with filtering, sorting and pagination.
 
     Available to all authenticated users. Returns all MCP configurations with optional filters.
 
-    Results are sorted alphabetically by name, or by the sum of linked assistants, skills and workflows when an admin or
-    maintainer passes `sort_by_usage`. `linked_assistants_count`, `linked_skills_count` and `linked_workflows_count`
+    Without sort_by, results are sorted by name (case-sensitive code-point order), then id. With sort_by=name,
+    results are sorted by name, case-insensitively, in the direction given by sort_order; ties are ordered by id.
+    An admin or maintainer can pass `sort_by_usage` to order by the sum of linked assistants, skills and workflows
+    instead (it wins over sort_by). `linked_assistants_count`, `linked_skills_count` and `linked_workflows_count`
     are filled for admins and maintainers only (null otherwise).
 
     **Query Parameters:**
@@ -183,6 +190,8 @@ def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list en
     - **search**: Search text to filter by name or description (optional)
     - **is_public**: Filter by public/private status (optional, None = all)
     - **active_only**: Only return active configurations (default: true)
+    - **sort_by**: Sort key, only `name` (optional)
+    - **sort_order**: `asc` or `desc` (default: asc); ignored when sort_by is absent
     - **sort_by_usage**: `desc` / `asc` by linked assistants + skills + workflows (admins and maintainers;
       default: name order)
 
@@ -191,7 +200,8 @@ def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list en
     """
     logger.info(
         f"Listing MCP configs for user: {user.id}, page: {page}, per_page: {per_page}, "
-        f"category: {category}, search: {search}"
+        f"category: {category}, search: {search}, sort_by: {sort_by}, sort_order: {sort_order}, "
+        f"sort_by_usage: {sort_by_usage}"
     )
     return MCPConfigService.list_configs(
         user=user,
@@ -203,6 +213,8 @@ def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list en
         active_only=active_only,
         include_counts=user.is_admin_or_maintainer,
         sort_by_usage=sort_by_usage,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
 
 

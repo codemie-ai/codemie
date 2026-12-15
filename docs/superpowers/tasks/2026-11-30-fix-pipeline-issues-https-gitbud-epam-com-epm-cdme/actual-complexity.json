@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 12,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 5,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "affected_layers", "reason": "Repository, service and router of the MCP config list each got lint-suppression annotations; no behavioral change in those layers." },
+    { "dimension": "file_change_estimate", "reason": "5 files (3 source, 1 OpenAPI baseline, 1 test) with 19 insertions and 7 deletions, mapped to M by file count." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

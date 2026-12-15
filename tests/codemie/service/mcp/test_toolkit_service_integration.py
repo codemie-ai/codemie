@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch, MagicMock
 
 from cachetools import TTLCache
 
+import codemie.service.mcp.toolkit_service as mcp_module
 from codemie.service.mcp.client import MCPConnectClient
 from codemie.service.mcp.models import MCPListToolsResponse, MCPServerConfig, MCPToolDefinition
 from codemie.service.mcp.toolkit_service import MCPToolkitService
@@ -145,6 +146,12 @@ class TestMCPToolkitServiceIntegration(unittest.TestCase):
 
     def setUp(self):
         """Set up test environment before each test."""
+        # Some tests reload the module, which rebinds MCPToolkitService to a new class while other
+        # modules keep the original. Snapshot the module namespace and restore it after each test.
+        namespace_patcher = patch.dict(mcp_module.__dict__)
+        namespace_patcher.start()
+        self.addCleanup(namespace_patcher.stop)
+
         # Reset the singleton instance before each test to ensure clean state
         MCPToolkitService.reset_instance()
 

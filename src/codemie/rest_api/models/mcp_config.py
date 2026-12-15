@@ -22,8 +22,9 @@ that can be selected and used across assistants.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
@@ -407,3 +408,16 @@ class MCPConfigListResponse(BaseModel):
     configs: list[MCPConfigResponse]
     page: int
     per_page: int
+
+
+MCPConfigSortBy = Literal["name"]
+
+
+@dataclass(frozen=True)
+class MCPConfigListFilters:
+    """Filters shared by the count and page queries of an MCP config list."""
+
+    category: str | None = None
+    search: str | None = None
+    is_public: bool | None = None
+    active_only: bool = True

@@ -57,6 +57,19 @@ def _config(config_id: str, name: str) -> MagicMock:
     return config
 
 
+def _fake_list_source(configs):
+    """Patches standing in for the SQL list: name order, id tie-break and paging done in memory."""
+    repo = MagicMock()
+    repo.count_configs.return_value = len(configs)
+    repo.query_configs.side_effect = lambda _session, _filters, page, per_page, **_kw: sorted(
+        configs, key=lambda c: (c.name, c.id)
+    )[page * per_page : (page + 1) * per_page]
+    return (
+        patch(f"{_SERVICE}.get_session"),
+        patch(f"{_SERVICE}.mcp_config_repository", repo),
+    )
+
+
 def _response(config: MagicMock) -> MCPConfigResponse:
     return MCPConfigResponse(
         id=config.id,
@@ -79,15 +92,16 @@ def _response(config: MagicMock) -> MCPConfigResponse:
 
 
 def _list(configs, user, assistant_counts, skill_counts, include_counts=True, workflow_counts=None, **kwargs):
+    get_session, repo = _fake_list_source(list(configs))
     with (
-        patch(f"{_SERVICE}.MCPConfig") as mcp_config_cls,
+        get_session,
+        repo,
         patch(f"{_SERVICE}.Session"),
         patch.object(MCPConfigService, "_to_response", side_effect=_response),
         patch(_ASSISTANT_COUNT) as a_cnt,
         patch(_SKILL_COUNT) as s_cnt,
         patch(_WORKFLOW_COUNT, return_value=workflow_counts or {}),
     ):
-        mcp_config_cls.get_all_by_fields.return_value = list(configs)
         a_cnt.return_value = assistant_counts
         s_cnt.return_value = skill_counts
         result = MCPConfigService.list_configs(user=user, include_counts=include_counts, **kwargs)
@@ -377,15 +391,17 @@ async def _call(method: str, url: str, **kwargs):
 
 
 async def _call_with_counts(method: str, url: str):
+    get_session, repo = _fake_list_source([_config("c1", "alpha")])
     with (
         patch(f"{_SERVICE}.MCPConfig") as mcp_config_cls,
+        get_session,
+        repo,
         patch(f"{_SERVICE}.Session"),
         patch.object(MCPConfigService, "_to_response", side_effect=_response),
         patch(_ASSISTANT_COUNT, return_value={"c1": 3}) as a_cnt,
         patch(_SKILL_COUNT, return_value={"c1": 1}) as s_cnt,
         patch(_WORKFLOW_COUNT, return_value={"c1": 2}),
     ):
-        mcp_config_cls.get_all_by_fields.return_value = [_config("c1", "alpha")]
         mcp_config_cls.find_by_id.return_value = _config("c1", "alpha")
         response = await _call(method, url)
     return response, a_cnt, s_cnt
@@ -526,13 +542,14 @@ def test_list_sorts_by_sum_of_counts_before_pagination_with_name_tie_break():
 def test_list_falls_back_to_name_order_when_a_count_fails():
     configs = [_config("c1", "beta"), _config("c2", "alpha")]
     counts = {"linked_assistants_count": None, "linked_skills_count": {"c1": 9}}
+    get_session, repo = _fake_list_source(configs)
     with (
-        patch(f"{_SERVICE}.MCPConfig") as mcp_config_cls,
+        get_session,
+        repo,
         patch.object(MCPConfigService, "_to_response", side_effect=_response),
         patch.object(MCPConfigService, "_linked_counts", return_value=counts),
         patch(f"{_SERVICE}.logger"),
     ):
-        mcp_config_cls.get_all_by_fields.return_value = configs
         result = MCPConfigService.list_configs(user=MagicMock(), include_counts=True, sort_by_usage="desc")
 
     assert [c.id for c in result.configs] == ["c2", "c1"]

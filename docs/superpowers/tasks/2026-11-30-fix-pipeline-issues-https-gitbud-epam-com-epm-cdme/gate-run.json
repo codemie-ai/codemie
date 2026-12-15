@@ -1,0 +1,12 @@
+{"schema":1,"branch":"EPMCDME-15540_sorting-mcp-servers-by-name","head":"c50de1ad373f3e696907589446303962973cb071","runner":"poetry","started_at":"2026-11-30T15:38:00Z","completed_at":"2026-11-30T15:46:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":14222,"command":"make ruff","exit_code":0},
+{"id":"strict-ruff-changed","source":"ci","status":"PASS","duration_ms":3848,"command":"poetry run python scripts/check_ruff_changed.py --merge-base 2d92c86e8947e4c80ce5585d3bad9989d3e3e9e2","exit_code":0,"notes":"no new issue; 4 changed files checked"},
+{"id":"build","source":"guide","status":"PASS","duration_ms":33219,"command":"make build","exit_code":0},
+{"id":"license","source":"guide","status":"PASS","duration_ms":7257,"command":"make license-check","exit_code":0},
+{"id":"alembic","source":"hook","status":"PASS","duration_ms":1760,"command":"make check-alembic","exit_code":0},
+{"id":"unit-changed-tests","source":"guide","status":"PASS","duration_ms":39557,"command":"poetry run pytest tests/codemie/repository/test_mcp_config_repository.py tests/codemie/service/test_mcp_config_service_list.py","exit_code":0,"notes":"23 passed. tests/codemie/rest_api/routers/test_mcp_config_list_sort.py NOT run: collection error (ModuleNotFoundError msgraph.generated.models), environment skip. Full make test not run."},
+{"id":"unit-mcp-list-sort-router","source":"guide","status":"SKIPPED","duration_ms":0,"command":"poetry run pytest tests/codemie/rest_api/routers/test_mcp_config_list_sort.py","exit_code":2,"notes":"Environment skip: ModuleNotFoundError msgraph.generated.models; needs complete poetry install."},
+{"id":"gitleaks","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make gitleaks","notes":"Not run: requires Docker; CI-side check still owed."},
+{"id":"test-harness","source":"guide","status":"N/A","notes":"Needs docker stack; only for MR."}],
+"failures":{}}

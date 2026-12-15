@@ -1,0 +1,120 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001 resolved"
+    }
+  ],
+  "reviewed_head": "c50de1ad373f3e696907589446303962973cb071",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Prior blocking set is empty. The one advisory (CR-001) was fixed in c50de1ad37 (page bounded with le=10_000, 422 test) and approved by the check round, then that commit was reverted by the user. CR-001 is open again and kept as a follow-up (fix-later).",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 1,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/mcp_config_repository.py",
+      "line": 92,
+      "title": "Unbounded page can overflow DB offset",
+      "problem": "The router declares page as Query(0, ge=0) with no upper bound, and the repository applies offset(page * per_page) in the database. A huge page value pushes the offset past PostgreSQL bigint.",
+      "impact": "Narrow trigger: a client sends an absurd page number (reachable, no guard found in router). Returns a 500 instead of an empty page; cheap workaround is not sending such values.",
+      "recommendation": "Add an upper bound, e.g. page: int = Query(0, ge=0, le=10_000), or clamp the offset in query_configs.",
+      "status": "open",
+      "check_notes": "The check round verified the fix in c50de1ad37 (page Query le=10_000, test_oversized_page_is_rejected_with_422). The user then reverted that commit, so the fix is no longer in the branch.",
+      "disposition": {
+        "rationale": "fix commit c50de1ad37 reverted by the user",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "1. Ruff gate reports none of the 4 issues, no new ones",
+      "status": "pending-stage-7",
+      "notes": "Requires running scripts/check_ruff_changed.py."
+    },
+    {
+      "kind": "spec",
+      "item": "2. Suppressions on reported line, single rule, with reason",
+      "status": "pass",
+      "notes": "PLR0913 on repository, router, service def lines; B008 on sort_by line; each with a reason."
+    },
+    {
+      "kind": "spec",
+      "item": "3. Diff is comment-only",
+      "status": "pass",
+      "notes": "Verified via git show of fix commits 97e880fa62, e72f56acf6, a613fd426b: only trailing noqa comments added."
+    },
+    {
+      "kind": "spec",
+      "item": "4. OpenAPI contract unchanged",
+      "status": "pass",
+      "notes": "noqa comments do not alter Query arguments."
+    },
+    {
+      "kind": "spec",
+      "item": "5. Existing tests pass unmodified",
+      "status": "pending-stage-7",
+      "notes": "Requires running the tests."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Fix commits verified comment-only (three PLR0913 and one B008 noqa, single rule, with reason). One advisory finding (unbounded page offset) kept; 0 deferred, 0 dismissed. Ruff gate and tests are pending-stage-7.",
+    "confidence": "high",
+    "risk_flags": []
+  },
+  "advisory_status": []
+}

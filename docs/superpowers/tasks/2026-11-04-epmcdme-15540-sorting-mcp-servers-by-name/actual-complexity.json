@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":      { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 9,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across API and Service and DB-Persistence: router mcp_config.py (new sort_by/sort_order params), service mcp_config_service.py (list_configs now runs through one session), new repository mcp_config_repository.py, and model mcp_config.py (new MCPConfigListFilters dataclass and MCPConfigSortBy). Shared utilities escape_like_wildcards and get_session are used. Scored L." },
+    { "dimension": "technical_risk", "reason": "Filtering, sorting and paging moved from in-memory Python to SQL, a change that replaces the existing list path. Search input reaches ILIKE with wildcard escaping and NUL-byte short-circuit, so the injection surface needs coverage. The default order (usage_count desc, then name in COLLATE C, then id) must be preserved exactly, which carries behavior-regression risk. Existing SQL pagination in other repositories is the precedent. Scored L." },
+    { "dimension": "file_change_estimate", "reason": "9 files total from the branch diff: 4 modified (router, service, model, openapi baseline) and 5 new (repository module plus 4 test files). Total 9 maps to L (7-10). Note the new-file count alone falls in the XL band." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-15540_sorting-mcp-servers-by-name",
+  "head": "d073fa7814f4f403e84c80f933d2e4d5a09606e9",
+  "runner": "poetry",
+  "started_at": "2026-11-10T08:03:43Z",
+  "completed_at": "2026-11-10T08:09:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 632,
+      "command": "poetry run ruff format --check && poetry run ruff check",
+      "exit_code": 0,
+      "notes": "Operator-specified command. Output: '3444 files already formatted', 'All checks passed!'. Guide Run field is make ruff, which auto-fixes; this gate is non-mutating. Also covers the codemie-pre-commit hook ruff check."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2674,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 693,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 3122 files, 0 missing license headers. Also covers the codemie-pre-commit hook license check."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 185920,
+      "command": "MODELS_ENV=dial poetry run pytest tests/ --timeout 120 --skip-enterprise --deselect tests/codemie/service/spend/test_attribution.py::TestTheEnumsAndComposersHaveNotDrifted --ignore=tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py --ignore=tests/codemie_tools/git/test_gitlab_budget_attribution.py",
+      "exit_code": 0,
+      "notes": "29632 passed, 2134 skipped, 5 xfailed, 587 warnings (pytest summary, 185.92s). Known: attribution composer test imports codemie_enterprise (not installed here) and test_discovery_cimd_disabled.py fails at import for the same reason; both excluded by the command. The three GitLab budget tests are excluded from this run and run separately. Skip reasons were not enumerated. Log: gate-logs/test-main.log."
+    },
+    {
+      "id": "test-gitlab-budget",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10669,
+      "command": "MODELS_ENV=dial poetry run pytest tests/codemie_tools/git/test_gitlab_budget_attribution.py --timeout 120 --skip-enterprise",
+      "exit_code": 0,
+      "notes": "8 passed (7.94s), 3 workers. Separate run per operator instruction; the three GitLab budget tests hang in the full suite run but pass alone on this branch and origin/main. Log: gate-logs/test-gitlab-budget.log."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "dev stack taken down by the operator. Not run. Guide notes the MR description needs a ## Test harness block when a harness run is available; that requires the docker stack up."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1249,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Exit 0 is not evidence here: output reads 'scanning staged changes with podman', '0 commits scanned', 'scanned ~0 bytes (0)', 'no leaks found'. Nothing is staged (git diff --cached is empty), so no content was scanned. To enable a real check locally: stage the change (git add) and rerun this hook, or rely on CI. The working tree itself is covered only by make gitleaks, which is not runnable here (see gitleaks)."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 7,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "Docker unavailable: '/bin/sh: 1: docker: not found' (make Error 127). Guide skip-if applies. Target is Docker-only; podman is present but the target does not use it. To enable: install Docker and rerun make gitleaks. Working-tree secret scan is therefore not verified."
+    },
+    {
+      "id": "check-alembic-heads",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 107,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Same command as the pre-push hook step 0 and the .gitlab-ci.yml check-alembic-heads job. Output: 'alembic/versions: 205 version file(s), OK', 'alembic_cli_analytics/versions: 6 version file(s), OK'."
+    },
+    {
+      "id": "codemie-pre-push",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "Not invoked. Heavy steps are opt-in: CODEMIE_PREPUSH_ENABLED is not set to true, so the hook would skip them. The pytest step duplicates the test gate above. The sonar step needs a SonarQube server and token; see sonar-local. The alembic step of this hook is covered by check-alembic-heads."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "Not run; outside the operator-specified gate scope. Guide skip-if applies: needs SonarQube configuration, network access and a token, none verified here. Static analysis is therefore not evidenced locally; CI is the only remaining source."
+    },
+    {
+      "id": "test-cli-analytics-live",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-cli-analytics-live",
+      "exit_code": null,
+      "notes": "Guide skip-if: the change does not touch src/codemie/repository/cli_analytics/postgres/ (changed paths checked against origin/main...HEAD)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Not requested by the operator for this run."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Composite target (ruff, license, gitleaks, test). Its constituents were run individually above; gitleaks is SKIPPED, so verify is not evidenced as a whole."
+    },
+    {
+      "id": "codemie-commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/commit_msg.sh <message-file>",
+      "exit_code": null,
+      "notes": "Runs at commit time against a message file. No commit is created in this run."
+    },
+    {
+      "id": "wait-ci-init",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml job wait-ci-init",
+      "exit_code": null,
+      "notes": "GitLab-only job that waits for MR pipeline contexts and extends an external template (epm-cdme/codemie-gitlab-templates). Not runnable locally. The no-op and pre-ci-guard jobs in the same file are likewise GitLab-only."
+    }
+  ],
+  "failures": {}
+}
