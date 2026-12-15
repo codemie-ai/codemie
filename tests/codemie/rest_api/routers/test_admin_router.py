@@ -44,6 +44,7 @@ from codemie.rest_api.routers.admin import (
     bulk_update_llm_model_status,
     get_applications,
     get_llm_model_status,
+    get_speech_token,
     reload_llm_models,
     retire_llm_model_with_status,
     router,
@@ -92,9 +93,19 @@ def test_add_application_creates_application_and_emits_metric():
     mock_metric.assert_called_once_with(user=admin, project_name="proj-a")
 
 
-def test_speech_config_route_is_removed():
-    """The route returned the configured Azure Speech key to a browser, and no client used it (EPMCDME-18314)."""
-    assert all(getattr(route, "path", None) != "/v1/speech/config" for route in router.routes)
+def test_get_speech_token_uses_config_values():
+    with patch("codemie.rest_api.routers.admin.config") as mock_config:
+        mock_config.AZURE_SPEECH_SERVICE_KEY = "speech-token"
+        mock_config.AZURE_SPEECH_REGION = "westus"
+
+        response = get_speech_token()
+
+    assert response == {
+        "token": "speech-token",
+        "region": "westus",
+        "stt_wss_url": "wss://westus.stt.speech.microsoft.com/speech/universal/v2",
+        "tts_url": "https://westus.tts.speech.microsoft.com/cognitiveservices/avatar/relay/token/v1",
+    }
 
 
 @pytest.mark.asyncio
@@ -149,6 +160,7 @@ class TestApplicationsSearchOpenToAuditor:
             ("/v1/admin/application", "POST"),
             ("/v1/admin/users/{user_id}/conversations/{conversation_id}", "GET"),
             ("/v1/admin/users/{user_id}/conversations/{conversation_id}/feedback", "PUT"),
+            ("/v1/speech/config", "GET"),
             ("/v1/admin/marketplace/reindex", "POST"),
             ("/v1/admin/llm/reload", "GET"),
             ("/v1/admin/llm/retire", "POST"),

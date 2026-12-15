@@ -87,31 +87,6 @@ class TestLiteLLMImageGenerator(unittest.TestCase):
         self.assertEqual(b64, _B64_DATA)
 
     @patch("codemie_tools.data_management.file_system.image_generator.AzureOpenAI")
-    def test_request_headers_built_per_call(self, mock_azure_cls):
-        """EPMCDME-18314: each generate/edit call gets its own headers (a fresh spend run id)."""
-        mock_azure_cls.return_value.images.generate.return_value.data = [MagicMock(url=_IMAGE_URL, b64_json=None)]
-        mock_azure_cls.return_value.images.edit.return_value.data = [MagicMock(url=_IMAGE_URL, b64_json=None)]
-        counter = iter(range(3))
-        cfg = _CONFIG.model_copy(update={"request_headers": lambda: {"x-run": str(next(counter))}})
-
-        gen = LiteLLMImageGenerator(cfg)
-        gen.generate("one")
-        gen.generate("two")
-        gen.edit("three", b"png")
-
-        images = mock_azure_cls.return_value.images
-        sent = [c.kwargs["extra_headers"] for c in images.generate.call_args_list + images.edit.call_args_list]
-        self.assertEqual(sent, [{"x-run": "0"}, {"x-run": "1"}, {"x-run": "2"}])
-
-    @patch("codemie_tools.data_management.file_system.image_generator.AzureOpenAI")
-    def test_no_extra_headers_without_request_headers(self, mock_azure_cls):
-        mock_azure_cls.return_value.images.generate.return_value.data = [MagicMock(url=_IMAGE_URL, b64_json=None)]
-
-        LiteLLMImageGenerator(_CONFIG).generate("test")
-
-        self.assertNotIn("extra_headers", mock_azure_cls.return_value.images.generate.call_args.kwargs)
-
-    @patch("codemie_tools.data_management.file_system.image_generator.AzureOpenAI")
     def test_client_built_with_correct_params(self, mock_azure_cls):
         item = MagicMock(url=_IMAGE_URL, b64_json=None)
         mock_azure_cls.return_value.images.generate.return_value.data = [item]

@@ -71,9 +71,6 @@ from .llm_factory import (
 # STT client (from stt_client.py)
 from .stt_client import get_litellm_stt_client
 
-# Image route params (from image_client.py)
-from .image_client import LiteLLMImageParams, get_litellm_image_params
-
 # Proxy Router (from proxy_router.py)
 from .proxy_router import proxy_router, register_proxy_endpoints
 
@@ -130,8 +127,6 @@ __all__ = [
     "get_litellm_chat_model",
     "get_litellm_embedding_model",
     "get_litellm_stt_client",
-    "LiteLLMImageParams",
-    "get_litellm_image_params",
     # Proxy Router
     "proxy_router",
     "register_proxy_endpoints",

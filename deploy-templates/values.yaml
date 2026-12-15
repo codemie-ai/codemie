@@ -132,6 +132,14 @@ extraEnv:
         key: key
 
 
+  - name: AZURE_SPEECH_REGION
+    value: "westus2"
+  - name: AZURE_SPEECH_SERVICE_KEY
+    valueFrom:
+      secretKeyRef:
+        name: secret-azure-speech-service-api-key
+        key: key
+
   - name: STT_API_DEPLOYMENT_NAME
     value: "whisper"
   - name: STT_MODEL_NAME

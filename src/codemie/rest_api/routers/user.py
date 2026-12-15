@@ -24,7 +24,6 @@ from urllib.parse import urlsplit
 from codemie.rest_api.models.usage.assistant_user_interaction import ReactionType
 
 from codemie.configs import config, logger
-from codemie.core.direct_provider_guard import is_strict_proxy_mode
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import UserResponse, ProjectInfoResponse
 from codemie.rest_api.models.user import UserData, UserDataChangeRequest
@@ -216,8 +215,7 @@ def _stt_supported(user: User) -> bool:
         return bool(llm_service.get_allowed_audio_transcription_models(user))
     except Exception as exc:
         logger.warning(f"STT model catalog lookup failed, falling back to STT_API_* settings: {type(exc).__name__}")
-        # Strict proxy mode refuses the STT_API_* client, so the settings cannot make STT available.
-        return bool(config.STT_API_KEY) and not is_strict_proxy_mode()
+        return bool(config.STT_API_KEY)
 
 
 @router.get(

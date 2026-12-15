@@ -103,32 +103,6 @@ class ServiceAccountBudgetCheckUnavailable(ServiceAccountBudgetError):
         super().__init__(code=503, message=message)
 
 
-class DirectProviderDisabledError(ExtendedHTTPException):
-    """Raised in strict LiteLLM proxy mode when a call would fall back to a direct provider client."""
-
-    def __init__(self, purpose: str, model: str | None, reason: str | None = None, help: str | None = None):
-        """``reason`` and ``help`` name the cause when the caller knows it, e.g. a missing proxy setting."""
-        self.purpose = purpose
-        self.model = model
-        route = f"for {purpose}" + (f" with model '{model}'" if model else "")
-        super().__init__(
-            code=503,
-            message=f"Direct provider access is disabled for {purpose}",
-            details=(
-                f"The managed LiteLLM route is not available {route}: {reason}"
-                if reason
-                else f"The managed LiteLLM route is not available {route}"
-            )
-            + ", and LLM_PROXY_STRICT forbids a direct provider fallback.",
-            help=help or "Check that LiteLLM is reachable and the model is in its catalog, or ask an administrator.",
-            expected=True,
-        )
-
-    def __str__(self) -> str:
-        # Background jobs record str(error) as the failure reason (a datasource's index error, for one).
-        return f"{self.message}. {self.details}"
-
-
 class ModelNotAllowedException(ExtendedHTTPException):
     """Raised when a requested model does not exist in the system.
 

@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 from codemie.chains.kb_sources_selector_chain import KBSourcesSelectorChain
 from codemie.configs import logger
 from codemie.core.dependecies import get_embeddings_model, get_llm_by_credentials
-from codemie.core.exceptions import DirectProviderDisabledError
 from codemie.core.utils import build_embedding_llm_run
 from codemie.rest_api.models.index import IndexInfo
 from codemie.service.llm_service.llm_service import llm_service
@@ -408,9 +407,6 @@ class SearchAndRerankKB(SearchAndRerankBase):
 
             return es_response_to_document(search_results)
 
-        except DirectProviderDisabledError:
-            # Strict proxy mode: report the disabled direct provider instead of an empty vector result.
-            raise
         except Exception as e:
             logger.error(f"Elasticsearch KNN vector search error for request {self.request_id}: {e}")
             return []

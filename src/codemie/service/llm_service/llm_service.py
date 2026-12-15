@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Literal, Optional
 from codemie.clients.postgres import get_session
 from codemie.configs import config, logger
 from codemie.configs.customer_config import customer_config
-from codemie.core.direct_provider_guard import is_strict_proxy_mode
 from codemie.core.exceptions import ModelNotSelectableError, ValidationException
 from codemie.service.llm_service.stt_models import (
     LegacySttModel,
@@ -1478,10 +1477,7 @@ class LLMService:
         return self._filter_models_by_visibility(user_models.embedding_models, include_all)
 
     def get_allowed_audio_transcription_models(self, user: User) -> list[LLMModel]:
-        """STT models allowed for the user: the env-configured model and the LiteLLM ones (see merge_stt_models).
-
-        In strict proxy mode (LLM_PROXY_STRICT) the env model is a direct provider client, so it is not listed.
-        """
+        """STT models allowed for the user: the env-configured model and the LiteLLM ones (see merge_stt_models)."""
         from codemie.core.constants import LLMProxyMode
 
         litellm_models = (
@@ -1489,12 +1485,7 @@ class LLMService:
             if LLMProxyMode.lite_llm == config.LLM_PROXY_MODE
             else []
         )
-        legacy = build_legacy_stt_model()
-        if is_strict_proxy_mode():
-            # Keep the default the env model gave: a LiteLLM model with its name comes first. Only when an env
-            # model is configured; otherwise the catalog order already was the default.
-            return merge_stt_models(None, litellm_models, default_name=legacy.base_name if legacy else None)
-        return merge_stt_models(legacy, litellm_models)
+        return merge_stt_models(build_legacy_stt_model(), litellm_models)
 
     def resolve_stt_model(self, user: User, model_name: str | None = None) -> LLMModel | None:
         """Pick the STT model for a request: the named one, or the first allowed model.

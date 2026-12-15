@@ -13,8 +13,6 @@
 # limitations under the License.
 
 import io
-import threading
-from collections.abc import Callable
 from typing import Any, Protocol
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -28,9 +26,6 @@ class LiteLLMImageConfig(BaseModel):
     api_version: str
     model_id: str
     timeout: float = 60.0
-    default_headers: dict[str, str] | None = None
-    # Headers built fresh for each generate/edit call (for example a per-call run id).
-    request_headers: Callable[[], dict[str, str]] | None = None
 
 
 def resolve_image_url(url: str) -> tuple[str | None, str | None]:
@@ -79,26 +74,16 @@ class LiteLLMImageGenerator:
 
     def __init__(self, config: LiteLLMImageConfig) -> None:
         self._model_id = config.model_id
-        client_kwargs: dict[str, Any] = {}
-        if config.default_headers:
-            client_kwargs["default_headers"] = config.default_headers
         self._client = AzureOpenAI(
             azure_endpoint=config.api_base,
             api_key=config.api_key,
             api_version=config.api_version,
             timeout=config.timeout,
-            **client_kwargs,
         )
-        self._request_headers = config.request_headers
 
     @property
     def model_id(self) -> str:
         return self._model_id
-
-    def _add_request_headers(self, request: dict[str, Any]) -> None:
-        headers = self._request_headers() if self._request_headers else None
-        if headers:
-            request["extra_headers"] = headers
 
     def generate(
         self,
@@ -115,7 +100,6 @@ class LiteLLMImageGenerator:
         if extra_body:
             request["extra_body"] = extra_body
 
-        self._add_request_headers(request)
         item = self._client.images.generate(**request).data[0]
         if item.url:
             return resolve_image_url(item.url)
@@ -145,48 +129,10 @@ class LiteLLMImageGenerator:
         if extra_body:
             request["extra_body"] = extra_body
 
-        self._add_request_headers(request)
         item = self._client.images.edit(**request).data[0]
         if item.url:
             return resolve_image_url(item.url)
         return None, item.b64_json
-
-
-class DeferredImageGenerator:
-    """Builds the real generator on the first image call, not when the toolkit is built.
-
-    Credential and budget setup can be slow or fail; deferring it keeps a turn that never asks for an
-    image free of that cost, and a failure stays inside the image call.
-    """
-
-    def __init__(self, model_id: str, build: Callable[[], ImageGenerator]) -> None:
-        self._model_id = model_id
-        self._build = build
-        self._generator: ImageGenerator | None = None
-        self._lock = threading.Lock()
-
-    @property
-    def model_id(self) -> str:
-        return self._model_id
-
-    def _get(self) -> ImageGenerator:
-        with self._lock:
-            if self._generator is None:
-                self._generator = self._build()
-            return self._generator
-
-    def generate(
-        self,
-        prompt: str,
-        size: str | None = None,
-        output_format: str | None = None,
-        extra_body: dict[str, Any] | None = None,
-    ) -> tuple[str | None, str | None]:
-        return self._get().generate(prompt, size=size, output_format=output_format, extra_body=extra_body)
-
-    def edit(self, prompt: str, image: bytes, **options: Any) -> tuple[str | None, str | None]:
-        """Forward an edit; ``options`` are the wrapped generator's mask, size, output_format and extra_body."""
-        return self._get().edit(prompt, image, **options)
 
 
 class ChatModelImageGenerator:

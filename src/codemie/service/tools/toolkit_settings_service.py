@@ -14,7 +14,7 @@
 
 from collections.abc import Callable
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import Any, List, Optional
 
 from codemie_tools.base.artifact_publishing import PublishContext
 from codemie_tools.base.file_object import FileObject
@@ -28,11 +28,8 @@ from langchain_core.tools import BaseTool
 
 from codemie.agents.tools.code.code_toolkit import CodeToolkit
 from codemie.configs import config, logger
-from codemie.configs.llm_config import LLMModel, is_unavailable
-from codemie.configs.logger import current_username, logging_user_id
+from codemie.configs.llm_config import is_unavailable
 from codemie.core.dependecies import get_indexed_repo, get_llm_by_credentials
-from codemie.core.direct_provider_guard import guard_direct_provider, is_strict_proxy_mode
-from codemie.core.exceptions import DirectProviderDisabledError, ModelNotAllowedException
 from codemie.core.models import CodeFields, CodeRepoType, GitRepo, ToolConfig
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.rest_api.models.assistant import Assistant, ContextType
@@ -40,24 +37,6 @@ from codemie.rest_api.models.index import CodeIndexInfo
 from codemie.rest_api.security.user import User
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.artifact_publisher import ArtifactPublisherService
-
-if TYPE_CHECKING:
-    from codemie_tools.data_management.file_system.image_generator import ImageGenerator
-
-
-def _image_route_unavailable(litellm_enabled: bool) -> tuple[str, str] | None:
-    """Why the LiteLLM image route cannot be used and what fixes it, as (reason, help); None when it can."""
-    from codemie.core.constants import LLMProxyMode  # noqa: PLC0415
-
-    if not config.LLM_PROXY_ENABLED:
-        return "LLM_PROXY_ENABLED is off", "Set LLM_PROXY_ENABLED=true."
-    if not litellm_enabled:
-        return "this build has no enterprise LiteLLM package", "Use a build with the enterprise LiteLLM package."
-    if LLMProxyMode.lite_llm != config.LLM_PROXY_MODE:
-        return f"LLM_PROXY_MODE is '{config.LLM_PROXY_MODE}', not 'lite_llm'", "Set LLM_PROXY_MODE=lite_llm."
-    if not config.LITE_LLM_URL:
-        return "LITE_LLM_URL is not set", "Set LITE_LLM_URL to the LiteLLM proxy address."
-    return None
 
 
 class GitIntegrationUnusable(ValueError):
@@ -118,73 +97,6 @@ class ToolkitSettingService:
         return next((model for model in candidates if model.strip() not in disabled_names), None)
 
     @staticmethod
-    def _build_strict_image_generator(image_generation_model: str | None) -> "ImageGenerator | None":
-        """Strict proxy mode: the image model is called through the user's LiteLLM route, never directly.
-
-        Only the config check runs here. The user's LiteLLM key, budget headers and project-member setup
-        are resolved on the first image call, so a turn that never asks for an image does not pay for
-        them and a slow or failing setup stays inside the image call. The request identity is read here,
-        while the request context is set, and reused by that call.
-
-        Raises:
-            DirectProviderDisabledError: when LiteLLM is not configured to serve the call (toolkit build),
-                or when it cannot serve it for this user (image call).
-        """
-        if not image_generation_model:
-            return None
-
-        # Imported on use like the other image builders below: core dependencies and the
-        # enterprise package would otherwise load with this service.
-        from codemie_tools.data_management.file_system.image_generator import (  # noqa: PLC0415
-            DeferredImageGenerator,
-            LiteLLMImageConfig,
-            LiteLLMImageGenerator,
-        )
-
-        from codemie.core.dependecies import _resolve_username, litellm_context  # noqa: PLC0415
-        from codemie.enterprise.litellm import get_litellm_image_params, is_litellm_enabled  # noqa: PLC0415
-
-        if unavailable := _image_route_unavailable(is_litellm_enabled()):
-            raise DirectProviderDisabledError("image_generation", image_generation_model, *unavailable)
-
-        # A copy: resolving the image budget records its payer on the context, and the chat model of the same
-        # turn may be paid by another budget (see build_with_payer).
-        parent_context = litellm_context.get(None)
-        context = parent_context.model_copy(update={"budget_outcome_built": False}) if parent_context else None
-        username = _resolve_username(current_username.get())
-        user_id = logging_user_id.get(None)
-
-        def build() -> LiteLLMImageGenerator:
-            try:
-                model_details = llm_service.get_model_details(image_generation_model)
-            except ModelNotAllowedException:
-                # A deployment absent from the catalog still gets tagging and budget headers.
-                model_details = LLMModel(
-                    base_name=image_generation_model,
-                    deployment_name=image_generation_model,
-                    label=image_generation_model,
-                    enabled=True,
-                )
-            params = get_litellm_image_params(model_details, context, username, user_id)
-            if params is None:
-                raise DirectProviderDisabledError(
-                    "image_generation", image_generation_model, *(_image_route_unavailable(is_litellm_enabled()) or ())
-                )
-            return LiteLLMImageGenerator(
-                LiteLLMImageConfig(
-                    api_base=params.api_base,
-                    api_key=params.api_key,
-                    api_version=config.OPENAI_API_VERSION,
-                    model_id=image_generation_model,
-                    timeout=float(config.LLM_PROXY_TIMEOUT),
-                    default_headers=params.headers or None,
-                    request_headers=params.request_headers,
-                )
-            )
-
-        return DeferredImageGenerator(image_generation_model, build)
-
-    @staticmethod
     def _build_image_generator(
         assistant: Optional[Assistant] = None,
         request: Optional[object] = None,
@@ -197,8 +109,6 @@ class ToolkitSettingService:
         )
 
         image_generation_model = ToolkitSettingService._resolve_image_generation_model(assistant, request)
-        if is_strict_proxy_mode():
-            return ToolkitSettingService._build_strict_image_generator(image_generation_model)
 
         if config.LLM_PROXY_ENABLED and config.LITE_LLM_URL and image_generation_model:
             return LiteLLMImageGenerator(
@@ -212,7 +122,6 @@ class ToolkitSettingService:
             )
 
         if config.AZURE_OPENAI_URL and config.AZURE_OPENAI_API_KEY and image_generation_model:
-            guard_direct_provider("image_generation", "azure_openai", image_generation_model)
             return LiteLLMImageGenerator(
                 LiteLLMImageConfig(
                     api_base=config.AZURE_OPENAI_URL,
@@ -238,8 +147,6 @@ class ToolkitSettingService:
         )
 
         image_generation_model = ToolkitSettingService._resolve_image_generation_model(assistant, request)
-        if is_strict_proxy_mode():
-            return ToolkitSettingService._build_strict_image_generator(image_generation_model)
 
         if config.LLM_PROXY_ENABLED and config.LITE_LLM_URL and image_generation_model:
             return LiteLLMImageGenerator(
@@ -253,7 +160,6 @@ class ToolkitSettingService:
             )
 
         if config.AZURE_OPENAI_URL and config.AZURE_OPENAI_API_KEY and image_generation_model:
-            guard_direct_provider("image_generation", "azure_openai", image_generation_model)
             return LiteLLMImageGenerator(
                 LiteLLMImageConfig(
                     api_base=config.AZURE_OPENAI_URL,
@@ -264,15 +170,6 @@ class ToolkitSettingService:
             )
 
         return None
-
-    @staticmethod
-    def _image_generator_or_none(build: Callable[[], "ImageGenerator | None"]) -> "ImageGenerator | None":
-        """Build the toolkit's image generator; strict mode without a LiteLLM route builds the toolkit without one."""
-        try:
-            return build()
-        except DirectProviderDisabledError as error:
-            logger.warning(f"Image generation is unavailable for this toolkit: {error}")
-            return None
 
     @classmethod
     def get_git_tools_with_creds(
@@ -461,9 +358,7 @@ class ToolkitSettingService:
         configs = {
             "user_id": user.id,
         }
-        image_generator = cls._image_generator_or_none(
-            lambda: cls._build_image_generator(assistant, request_uuid=request_uuid)
-        )
+        image_generator = cls._build_image_generator(assistant, request_uuid=request_uuid)
         if assistant.context:
             for context in assistant.context:
                 if context.context_type == ContextType.CODE:
@@ -514,9 +409,7 @@ class ToolkitSettingService:
             request=request,
             request_uuid=request_uuid,
             llm_model=llm_model,
-            image_generator=cls._image_generator_or_none(
-                lambda: cls._build_workspace_image_generator(assistant, request)
-            ),
+            image_generator=cls._build_workspace_image_generator(assistant, request),
         ).get_tools()
 
     @classmethod
@@ -529,7 +422,7 @@ class ToolkitSettingService:
         if not request or not getattr(request, "conversation_id", None):
             return None
 
-        image_generator = cls._image_generator_or_none(lambda: cls._build_workspace_image_generator(assistant, request))
+        image_generator = cls._build_workspace_image_generator(assistant, request)
         if not image_generator:
             return None
 

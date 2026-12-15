@@ -49,7 +49,6 @@ from codemie.enterprise.mcp_auth.router import get_mcp_auth_router, get_cimd_rou
 from codemie.enterprise.mcp_auth.dependencies import initialize_mcp_auth, shutdown_mcp_auth
 from codemie.configs.logger import set_logging_info, logger
 from codemie.core.constants import APP_DESCRIPTION, HEADER_CODEMIE_CLIENT
-from codemie.core.direct_provider_guard import check_strict_mode_config
 from codemie.rest_api.utils.client_context import set_client_source
 from codemie.core.exceptions import (
     ConfluenceAuthRequiredException,
@@ -469,10 +468,6 @@ def _register_spend_ledgers() -> None:
 
 def _setup_litellm_features(app: FastAPI):
     """Initialize LiteLLM features if enabled and record the models status on app state."""
-
-    # Before the early return: a conflicting LLM_PROXY_STRICT is most likely when LiteLLM is off (EPMCDME-18314).
-    check_strict_mode_config()
-
     if not is_litellm_enabled():
         app.state.litellm_models_status = LITELLM_MODELS_NOT_APPLICABLE
         return

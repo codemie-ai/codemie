@@ -27,7 +27,6 @@ from langchain_core.documents import Document
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.dependecies import get_embeddings_model
-from codemie.core.exceptions import DirectProviderDisabledError
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.enterprise.observability import get_observability_provider
 from codemie.service.search_and_rerank.base import SearchAndRerankBase, es_response_to_document
@@ -205,9 +204,6 @@ class SearchAndRerankTool(SearchAndRerankBase):
 
             return es_response_to_document(search_results)
 
-        except DirectProviderDisabledError:
-            # Strict proxy mode: report the disabled direct provider instead of an empty tool list.
-            raise
         except Exception as e:
             logger.error(f"Tool KNN vector search failed: {e}", exc_info=True)
             return []

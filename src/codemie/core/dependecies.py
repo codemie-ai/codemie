@@ -38,7 +38,6 @@ from codemie.core.constants import (
     HEADER_CODEMIE_VERSION,
     HEADER_CODEMIE_TAGGING_PROJECT,
 )
-from codemie.core.direct_provider_guard import guard_direct_provider, native_embeddings_allowed_in_strict
 from codemie.core.models import ElasticSearchKwargs, GitRepo, SVNRepo, CodeFields, Application
 from codemie.core.prompt_caching import enable_prompt_caching, should_cache_prompts
 from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
@@ -87,12 +86,6 @@ def get_embeddings_model(
         return litellm_embeddings
 
     provider = llm_model_details.provider
-    guard_direct_provider(
-        "embeddings",
-        getattr(provider, "value", provider),
-        embedding_model,
-        opt_out=native_embeddings_allowed_in_strict(),
-    )
     logger.debug(f"Init embeddings. Model={embedding_model}. Provider={provider}. Details={llm_model_details}")
 
     if provider == LLMProvider.GOOGLE_VERTEX_AI:
@@ -427,8 +420,6 @@ def get_llm_by_credentials(  # noqa: PLR0913 - effort joins a signature that was
         llm = litellm_llm
         is_using_litellm = True
     else:
-        provider = llm_model_details.provider
-        guard_direct_provider("chat", getattr(provider, "value", provider), llm_model_details.base_name)
         llm = get_llm_by_credentials_raw(llm_model_details.base_name, temperature, top_p, streaming, effort=effort)
         is_using_litellm = False
 
@@ -728,8 +719,6 @@ def get_git_repo_retriever(code_field: CodeFields, top_k: int = 10) -> VectorSto
 
 
 def get_stt_openai_client():
-    # Guarded here, not only in the caller, so a new caller of this factory is refused in strict mode too.
-    guard_direct_provider("stt", "azure_openai", config.STT_MODEL_NAME)
     return AzureOpenAI(
         api_version=config.OPENAI_API_VERSION,
         azure_endpoint=config.STT_API_URL,

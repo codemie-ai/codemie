@@ -35,7 +35,6 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | External Services | `.ai-run/guides/integration/external-services.md` | Integration boundaries |
 | Cloud | `.ai-run/guides/integration/cloud-integrations.md` | Cloud provider integrations |
 | LLM Providers | `.ai-run/guides/integration/llm-providers.md` | Model provider configuration |
-| Direct Provider Access | `.ai-run/guides/integration/direct-provider-access.md` | Inventory of direct provider keys, `LLM_PROXY_STRICT`, managed route and exception process |
 | Confluence | `.ai-run/guides/integration/confluence-integration.md` | Confluence integration |
 | Jira | `.ai-run/guides/integration/jira-integration.md` | Jira integration |
 | X-ray | `.ai-run/guides/integration/xray-integration.md` | X-ray integration |
