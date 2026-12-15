@@ -21,7 +21,7 @@ from typing import Any, Callable, ClassVar, Optional, Union
 
 from langchain_core.tools import BaseTool
 from langchain_core.tools.base import ToolException
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from codemie.configs import config
 from codemie.configs.logger import logger
@@ -100,6 +100,16 @@ def apply_assistant_tokens_limit(tool: object, limit: int | None) -> None:
         tool.tokens_size_limit_source = ASSISTANT_LIMIT_SOURCE
 
 
+def _error_without_input(error: Exception) -> str:
+    """The error text, without pydantic's echo of the rejected input (which can hold secrets)."""
+    if isinstance(error, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+            for item in error.errors(include_input=False)
+        )
+    return str(error)
+
+
 class CodeMieTool(BaseTool):
     base_name: Optional[str] = None
     handle_tool_error: bool = True
@@ -166,9 +176,14 @@ class CodeMieTool(BaseTool):
         try:
             return super()._parse_input(tool_input, tool_call_id)
         except Exception as e:
-            error_message = f"Error parsing tool input in {self.name}: {str(e)}"
-            logger.error(f"{error_message}.\nTool input: {tool_input}\nTool call id: {tool_call_id}")
+            error_message = f"Error parsing tool input in {self.name}: {_error_without_input(e)}"
+            shown_input = self._arguments_for_display(tool_input)
+            logger.error(f"{error_message}.\nTool input: {shown_input}\nTool call id: {tool_call_id}")
             raise ToolException(error_message) from e
+
+    def _arguments_for_display(self, arguments: Any) -> Any:
+        """Tool arguments or raw tool input as they may appear in logs and error messages. Tools hide secrets here."""
+        return arguments
 
     def _run(self, *args, **kwargs):
         start = time()
@@ -183,7 +198,7 @@ class CodeMieTool(BaseTool):
             stacktrace = sanitize_string(traceback.format_exc())
             error_message = (
                 f"Error calling tool: {self.name} with: \n"
-                f"Arguments: {kwargs}. \n"
+                f"Arguments: {self._arguments_for_display(kwargs)}. \n"
                 f"The root cause is: '{sanitize_string(str(ex))}'"
             )
             logger.error(f"{error_message}. Error stacktrace: {stacktrace} duration={duration:.2f}s")

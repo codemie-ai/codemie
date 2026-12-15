@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "On a clean branch from main, let the curated Git tools run without a CODE data source by taking repo_link plus a required per-call branch (base_branch for PRs) as tool arguments, with a pre-flight host match against the selected Git integration, while the with-data-source path stays identical to main.",
+  "generated": "2026-09-29T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the Git tool package (new repo_scope module with RepoWrapperPool, RepoScopedTool/with_repo_args in tools, GitToolkit per-call entry, three provider toolkits and three provider tool modules, GitCredentials in utils) and four tool-service components (ToolkitService.add_context_tools, ToolkitSettingService integration resolution, ToolsService workflow/invoke lookup, ToolExecutionService). New abstractions (per-repo wrapper pool, execute-wrapping scoped tool base) plus a shared contract change (GitCredentials.base_branch becoming Optional) put this at XL." },
+    { "dimension": "technical_risk", "reason": "No precedent in main: dynamic pydantic schema extension, __init_subclass__ execute wrapping, and a per-repository locked pool that sets and restores branch attributes. The closest pattern (VCS GithubTool) has no host pre-check, so it does not cover the credential-to-host security gate. That gap is a divergence, so the score is bumped. The old branch already implemented and tested this, which keeps it off XXL; concurrency and keeping CODE-context tools byte-identical to main remain real risks." },
+    { "dimension": "file_change_estimate", "reason": "About 12-14 source files modified across src/codemie_tools/git (and its provider subpackages) and src/codemie/service/tools, 1 new source module (repo_scope), and about 4-5 new or ported test modules plus a modified warning test. That spans two subsystems." },
+    { "dimension": "requirements_clarity", "reason": "Core behaviour is well defined (per-call repo_link/branch, no fallback, host match, sanitizer-safe wording, CODE path unchanged). Two decisions are still open: whether the EPMCDME-15248 host-routed mode is in scope, and what happens when no integration is selected. Including the latent _get_code_fields fix is a minor third. Scored M." },
+    { "dimension": "affected_layers", "reason": "Service layer (tool services) plus the tool layer that makes calls to external Git providers (GitHub/GitLab/Bitbucket). No API, UI, persistence or schema changes." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: security-sensitive credential handling (pre-flight host match so credentials are never sent to another host), which the closest existing pattern (VCS GithubTool) does not cover"
+  ],
+  "split_recommendation": null
+}

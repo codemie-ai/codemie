@@ -46,6 +46,10 @@ BITBUCKET_PLACEHOLDER_USERNAMES = frozenset({"x-token-auth", "x-bitbucket-api-to
 NO_GIT_CREDS_FOUND_LOG = "No Git credentials found for this repository"
 CLIENT_ERROR_MESSAGE = "Client is not initialized"
 NO_GIT_CREDS_FOUND_MESSAGE = "No Git credentials found for repository. Provide Git credentials in 'Integrations'"
+NO_INTEGRATION_FOUND_MESSAGE = (
+    "No {provider} integration found. A {provider} integration is required to access this repository."
+    " Configure one in 'Integrations'."
+)
 
 TYPE_GITHUB: str = "github"
 TYPE_GITLAB: str = "gitlab"
@@ -92,10 +96,14 @@ class GitCredentials(BaseModel):
         description="URL to your Git server, e.g. https://gitlab.example.com or https://github.com",
         example="https://gitlab.example.com/username/repository.git",
     )
-    base_branch: str = Field(description="Base branch to use, defaults to main/master", example="main")
+    base_branch: str | None = Field(
+        default=None, description="Base branch to use, defaults to main/master", example="main"
+    )
     repo_type: str = Field(
         default=TYPE_UNKNOWN, description="Repository type: github, gitlab, bitbucket, or azure_devops"
     )
+    # Per-call Git tools take credentials for each repository at call time, so none are required here.
+    defer_credentials: bool = Field(default=False, exclude=True)
 
     @property
     def is_github_app(self) -> bool:
@@ -104,6 +112,8 @@ class GitCredentials(BaseModel):
 
     def model_post_init(self, __context):
         """Validate authentication configuration after initialization."""
+        if self.defer_credentials:
+            return
         # Determine if this is a GitHub repository
         is_github = self.repo_type == TYPE_GITHUB or "github.com" in self.repo_link.lower()
 

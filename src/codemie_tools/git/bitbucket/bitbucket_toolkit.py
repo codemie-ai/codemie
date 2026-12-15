@@ -82,6 +82,13 @@ class CustomBitbucketToolkit(BaseToolkit):
         api_wrapper = init_bitbucket_api_wrapper(git_creds)
         return CustomBitbucketToolkit(git_creds=git_creds, api_wrapper=api_wrapper, llm_model=llm_model)
 
+    @classmethod
+    def for_integration(
+        cls, git_creds: GitCredentials, llm_model: BaseChatModel | None = None
+    ) -> "CustomBitbucketToolkit":
+        """Toolkit without a repository; its tools resolve one per call."""
+        return CustomBitbucketToolkit(git_creds=git_creds, api_wrapper=None, llm_model=llm_model)
+
     def get_tools(self) -> List[BaseTool]:
         tools = [
             CreateBitbucketBranchTool(repo_wrapper=self.api_wrapper, credentials=self.git_creds),

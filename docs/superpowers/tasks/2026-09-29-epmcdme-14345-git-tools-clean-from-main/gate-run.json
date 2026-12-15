@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-14345_git-tools-per-call-repo",
+  "head": "92bf32cd3aa9ec8ac42bf2ab3ea12e9b204dd526",
+  "runner": "poetry",
+  "started_at": "2026-09-29T17:49:27Z",
+  "completed_at": "2026-09-29T18:02:10Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4450,
+      "command": "poetry run ruff format && poetry run ruff check --fix && poetry run ruff check",
+      "exit_code": 0,
+      "notes": "make ruff recipe run directly (make not installed); 2585 files unchanged, no working-tree modifications"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9529,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "make build recipe run directly; wrote dist/codemie-0.8.0 sdist+wheel"
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3175,
+      "command": "poetry run python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "Checked 2299 files, 0 missing license headers"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 42733,
+      "command": "MSYS_NO_PATHCONV=1 docker run --rm -v \"$(pwd -W):/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 1,
+      "notes": "make gitleaks recipe via Git Bash + pwd -W. 2 generic-api-key findings, both in untracked non-gitignored .codemie-repos/admin@codemie.ai/gitlab/app/src/test/java/com/futo/platformplayer/PaymentTests.kt (not a branch file). Would FAIL in any checkout containing that clone; CI checkout would not contain it."
+    },
+    {
+      "id": "gitleaks-branch-commits",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2648,
+      "command": "MSYS_NO_PATHCONV=1 docker run --rm -v \"$(pwd -W):/workspace\" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=\"*\" ghcr.io/gitleaks/gitleaks:v8.30.1 git --no-banner --verbose --config=/workspace/.gitleaks.toml --log-opts=\"daa82d68a..HEAD\" /workspace",
+      "exit_code": 0,
+      "notes": "Supplementary per caller: gitleaks git mode over daa82d68a..HEAD; 9 commits scanned, ~165.5 KB, no leaks found"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 3184,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Ran with docker but nothing staged: 'scanned ~0 bytes (0) in 130ms' / '0 commits scanned.' Branch commit content is covered by gitleaks-branch-commits (PASS)."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 594516,
+      "command": "poetry run pytest tests/",
+      "exit_code": 1,
+      "notes": "make test recipe verbatim: 152 failed, 16705 passed, 190 skipped in 589.57s. Split vs git diff --name-only daa82d68a..HEAD: 0 failures in branch-touched test files and 0 in files directly importing branch-changed src modules; all 152 across 26 unrelated files (code_executor/test_filesystem_policy 56, enterprise/mcp_auth 54, tests/scripts hook tests 27 - Windows path mangling of hook script paths, datasource git/svn loaders 4 incl. GitBatchLoader mime-type asserts, oauth 3, mcp auth_resolver 2 ModuleNotFoundError, a2ui 2, exporter, dynamic_config, job_lock, sandbox_guard, file_system_tools, background_processing 1 each). All 11 branch test files passed."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "poetry run pytest tests/ -W ignore::DeprecationWarning --cov --cov-report=html",
+      "exit_code": null,
+      "notes": "Guide Skip if: user did not request coverage."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 262,
+      "command": "node scripts/sonar/run-local-sonar.js",
+      "exit_code": 0,
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Also sonar-scanner not on PATH. Enable with SONAR_TOKEN + sonar-scanner (or SONAR_SCANNER_PATH). Owed; not run anywhere in CI for this repo."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify (ruff license gitleaks test)",
+      "exit_code": null,
+      "notes": "Composite (ruff, license, gitleaks, test); constituents run individually above. Note recipe uses 'license' (--fix then --check) not license-check."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "uvx codemie-test-harness --sanity-api",
+      "exit_code": null,
+      "notes": "Not run: requires live docker compose stack, superadmin fixtures, ~/.codemie/test-harness.json. Guide: required before opening the MR (paste summary into '## Test harness' section); owed by caller."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 223,
+      "command": "git log --format=%s daa82d68a..HEAD | check each subject against ^EPMCDME-[0-9]+:",
+      "exit_code": 0,
+      "notes": "All 9 branch commit subjects match ^EPMCDME-[0-9]+:"
+    },
+    {
+      "id": "pre-push",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "CODEMIE_PREPUSH_ENABLED=true bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "Hook self-skips unless CODEMIE_PREPUSH_ENABLED=true; its commands (pytest tests/ --ignore=tests/enterprise/ --cov, then make sonar-local) are covered by test and sonar-local gates. pre-commit hook chain (ruff check, license --check) covered by lint and license-check."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml wait-ci-init (external contexts ci-pipeline, compliance-report)",
+      "exit_code": null,
+      "notes": "CI only waits on external contexts (ci-pipeline, compliance-report) from epm-cdme/codemie-gitlab-templates; not reproducible locally. compliance-report checks MR description text incl. '## Test harness'."
+    }
+  ],
+  "failures": {
+    "gitleaks": "Finding:     /*private val PAYMENT_KEY_TEST = \"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs+PeflxecURXXi0WLVbXnUF0XwOKBleXOERBBGxW57X76mqIBC7Fddog...\"\nSecret:      MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs+PeflxecURXXi0WLVbXnUF0XwOKBleXOERBBGxW57X76mqIBC7Fddog...\nRuleID:      generic-api-key\nEntropy:     5.826729\nFile:        /workspace/.codemie-repos/admin@codemie.ai/gitlab/app/src/test/java/com/futo/platformplayer/PaymentTests.kt\nLine:        9\nFingerprint: /workspace/.codemie-repos/admin@codemie.ai/gitlab/app/src/test/java/com/futo/platformplayer/PaymentTests.kt:generic-api-key:9\n\nFinding:     val lkey = \"Q42S-48S8-EJJZ-N9HH-ARAZ-GKBC-F1JV-K49E\"\nSecret:      Q42S-48S8-EJJZ-N9HH-ARAZ-GKBC-F1JV-K49E\nRuleID:      generic-api-key\nEntropy:     4.127421\nFile:        /workspace/.codemie-repos/admin@codemie.ai/gitlab/app/src/test/java/com/futo/platformplayer/PaymentTests.kt\nLine:        13\nFingerprint: /workspace/.codemie-repos/admin@codemie.ai/gitlab/app/src/test/java/com/futo/platformplayer/PaymentTests.kt:generic-api-key:13\n\n5:50PM WRN skipping directory error=\"permission denied\" path=/workspace/.pytest_cache\n5:50PM INF scanned ~96030311 bytes (96.03 MB) in 41.4s\n5:50PM WRN leaks found: 2",
+    "test": "FAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-token_not_found]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-reauth_required0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_unavailable]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_persistence_error0]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-token_refresh_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-warning-reauth_required1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_logs_force_refresh_failures[<lambda>-error-tms_persistence_error1]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[None-missing_www_authenticate]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_without_calling_tms_for_no_refresh_decisions[Bearer error=\"invalid_request\"-unsupported_bearer_error]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_detects_configured_discovered_identity_conflict\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_non_oauth_config_without_oauth_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[bearer-Bearer fresh-access-None]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_normalizes_or_rejects_refreshed_token_type[Basic-None-refresh_result_invalid]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context0-missing_user_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_prompts_when_oauth2_identity_is_incomplete[execution_context1-missing_auth_config_id]\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_discovered_oauth2_identity_when_no_configured_id\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rejects_env_delivered_oauth2_refresh\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_omits_initiate_url_for_workflow_payload\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_uses_live_discovered_snapshot_for_reauth_initiate_url\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_rebuilds_discovered_snapshot_from_exact_flow_config\nFAILED tests/enterprise/mcp_auth/test_post_auth_401_bridge.py::test_post_auth_401_bridge_discovered_snapshot_missing_without_exact_config_is_non_resumable\nFAILED tests/enterprise/mcp_auth/test_private_network_allowlist_bridge.py::test_private_network_allowlist_reader_output_passes_to_enterprise_as_discovery\nFAILED tests/scripts/test_commit_msg_hook.py::test_valid_prefix_accepted - As...\nFAILED tests/scripts/test_commit_msg_hook.py::test_missing_prefix_rejected - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_prefix_without_colon_rejected\nFAILED tests/scripts/test_commit_msg_hook.py::test_merge_commit_message_bypassed\nFAILED tests/scripts/test_commit_msg_hook.py::test_fixup_message_bypassed - A...\nFAILED tests/scripts/test_commit_msg_hook.py::test_squash_message_bypassed - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_amend_message_bypassed - A...\nFAILED tests/scripts/test_commit_msg_hook.py::test_revert_message_bypassed - ...\nFAILED tests/scripts/test_commit_msg_hook.py::test_merge_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_rebase_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_cherry_pick_head_present_bypasses_validation\nFAILED tests/scripts/test_commit_msg_hook.py::test_leading_comment_lines_ignored\nFAILED tests/scripts/test_pre_commit_fast_hook.py::test_fast_path_passes_without_heavy_steps\nFAILED tests/scripts/test_pre_commit_fast_hook.py::test_source_has_no_pytest_or_sonar_invocation\nFAILED tests/scripts/test_pre_push_hook.py::test_passes_when_pytest_and_sonar_pass\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_receives_enterprise_ignore\nFAILED tests/scripts/test_pre_push_hook.py::test_pytest_failure_blocks_and_skips_sonar\nFAILED tests/scripts/test_pre_push_hook.py::test_skipped_when_not_enabled - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_numeric_one_enabled_runs - A...\nFAILED tests/scripts/test_pre_push_hook.py::test_on_enabled_runs - AssertionE...\nFAILED tests/scripts/test_pre_push_hook.py::test_legacy_precommit_enabled_runs_and_warns\nFAILED tests/scripts/test_ruff_staged_hook.py::test_no_staged_py_files_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_clean_staged_plus_unstaged_garbage_exits_zero\nFAILED tests/scripts/test_ruff_staged_hook.py::test_ruff_reformats_staged_file_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_missing_trailing_newline_exits_one\nFAILED tests/scripts/test_ruff_staged_hook.py::test_syntax_error_in_staged_file_reports_clearly\nFAILED tests/scripts/test_ruff_staged_hook.py::test_partial_staging_clean_hunk_dirty_unstaged_exits_zero\n== 152 failed, 16705 passed, 190 skipped, 229 warnings in 589.57s (0:09:49) ==="
+  }
+}

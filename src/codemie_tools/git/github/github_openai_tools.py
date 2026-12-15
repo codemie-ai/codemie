@@ -13,9 +13,10 @@
 # limitations under the License.
 
 import logging
+from http import HTTPStatus
 from abc import abstractmethod
 from operator import itemgetter
-from typing import Type, Optional
+from typing import ClassVar, Type, Optional
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.output_parsers import StrOutputParser
@@ -35,7 +36,8 @@ from codemie_tools.git.github.tools_vars import (
     SET_ACTIVE_BRANCH_TOOL,
 )
 from codemie_tools.git.prompts import UPDATE_CONTENT_PROMPT
-from codemie_tools.git.tools import UpdateFileGitTool
+from codemie_tools.git.repo_scope import BranchArg
+from codemie_tools.git.tools import RepoScopedTool, UpdateFileGitTool
 from codemie_tools.git.tools_models import ListBranchesToolInput
 from codemie_tools.git.utils import validate_github_wrapper, GitCredentials
 
@@ -48,11 +50,11 @@ class BranchInput(BaseModel):
     branch_name: str = Field(description="The name of the branch, e.g. `my_branch`.")
 
 
-class CreateGithubBranchTool(CodeMieTool):
+class CreateGithubBranchTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.BASE
     script_callable = True
-
     api_wrapper: Optional[CustomGitHubAPIWrapper] = Field(exclude=True)
     credentials: GitCredentials
     name: str = CREATE_GIT_BRANCH_TOOL.name
@@ -61,10 +63,44 @@ class CreateGithubBranchTool(CodeMieTool):
 
     def execute(self, branch_name: str, *args):
         validate_github_wrapper(self.api_wrapper, self.credentials)
+        if self.repo_pool is not None:
+            # The wrapper's create_branch always starts from the repository default branch.
+            return _create_branch_from(self.api_wrapper, branch_name, self.api_wrapper.github_base_branch)
         return self.api_wrapper.create_branch(proposed_branch_name=branch_name)
 
 
-class SetActiveBranchTool(CodeMieTool):
+_MAX_BRANCH_NAME_ATTEMPTS = 1000
+
+
+def _create_branch_from(api_wrapper: CustomGitHubAPIWrapper, proposed_branch_name: str, base_branch: str) -> str:
+    """Create a branch from base_branch; like the wrapper's create_branch, a taken name gets a _vN suffix."""
+    from github import GithubException
+
+    repo = api_wrapper.github_repo_instance
+    sha = repo.get_branch(base_branch).commit.sha
+    new_branch_name = proposed_branch_name
+    for attempt in range(1, _MAX_BRANCH_NAME_ATTEMPTS + 1):
+        try:
+            repo.create_git_ref(ref=f"refs/heads/{new_branch_name}", sha=sha)
+        except GithubException as e:
+            if e.status == HTTPStatus.UNPROCESSABLE_ENTITY and "Reference already exists" in str(
+                (e.data or {}).get("message", "")
+            ):
+                new_branch_name = f"{proposed_branch_name}_v{attempt}"
+                continue
+            raise
+        api_wrapper.active_branch = new_branch_name  # the pool remembers it for this repository's next calls
+        return (
+            f"Branch '{new_branch_name}' created successfully from '{base_branch}', and set as current active branch."
+        )
+    return (
+        "Unable to create branch. At least 1000 branches exist with names derived from "
+        f"proposed_branch_name: `{proposed_branch_name}`"
+    )
+
+
+class SetActiveBranchTool(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
     api_wrapper: Optional[CustomGitHubAPIWrapper] = Field(exclude=True)
     credentials: GitCredentials
@@ -78,11 +114,11 @@ class SetActiveBranchTool(CodeMieTool):
         return self.api_wrapper.set_active_branch(branch_name=branch_name)
 
 
-class ListBranchesTool(CodeMieTool):
+class ListBranchesTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     api_wrapper: Optional[CustomGitHubAPIWrapper] = Field(exclude=True)
     credentials: GitCredentials
     name: str = LIST_BRANCHES_TOOL.name
@@ -103,11 +139,11 @@ class CreatePRInput(BaseModel):
     )
 
 
-class CreatePRTool(CodeMieTool):
+class CreatePRTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.PULL_REQUEST
     script_callable = True
-
     api_wrapper: Optional[CustomGitHubAPIWrapper] = Field(exclude=True)
     credentials: GitCredentials
     name: str = CREATE_PULL_REQUEST_TOOL.name
@@ -140,7 +176,7 @@ class DeleteFileInput(BaseModel):
     )
 
 
-class DeleteFileTool(CodeMieTool):
+class DeleteFileTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
     script_callable = True
@@ -177,7 +213,7 @@ class CreateFileInput(BaseModel):
     )
 
 
-class CreateFileTool(CodeMieTool):
+class CreateFileTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
     script_callable = True

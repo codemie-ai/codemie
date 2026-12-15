@@ -176,6 +176,19 @@ class TestUtils:
         result = render_text_description_and_args([tool])
         assert result == expected_output
 
+    def test_per_call_git_tool_shows_schema_only(self):
+        from codemie_tools.git.repo_scope import RepoWrapperPool
+
+        tool = Mock()
+        tool.name = "ToolC"
+        tool.description = "Description of ToolC"
+        tool.args = {"repo_link": "x"}
+        tool.repo_pool = Mock(spec=RepoWrapperPool)
+        tool.execute = lambda source_branch: None
+
+        result = render_text_description_and_args([tool])
+        assert result.startswith("Tool Name: ToolC\n")
+
     def test_single_tool_without_execute(self):
         # Mock a tool without execute method
         tool = Mock()

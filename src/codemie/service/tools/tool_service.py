@@ -23,7 +23,7 @@ from codemie_tools.base.tool_registry import can_be_listed_for
 from codemie.configs import logger
 from codemie.core.models import AssistantChatRequest
 from codemie.core.workflow_models import WorkflowAssistant, WorkflowAssistantTool, WorkflowTool
-from codemie.rest_api.models.assistant import Assistant, ToolDetails, ToolKitDetails
+from codemie.rest_api.models.assistant import Assistant, ContextType, ToolDetails, ToolKitDetails
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.rest_api.security.user import User
 from codemie.service.tools.tools_info_service import ToolsInfoService
@@ -118,6 +118,13 @@ class ToolsService:
         toolkit_attrs.update({"tools": [ToolDetails(**tool_attrs)]})
         return ToolKitDetails(**toolkit_attrs)
 
+    @staticmethod
+    def _uses_per_call_git_tools(toolkit: ToolKitDetails, assistant: Assistant) -> bool:
+        """Per-call Git tools apply only without a CODE context; with one, main's datasource tools win."""
+        if toolkit.toolkit != ToolSet.GIT:
+            return False
+        return not any(context.context_type == ContextType.CODE for context in assistant.context or [])
+
     @classmethod
     def find_tool_from_config(
         cls,
@@ -133,6 +140,7 @@ class ToolsService:
             tool_config, user, project_name, owner_user_id=owner_user_id
         )
         config = toolkit.get_tool_configs()
+        from codemie.service.llm_service.llm_service import llm_service
         from codemie.service.tools import ToolkitService
 
         tools = ToolkitService.get_core_tools(
@@ -143,6 +151,10 @@ class ToolsService:
             tools_config=toolkit.get_tool_configs(),
             request_uuid=execution_id,
         )
+        if not tools and cls._uses_per_call_git_tools(toolkit, assistant):
+            tools = ToolkitService.get_per_call_git_tools(
+                assistant, owner_user_id or user.id, llm_service.default_llm_model, execution_id or ""
+            )
         if not tools:
             toolkit_name = toolkit.toolkit
             toolkit_method = toolkits.get(toolkit_name)
@@ -199,6 +211,7 @@ class ToolsService:
         cls, tool_name: str, toolkits: Dict, assistant: Assistant, user: User, project: str
     ):
         toolkit = ToolsService.get_toolkit(tool_name, user, project)
+        from codemie.service.llm_service.llm_service import llm_service
         from codemie.service.tools import ToolkitService
 
         tools = ToolkitService.get_core_tools(
@@ -208,6 +221,8 @@ class ToolsService:
             assistant_id=assistant.id,
             tools_config=toolkit.get_tool_configs(),
         )
+        if not tools and cls._uses_per_call_git_tools(toolkit, assistant):
+            tools = ToolkitService.get_per_call_git_tools(assistant, user.id, llm_service.default_llm_model, "")
         if not tools:
             tools = toolkits[toolkit.toolkit](assistant, user, '', False, '')
         return cls.find_tool(tool_name, tools)

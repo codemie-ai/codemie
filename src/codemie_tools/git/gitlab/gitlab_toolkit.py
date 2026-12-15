@@ -17,6 +17,8 @@
 import logging
 from typing import List, Optional, Dict, Any
 
+from langchain_core.language_models import BaseChatModel
+
 from langchain_core.tools import BaseTool
 
 from codemie_tools.base.base_toolkit import BaseToolkit
@@ -49,24 +51,31 @@ class CustomGitLabToolkit(BaseToolkit):
 
     @classmethod
     def get_toolkit(cls, configs: Dict[str, Any], llm_model: Optional[Any] = None):
-        from codemie.service.llm_service.llm_service import llm_service
-
         git_creds = GitCredentials(**configs)
         api_wrapper = init_gitlab_api_wrapper(git_creds)
+        return CustomGitLabToolkit(git_creds=git_creds, api_wrapper=api_wrapper, llm_model=cls._model_name(llm_model))
 
-        # Extract model name string from whatever is passed (string or LLM instance)
-        model_name = None
-        if llm_model:
-            if isinstance(llm_model, str):
-                model_name = llm_model
-            else:
-                model_name = (
-                    getattr(llm_model, "model_name", None)
-                    or getattr(llm_model, "deployment_name", None)
-                    or llm_service.default_llm_model
-                )
+    @classmethod
+    def for_integration(
+        cls, git_creds: GitCredentials, llm_model: str | BaseChatModel | None = None
+    ) -> "CustomGitLabToolkit":
+        """Toolkit without a repository; its tools resolve one per call."""
+        return CustomGitLabToolkit(git_creds=git_creds, api_wrapper=None, llm_model=cls._model_name(llm_model))
 
-        return CustomGitLabToolkit(git_creds=git_creds, api_wrapper=api_wrapper, llm_model=model_name)
+    @staticmethod
+    def _model_name(llm_model: str | BaseChatModel | None) -> str | None:
+        """Model name string from whatever is passed (string or LLM instance)."""
+        from codemie.service.llm_service.llm_service import llm_service
+
+        if not llm_model:
+            return None
+        if isinstance(llm_model, str):
+            return llm_model
+        return (
+            getattr(llm_model, "model_name", None)
+            or getattr(llm_model, "deployment_name", None)
+            or llm_service.default_llm_model
+        )
 
     def get_tools(self) -> List[BaseTool]:
         tools = [

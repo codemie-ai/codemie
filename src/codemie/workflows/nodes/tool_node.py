@@ -328,7 +328,10 @@ class ToolNode(BaseNode[AgentMessages]):
             # before it reaches tool.execute, where it would otherwise be indistinguishable
             # from a real bug inside the tool. The bind TypeError message only ever contains
             # parameter names, so it is safe to log.
-            inspect.signature(tool.execute).bind(**tool_input)
+            # Per-call Git tools (repo_pool set) take repo_link/branch that their execute signature
+            # does not declare; args_schema above already validated them.
+            if getattr(tool, "repo_pool", None) is None:
+                inspect.signature(tool.execute).bind(**tool_input)
         except (ValidationError, TypeError) as e:
             self._log_validation_failure(e)
             signature = self._describe_args(tool.args_schema, annotations, is_json)

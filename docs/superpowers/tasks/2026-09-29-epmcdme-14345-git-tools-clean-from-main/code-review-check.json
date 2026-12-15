@@ -1,0 +1,430 @@
+{
+  "decision": "approve",
+  "rationale": "Targeted check: all 8 prior blocking findings resolved. 7 code findings were verified in current source at HEAD 92bf32cd3. CR-005 was resolved by a mapped human decision (http allowed only on exact scheme+host match; spec AC4 amended) and a passing mapped test at the same HEAD. business_review/standards_review carried forward from the final round.",
+  "confidence": "high",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Git toolkit + CODE context(s): same tool names, schemas, descriptions as main; no per-call tools added",
+      "status": "pass",
+      "notes": "Chat path gated on has_code_context; but see CR-001 for workflow tool-node path"
+    },
+    {
+      "kind": "spec",
+      "item": "No context + GitHub/GitLab/Bitbucket integration: per-call Git tools, plain names, built without repository",
+      "status": "pass",
+      "notes": "get_per_call_git_tools -> GitToolkit.get_per_call_toolkit"
+    },
+    {
+      "kind": "spec",
+      "item": "No context + no integration: no Git tools, main's warning logged",
+      "status": "pass",
+      "notes": "toolkit_service get_per_call_git_tools"
+    },
+    {
+      "kind": "spec",
+      "item": "No context + Azure DevOps integration: no Git tools, warning logged",
+      "status": "pass",
+      "notes": "GitIntegrationUnusable caught and logged"
+    },
+    {
+      "kind": "spec",
+      "item": "Per-call args: repo_link on every tool; branch on branch tools; base_branch on create_pull_request",
+      "status": "pass",
+      "notes": "with_repo_args + branch_arg ClassVars"
+    },
+    {
+      "kind": "spec",
+      "item": "Branch applies only to its call: set on cached wrapper, then restored",
+      "status": "pass",
+      "notes": "RepoWrapperPool.bind restore in finally"
+    },
+    {
+      "kind": "spec",
+      "item": "No default-branch fallback and no resolve_default_branch lookup",
+      "status": "pass",
+      "notes": "_required raises BRANCH_REQUIRED_MESSAGE"
+    },
+    {
+      "kind": "spec",
+      "item": "Pre-flight: repo_link https on GH/GL/BB, host+scheme match integration, ToolException before network call",
+      "status": "partial",
+      "notes": "http links accepted when integration is http (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "GitHub keeps default-branch write protection; per-call WORK sets only active_branch",
+      "status": "pass",
+      "notes": "guard unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Bitbucket write tools raise ToolException when no branch set (_branch_or_raise)",
+      "status": "pass",
+      "notes": "update_file path untested (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "Agent-facing messages say 'provide', never 'pass', and survive sanitize_string",
+      "status": "fail",
+      "notes": "_create_branch_from returns 'Pass branch=...' (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Workflow tool node and standalone invoke resolve to per-call tool, no KeyError on toolkits[GIT]",
+      "status": "pass",
+      "notes": "no-context case passes; CODE-context workflow regression is CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "Bug fix: tool_execution_service.py uses ToolkitService._get_code_fields",
+      "status": "pass",
+      "notes": "ToolkitService already imported at module level"
+    },
+    {
+      "kind": "spec",
+      "item": "Save-time rule: non-external GIT toolkit, no CODE context, no toolkit.settings and no tool.settings",
+      "status": "pass",
+      "notes": "_git_without_context_missing"
+    },
+    {
+      "kind": "spec",
+      "item": "Partial-update guard: rule runs only when context and toolkits both in model_fields_set",
+      "status": "pass",
+      "notes": "fields_set check"
+    },
+    {
+      "kind": "spec",
+      "item": "Output: per tool a MissingIntegration(Git, TOOLKIT level) appended before grouping",
+      "status": "pass",
+      "notes": "main_missing.extend before grouping"
+    },
+    {
+      "kind": "spec",
+      "item": "No new message text or response field",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Save-time rule is structural: Azure DevOps integration with no context is not flagged",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "collect_missing_integrations and sub-assistant validation unchanged",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Port repo_scope.py excluding HostRoutedPools and anything related to API_HOST_FOR_WEB_HOST",
+      "status": "partial",
+      "notes": "_HOST_ALIASES kept; triage: needed for domain match, the excluded inverse map is absent"
+    },
+    {
+      "kind": "spec",
+      "item": "Port tools.py with_repo_args, _repo_scoped, RepoScopedTool; exclude host-routed helpers",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "toolkit.py: repo_pool, scope_to, get_per_call_toolkit; exclude get_host_routed_tools",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Provider toolkits for_integration classmethods; GitLab _model_name extraction",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Provider tools: RepoScopedTool base; GitHub _create_branch_from; Bitbucket _branch_or_raise",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "utils.py: GitCredentials.base_branch Optional default None; NO_INTEGRATION_FOUND_MESSAGE",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Services: per-call git tool helpers and tool_service fallbacks",
+      "status": "pass",
+      "notes": "see CR-001, CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "Validator rule written fresh, old validator not ported",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no host-routed lookup, router refactor, stored-assistant loading, VCS/CODE-context changes",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "Testing: port old tests minus host-routed, AC9 regression, warning test update, validator tests AC12-AC15",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: with CODE contexts, Git tool names/schemas/descriptions equal main (snapshot)",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: no context + GH/GL/BB integration: plain names, repo_link/branch schemas",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: no context + no integration: no Git tools, warning logged",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: repo_link not https, unsupported host, or host mismatch raises ToolException before network",
+      "status": "partial",
+      "notes": "http accepted with http integration (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: branch from one call not used by next; no default branch looked up",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: every agent-facing message constant survives sanitize_string",
+      "status": "pass",
+      "notes": "constants pass; inline create-branch message fails (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Bitbucket writes raise without branch; GitHub default-branch guard still refuses",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: workflow and standalone-invoke lookup resolves per-call tool with no context",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: _get_code_fields invoke path runs without AttributeError",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: Azure DevOps integration with no context registers no Git tools",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: no new dependencies, no schema/API/UI changes; ruff and existing tests pass",
+      "status": "pending-stage-7",
+      "notes": "suite/ruff results are Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: Git toolkit, non-CODE context, no integration flags missing integrations; skip flag saves",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: no Git entry when CODE context present or integration selected",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: request omitting context or toolkits produces no Git entry; tests use real partial payloads",
+      "status": "partial",
+      "notes": "tests use model_construct (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: validator's existing tests pass unchanged; per-tool de-dup",
+      "status": "pending-stage-7",
+      "notes": "suite-run evidence"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 8 commit subjects in daa82d68..HEAD follow git-workflow.md 'EPMCDME-####: Description' (EPMCDME-14345: ...)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "License headers present on all new .py files (pass). Types-and-imports rule unmet: new module src/codemie_tools/git/repo_scope.py lacks 'from __future__ import annotations' and uses typing.Optional/Dict/Tuple (lines 26,110,131,206,216-217,280) plus unannotated params/returns (_host(parsed) line 85, _parse_repo_link return line 110, _provider_toolkit return line 180); new code in toolkit_settings_service.py (lines 202-203,220-221,226,265-266), toolkit_service.py (get_per_call_git_tools -> list, _add_per_call_git_tools tools: list), assistant_integration_validator.py (-> List[MissingIntegration]) and provider toolkits' for_integration (Optional[...]) use Optional[X] and bare list/dict annotations the guide says to avoid. Ruff gate not run (read-only audit)."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Secret handling: new logger.warning calls log setting_id/assistant name and id only, no tokens. Untrusted input: repo_scope.validate_repo_link parses the agent-chosen repo_link strictly and fails closed (scheme, host match to pinned integration, embedded credentials, invalid port, dot/backslash path segments, Azure DevOps) before any credential lookup; RepoWrapperPool._build re-checks resolved credential host against link host. Credential resolution reuses SettingsService.get_git_creds with user/project/assistant scoping; no auth reimplementation. No concrete security defect found."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/tool_service.py",
+      "line": 108,
+      "title": "Workflow Git fallback overrides CODE-context datasource tools",
+      "problem": "find_tool_from_config calls ToolkitService.get_per_call_git_tools whenever core tools are empty and the toolkit is GIT. It never checks for a CODE context, and get_per_call_git_tools has no such check either. VirtualAssistantService.create_from_tool_config adds a CODE context when the workflow tool has a code datasource_id, and adds tool settings when integration_alias is set. For such a node the per-call tools (repo_link + branch args) now win over the datasource-bound tools main built through toolkits[GIT]. find_tool_by_invoke_request is not affected in practice: tool_execution_service resolves CODE context tools first via _get_context_tools.",
+      "impact": "This regresses the spec requirement that a Git toolkit with CODE context works as on main. A workflow Git node with a code datasource and an integration alias resolves to a same-named per-call tool whose schema requires repo_link/branch. The workflow config does not supply those, so the node fails at runtime (confirmed live path: tool_node.py -> find_tool_from_config).",
+      "recommendation": "Only take the per-call fallback when the assistant has no CODE context, e.g. `if not tools and toolkit.toolkit == ToolSet.GIT and not any(c.context_type == ContextType.CODE for c in assistant.context):` (apply the same guard in find_tool_by_invoke_request for consistency). Add a tool_service test with a CODE datasource plus an integration alias."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_settings_service.py",
+      "line": 247,
+      "title": "Uncached integration-URL probe on every chat request",
+      "problem": "_resolve_git_integration calls CodeRepoType.from_link_probing(integration_url) whenever from_link returns UNKNOWN, which is typical for self-hosted GitLab/GitHub/Bitbucket on a custom hostname. The probe is a synchronous requests.head with a 2s timeout and no cache. It runs on each get_per_call_git_tools call, i.e. on every chat/workflow request for a no-context assistant.",
+      "impact": "Chat requests for self-hosted integrations can take up to 2s longer. If the probe fails transiently, the Git tools silently disappear for that request, with only a server log warning.",
+      "recommendation": "Cache the resolved provider per integration URL/setting id (e.g. functools.lru_cache or a TTL cache), or persist the provider type on the integration. Do not probe on the hot path."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie_tools/git/github/github_openai_tools.py",
+      "line": 90,
+      "title": "Create-branch message uses 'Pass', violating spec",
+      "problem": "_create_branch_from returns \"... Pass branch='<name>' on the calls that work on it.\" The spec requires agent-facing messages to say 'provide', never 'pass', and to survive sanitize_string. That function's case-insensitive pattern `\\b(password|pwd|pass)(\\s*[:=]\\s*|\\s+)(\\S+)` turns the text into 'Pass ***' wherever it is sanitized.",
+      "impact": "This is a failed spec requirement. Wherever the output is sanitized, the agent loses the created branch name it must provide on later calls. That name can differ from the requested one because of the _vN suffix, so the follow-up write calls can target the wrong branch.",
+      "recommendation": "Reword to e.g. \"Provide branch='<name>' on the calls that work on it.\" and add this message to the sanitizer-survival tests (TestMessagesSurviveSanitizer)."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/git/repo_scope.py",
+      "line": 26,
+      "title": "New code violates types-and-imports standard",
+      "problem": "code-quality.md Types And Imports says to avoid typing.Optional[X] and bare list/dict annotations, and to add 'from __future__ import annotations' in new modules. The new module repo_scope.py omits the __future__ import and uses Optional/Dict/Tuple (lines 26, 110, 131, 206, 216-217, 280), with unannotated _host(parsed) and _parse_repo_link/_provider_toolkit returns. The added code in toolkit_settings_service.py (202-203, 220-221, 226, 265-266), toolkit_service.py (get_per_call_git_tools -> list, _add_per_call_git_tools tools: list), assistant_integration_validator.py (-> List[MissingIntegration]) and the provider toolkits' for_integration use the same avoided patterns.",
+      "impact": "The standards audit marks code-quality as a blocking standard for this gate. Ruff's configured rule set (no UP) does not enforce this, so no automated gate catches it.",
+      "recommendation": "Add 'from __future__ import annotations' to repo_scope.py. Replace Optional[X]/Dict/Tuple/List with 'X | None', dict[...], tuple[...], list[...] in the added signatures. Annotate _host(parsed: ParseResult) and give _parse_repo_link '-> tuple[str, ParseResult]'. Use parameterized returns such as list[BaseTool] / dict[str, Any]."
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie_tools/git/repo_scope.py",
+      "line": 116,
+      "title": "http repo links accepted despite https-only spec",
+      "problem": "The spec pre-flight and AC4 say repo_link must be an https URL. _parse_repo_link accepts both http and https, and validate_repo_link only requires the link's scheme to match the integration's scheme. test_http_integration_accepts_http_links asserts that an http link passes when the integration URL is http.",
+      "impact": "The spec requirement is only partly met. The agent-chosen repo link and the credentials it triggers can travel over plaintext http to a self-hosted integration. Rejecting http would also stop http-configured self-hosted integrations from working per-call.",
+      "recommendation": "Get a human decision. Either enforce https-only as specified (reject http links and drop or invert test_http_integration_accepts_http_links), or amend the spec to allow http when the pinned integration is http, and record why."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/service/assistant/test_assistant_integration_validator_git_no_context.py",
+      "line": 67,
+      "title": "AC14 tests bypass real partial payloads",
+      "problem": "AC14 requires that tests use real AssistantRequest partial payloads. The _request helper builds partial requests with AssistantRequest.model_construct(_fields_set=...), which skips validation and forces model_fields_set. test_no_flag_when_context_omitted_from_partial_payload and test_no_flag_when_toolkits_omitted_from_partial_payload therefore never parse a payload that actually omits context or toolkits.",
+      "impact": "This is a partial on a required acceptance criterion. The partial-update guard's dependence on real pydantic fields_set behaviour, with both fields defaulting to [], goes unverified. A change in how AssistantRequest populates model_fields_set would not be caught.",
+      "recommendation": "Build the partial requests with AssistantRequest.model_validate({...}) or AssistantRequest(**payload), omitting context (respectively toolkits), and assert that the rule stays silent. Drop the model_construct/_fields_set path."
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_tools/git/test_git_toolkit_branch_resolution.py",
+      "title": "Bitbucket update_file no-branch guard untested",
+      "problem": "This change added _branch_or_raise to UpdateFileBitbucketTool.update_file (bitbucket_openai_tools.py:263). TestBitbucketToolkitWithoutBranch parametrizes only create_file, delete_file, create_branch and create_pull_request, so no test exercises the update_file / update_file_diff refusal.",
+      "impact": "GitCredentials.base_branch is now Optional with default None. If the guard regresses, a Bitbucket toolkit built without a branch could commit to branch None, and no test would fail. Consumer: update_file/update_file_diff tools from CustomBitbucketToolkit.get_tools.",
+      "recommendation": "Add the OpenAIUpdateFileWholeTool / update_file case to the parametrized TestBitbucketToolkitWithoutBranch cases. Assert that NO_BRANCH_MESSAGE appears and that wrapper.sources.create is not called."
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_tools/git/test_git_tools_per_call_repo.py",
+      "line": 164,
+      "title": "Bitbucket per-call create_branch base bind unverified",
+      "problem": "test_bitbucket_per_call_binds_repo_wrapper builds a wrapper with base_branch='main' and requests branch='main'. It asserts only 'created successfully' and active_branch, never the commit argument to branches.create. The Bitbucket BASE bind tests in test_repo_scope.py cover PULL_REQUEST only.",
+      "impact": "A broken Bitbucket base-branch mapping or bind (wrong attr, not set, not restored) would branch from the wrong commit. Because pool wrappers are built with base_branch None, it could also always fail with NO_BRANCH_MESSAGE. No test would fail in either case.",
+      "recommendation": "Request branch='develop' against a wrapper with base_branch='main'. Assert wrapper.branches.create.call_args.kwargs['commit'] == 'develop' and that wrapper.base_branch is restored to 'main' afterwards."
+    }
+  ],
+  "finding_status": [
+    {
+      "id": "CR-001",
+      "status": "resolved",
+      "notes": "tool_service.py:84-88 _uses_per_call_git_tools skips per-call fallback when a CODE context exists; applied at both lookup paths (115, 145)"
+    },
+    {
+      "id": "CR-002",
+      "status": "resolved",
+      "notes": "toolkit_settings_service.py:45 git_provider_for_url lru_cache per URL; UNKNOWN raises so failed probes are not cached"
+    },
+    {
+      "id": "CR-003",
+      "status": "resolved",
+      "notes": "github_openai_tools.py:90 now says 'Provide branch=...'; sanitizer-survival test added in test_repo_scope.py:548"
+    },
+    {
+      "id": "CR-004",
+      "status": "resolved",
+      "notes": "repo_scope.py has __future__ import, PEP 604/builtin generics, annotated _host/_parse_repo_link/_provider_toolkit; cited service and for_integration signatures converted"
+    },
+    {
+      "id": "CR-005",
+      "status": "resolved",
+      "notes": "Mapped decision: allow http only on exact scheme+host match with integration; spec AC4 amended; mapped pytest exit 0 at current HEAD 92bf32cd3"
+    },
+    {
+      "id": "CR-006",
+      "status": "resolved",
+      "notes": "Partial requests now built via AssistantRequest.model_validate; tests assert real model_fields_set; model_construct removed"
+    },
+    {
+      "id": "CR-007",
+      "status": "resolved",
+      "notes": "TestBitbucketToolkitWithoutBranch adds update_file/update_file_diff no-branch refusal and configured-branch cases"
+    },
+    {
+      "id": "CR-008",
+      "status": "resolved",
+      "notes": "Test now requests branch='develop' vs base 'main', asserts commit=='develop' and base_branch restored to 'main'"
+    }
+  ]
+}

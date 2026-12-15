@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tools import ToolException
 
+from codemie_tools.git.repo_scope import RepoWrapperPool
 from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.configs import logger
 from codemie.core.constants import METADATA_CHUNK_NUM, METADATA_FILE_NAME, METADATA_FILE_PATH, METADATA_SOURCE
@@ -327,7 +328,13 @@ def render_text_description_and_args(tools: List[Any]) -> str:
     for tool in tools:
         args_schema = str(tool.args)
         sig = ""
-        if hasattr(tool, "execute") and tool.execute:
+        # A per-call Git tool (repo_pool set) takes its arguments from the scoped schema alone: the
+        # provider's execute signature names arguments (e.g. source_branch) the model must not use.
+        if (
+            hasattr(tool, "execute")
+            and tool.execute
+            and not isinstance(getattr(tool, "repo_pool", None), RepoWrapperPool)
+        ):
             sig = signature(tool.execute)
 
         tool_description = (

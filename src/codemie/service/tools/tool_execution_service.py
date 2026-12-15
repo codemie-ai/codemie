@@ -47,7 +47,6 @@ from codemie.rest_api.models.tool import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.assistant import VirtualAssistantService
-from codemie.service.assistant_service import AssistantService
 from codemie.service.monitoring.base_monitoring_service import emit_llm_token_metric
 from codemie.service.monitoring.metrics_constants import TOOLS_USAGE_TOKENS_METRIC, MetricsAttributes
 from codemie.service.request_summary_manager import request_summary_manager
@@ -336,7 +335,7 @@ class ToolExecutionService:
         if context.context_type == ContextType.CODE:
             if tool_name == SEARCH_KB_TOOL.name:
                 raise ValueError(TOOL_NOT_FOUND_ERROR.format(tool_name=tool_name, available_tools=[]))
-            code_fields = AssistantService._get_code_fields(assistant, context)
+            code_fields = ToolkitService._get_code_fields(assistant, context)
             if toolkit_name == ToolSet.CODEBASE_TOOLS:
                 return cls._get_code_tools(code_fields, request, tool_name)
             if toolkit_name == ToolSet.GIT:

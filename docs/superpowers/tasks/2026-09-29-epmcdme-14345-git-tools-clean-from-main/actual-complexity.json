@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-09-29T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 26,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches two subsystems: the codemie service layer (assistant integration validator, tool execution, tool, toolkit and toolkit-settings services) and the codemie_tools Git package (shared toolkit, tools, utils, plus GitHub/GitLab/Bitbucket toolkits and OpenAI tool variants). Adds a new abstraction, repo_scope.RepoWrapperPool, with a BranchArg per-call branch model and per-repo locking shared by all three providers." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive. repo_link is untrusted, agent-chosen and possibly prompt-injected, and the integration token must never go to a foreign host. The pre-flight checks cover scheme and host match, host aliases, port normalization, embedded credentials, path traversal and a second host check on the resolved credentials. The nearest existing pattern, the data-source-bound Git toolkit, never had this surface. The change also adds thread-safe wrapper-attribute swapping under per-repo RLocks, and a snapshot test to keep the with-data-source path identical to main. Enumerated edge and error cases with no prior template raise the score further." },
+    { "dimension": "file_change_estimate", "reason": "26 files changed (+3605/-61): 15 source files (1 new: repo_scope.py) and 11 test files (about 10 new, including a JSON snapshot fixture), across src/codemie/service, src/codemie_tools/git and two test trees." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk floor of L: injection-surface work (untrusted repo_link receiving an integration token) had no reusable validation util. repo_scope.validate_repo_link was written for this.",
+    "Technical Risk bumped from L to XL: security requirement (credential exfiltration prevention via scheme/host match)",
+    "Component Scope bumped from L to XL: touches core shared Git toolkit utilities and affects all three provider toolkits"
+  ],
+  "split_recommendation": null
+}

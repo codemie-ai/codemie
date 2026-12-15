@@ -1,0 +1,725 @@
+{
+  "bitbucket": [
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API to create a new branch in the repository.",
+      "name": "create_branch_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for setting the active branch in the Bitbucket repository,\n    similar to `git checkout <branch_name>` and `git switch -c <branch_name>`.",
+      "name": "set_active_branch_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "User initial request should be passed as a string.",
+            "title": "Query"
+          }
+        },
+        "title": "ListBranchesToolInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the Bitbucket API to fetch a list of all branches in the repository.\n    It will return the name of each branch. No input parameters are required.",
+      "name": "list_branches_in_repo_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "pr_body": {
+            "description": "Body or description of the pull request of made changes.",
+            "title": "Pr Body",
+            "type": "string"
+          },
+          "pr_title": {
+            "description": "Title of pull request. Maybe generated from made changes in the branch.",
+            "title": "Pr Title",
+            "type": "string"
+          },
+          "source_branch": {
+            "description": "Source branch of the pull request. Default is the default branch of the repository.",
+            "title": "Source Branch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_title",
+          "pr_body",
+          "source_branch"
+        ],
+        "title": "CreatePRInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the Git API to create a new pull request in a Bitbucket repository.\n    Strictly follow and provide input parameters based on context.\n    ",
+      "name": "create_pull_request_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the deletion of the file.\n        If user doesn't provide any message, default message will be used: 'Delete file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be deleted. e.g. `src/agents/developer/tools/git/bitbucket_tools.py`.\n        **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "commit_message"
+        ],
+        "title": "DeleteFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the BitBucket API, useful when you need to delete a file in a BitBucket repository.\n    Simply pass in the full file path of the file you would like to delete. **IMPORTANT**: the path must not start with a slash",
+      "name": "delete_file_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the changes made in the file.\n        If user doesn't provide any message, default message will be used: 'Create file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_contents": {
+            "description": "\n        Full file content to be created. It must be without any escapes, just raw content to CREATE in GIT.\n        Generate full file content for this field without any additional texts, escapes, just raw code content.\n        You MUST NOT ignore, skip or comment any details, PROVIDE FULL CONTENT including all content based on all best practices.\n        ",
+            "title": "File Contents",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be created. e.g. `src/agents/developer/tools/git/bitbucket_tools.py`.\n        **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "file_contents",
+          "commit_message"
+        ],
+        "title": "CreateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API, useful when you need to create a file in a Bitbucket repository.\n    ",
+      "name": "create_file_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "pr_number": {
+            "description": "GitLab Merge Request (Pull Request) number",
+            "title": "Pr Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_number"
+        ],
+        "title": "GetPullRequestChangesInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API, useful when you need to get\n    all the changes from pull request in git diff format with added line numbers.\n    ",
+      "name": "get_pr_changes_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "comment": {
+            "description": "Comment content",
+            "title": "Comment",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of the changed file",
+            "title": "File Path",
+            "type": "string"
+          },
+          "line_number": {
+            "description": "Line number from the diff for a changed file",
+            "title": "Line Number",
+            "type": "integer"
+          },
+          "pr_number": {
+            "description": "GitLab Merge Request (Pull Request) number",
+            "title": "Pr Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_number",
+          "file_path",
+          "line_number",
+          "comment"
+        ],
+        "title": "CreatePullRequestChangeCommentInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API, useful when you need to create\n    a comment on a pull request change.\n    ",
+      "name": "create_pr_change_comment_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the changes made in the file.\n        If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/bitbucket_tools.py`.\n        **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for file which must be updated\n        or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API, useful when you need to update a\n    file in a Bitbucket repository.",
+      "name": "update_file_fixture-bitbucket-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the changes made in the file.\n        If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/bitbucket_tools.py`.\n        **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for file which must be updated\n        or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Bitbucket API, useful when you need to update a\n    file in a Bitbucket repository.",
+      "name": "update_file_diff_fixture-bitbucket-repo"
+    }
+  ],
+  "github": [
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the changes made in the file.\n        If user doesn't provide any message, default message will be used: 'Create file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_contents": {
+            "description": "\n    Full file content to be created. It must be without any escapes, just raw content to CREATE in GIT.\n    Generate full file content for this field without any additional texts, escapes, just raw code content.\n    You MUST NOT ignore, skip or comment any details, PROVIDE FULL CONTENT including all content based on all best practices.\n    ",
+            "title": "File Contents",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be created. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "file_contents",
+          "commit_message"
+        ],
+        "title": "CreateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitHub API, useful when you need to create a file in a GitHub repository.\n\n    ",
+      "name": "create_file_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n        to provide more context about the deletion of the file.\n        If user doesn't provide any message, default message will be used: 'Delete file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be deleted. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "commit_message"
+        ],
+        "title": "DeleteFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitHub API, useful when you need to delete a file in a GitHub repository.\n    Simply pass in the full file path of the file you would like to delete. **IMPORTANT**: the path must not start with a slash",
+      "name": "delete_file_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "base_branch": {
+            "description": "Base branch of the pull request. Default is the default branch of the repository.",
+            "title": "Base Branch",
+            "type": "string"
+          },
+          "pr_body": {
+            "description": "Body or description of the pull request of made changes.",
+            "title": "Pr Body",
+            "type": "string"
+          },
+          "pr_title": {
+            "description": "Title of pull request. Maybe generated from made changes in the branch.",
+            "title": "Pr Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_title",
+          "pr_body",
+          "base_branch"
+        ],
+        "title": "CreatePRInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Git API to create a new pull request in a GitHub repository.\n    Strictly follow and provide input parameters based on context.\n    ",
+      "name": "create_pull_request_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "User initial request should be passed as a string.",
+            "title": "Query"
+          }
+        },
+        "title": "ListBranchesToolInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Git API to fetch a list of all branches in the repository.\n    It will return the name of each branch. No input parameters are required.",
+      "name": "list_branches_in_repo_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the Git API and set the active branch in the repository, similar to `git checkout <branch_name>` and `git switch -c <branch_name>`.",
+      "name": "set_active_branch_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Git API to create a new branch in the repository.",
+      "name": "create_branch_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the changes made in the file.\n    If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for file which must be updated\n    or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitHub API, useful when you need to update a file in a\n    GitHub repository.",
+      "name": "update_file_fixture-github-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the changes made in the file.\n    If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for file which must be updated\n    or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitHub API, useful when you need to update a file in a\n    GitHub repository.",
+      "name": "update_file_diff_fixture-github-repo"
+    }
+  ],
+  "gitlab": [
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the changes made in the file.\n    If user doesn't provide any message, default message will be used: 'Create file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_contents": {
+            "description": "\n    Full file content to be created. It must be without any escapes, just raw content to CREATE in GIT.\n    Generate full file content for this field without any additional texts, escapes, just raw code content.\n    You MUST NOT ignore, skip or comment any details, PROVIDE FULL CONTENT including all content based on all best practices.\n    ",
+            "title": "File Contents",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be created. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "file_contents",
+          "commit_message"
+        ],
+        "title": "CreateFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API, useful when you need to create a file in a GitLab repository.\n    ",
+      "name": "create_file_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the deletion of the file.\n    If user doesn't provide any message, default message will be used: 'Delete file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be deleted. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "commit_message"
+        ],
+        "title": "DeleteFileInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API, useful when you need to delete a file in a GitLab repository.\n    Simply pass in the full file path of the file you would like to delete. **IMPORTANT**: the path must not start with a slash",
+      "name": "delete_file_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "pr_body": {
+            "description": "Body or description of the pull request of made changes.",
+            "title": "Pr Body",
+            "type": "string"
+          },
+          "pr_title": {
+            "description": "Title of pull request. Maybe generated from made changes in the branch.",
+            "title": "Pr Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_title",
+          "pr_body"
+        ],
+        "title": "CreatePRInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API to create a new pull request in a GitLab repository.\n    Strictly follow and provide input parameters based on context.\n    ",
+      "name": "create_pull_request_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "User initial request should be passed as a string.",
+            "title": "Query"
+          }
+        },
+        "title": "ListBranchesToolInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the Git API to fetch a list of all branches in the repository.\n    It will return the name of each branch. No input parameters are required.",
+      "name": "list_branches_in_repo_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the Git API and set the active branch in the repository, similar to `git checkout <branch_name>` and `git switch -c <branch_name>`.",
+      "name": "set_active_branch_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "description": "Schema for operations that require a branch name as input.",
+        "properties": {
+          "branch_name": {
+            "description": "The name of the branch, e.g. `my_branch`.",
+            "title": "Branch Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_name"
+        ],
+        "title": "BranchInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API to create a new branch in the repository.",
+      "name": "create_branch_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "pr_number": {
+            "description": "GitLab Merge Request (Pull Request) number",
+            "title": "Pr Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_number"
+        ],
+        "title": "GetPullRequesChangesInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API, useful when you need to get all the changes from pull request in git diff format with added line numbers.\n    ",
+      "name": "get_pr_changes_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "comment": {
+            "description": "Comment content",
+            "title": "Comment",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of the changed file",
+            "title": "File Path",
+            "type": "string"
+          },
+          "line_number": {
+            "description": "Line number from the diff for a changed file",
+            "title": "Line Number",
+            "type": "integer"
+          },
+          "pr_number": {
+            "description": "GitLab Merge Request (Pull Request) number",
+            "title": "Pr Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr_number",
+          "file_path",
+          "line_number",
+          "comment"
+        ],
+        "title": "CreatePullRequestChangeCommentInput",
+        "type": "object"
+      },
+      "description": "This tool is a wrapper for the GitLab API, useful when you need to create a comment on a pull request change.\n    ",
+      "name": "create_pr_change_comment_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the changes made in the file.\n    If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for\n    file which must be updated or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the GitHub API, useful when you need to update a file in a GitHub repository.\n    ",
+      "name": "update_file_fixture-gitlab-repo"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "commit_message": {
+            "description": "This commit message can be customized by user\n    to provide more context about the changes made in the file.\n    If user doesn't provide any message, default message will be used: 'Update file {file_path}'",
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "File path of file to be updated. e.g. `src/agents/developer/tools/git/github_tools.py`.\n    **IMPORTANT**: the path must not start with a slash",
+            "title": "File Path",
+            "type": "string"
+          },
+          "task_details": {
+            "description": "String. Specify detailed task description for\n    file which must be updated or provide detailed generated reference what should be done",
+            "title": "Task Details",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "task_details",
+          "commit_message"
+        ],
+        "title": "UpdateFileInput",
+        "type": "object"
+      },
+      "description": "\n    This tool is a wrapper for the GitLab API, useful when you need to update a file in a GitLab repository.\n    ",
+      "name": "update_file_diff_fixture-gitlab-repo"
+    }
+  ]
+}

@@ -15,7 +15,7 @@
 import logging
 from abc import abstractmethod
 from operator import itemgetter
-from typing import Type, Optional
+from typing import ClassVar, Type, Optional
 
 from atlassian.bitbucket.cloud.repositories import Repository
 from langchain_core.language_models import BaseChatModel
@@ -39,11 +39,25 @@ from codemie_tools.git.bitbucket.tools_vars import (
     GET_PR_CHANGES,
 )
 from codemie_tools.git.prompts import UPDATE_CONTENT_PROMPT
-from codemie_tools.git.tools import UpdateFileGitTool
+from codemie_tools.git.repo_scope import BranchArg
+from codemie_tools.git.tools import RepoScopedTool, UpdateFileGitTool
 from codemie_tools.git.tools_models import ListBranchesToolInput
 from codemie_tools.git.utils import GitCredentials, validate_bitbucket
 
 logger = logging.getLogger(__name__)
+
+
+NO_BRANCH_MESSAGE = (
+    "No Bitbucket branch is set for this repository, so nothing was written. "
+    "Configure base_branch on the data source or provide the branch explicitly."
+)
+
+
+def _branch_or_raise(branch: str | None) -> str:
+    """The branch a write goes to; refuses None so a toolkit built without base_branch never writes blindly."""
+    if not branch:
+        raise ToolException(NO_BRANCH_MESSAGE)
+    return branch
 
 
 class BranchInput(BaseModel):
@@ -52,11 +66,11 @@ class BranchInput(BaseModel):
     branch_name: str = Field(description="The name of the branch, e.g. `my_branch`.")
 
 
-class CreateBitbucketBranchTool(CodeMieTool):
+class CreateBitbucketBranchTool(RepoScopedTool):
     """Tool for creating branch in Bitbucket."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.BASE
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = CREATE_GIT_BRANCH_TOOL.name
@@ -65,16 +79,18 @@ class CreateBitbucketBranchTool(CodeMieTool):
 
     def execute(self, branch_name: str, *args):
         self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
-        created_branch = self.repo_wrapper.branches.create(name=branch_name, commit=self.repo_wrapper.base_branch)
+        created_branch = self.repo_wrapper.branches.create(
+            name=branch_name, commit=_branch_or_raise(self.repo_wrapper.base_branch)
+        )
         self.repo_wrapper.active_branch = created_branch.name
         return f"Branch '{created_branch.name}' created successfully, and set as current active branch."
 
 
-class SetActiveBranchTool(CodeMieTool):
+class SetActiveBranchTool(RepoScopedTool):
     """Tool for setting active branch in Bitbucket."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = SET_ACTIVE_BRANCH_TOOL.name
@@ -95,11 +111,11 @@ class SetActiveBranchTool(CodeMieTool):
                 return str(e)
 
 
-class ListBranchesTool(CodeMieTool):
+class ListBranchesTool(RepoScopedTool):
     """Tool for listing branches in Bitbucket."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = LIST_BRANCHES_TOOL.name
@@ -126,11 +142,11 @@ class CreatePRInput(BaseModel):
     )
 
 
-class CreatePRTool(CodeMieTool):
+class CreatePRTool(RepoScopedTool):
     """Tool for creating pull request in Bitbucket."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.PULL_REQUEST
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = CREATE_PULL_REQUEST_TOOL.name
@@ -143,7 +159,7 @@ class CreatePRTool(CodeMieTool):
     def execute(self, pr_title: str, pr_body: str, source_branch: str, *args):
         self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         created_pr = self.repo_wrapper.pullrequests.create(
-            pr_title, source_branch, self.repo_wrapper.base_branch, pr_body
+            pr_title, source_branch, _branch_or_raise(self.repo_wrapper.base_branch), pr_body
         )
         return f"Successfully created PR number {created_pr.id}"
 
@@ -160,7 +176,7 @@ class DeleteFileInput(BaseModel):
     )
 
 
-class DeleteFileTool(CodeMieTool):
+class DeleteFileTool(RepoScopedTool):
     """Tool for deleting a file in Bitbucket."""
 
     script_callable = True
@@ -175,7 +191,7 @@ class DeleteFileTool(CodeMieTool):
     def execute(self, file_path: str, commit_message: str, *args):
         self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
 
-        self.repo_wrapper.sources.create(self.repo_wrapper.active_branch, commit_message, file_path)
+        self.repo_wrapper.sources.create(_branch_or_raise(self.repo_wrapper.active_branch), commit_message, file_path)
         return f"Successfully deleted file {file_path}"
 
 
@@ -198,7 +214,7 @@ class CreateFileInput(BaseModel):
     )
 
 
-class CreateFileTool(CodeMieTool):
+class CreateFileTool(RepoScopedTool):
     """Tool for creating a file in Bitbucket."""
 
     script_callable = True
@@ -213,7 +229,7 @@ class CreateFileTool(CodeMieTool):
     def execute(self, file_path: str, file_contents: str, commit_message: str, *args):
         self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         self.repo_wrapper.sources.create(
-            self.repo_wrapper.active_branch,
+            _branch_or_raise(self.repo_wrapper.active_branch),
             commit_message,
             file_path_to_create_or_update=file_path,
             file_content_to_create_or_update=file_contents,
@@ -252,7 +268,7 @@ class UpdateFileBitbucketTool(UpdateFileGitTool):
     def update_file(self, file_path, new_content, commit_message):
         self.repo_wrapper = validate_bitbucket(self.repo_wrapper, self.credentials)
         self.repo_wrapper.sources.create(
-            self.repo_wrapper.active_branch,
+            _branch_or_raise(self.repo_wrapper.active_branch),
             commit_message,
             file_path_to_create_or_update=file_path,
             file_content_to_create_or_update=new_content,
@@ -314,11 +330,11 @@ class GetPullRequestChangesInput(BaseModel):
     pr_number: str = Field(description="""GitLab Merge Request (Pull Request) number""")
 
 
-class GetPullRequestChanges(CodeMieTool):
+class GetPullRequestChanges(RepoScopedTool):
     """Tool for getting pull request changes."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = GET_PR_CHANGES.name
@@ -346,11 +362,11 @@ class CreatePullRequestChangeCommentInput(BaseModel):
     comment: str = Field(description="""Comment content""")
 
 
-class CreatePullRequestChangeComment(CodeMieTool):
+class CreatePullRequestChangeComment(RepoScopedTool):
     """Tool for creating a pull request comment."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     repo_wrapper: Optional[Repository] = Field(exclude=True)
     credentials: GitCredentials
     name: str = CREATE_PR_CHANGE_COMMENT.name

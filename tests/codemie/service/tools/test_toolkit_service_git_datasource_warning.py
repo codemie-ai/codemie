@@ -60,12 +60,13 @@ class TestAddContextToolsGitDatasourceWarning:
         tk = MagicMock(spec=ToolKitDetails)
         tk.toolkit = ToolSet.GIT
         tk.tools = tools
+        tk.settings = None  # no integration pinned
         return tk
 
     def test_warns_once_when_git_tools_enabled_and_no_code_context(self, user, request_obj):
         assistant = self._assistant(
             contexts=[self._context(ContextType.KNOWLEDGE_BASE)],
-            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch")])],
+            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch", settings=None)])],
         )
 
         with (
@@ -92,7 +93,7 @@ class TestAddContextToolsGitDatasourceWarning:
                 self._context(ContextType.KNOWLEDGE_BASE),
                 self._context(ContextType.CODE),
             ],
-            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch")])],
+            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch", settings=None)])],
         )
 
         with (
@@ -158,7 +159,7 @@ class TestAddContextToolsGitDatasourceWarning:
                 self._context(ContextType.KNOWLEDGE_BASE),
                 self._context(ContextType.PROVIDER),
             ],
-            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch")])],
+            toolkits=[self._git_toolkit(tools=[Mock(name="create_branch", settings=None)])],
         )
 
         with (

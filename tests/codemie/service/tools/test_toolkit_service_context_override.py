@@ -219,7 +219,8 @@ class TestAddContextToolsOverride:
     def test_override_without_code_logs_git_warning_and_does_not_raise(self):
         git_toolkit = Mock()
         git_toolkit.toolkit = ToolSet.GIT
-        git_toolkit.tools = [Mock()]
+        git_toolkit.settings = None  # no Git integration selected
+        git_toolkit.tools = [Mock(settings=None)]
         assistant = _assistant([], toolkits=[git_toolkit])
         row = _row("knowledge_base_confluence", "project-b", "kb-b")
         with (

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from collections.abc import Callable
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from codemie_tools.base.artifact_publishing import PublishContext
@@ -21,7 +22,9 @@ from codemie_tools.base.models import ToolKit, ToolSet
 from codemie_tools.data_management.file_system.toolkit import FileSystemToolkit
 from codemie_tools.data_management.workspace.generate_image_tool_v2 import GenerateWorkspaceImageToolV2
 from codemie_tools.data_management.workspace.toolkit import AgentWorkspaceToolkit
+from codemie_tools.git.repo_scope import AZURE_DEVOPS_NOT_SUPPORTED_MESSAGE, RepoWrapperPool
 from codemie_tools.git.toolkit import GitToolkit
+from langchain_core.tools import BaseTool
 
 from codemie.agents.tools.code.code_toolkit import CodeToolkit
 from codemie.configs import config, logger
@@ -55,6 +58,35 @@ def _image_route_unavailable(litellm_enabled: bool) -> tuple[str, str] | None:
     if not config.LITE_LLM_URL:
         return "LITE_LLM_URL is not set", "Set LITE_LLM_URL to the LiteLLM proxy address."
     return None
+
+
+class GitIntegrationUnusable(ValueError):
+    """The pinned Git integration cannot back Git tools without a Code data source."""
+
+
+class AzureDevOpsIntegrationUnsupported(GitIntegrationUnusable):
+    """The pinned integration is Azure DevOps, which still needs a Code data source."""
+
+
+GitConfigsResolver = Callable[[str | None], dict[str, Any]]
+
+
+@lru_cache(maxsize=256)
+def git_provider_for_url(integration_url: str) -> CodeRepoType:
+    """Provider of a Git integration URL, probing a self-hosted server only on the first resolution.
+
+    Cached per URL so the probe stays off the request hot path. A probe that cannot tell the provider
+    raises instead of returning, so that result is not cached and the next request probes again.
+    """
+    provider = CodeRepoType.from_link(integration_url)
+    if provider == CodeRepoType.UNKNOWN:
+        provider = CodeRepoType.from_link_probing(integration_url)
+    if provider == CodeRepoType.UNKNOWN:
+        raise GitIntegrationUnusable(
+            f"The Git integration selected on the Git toolkit ({integration_url}) is not a GitHub, GitLab or "
+            "Bitbucket integration."
+        )
+    return provider
 
 
 class ToolkitSettingService:
@@ -304,6 +336,115 @@ class ToolkitSettingService:
         return tools
 
     @classmethod
+    def get_git_tools_for_integration(
+        cls,
+        user_id: str,
+        project_name: str,
+        setting_id: str,
+        llm_model: Any,
+        request_uuid: str,
+        assistant_id: str | None = None,
+    ) -> list[BaseTool]:
+        """Git tools without a Code data source: the pinned integration supplies provider and credentials,
+        and every tool call names its repository (see codemie_tools.git.repo_scope).
+
+        An Azure DevOps integration raises AzureDevOpsIntegrationUnsupported so the caller can report it on use.
+        Any other broken integration (deleted, undecryptable, unreachable self-hosted server) drops the Git
+        tools with a warning rather than failing the whole request.
+        """
+        try:
+            return cls._build_git_tools_for_integration(
+                user_id, project_name, setting_id, llm_model, request_uuid, assistant_id
+            )
+        except AzureDevOpsIntegrationUnsupported:
+            raise  # the caller keeps the tools visible and reports this on use
+        except Exception as e:
+            logger.warning(f"Git tools for Git integration {setting_id} could not be built; skipping them: {e}")
+            return []
+
+    @staticmethod
+    def _resolve_git_integration(
+        user_id: str, project_name: str, setting_id: str, assistant_id: str | None
+    ) -> tuple[dict[str, Any], str, CodeRepoType, GitConfigsResolver]:
+        """Integration configs, URL and provider of the pinned Git integration, plus its per-repository
+        credential resolver. Raises GitIntegrationUnusable when it cannot back per-call Git tools."""
+        from codemie.rest_api.models.settings import CredentialTypes
+        from codemie.service.oauth.folded_credentials import OAUTH_PROVIDER_GITLAB
+        from codemie.service.settings.base_settings import SearchFields
+        from codemie.service.settings.settings import SettingsService
+
+        def git_creds(repo_link: str | None) -> Any:
+            return SettingsService.get_git_creds(
+                user_id=user_id,
+                project_name=project_name,
+                repo_link=repo_link,
+                setting_id=setting_id,
+                assistant_id=assistant_id,
+            )
+
+        def configs_of(creds: Any) -> dict[str, Any]:
+            return {
+                field: value
+                for field in SettingsService.GIT_FIELDS.values()
+                if (value := getattr(creds, field, None)) is not None
+            }
+
+        def git_configs(repo_link: str | None) -> dict[str, Any]:
+            return configs_of(git_creds(repo_link))
+
+        discovered = git_creds(None)
+        integration = configs_of(discovered)
+        integration_url = (integration.get("url") or "").strip()
+        if not integration_url:
+            # A GitLab OAuth integration carries its server URL as instance_url and resolves its token only
+            # per repository (git_configs(link)), so read the URL from the selected setting itself.
+            setting = SettingsService.retrieve_setting(
+                {
+                    SearchFields.CREDENTIAL_TYPE: CredentialTypes.GIT,
+                    SearchFields.PROJECT_NAME: project_name,
+                    SearchFields.USER_ID: user_id,
+                },
+                assistant_id,
+                setting_id,
+            )
+            if setting and SettingsService._oauth_provider(setting) == OAUTH_PROVIDER_GITLAB:
+                integration_url = (setting.credential("instance_url") or "").strip()
+                if integration_url:
+                    # No token here: each call resolves its own per repository (see GitCredentials.defer_credentials).
+                    integration = {"url": integration_url}
+        if not integration_url:
+            raise GitIntegrationUnusable("The Git integration selected on the Git toolkit has no server URL.")
+
+        saved_provider = getattr(discovered, "provider", None)
+        provider = CodeRepoType(saved_provider.value) if saved_provider else git_provider_for_url(integration_url)
+        if provider == CodeRepoType.AZURE_DEVOPS_REPOS:
+            raise AzureDevOpsIntegrationUnsupported(AZURE_DEVOPS_NOT_SUPPORTED_MESSAGE)
+        if provider not in (CodeRepoType.GITHUB, CodeRepoType.GITLAB, CodeRepoType.BITBUCKET):
+            raise GitIntegrationUnusable(
+                f"The Git integration selected on the Git toolkit ({integration_url}) is not a GitHub, GitLab or "
+                "Bitbucket integration."
+            )
+        return integration, integration_url, provider, git_configs
+
+    @classmethod
+    def _build_git_tools_for_integration(  # noqa: PLR0913 - one value per tool-factory input
+        cls,
+        user_id: str,
+        project_name: str,
+        setting_id: str,
+        llm_model: Any,
+        request_uuid: str,
+        assistant_id: str | None,
+    ) -> list[BaseTool]:
+        integration, integration_url, provider, git_configs = cls._resolve_git_integration(
+            user_id, project_name, setting_id, assistant_id
+        )
+        repo_pool = RepoWrapperPool(provider.value, integration_url, git_configs)
+        configs = {**integration, "repo_link": integration_url}
+        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid)
+        return GitToolkit.get_per_call_toolkit(configs=configs, repo_pool=repo_pool, llm_model=chat_model).get_tools()
+
+    @classmethod
     def get_file_system_toolkit(  # noqa: PLR0913 - request-scoped dependencies of the toolkit
         cls,
         assistant: Assistant,
@@ -354,7 +495,7 @@ class ToolkitSettingService:
         ).get_tools()
 
     @classmethod
-    def get_agent_workspace_toolkit(
+    def get_agent_workspace_toolkit(  # noqa: PLR0913 - mirrors the sibling toolkit factories
         cls,
         assistant: Assistant,
         project_name: str,

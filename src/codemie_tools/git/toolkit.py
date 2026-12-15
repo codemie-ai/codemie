@@ -16,7 +16,7 @@ import logging
 from typing import List, Any, Dict, Optional
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 
 from codemie_tools.base.base_toolkit import BaseToolkit
 from codemie_tools.base.models import ToolKit, Tool, ToolSet
@@ -37,6 +37,8 @@ from codemie_tools.git.github.tools_vars import (
     UPDATE_FILE_DIFF_TOOL,
 )
 from codemie_tools.git.gitlab.gitlab_toolkit import CustomGitLabToolkit
+from codemie_tools.git.repo_scope import AZURE_DEVOPS_NOT_SUPPORTED_MESSAGE, RepoWrapperPool
+from codemie_tools.git.tools import RepoScopedTool
 from codemie_tools.git.utils import (
     GitCredentials,
     validate_bitbucket,
@@ -75,6 +77,8 @@ class GitToolkitUI(ToolKit):
 
 class GitToolkit(BaseToolkit):
     git_toolkit: Any = None
+    # Set when there is no Code data source: tools take the repository on every call.
+    repo_pool: Any = None  # RepoWrapperPool
 
     @classmethod
     def get_tools_ui_info(cls, *args, **kwargs):
@@ -84,8 +88,32 @@ class GitToolkit(BaseToolkit):
         tools = []
         for tool in self.git_toolkit.get_tools():
             tool.name = tool.name.replace(" ", "_")
+            if self.repo_pool is not None and isinstance(tool, RepoScopedTool):
+                tool.scope_to(self.repo_pool)
             tools.append(tool)
         return tools
+
+    @classmethod
+    def get_per_call_toolkit(
+        cls, configs: dict[str, Any], repo_pool: RepoWrapperPool, llm_model: BaseChatModel | None = None
+    ) -> "GitToolkit":
+        """Toolkit for the pinned integration alone: no repository and no API client until a tool is called.
+
+        configs carry the integration's credentials; the credentials each call uses come from repo_pool.
+        """
+        if configs.get("repo_type") == TYPE_AZURE_DEVOPS:
+            raise ToolException(AZURE_DEVOPS_NOT_SUPPORTED_MESSAGE)
+        provider_toolkits = {
+            TYPE_GITHUB: CustomGitHubToolkit,
+            TYPE_GITLAB: CustomGitLabToolkit,
+            TYPE_BITBUCKET: CustomBitbucketToolkit,
+        }
+        # Constructed without validation: placeholder credentials are replaced on every call.
+        git_creds = GitCredentials.model_construct(
+            **{**configs, "repo_type": repo_pool.provider, "defer_credentials": True}
+        )
+        toolkit = provider_toolkits[repo_pool.provider].for_integration(git_creds, llm_model)
+        return GitToolkit(git_toolkit=toolkit, repo_pool=repo_pool)
 
     @classmethod
     def get_toolkit(cls, configs: Dict[str, Any], llm_model: Optional[BaseChatModel] = None):

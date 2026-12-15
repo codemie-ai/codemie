@@ -15,12 +15,16 @@
 from unittest.mock import Mock, patch
 
 import pytest
+from codemie_tools.base.models import ToolSet
 from langchain_core.tools import BaseTool
 
+from codemie.core.models import CodeFields
 from codemie.rest_api.models.assistant import Assistant, Context, ContextType
 from codemie.rest_api.models.tool import ToolInvokeRequest
 from codemie.rest_api.security.user import User
 from codemie.service.tools.tool_execution_service import ToolExecutionService
+from codemie.service.tools.tool_service import ToolsService
+from codemie.service.tools.toolkit_service import ToolkitService
 
 
 def test_invoke_with_direct_creds():
@@ -168,7 +172,7 @@ def test_invoke_allows_non_deselected_tool_unchanged():
             return_value=True,
         ):
             with patch(
-                "codemie.service.tools.tool_execution_service.AssistantService._get_code_fields",
+                "codemie.service.tools.toolkit_service.ToolkitService._get_code_fields",
                 return_value=Mock(),
                 create=True,
             ):
@@ -181,3 +185,30 @@ def test_invoke_allows_non_deselected_tool_unchanged():
 
     assert result == "code_tool"
     mock_get_code_tools.assert_called_once()
+
+
+def test_get_context_tools_code_context_git_does_not_raise_attribute_error():
+    """`_get_context_tools` with a CODE context + Git toolkit must resolve code fields via
+    `ToolkitService._get_code_fields`, not the non-existent `AssistantService._get_code_fields`."""
+    mock_user = Mock(spec=User)
+    mock_request = Mock(spec=ToolInvokeRequest)
+
+    context = Context(context_type=ContextType.CODE, name="test-repo")
+    mock_assistant = Mock()
+    mock_assistant.context = [context]
+
+    sentinel_code_fields = Mock(spec=CodeFields)
+    sentinel_tool = Mock(spec=BaseTool)
+
+    with patch.object(ToolsService, "find_toolkit_for_tool", return_value={"toolkit": ToolSet.GIT}):
+        with patch.object(
+            ToolkitService, "_get_code_fields", return_value=sentinel_code_fields
+        ) as mock_get_code_fields:
+            with patch.object(ToolExecutionService, "_get_git_tools", return_value=sentinel_tool) as mock_get_git_tools:
+                result = ToolExecutionService._get_context_tools(mock_assistant, mock_request, "git-tool", mock_user)
+
+    mock_get_code_fields.assert_called_once_with(mock_assistant, context)
+    mock_get_git_tools.assert_called_once_with(
+        sentinel_code_fields, mock_assistant, mock_request, "git-tool", mock_user
+    )
+    assert result is sentinel_tool

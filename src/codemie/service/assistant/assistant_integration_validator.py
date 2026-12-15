@@ -23,10 +23,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from typing import List
 
+from codemie_tools.base.models import ToolSet
+
 from codemie.configs.logger import logger
 from codemie.rest_api.models.assistant import (
     Assistant,
     AssistantRequest,
+    ContextType,
     IntegrationValidationResult,
     MissingIntegration,
     MissingIntegrationsByCredentialType,
@@ -73,6 +76,8 @@ class AssistantIntegrationValidator:
             assistant_id=None,  # Main assistant has no ID yet during creation
         )
 
+        main_missing.extend(AssistantIntegrationValidator._git_without_context_missing(assistant_request))
+
         sub_missing = AssistantIntegrationValidator._validate_sub_assistants(
             assistant_request.assistant_ids or [],
             user,
@@ -83,6 +88,78 @@ class AssistantIntegrationValidator:
         sub_grouped = AssistantIntegrationValidator._group_by_credential_type_with_context(sub_missing)
 
         return AssistantIntegrationValidator._build_validation_result(main_grouped, sub_grouped)
+
+    @staticmethod
+    def selected_git_integration_ids(git_toolkits) -> set[str]:
+        """Git integrations selected across Git toolkit entries: the one rule validation and runtime share.
+
+        A tool's own integration wins over its toolkit's, as in `_validate_toolkit_tools`. Without a Code
+        data source exactly one is usable: none or several leave the Git tools unregistered.
+        """
+        selected: set[str] = set()
+        for toolkit in git_toolkits:
+            toolkit_settings = getattr(toolkit, "settings", None)
+            for tool in toolkit.tools:
+                tool_settings = getattr(tool, "settings", None)
+                effective = tool_settings if tool_settings else toolkit_settings
+                if effective and effective.id:
+                    selected.add(effective.id)
+        return selected
+
+    @staticmethod
+    def _git_without_context_missing(
+        assistant_request: AssistantRequest,
+    ) -> list[MissingIntegration]:
+        """
+        Flag a non-external Git toolkit (`ToolSet.GIT`) on the request that has no CODE
+        context and no selected integration.
+
+        Applies to the request's own toolkits only (never the stored assistant or
+        sub-assistants). Runs only when both `context` and `toolkits` were explicitly
+        provided on the request (`model_fields_set`); when either is omitted, the stored
+        value is unknown and the rule stays silent to avoid false positives on partial
+        updates.
+
+        Integrations are counted with `selected_git_integration_ids`, the rule the runtime
+        also uses; none, or several different ones, is reported as missing.
+
+        Args:
+            assistant_request: Assistant request to inspect.
+
+        Returns:
+            One `MissingIntegration` (credential_type="Git") per tool of the offending
+            Git toolkit, or an empty list.
+        """
+        fields_set = assistant_request.model_fields_set
+        if "context" not in fields_set or "toolkits" not in fields_set:
+            return []
+
+        has_code_context = any(context.context_type == ContextType.CODE for context in assistant_request.context)
+        if has_code_context:
+            return []
+
+        missing: list[MissingIntegration] = []
+        git_toolkits = [
+            tk
+            for tk in assistant_request.toolkits
+            if tk.toolkit == ToolSet.GIT.value and not getattr(tk, "is_external", False)
+        ]
+        if len(AssistantIntegrationValidator.selected_git_integration_ids(git_toolkits)) == 1:
+            return []
+
+        for toolkit in git_toolkits:
+            for tool in toolkit.tools:
+                missing.append(
+                    MissingIntegration(
+                        toolkit="Git",
+                        tool=tool.name,
+                        label=getattr(tool, "label", tool.name),
+                        credential_type="Git",
+                        settings_config_level=SettingsConfigLevel.TOOLKIT,
+                    )
+                )
+
+        return missing
 
     @classmethod
     def collect_missing_integrations(

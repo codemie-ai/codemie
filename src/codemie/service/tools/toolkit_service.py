@@ -93,7 +93,7 @@ from codemie.service.tools.toolkit_lookup_service import ToolkitLookupService
 # that patch `codemie.service.tools.toolkit_service.SkillRepository`.
 
 from codemie.repository.skill_repository import SkillRepository  # noqa: F401
-from codemie.service.tools.toolkit_settings_service import ToolkitSettingService
+from codemie.service.tools.toolkit_settings_service import AzureDevOpsIntegrationUnsupported, ToolkitSettingService
 from codemie.service.tools.tools_preprocessing import ToolsPreprocessorFactory
 from codemie.service.skills.skill_contributions import SkillContributionsResolver
 from codemie.agents.tools.skill.skill_tool import (
@@ -117,10 +117,12 @@ class MissingIntegrationTool(BaseTool):
 
     name: str
     description: str
+    message: str | None = None  # overrides the default missing-integration text
 
     def _run(self, *args, **kwargs):
         raise ToolException(
-            f"No integration is configured for '{self.name}'. Select one in "
+            self.message
+            or f"No integration is configured for '{self.name}'. Select one in "
             f"\"Your Integration Settings\", or ask the assistant author to enable automatic "
             f"credentials lookup for this tool."
         )
@@ -1506,7 +1508,9 @@ class ToolkitService:
             List of context-based tools
         """
         tools = []
-        has_code_context = False
+        # A Code data source on the assistant keeps its Git tools off the per-call path, even when the turn's
+        # context override names no Code source (same rule as ToolsService._uses_per_call_git_tools).
+        has_code_context = any(c.context_type == ContextType.CODE for c in assistant.context or [])
 
         # Resolve before building anything so an invalid override leaves no partial tools.
         override_ids = getattr(request, "context_override", None) if request else None
@@ -1557,15 +1561,72 @@ class ToolkitService:
                     smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
                 )
 
-        if not has_code_context and any(tk.toolkit == ToolSet.GIT and tk.tools for tk in assistant.toolkits):
+        if not has_code_context:
+            cls._add_per_call_git_tools(tools, assistant, user, llm_model, request_uuid)
+
+        return tools
+
+    @classmethod
+    def _add_per_call_git_tools(
+        cls, tools: list[BaseTool], assistant: Assistant, user: User, llm_model: str, request_uuid: str
+    ) -> None:
+        """Without a Code data source, Git tools come from the Git integration selected on the Git
+        toolkit (or its tools); each call names its repository."""
+        tools.extend(cls.get_per_call_git_tools(assistant, user.id, llm_model, request_uuid))
+
+    @classmethod
+    def get_per_call_git_tools(
+        cls, assistant: Assistant, user_id: str, llm_model: str, request_uuid: str
+    ) -> list[BaseTool]:
+        """Git tools without a Code data source; each call names its repository.
+
+        Requires one Git integration selected on the Git toolkit (or its tools). With none selected, or
+        with tools selecting different integrations, no Git tools are registered — the caller is warned
+        instead, the same signal main gave when Git tools had no Git datasource at all.
+        """
+        from codemie.service.assistant.assistant_integration_validator import AssistantIntegrationValidator
+
+        git_toolkits = [tk for tk in assistant.toolkits if tk.toolkit == ToolSet.GIT and tk.tools]
+        if not git_toolkits:
+            return []
+        selected = AssistantIntegrationValidator.selected_git_integration_ids(git_toolkits)
+        if len(selected) > 1:
+            logger.warning(
+                f"Assistant '{assistant.name}' (id={assistant.id}) has Git tools that select different Git "
+                f"integrations; select one Git integration on the Git toolkit."
+            )
+            return []
+        if not selected:
             logger.warning(
                 f"Assistant '{assistant.name}' (id={assistant.id}) has Git tools enabled "
                 f"but no Git datasource (CODE context) attached. "
                 f"Git tools cannot function without a Git datasource — "
                 f"attach one in Context & Data Sources."
             )
-
-        return tools
+            return []
+        try:
+            git_tools = ToolkitSettingService.get_git_tools_for_integration(
+                user_id=user_id,
+                project_name=assistant.project,
+                setting_id=selected.pop(),
+                llm_model=llm_model,
+                request_uuid=request_uuid,
+                assistant_id=assistant.id,
+            )
+        except AzureDevOpsIntegrationUnsupported as e:
+            # Keep the tools visible and say why they cannot run, instead of dropping them silently.
+            return [
+                MissingIntegrationTool(
+                    name=tool.name,
+                    description=f"{tool.description or tool.name} (unavailable: Azure DevOps)",
+                    message=str(e),
+                )
+                for tk in git_toolkits
+                for tool in tk.tools
+            ]
+        # Per-call tools have bare names: match exactly, so update_file does not admit update_file_diff.
+        selected_names = {t.name for tk in git_toolkits for t in tk.tools}
+        return [t for t in git_tools if t.name in selected_names or t.name.startswith('_')]
 
     @classmethod
     def add_ide_tools(cls, request: IdeChatRequest, user: User):

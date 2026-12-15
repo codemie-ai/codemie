@@ -16,7 +16,7 @@ import logging
 import re
 from abc import abstractmethod
 from operator import itemgetter
-from typing import Type, Dict, Union, Optional
+from typing import ClassVar, Type, Dict, Union, Optional
 
 from gitlab.exceptions import GitlabGetError
 from langchain_core.output_parsers import StrOutputParser
@@ -30,7 +30,8 @@ from codemie_tools.code.coder.diff_update_coder import update_content_by_task
 from codemie_tools.git.gitlab.custom_gitlab_api_wrapper import CustomGitLabAPIWrapper
 from codemie_tools.git.gitlab.tools_vars import UPDATE_FILE_TOOL, UPDATE_FILE_DIFF_TOOL
 from codemie_tools.git.prompts import UPDATE_CONTENT_PROMPT
-from codemie_tools.git.tools import UpdateFileGitTool
+from codemie_tools.git.repo_scope import BranchArg
+from codemie_tools.git.tools import RepoScopedTool, UpdateFileGitTool
 from codemie_tools.git.tools_models import ListBranchesToolInput
 from codemie_tools.git.utils import validate_gitlab_wrapper, GitCredentials
 from codemie.core.constants import REQUEST_ID
@@ -45,7 +46,8 @@ class BranchInput(BaseModel):
     branch_name: str = Field(description="The name of the branch, e.g. `my_branch`.")
 
 
-class CreateGitLabBranchTool(CodeMieTool):
+class CreateGitLabBranchTool(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.BASE
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -63,7 +65,8 @@ class CreatePRInput(BaseModel):
     pr_body: str = Field(description="Body or description of the pull request of made changes.")
 
 
-class CreatePRTool(CodeMieTool):
+class CreatePRTool(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.PULL_REQUEST
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -90,7 +93,7 @@ class DeleteFileInput(BaseModel):
     )
 
 
-class DeleteFileTool(CodeMieTool):
+class DeleteFileTool(RepoScopedTool):
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -123,7 +126,7 @@ class CreateFileInput(BaseModel):
     )
 
 
-class CreateFileTool(CodeMieTool):
+class CreateFileTool(RepoScopedTool):
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -137,7 +140,8 @@ class CreateFileTool(CodeMieTool):
         return self.api_wrapper.create_file(file_path + "\n " + file_contents, commit_message)
 
 
-class SetActiveBranchTool(CodeMieTool):
+class SetActiveBranchTool(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -151,11 +155,11 @@ class SetActiveBranchTool(CodeMieTool):
         return self.api_wrapper.set_active_branch(branch_name=branch_name)
 
 
-class ListBranchesTool(CodeMieTool):
+class ListBranchesTool(RepoScopedTool):
     """Tool for interacting with the GitHub API."""
 
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
-
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
     name: str = "list_branches_in_repo"
@@ -341,7 +345,8 @@ class GetPullRequesChangesInput(BaseModel):
     pr_number: str = Field(description="""GitLab Merge Request (Pull Request) number""")
 
 
-class GetPullRequesChanges(CodeMieTool):
+class GetPullRequesChanges(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
@@ -383,7 +388,8 @@ class CreatePullRequestChangeCommentInput(BaseModel):
     comment: str = Field(description="""Comment content""")
 
 
-class CreatePullRequestChangeComment(CodeMieTool):
+class CreatePullRequestChangeComment(RepoScopedTool):
+    branch_arg: ClassVar[BranchArg] = BranchArg.NONE
     script_callable = True
     api_wrapper: Optional[CustomGitLabAPIWrapper] = Field(exclude=True, default=None)
     credentials: GitCredentials
