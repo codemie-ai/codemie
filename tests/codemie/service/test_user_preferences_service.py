@@ -112,6 +112,27 @@ class TestGetProfile:
 # ---------------------------------------------------------------------------
 
 
+class TestReadFavoriteIds:
+    @pytest.mark.parametrize(
+        "profile, expected",
+        [
+            (MagicMock(favorites=FavoritesData(hosted_applications=["a", "b"])), ["a", "b"]),
+            (MagicMock(favorites=FavoritesData()), []),
+            (MagicMock(favorites=None), []),
+            (None, []),
+        ],
+    )
+    @patch("codemie.service.user_preferences_service.user_preferences_repository")
+    @patch("codemie.service.user_preferences_service.get_session")
+    def test_reads_the_requested_key_of_the_target_profile(self, mock_get_session, mock_repo, profile, expected):
+        mock_get_session.return_value.__enter__.return_value = _make_session_mock()
+        mock_get_session.return_value.__exit__.return_value = False
+        mock_repo.get_by_user_id.return_value = profile
+
+        assert UserPreferencesService.read_favorite_ids("u-target", "hosted_applications") == expected
+        assert mock_repo.get_by_user_id.call_args.args[1] == "u-target"
+
+
 class TestUpsertProfile:
     @patch("codemie.service.user_preferences_service.user_preferences_repository")
     @patch("codemie.service.user_preferences_service.get_session")

@@ -26,6 +26,7 @@ from sqlalchemy import Text, and_, bindparam, func, not_, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
+from starlette.concurrency import run_in_threadpool
 
 from codemie.configs import config
 from codemie.core.hosted_applications import access
@@ -38,6 +39,7 @@ from codemie.repository.hosted_applications import usage_repository
 from codemie.repository.hosted_applications.repository import HostedTransaction, as_uuid, is_lock_timeout, not_found
 from codemie.rest_api.models.category import CATEGORY_ID_MAX_LENGTH
 from codemie.rest_api.models.permission import Action, Permission, ResourceType, ShareLink
+from codemie.rest_api.models.user_preferences import FavoritesPageEnvelope
 from codemie.rest_api.security.hosted_applications import HostedActor, account_not_supported
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationJobs as Job,
@@ -46,6 +48,7 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplications as App,
 )
 from codemie.service.hosted_applications.covers import CoverServiceMixin
+from codemie.service.hosted_applications.favorites import favorite_uuids
 from codemie.service.hosted_applications.receiving import ReceivingServiceMixin
 from codemie.service.hosted_applications.versions import VersionServiceMixin
 from codemie.service.hosted_applications.publication import PublicationServiceMixin
@@ -60,6 +63,7 @@ from codemie.service.hosted_applications.categories import (
 from codemie.service.hosted_applications.projections import app_projection, can_manage
 from codemie.service.hosted_applications import grant_descriptor
 from codemie.service.permission import named_grant_service, share_link_service
+from codemie.service.user_preferences_service import UserPreferencesService
 
 # Applications one person may keep; deleted ones do not count.
 MAX_APPLICATIONS_PER_OWNER = 500
@@ -111,6 +115,23 @@ def list_scope(apps, scope, user):
         )
         return and_(active, granted, apps.c.created_by["id"].as_string() != user.id, allowed)
     return and_(active, apps.c.is_global.is_(True), allowed)
+
+
+def _active_readable_filter(table, favorite_ids: list[UUID], user):
+    """One condition for the favorites count and page: a listed id, active, and readable by ``user``."""
+    user_id = bindparam("viewer_id", user.id, type_=Text)
+    return and_(table.c.id.in_(favorite_ids), table.c.lifecycle_state == "active", readable(table, user_id))
+
+
+def _favorites_page(data, page, per_page, total):
+    """The favorites list envelope, with the page count computed as for the other favorites lists."""
+    return {
+        "data": data,
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pages": FavoritesPageEnvelope.pages_for(total, per_page),
+    }
 
 
 def normalize_values(value, max_items, max_text):
@@ -615,6 +636,72 @@ class HostedApplicationCatalog(
                 position = {"value": _cursor_value(last, sort), "id": str(last.id)}
                 next_cursor = encode_cursor(cursor_scope, position, self.repository.secret)
             return {"items": await self._project_page(tx, user, selected), "next_cursor": next_cursor}
+
+    async def _favorite_ids(self, user_id: str) -> list[str]:
+        """The user's stored hosted-app favorites, read off the event loop (the profile store is synchronous)."""
+        return await run_in_threadpool(UserPreferencesService.read_favorite_ids, user_id, "hosted_applications")
+
+    async def list_favorites(  # noqa: PLR0913  # favorites filters of the sibling routes, plus paging
+        self,
+        identity,
+        target_user_id: str,
+        page: int,
+        per_page: int,
+        *,
+        search=None,
+        project=None,
+        categories=None,
+        created_by=None,
+        shared=None,
+    ):
+        """The target user's favorite apps they may still read, as catalog cards, one page at a time.
+
+        Filters narrow the list as on the assistant and workflow favorites: ``shared`` is a plain yes/no match on
+        the app's project-shared flag (not the catalog's three-way sharing scope), and an unknown category simply
+        matches nothing.
+
+        Only a platform admin (by the ``users`` row, not by request roles) may list another user's favorites.
+        """
+        projects = normalize_values(project, MAX_PROJECT_FILTERS, MAX_FILTER_TEXT)
+        category_ids = normalize_values(categories, MAX_CATEGORY_FILTERS, CATEGORY_ID_MAX_LENGTH)
+        created_by = (created_by or "").strip() or None
+        search = (search or "").strip().casefold()
+        if (
+            projects is None
+            or category_ids is None
+            or len(search) > MAX_FILTER_TEXT
+            or (created_by is not None and len(created_by) > MAX_FILTER_TEXT)
+        ):
+            raise HostedApplicationError("INVALID_FILTER", INVALID_FILTERS_MESSAGE)
+        favorite_ids = favorite_uuids(await self._favorite_ids(target_user_id))
+        own_list = target_user_id == identity.user.id
+        if own_list and not favorite_ids:
+            return _favorites_page([], page, per_page, 0)
+        async with self.repository.transaction(*identity) as tx:
+            if not own_list and not access.is_platform_admin(await self._platform_user(tx, identity.user)):
+                raise HostedApplicationError("ACCESS_DENIED", "Access denied", 403)
+            if not favorite_ids:
+                return _favorites_page([], page, per_page, 0)
+            target = identity.user.model_copy(update={"id": target_user_id})
+            user = await self._platform_user(tx, target)
+            condition = _active_readable_filter(App.__table__, favorite_ids, user)
+            terms = list_filters(App.__table__, project=projects, categories=category_ids, created_by=created_by)
+            if shared is not None:
+                terms.append(App.__table__.c.shared.is_(shared))
+            matching = _filtered_list_query(
+                select(App).where(condition, *terms), scope=None, q=search, artifact_kind=None, version_state=None
+            )
+            total = (await tx.session.execute(select(func.count()).select_from(matching.subquery()))).scalar_one()
+            rows = (
+                (
+                    await tx.session.execute(
+                        matching.order_by(App.updated_at.desc(), App.id.asc()).offset(page * per_page).limit(per_page)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return _favorites_page(await self._project_page(tx, user, rows), page, per_page, total)
 
     async def list_creators(self, identity, *, scope=None):
         """Creators of the apps the caller may list (one scope, or all), for the "Created by" filter options."""

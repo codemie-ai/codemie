@@ -14,16 +14,20 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Any
+
 from fastapi import APIRouter, Depends, Query
 from fastapi import status
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.user_preferences import (
     FavoritesListResponse,
+    HostedFavoritesListResponse,
     UserPreferencesResponse,
     UserPreferencesUpdateRequest,
 )
 from codemie.rest_api.security.authentication import authenticate
+from codemie.rest_api.security.hosted_applications import HostedActor, hosted_actor, hosted_runtime
 from codemie.rest_api.security.user import User
 from codemie.service.user_preferences_service import user_preferences_service
 
@@ -182,3 +186,37 @@ def get_favorite_workflows(
         total=result.total,
         pages=result.pages,
     )
+
+
+@router.get(
+    "/{user_id}/favorites/hosted-applications",
+    response_model=HostedFavoritesListResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_favorite_hosted_applications(  # noqa: PLR0913 - FastAPI query filters and dependencies mirror sibling favorites routes
+    user_id: str,
+    current_user: Annotated[User, Depends(authenticate)],
+    value: Annotated[Any, Depends(hosted_runtime)],
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    search: Annotated[str | None, Query()] = None,
+    project: Annotated[list[str] | None, Query()] = None,
+    categories: Annotated[list[str] | None, Query()] = None,
+    created_by: Annotated[str | None, Query()] = None,
+    shared: Annotated[bool | None, Query()] = None,
+    page: Annotated[int, Query(ge=0, le=100000)] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 12,
+):
+    """List favorited hosted applications as catalog cards, filtered and paged, for what the user may read."""
+    _check_user_access(user_id, current_user)
+    result = await value.catalog.list_favorites(
+        identity,
+        user_id,
+        page,
+        per_page,
+        search=search,
+        project=project,
+        categories=categories,
+        created_by=created_by,
+        shared=shared,
+    )
+    return HostedFavoritesListResponse(**result)

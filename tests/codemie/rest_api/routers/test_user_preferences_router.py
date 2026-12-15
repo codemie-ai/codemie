@@ -550,3 +550,162 @@ class TestGetFavoriteWorkflows:
             page=0,
             per_page=12,
         )
+
+
+# ---------------------------------------------------------------------------
+# Hosted applications favorites and the four-key profile
+# ---------------------------------------------------------------------------
+
+
+def _hosted_client(user, *, enabled=True, catalog=None):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from codemie.core.hosted_applications.errors import HostedApplicationError
+    from codemie.rest_api.routers import user_preferences_router
+    from codemie.rest_api.security.authentication import authenticate
+
+    app = FastAPI()
+    app.include_router(user_preferences_router.router)
+    app.dependency_overrides[authenticate] = lambda: user
+
+    @app.exception_handler(HostedApplicationError)
+    async def _hosted_failure(request: Request, exc: HostedApplicationError):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"code": exc.code, "message": exc.message}, status_code=exc.status)
+
+    @app.exception_handler(ExtendedHTTPException)
+    async def _plain_failure(request: Request, exc: ExtendedHTTPException):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"message": exc.message}, status_code=exc.code)
+
+    app.state.hosted_applications = SimpleNamespace(settings=SimpleNamespace(enabled=enabled), catalog=catalog)
+    return TestClient(app)
+
+
+def _envelope(**changes):
+    return {"data": [{"id": "a"}], "page": 0, "per_page": 12, "total": 1, "pages": 1, **changes}
+
+
+def test_hosted_favorites_non_owner_non_admin_403_access_denied(user):
+    from unittest.mock import AsyncMock
+
+    user.is_admin = False  # ENV=local forces it on at construction
+    catalog = MagicMock(list_favorites=AsyncMock())
+    client = _hosted_client(user, catalog=catalog)
+
+    response = client.get("/v1/preferences/someone-else/favorites/hosted-applications")
+
+    assert response.status_code == 403
+    assert response.json()["message"] == "Access denied"
+    catalog.list_favorites.assert_not_awaited()
+
+
+def test_hosted_favorites_idp_admin_not_db_admin_403_access_denied(admin_user):
+    from unittest.mock import AsyncMock
+
+    from codemie.core.hosted_applications.errors import HostedApplicationError
+
+    admin_user.user_type = "regular"
+    catalog = MagicMock(
+        list_favorites=AsyncMock(side_effect=HostedApplicationError("ACCESS_DENIED", "Access denied", 403))
+    )
+    client = _hosted_client(admin_user, catalog=catalog)
+
+    response = client.get("/v1/preferences/someone-else/favorites/hosted-applications")
+
+    assert response.status_code == 403
+    assert response.json()["message"] == "Access denied"
+    catalog.list_favorites.assert_awaited_once()
+
+
+def test_hosted_favorites_hosting_disabled_403_feature_disabled(user):
+    client = _hosted_client(user, enabled=False)
+
+    response = client.get(f"/v1/preferences/{user.id}/favorites/hosted-applications")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "FEATURE_DISABLED"
+
+
+@pytest.mark.parametrize("kind", ["assistants", "skills", "workflows"])
+def test_sibling_favorites_lists_work_with_hosting_disabled(user, kind):
+    client = _hosted_client(user, enabled=False)
+    result = FavoritesListResult(data=[], page=0, per_page=12, total=0, pages=0)
+    method = {
+        "assistants": "get_favorite_assistants",
+        "skills": "get_favorite_skills",
+        "workflows": "get_favorite_workflows",
+    }[kind]
+
+    with patch(
+        f"codemie.rest_api.routers.user_preferences_router.user_preferences_service.{method}", return_value=result
+    ):
+        response = client.get(f"/v1/preferences/{user.id}/favorites/{kind}")
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 0
+
+
+def test_hosted_favorites_returns_envelope(user):
+    from unittest.mock import AsyncMock
+
+    catalog = MagicMock(list_favorites=AsyncMock(return_value=_envelope()))
+    client = _hosted_client(user, catalog=catalog)
+
+    response = client.get(f"/v1/preferences/{user.id}/favorites/hosted-applications?page=0&per_page=12")
+    too_many = client.get(f"/v1/preferences/{user.id}/favorites/hosted-applications?per_page=101")
+
+    assert response.status_code == 200
+    assert response.json() == _envelope()
+    assert too_many.status_code == 422
+    assert catalog.list_favorites.await_args.args[1:] == (user.id, 0, 12)
+
+
+def test_profile_put_get_round_trips_four_keys(user):
+    four = FavoritesData(assistants=["a"], workflows=["w"], skills=["s"], hosted_applications=["h"])
+    stored = UserPreferences(user_id=user.id, pinned_assistants=[], favorites=four)
+    client = _hosted_client(user)
+    body = {"favorites": four.model_dump()}
+
+    with (
+        patch(
+            "codemie.rest_api.routers.user_preferences_router.user_preferences_service.upsert_profile",
+            return_value=stored,
+        ) as upsert,
+        patch(
+            "codemie.rest_api.routers.user_preferences_router.user_preferences_service.get_profile", return_value=stored
+        ),
+    ):
+        put = client.put(f"/v1/preferences/{user.id}", json=body)
+        got = client.get(f"/v1/preferences/{user.id}")
+
+    assert upsert.call_args.kwargs["favorites"] == four
+    assert put.json()["favorites"] == got.json()["favorites"] == four.model_dump()
+
+
+def test_hosted_favorites_passes_filters_to_catalog(user):
+    from unittest.mock import AsyncMock
+
+    catalog = MagicMock(list_favorites=AsyncMock(return_value=_envelope()))
+    client = _hosted_client(user, catalog=catalog)
+
+    response = client.get(
+        f"/v1/preferences/{user.id}/favorites/hosted-applications"
+        "?project=storybook&project=other&search=map&created_by=Ann&shared=true&categories=c1&page=1&per_page=5"
+    )
+
+    assert response.status_code == 200
+    kwargs = catalog.list_favorites.await_args.kwargs
+    assert kwargs == {
+        "search": "map",
+        "project": ["storybook", "other"],
+        "categories": ["c1"],
+        "created_by": "Ann",
+        "shared": True,
+    }
+    assert catalog.list_favorites.await_args.args[2:] == (1, 5)

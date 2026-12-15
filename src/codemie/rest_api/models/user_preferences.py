@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,7 @@ class FavoritesData(BaseModel):
     assistants: list[str] = Field(default_factory=list)
     workflows: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
+    hosted_applications: list[str] = Field(default_factory=list)
 
 
 class UserPreferences(SQLModel, table=True):
@@ -78,12 +80,23 @@ class FavoriteItem(BaseModel):
     categories: list[str] = Field(default_factory=list)
 
 
-class FavoritesListResponse(BaseModel):
-    data: list[FavoriteItem]
+class FavoritesPageEnvelope(BaseModel):
     page: int
     per_page: int
     total: int
     pages: int
+
+    @staticmethod
+    def pages_for(total: int, per_page: int) -> int:
+        return math.ceil(total / per_page) if per_page > 0 else 1
+
+
+class FavoritesListResponse(FavoritesPageEnvelope):
+    data: list[FavoriteItem]
+
+
+class HostedFavoritesListResponse(FavoritesPageEnvelope):
+    data: list[dict[str, Any]]
 
 
 class UserPreferencesResponse(BaseModel):

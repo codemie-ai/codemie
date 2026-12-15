@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import logging
-import math
 
 from sqlalchemy import or_, func, cast
 from sqlalchemy.dialects.postgresql import JSONB
@@ -34,6 +33,7 @@ from codemie.rest_api.models.user_preferences import (
     FavoriteItem,
     FavoritesData,
     FavoritesListResult,
+    FavoritesPageEnvelope,
     UserPreferences,
 )
 from codemie.rest_api.security.user import User
@@ -276,6 +276,13 @@ class UserPreferencesService:
         return getattr(profile.favorites, key, []) or []
 
     @staticmethod
+    def read_favorite_ids(user_id: str, key: str) -> list[str]:
+        """The user's stored favorite ids under ``key``; empty when there is no profile or no favorites."""
+        with get_session() as session:
+            profile = user_preferences_repository.get_by_user_id(session, user_id)
+        return UserPreferencesService._get_favorite_ids(profile, key)
+
+    @staticmethod
     def _assistant_to_favorite_item(
         a: Assistant,
         pinned_set: set[str],
@@ -316,7 +323,7 @@ class UserPreferencesService:
         per_page: int,
         total: int,
     ) -> FavoritesListResult:
-        pages = math.ceil(total / per_page) if per_page > 0 else 1
+        pages = FavoritesPageEnvelope.pages_for(total, per_page)
         return FavoritesListResult(data=items, page=page, per_page=per_page, total=total, pages=pages)
 
 

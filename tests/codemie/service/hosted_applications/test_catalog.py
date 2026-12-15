@@ -57,6 +57,7 @@ from codemie.rest_api.security.hosted_applications import HostedActor
 from codemie.rest_api.security.user import User
 from codemie.service.activity.activity_models import ActivityEvent
 from codemie.service.hosted_applications import catalog as catalog_module
+from codemie.service.hosted_applications import favorites as favorites_module
 from codemie.service.hosted_applications import runtime as runtime_module
 from codemie.service.hosted_applications.catalog import (
     MAX_CATEGORY_FILTERS,
@@ -1898,3 +1899,209 @@ async def test_a_page_of_cards_counts_users_in_one_query(catalog, people, engine
     counts = {item["name"]: item["unique_users_count"] for item in items}
     assert counts == {"App 0": 1, "App 1": 2, "App 2": 3, "Private": None}
     assert len(statements) == 1
+
+
+# ---- favorites ----
+
+
+def _favorites(catalog, monkeypatch, ids, expect_user=None):
+    async def read_ids(user_id):
+        if expect_user is not None:
+            assert user_id == expect_user
+        return list(ids)
+
+    monkeypatch.setattr(catalog, "_favorite_ids", read_ids)
+
+
+def test_favorite_uuids_reads_only_the_first_capped_ids_without_repeats():
+    ids = [str(uuid4()) for _ in range(favorites_module.MAX_FAVORITE_IDS + 5)]
+
+    kept = favorites_module.favorite_uuids([ids[0], ids[0], "not-a-uuid", *ids[1:]])
+
+    assert [str(item) for item in kept] == ids[: favorites_module.MAX_FAVORITE_IDS - 2]
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_returns_catalog_cards_paged(catalog, people, engine, monkeypatch):
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    old = await create(catalog, people["creator"], name="Old")
+    first = await create(catalog, people["creator"], name="First")
+    second = await create(catalog, people["creator"], name="Second")
+    for app, when in ((old, stamp), (first, stamp.replace(year=2027)), (second, stamp.replace(year=2027))):
+        await set_app(engine, app["id"], shared=True, updated_at=when)
+    _favorites(catalog, monkeypatch, [old["id"], first["id"], second["id"]])
+
+    page0 = await catalog.list_favorites(people["member"], "u-member", 0, 2)
+    page1 = await catalog.list_favorites(people["member"], "u-member", 1, 2)
+
+    tied = sorted([first, second], key=lambda app: app["id"])
+    assert [item["id"] for item in page0["data"]] == [tied[0]["id"], tied[1]["id"]]
+    assert [item["id"] for item in page1["data"]] == [old["id"]]
+    assert (page0["page"], page0["per_page"], page0["total"], page0["pages"]) == (0, 2, 3, 2)
+    catalog_card = next(
+        i for i in (await catalog.list_apps(people["member"], scope="project"))["items"] if i["id"] == old["id"]
+    )
+    assert page1["data"][0] == catalog_card
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_excludes_unreadable_deleted_purged_from_data_and_total(
+    catalog, people, engine, monkeypatch
+):
+    shown = await create(catalog, people["creator"], name="Shown")
+    private = await create(catalog, people["creator"], name="Private")
+    gone = await create(catalog, people["creator"], name="Gone")
+    not_favorited = await create(catalog, people["creator"], name="Not favorited")
+    await set_app(engine, shown["id"], shared=True)
+    await set_app(engine, not_favorited["id"], shared=True)
+    await set_app(engine, gone["id"], shared=True, lifecycle_state="purging", deleted_at=datetime.now(timezone.utc))
+    _favorites(catalog, monkeypatch, [shown["id"], private["id"], gone["id"], str(uuid4())])
+
+    result = await catalog.list_favorites(people["member"], "u-member", 0, 12)
+
+    assert [item["name"] for item in result["data"]] == ["Shown"]
+    assert result["total"] == 1 and result["pages"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "persona, sees", [("creator", True), ("padmin", True), ("admin", True), ("member", False), ("outsider", False)]
+)
+async def test_list_favorites_suspended_visible_only_to_managers(catalog, people, engine, monkeypatch, persona, sees):
+    app = await create(catalog, people["creator"], name="Suspended")
+    await set_app(engine, app["id"], shared=True, security_state="suspended")
+    _favorites(catalog, monkeypatch, [app["id"]])
+    identity = people[persona]
+
+    result = await catalog.list_favorites(identity, identity.user.id, 0, 12)
+
+    assert [item["name"] for item in result["data"]] == (["Suspended"] if sees else [])
+    if sees:
+        assert result["data"][0]["suspended"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_skips_non_uuid_ids_and_handles_empty_list(catalog, people, engine, monkeypatch):
+    app = await create(catalog, people["creator"], name="Valid")
+    await set_app(engine, app["id"], shared=True)
+
+    _favorites(catalog, monkeypatch, ["not-a-uuid", "", app["id"]])
+    mixed = await catalog.list_favorites(people["member"], "u-member", 0, 12)
+    _favorites(catalog, monkeypatch, [])
+    empty = await catalog.list_favorites(people["member"], "u-member", 0, 12)
+
+    assert [item["name"] for item in mixed["data"]] == ["Valid"]
+    assert empty == {"data": [], "page": 0, "per_page": 12, "total": 0, "pages": 0}
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_own_empty_list_takes_no_hosted_connection(catalog, people, monkeypatch):
+    def refuse(*identity):
+        raise AssertionError("the hosted pool must not be used for an empty own list")
+
+    monkeypatch.setattr(catalog.repository, "transaction", refuse)
+    _favorites(catalog, monkeypatch, [])
+
+    result = await catalog.list_favorites(people["member"], "u-member", 0, 12)
+
+    assert result == {"data": [], "page": 0, "per_page": 12, "total": 0, "pages": 0}
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_page_past_end_is_empty_with_total(catalog, people, engine, monkeypatch):
+    app = await create(catalog, people["creator"], name="Only")
+    await set_app(engine, app["id"], shared=True)
+    _favorites(catalog, monkeypatch, [app["id"]])
+
+    result = await catalog.list_favorites(people["member"], "u-member", 5, 12)
+
+    assert result["data"] == [] and result["total"] == 1 and result["pages"] == 1 and result["page"] == 5
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_admin_sees_target_view(catalog, people, engine, monkeypatch):
+    shared = await create(catalog, people["creator"], name="Shared")
+    private = await create(catalog, people["creator"], name="Private")
+    admin_favorite = await create(catalog, people["creator"], name="Admin favorite")
+    await set_app(engine, shared["id"], shared=True)
+    await set_app(engine, admin_favorite["id"], shared=True)
+    favorites_by_user = {
+        people["admin"].user.id: [admin_favorite["id"]],
+        people["member"].user.id: [shared["id"], private["id"]],
+    }
+
+    async def read_ids(user_id):
+        return favorites_by_user[user_id]
+
+    monkeypatch.setattr(catalog, "_favorite_ids", read_ids)
+
+    seen = await catalog.list_favorites(people["admin"], "u-member", 0, 12)
+    own = await catalog.list_favorites(people["member"], "u-member", 0, 12)
+    admin_own = await catalog.list_favorites(people["admin"], people["admin"].user.id, 0, 12)
+
+    assert [item["name"] for item in seen["data"]] == ["Shared"]
+    assert seen["total"] == 1
+    assert seen["data"] == own["data"]
+    assert [item["name"] for item in admin_own["data"]] == ["Admin favorite"]
+    assert "write" not in seen["data"][0]["user_abilities"]
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_non_db_admin_other_user_forbidden(catalog, people, monkeypatch):
+    _favorites(catalog, monkeypatch, [])
+    # The request user claims admin (IdP / ENV=local); the users row says otherwise.
+    people["member"].user.is_admin = True
+
+    with pytest.raises(HostedApplicationError) as error:
+        await catalog.list_favorites(people["member"], "u-creator", 0, 12)
+
+    assert error.value.status == 403 and error.value.message == "Access denied"
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_applies_project_search_created_by_and_shared_filters(
+    catalog, people, engine, monkeypatch
+):
+    story = await create(catalog, people["creator"], name="Storybook tour")
+    plain = await create(catalog, people["padmin"], name="Delivery map")
+    other = await create(catalog, people["outsider"], name="Storybook other", project=OTHER)
+    for app in (story, plain, other):
+        await set_app(engine, app["id"], shared=True)
+    await set_app(engine, plain["id"], shared=False, is_global=True)
+    _favorites(catalog, monkeypatch, [story["id"], plain["id"], other["id"]])
+    viewer = people["admin"]
+
+    async def listed(**filters):
+        result = await catalog.list_favorites(viewer, viewer.user.id, 0, 12, **filters)
+        return sorted(item["name"] for item in result["data"]), result["total"]
+
+    assert (await listed())[1] == 3
+    assert await listed(project=[OTHER]) == (["Storybook other"], 1)
+    assert await listed(project=[TEAM]) == (["Delivery map", "Storybook tour"], 2)
+    assert await listed(search="STORYBOOK") == (["Storybook other", "Storybook tour"], 2)
+    assert await listed(search="storybook", project=[TEAM]) == (["Storybook tour"], 1)
+    assert await listed(created_by="Padmin") == (["Delivery map"], 1)
+    assert await listed(created_by="Nobody") == ([], 0)
+    assert await listed(shared=False) == (["Delivery map"], 1)
+    assert await listed(shared=True) == (["Storybook other", "Storybook tour"], 2)
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_filters_never_widen_access(catalog, people, engine, monkeypatch):
+    app = await create(catalog, people["creator"], name="Hidden")  # private to its creator
+    _favorites(catalog, monkeypatch, [app["id"]])
+
+    result = await catalog.list_favorites(people["outsider"], people["outsider"].user.id, 0, 12, project=[TEAM])
+
+    assert result["data"] == [] and result["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_list_favorites_rejects_malformed_filters(catalog, people, monkeypatch):
+    _favorites(catalog, monkeypatch, [])
+    identity = people["member"]
+
+    for filters in ({"project": [f"p{n}" for n in range(51)]}, {"created_by": "x" * 201}, {"search": "x" * 201}):
+        with pytest.raises(HostedApplicationError) as error:
+            await catalog.list_favorites(identity, identity.user.id, 0, 12, **filters)
+        assert error.value.code == "INVALID_FILTER"

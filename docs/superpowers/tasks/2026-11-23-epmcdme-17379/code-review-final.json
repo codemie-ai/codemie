@@ -1,0 +1,242 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round; CR-001..004 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User requested fix-up for CR-001..CR-004"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round; CR-001..004 resolved"
+    }
+  ],
+  "reviewed_head": "fed29e572fdca2ab5d36054cd1e6f4a87bbdea47",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four prior blocking findings verified resolved against current source: page capped at le=100000 with OpenAPI baseline updated, raw_ids annotated, favorite-id helpers moved to favorites.py (catalog.py now 909 lines), and a parametrized test covers read_favorite_ids. Minor note: the admin test stub does not pass expect_user, but the new read test covers the target-id query.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "auth",
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/user_preferences_router.py",
+      "line": 197,
+      "title": "Unbounded page query causes OFFSET overflow 500",
+      "problem": "page has ge=0 but no upper bound; page * per_page is passed to OFFSET in list_favorites and a huge page exceeds the DB bigint range.",
+      "impact": "A crafted request surfaces as HTTP 500 instead of 422 or an empty page.",
+      "recommendation": "page: int = Query(default=0, ge=0, le=100000)",
+      "status": "resolved",
+      "check_notes": "Router page Query now le=100000; OpenAPI baseline carries maximum 100000.",
+      "fix": {
+        "change": "page Query capped at le=100000; OpenAPI baseline patched",
+        "test": "tests/codemie/rest_api/router_guards"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/catalog.py",
+      "line": 124,
+      "title": "Annotate raw_ids parameter in _favorite_uuids",
+      "problem": "code-quality.md requires explicit parameter types; _favorite_uuids(raw_ids) is new code with an unannotated duck-typed parameter.",
+      "impact": "Documented code-quality standard not met; blocks the workflow.",
+      "recommendation": "Annotate raw_ids, for example Iterable[object] or list[str].",
+      "status": "resolved",
+      "check_notes": "favorite_uuids(raw_ids: Iterable[object]) is annotated in favorites.py.",
+      "fix": {
+        "change": "favorite_uuids annotated Iterable[object]",
+        "test": "test_catalog.py -k favorite"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/catalog.py",
+      "line": 124,
+      "title": "Move favorite-id helpers out of oversized catalog.py",
+      "problem": "code-quality.md Module Cohesion forbids appending a non-core concern to a file of ~500+ lines; catalog.py is ~929 lines and gains _favorite_uuids and _read_favorite_ids (preferences-store access and id parsing).",
+      "impact": "Documented code-quality standard not met; blocks the workflow.",
+      "recommendation": "Move the favorite-id read and UUID parsing helpers into a small module next to the catalog and import them from catalog.py.",
+      "status": "resolved",
+      "check_notes": "Helpers moved to favorites.py and imported by catalog.py.",
+      "fix": {
+        "change": "moved helpers to service/hosted_applications/favorites.py, imported by catalog.py",
+        "test": "test_catalog.py -k favorite"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/hosted_applications/test_catalog.py",
+      "line": 560,
+      "title": "Favorites profile read never exercised by tests",
+      "problem": "Every catalog test stubs catalog._favorite_ids with a function that ignores user_id, so the real profile read (which user id, which FavoritesData key, None profile or favorites) is never executed; router tests mock list_favorites entirely.",
+      "impact": "If list_favorites passed the caller id or read the wrong key, an admin would see their own favorites and all tests would still pass.",
+      "recommendation": "Add a test patching user_preferences_repository.get_by_user_id asserting _read_favorite_ids('u-target') queries that id and returns favorites.hosted_applications, plus [] for a missing profile or None favorites; make the admin test's stub assert the user_id equals the target.",
+      "status": "resolved",
+      "check_notes": "Parametrized test asserts read_favorite_ids queries the target id and handles None profile/favorites.",
+      "fix": {
+        "change": "added read_favorite_ids test on get_by_user_id; admin stub asserts target user id",
+        "test": "test_read_favorite_ids_queries_target_and_reads_hosted_key"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Storage: hosted_applications list[str] default [] on FavoritesData; no migration",
+      "status": "pass",
+      "notes": "Field added with default_factory=list."
+    },
+    {
+      "kind": "spec",
+      "item": "List endpoint GET /v1/preferences/{user_id}/favorites/hosted-applications with paging",
+      "status": "pass",
+      "notes": "page ge=0, per_page 1..100 default 12; OpenAPI baseline updated."
+    },
+    {
+      "kind": "spec",
+      "item": "_check_user_access first; handler async and thin",
+      "status": "pass",
+      "notes": "Depends on runtime and hosted_actor."
+    },
+    {
+      "kind": "spec",
+      "item": "Service: async list_favorites, one transaction, no per-app queries",
+      "status": "pass",
+      "notes": "Ids read off-loop via run_in_threadpool."
+    },
+    {
+      "kind": "spec",
+      "item": "Query predicates: id in favorites, active, readable; shared helper",
+      "status": "pass",
+      "notes": "Same condition used for count and page."
+    },
+    {
+      "kind": "spec",
+      "item": "Target user access: caller copy with id replaced; non-DB-admin gets 403",
+      "status": "pass",
+      "notes": "Covered by catalog test."
+    },
+    {
+      "kind": "spec",
+      "item": "Response envelope and ordering updated_at desc, id asc",
+      "status": "pass",
+      "notes": "Shares FavoritesPageEnvelope base."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: favorited readable apps returned as catalog-shaped cards, paged",
+      "status": "pass",
+      "notes": "Card equality with list_apps tested."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: unreadable/deleted/purged/suspended absent from data and total",
+      "status": "pass",
+      "notes": "Tested."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: suspended app listed for creator, project admin, platform admin",
+      "status": "pass",
+      "notes": "Parametrized test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: non-owner non-admin gets 403",
+      "status": "pass",
+      "notes": "Router and catalog tests."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: PUT/GET round-trip all four keys",
+      "status": "pass",
+      "notes": "Tested."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: hosting disabled answers 403 FEATURE_DISABLED",
+      "status": "pass",
+      "notes": "Router tests."
+    },
+    {
+      "kind": "spec",
+      "item": "D5: admin sees target's view; favorites card equals catalog card",
+      "status": "pass",
+      "notes": "Tested."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals respected",
+      "status": "pass",
+      "notes": "Paging only."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in the review range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Types rule: _favorite_uuids(raw_ids) in catalog.py is new code with an unannotated duck-typed parameter. Module Cohesion rule: catalog.py is about 929 lines and gains about 70 lines (favorite-id storage read, UUID parsing helpers, list_favorites) where the profile-store read and id parsing are a separate concern from the catalog"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "New endpoint uses authenticate plus _check_user_access, and list_favorites re-checks platform admin by users row for other users. Results are filtered by active lifecycle and readable() for the target user. Ids are bound as parameters. No logging of secrets found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran. 4 blocking findings: two documented code-quality standard violations, an unbounded page offset, and an untested favorites-profile read. 0 deferred; 6 candidates dismissed as noise (authz-ordering read with no leak, IdP-admin gate already covered, import order, unbounded IN, speculative deactivated-user case, test-structure remarks).",
+    "confidence": "high",
+    "risk_flags": [
+      "security",
+      "auth",
+      "public-api",
+      "data-contract"
+    ]
+  }
+}
