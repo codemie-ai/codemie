@@ -332,7 +332,22 @@ class AssistantHealthCheckService:
                     )
 
                 # Actually call the model to verify it works
-                _ = agent.generate()
+                response = agent.generate()
+
+                if not response.success:
+                    return (
+                        False,
+                        tools_available,
+                        tools_available_count,
+                        tools_misconfigured,
+                        tools_misconfigured_count,
+                        AssistantHealthCheckError(
+                            message="Assistant execution failed",
+                            details=f"Agent generation reported failure: {response.generated}",
+                            help="Please check the assistant configuration, LLM connectivity, and tool settings",
+                            error_type="execution_failed",
+                        ),
+                    )
 
                 # If we got here, the agent was able to generate a response
                 logger.info(

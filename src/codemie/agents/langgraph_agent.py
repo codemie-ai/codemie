@@ -185,7 +185,6 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
     MAX_CONCURRENCY = 10000
     SUPERVISOR_HANDOFF_TOOL_PREFIX = SUPERVISOR_HANDOFF_TOOL_PREFIX
     ASSISTANT_NAME_MAX_LENGTH = 64
-
     #: The origin in force where this agent was built, replayed on the thread that runs it. Class
     #: level so an agent assembled without `__init__` still answers None rather than raising.
     _origin: TrafficOrigin | None = None
@@ -939,13 +938,12 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             time_elapsed = time() - start_time
 
             if background_task_id:
-                BackgroundTasksService().update(
-                    task_id=background_task_id, status=BackgroundTaskStatus.COMPLETED, final_output=output
-                )
+                status = BackgroundTaskStatus.COMPLETED if response.success else BackgroundTaskStatus.FAILED
+                BackgroundTasksService().update(task_id=background_task_id, status=status, final_output=output)
 
             return self._build_generation_result(
                 output,
-                success=True,
+                success=response.success,
                 time_elapsed=time_elapsed,
                 tokens_used=token_used,
             )
@@ -1520,6 +1518,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             logger.debug(
                 f"Invoking task. Agent={self.agent_name}. Response={self._serialize_response_for_log(response)}"
             )
+
             return response
         except MCPAuthenticationRequiredException:
             self._supervisor_coordinator.reset()

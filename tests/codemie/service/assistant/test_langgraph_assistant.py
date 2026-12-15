@@ -25,7 +25,7 @@ from codemie.agents.langgraph_agent import LangGraphAgent
 from codemie.configs import config
 from codemie.core.models import ChatMessage, AssistantChatRequest
 from codemie.chains.base import GenerationResult
-from codemie.core.constants import ChatRole
+from codemie.core.constants import ChatRole, BackgroundTaskStatus
 from codemie.core.thread import ThreadedGenerator
 from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
 from codemie.agents.callbacks.agent_invoke_callback import AgentInvokeCallback
@@ -447,6 +447,20 @@ class TestLangGraphAgent:
         assert result.generated == mock_output
         assert result.tokens_used == 10
         assert result.time_elapsed == 1
+        assert result.success is True
+
+    def test_generate_reports_failure_when_graph_raises(self, agent):
+        """generate() must surface _invoke_agent()'s success=False, not hardcode True."""
+        agent._stream_graph = MagicMock(side_effect=RuntimeError("graph exploded"))
+        agent._get_inputs = MagicMock(return_value={"messages": []})
+        agent._get_run_config = MagicMock(return_value={})
+
+        with patch("codemie.agents.langgraph_agent.calculate_tokens", return_value=0):
+            with patch("codemie.agents.langgraph_agent.time", side_effect=[0, 1]):
+                result = agent.generate()
+
+        assert result.success is False
+        assert "graph exploded" in result.generated or "AI Agent run failed" in result.generated
 
     @patch("codemie.agents.langgraph_agent.BackgroundTasksService")
     def test_generate_with_background_task(self, mock_task_service, agent):
@@ -469,6 +483,28 @@ class TestLangGraphAgent:
 
         mock_service.update.assert_called_once()
         assert result.generated == mock_output
+
+    @patch("codemie.agents.langgraph_agent.BackgroundTasksService")
+    def test_generate_with_background_task_marks_failed_on_graph_failure(self, mock_task_service, agent):
+        """Background task must be marked FAILED (not COMPLETED) when the run fails."""
+        agent._stream_graph = MagicMock(side_effect=RuntimeError("graph exploded"))
+        agent._get_inputs = MagicMock(return_value={"messages": []})
+        agent._get_run_config = MagicMock(return_value={})
+
+        mock_service = MagicMock()
+        mock_task_service.return_value = mock_service
+
+        task_id = "background-task-456"
+        with patch("codemie.agents.langgraph_agent.calculate_tokens", return_value=0):
+            with patch("codemie.agents.langgraph_agent.time", side_effect=[0, 1]):
+                result = agent.generate(background_task_id=task_id)
+
+        assert result.success is False
+        mock_service.update.assert_called_once_with(
+            task_id=task_id,
+            status=BackgroundTaskStatus.FAILED,
+            final_output=result.generated,
+        )
 
     def test_configure_tools(self, agent, mock_tool):
         """Test tool configuration"""
@@ -846,6 +882,29 @@ class TestLangGraphAgent:
         assert result["require_user_input"] is True
         assert "sensitive internal detail" not in result["content"]
         assert result["content"] == config.GLOBAL_FALLBACK_MSG
+
+    def test_invoke_with_a2a_output_failure_returns_task_incomplete(self, agent):
+        """_invoke_agent() swallowing a graph failure (success=False, no raise) must still
+        surface is_task_complete=False, not the hardcoded success shape."""
+        agent._stream_graph = MagicMock(side_effect=RuntimeError("graph exploded"))
+        agent._get_inputs = MagicMock(return_value={"messages": []})
+        agent._get_run_config = MagicMock(return_value={})
+
+        result = agent.invoke_with_a2a_output("Do something")
+
+        assert result["is_task_complete"] is False
+
+    def test_invoke_with_a2a_output_success(self, agent):
+        """Regression guardrail: a successful run still reports is_task_complete=True."""
+        agent._stream_graph = MagicMock(return_value="agent result")
+        agent._get_inputs = MagicMock(return_value={"messages": []})
+        agent._get_run_config = MagicMock(return_value={})
+
+        result = agent.invoke_with_a2a_output("Do something")
+
+        assert result["is_task_complete"] is True
+        assert result["require_user_input"] is False
+        assert result["content"] == "agent result"
 
     def test_process_chunk(self, agent):
         """Test chunk processing"""
