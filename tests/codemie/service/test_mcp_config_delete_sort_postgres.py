@@ -133,6 +133,9 @@ def _with_overrides(monkeypatch, **overrides):
     monkeypatch.setattr(MCPConfigService, "LINKED_ASSET_TYPES", types)
 
 
+_ALL_NULL = {"linked_assistants_count": None, "linked_skills_count": None, "linked_workflows_count": None}
+_RETRY_MESSAGE = "MCP configuration was modified by another request while deleting. Nothing was deleted. Please retry."
+
 # --- delete ----------------------------------------------------------------------------------------
 
 
@@ -337,9 +340,28 @@ def test_an_fk_violation_at_the_end_is_a_409_and_deletes_nothing(pg_engine, monk
     error = _delete_error(LIVE)
 
     assert error.code == status.HTTP_409_CONFLICT
+    assert error.message == _RETRY_MESSAGE
+    assert error.details == _ALL_NULL
     assert _config_exists(pg_engine, LIVE)
     # the "off" row was cleaned inside the failed transaction: it must be back
     assert _rows(pg_engine, "assistant_mcp_servers") == [("link", True, False, LIVE), ("off", False, False, LIVE)]
+
+
+def test_a_non_fk_integrity_error_is_not_reported_as_a_concurrent_modification(pg_engine, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    class _UniqueViolation(Exception):
+        pgcode = "23505"
+
+    def boom(session, config_id):
+        raise IntegrityError("DELETE", {}, _UniqueViolation("duplicate key"))
+
+    monkeypatch.setattr(MCPConfigService, "_clear_unused_rows", classmethod(lambda cls, s, c: boom(s, c)))
+
+    with pytest.raises(IntegrityError):
+        MCPConfigService.delete(LIVE)
+
+    assert _config_exists(pg_engine, LIVE)
 
 
 def test_a_stale_count_never_strips_the_id_from_an_enabled_custom_copy(pg_engine, monkeypatch):
@@ -350,8 +372,57 @@ def test_a_stale_count_never_strips_the_id_from_an_enabled_custom_copy(pg_engine
 
     _with_overrides(monkeypatch, linked_assistants_count={"counter": lambda: zero})
 
-    assert _delete_error(LIVE).code == status.HTTP_409_CONFLICT
+    error = _delete_error(LIVE)
+
+    assert error.code == status.HTTP_409_CONFLICT
+    assert error.message == _RETRY_MESSAGE
+    assert error.details == _ALL_NULL
     assert _rows(pg_engine, "assistant_mcp_servers") == [("copy", True, True, LIVE)]
+
+
+def _guard_then(later):
+    """Counter factory: zeros for the first (in-transaction guard) call, `later(ids)` afterwards."""
+    calls: list[int] = []
+
+    def counter(session, ids):
+        calls.append(1)
+        return dict.fromkeys(ids, 0) if len(calls) == 1 else later(ids)
+
+    return lambda: counter
+
+
+def test_an_fk_violation_recounts_and_reports_the_real_counts(pg_engine, monkeypatch):
+    _add_assistant([entry("link", LIVE), entry("off", LIVE, enabled=False)])
+    _with_overrides(monkeypatch, linked_assistants_count={"counter": _guard_then(lambda ids: dict.fromkeys(ids, 1))})
+
+    error = _delete_error(LIVE)
+
+    assert error.code == status.HTTP_409_CONFLICT
+    assert error.details == {"linked_assistants_count": 1, "linked_skills_count": 0, "linked_workflows_count": 0}
+    assert error.message == "Cannot delete MCP configuration in use: Assistants 1, Skills 0, Workflows 0"
+    assert _config_exists(pg_engine, LIVE)
+    assert _rows(pg_engine, "assistant_mcp_servers") == [("link", True, False, LIVE), ("off", False, False, LIVE)]
+
+
+def test_an_fk_violation_with_an_unreadable_type_reports_all_null_never_a_mix(pg_engine, monkeypatch):
+    _add_assistant([entry("link", LIVE), entry("off", LIVE, enabled=False)])
+
+    def broken(ids):
+        raise RuntimeError("count failed")
+
+    _with_overrides(
+        monkeypatch,
+        linked_assistants_count={"counter": _guard_then(lambda ids: dict.fromkeys(ids, 1))},
+        linked_skills_count={"counter": _guard_then(broken)},
+    )
+
+    error = _delete_error(LIVE)
+
+    assert error.code == status.HTTP_409_CONFLICT
+    assert error.details == _ALL_NULL
+    assert error.message == _RETRY_MESSAGE
+    assert _config_exists(pg_engine, LIVE)
+    assert _rows(pg_engine, "assistant_mcp_servers") == [("link", True, False, LIVE), ("off", False, False, LIVE)]
 
 
 def test_an_error_after_the_first_cleanup_deletes_nothing(pg_engine, monkeypatch):

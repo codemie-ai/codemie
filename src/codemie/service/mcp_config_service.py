@@ -142,6 +142,27 @@ def _is_auth_config_id_conflict(e: IntegrityError) -> bool:
     return _AUTH_CONFIG_ID_INDEX in str(e)
 
 
+_FOREIGN_KEY_VIOLATION_SQLSTATE = "23503"
+
+
+def _is_foreign_key_violation(e: IntegrityError) -> bool:
+    """Return True when *e* is a PostgreSQL foreign key violation (SQLSTATE 23503).
+
+    Reads the SQLSTATE from the driver (psycopg2 ``pgcode``, psycopg3 ``sqlstate``, or ``diag.sqlstate``),
+    falling back to the server message text for drivers that expose none.
+    """
+    orig = e.orig
+    if orig is not None:
+        code = (
+            getattr(orig, "pgcode", None)
+            or getattr(orig, "sqlstate", None)
+            or getattr(getattr(orig, "diag", None), "sqlstate", None)
+        )
+        if code is not None:
+            return code == _FOREIGN_KEY_VIOLATION_SQLSTATE
+    return "violates foreign key constraint" in str(e)
+
+
 def _get_auth_config_validation_errors(config: MCPServerConfigData | dict[str, Any] | None) -> list[str]:
     if isinstance(config, dict):
         config = MCPServerConfigData.model_validate(config)
@@ -766,28 +787,49 @@ class MCPConfigService:
 
                 linked = cls._locked_link_counts(session, config_id)
                 if any(linked.values()):
-                    raise ExtendedHTTPException(
-                        code=status.HTTP_409_CONFLICT,
-                        message=f"Cannot delete MCP configuration in use: {cls._linked_summary(linked)}",
-                        details=linked,
-                        help=f"Remove this MCP server from all {cls._asset_names()} before deleting",
-                    )
+                    raise cls._in_use_error(linked)
 
                 cls._clear_unused_rows(session, config_id)
                 session.delete(mcp_config)
                 session.commit()
         except IntegrityError as exc:
+            if not _is_foreign_key_violation(exc):
+                raise
             # RESTRICT on a row that appeared after the count: the transaction rolled back, nothing is deleted.
             logger.warning(f"MCP config {config_id} delete refused by a foreign key: {type(exc.orig).__name__}")
+            recount = cls._recount_after_conflict(config_id)
+            if recount is not None and any(recount.values()):
+                raise cls._in_use_error(recount) from exc
             raise ExtendedHTTPException(
                 code=status.HTTP_409_CONFLICT,
-                message="Cannot delete MCP configuration in use",
-                details=f"{cls._asset_names().capitalize()} reference this configuration",
-                help=f"Remove this MCP server from all {cls._asset_names()} before deleting",
+                message="MCP configuration was modified by another request while deleting. Nothing was deleted. "
+                "Please retry.",
+                details={asset.response_field: None for asset in cls.LINKED_ASSET_TYPES},
+                help="Retry the delete; nothing was changed",
             ) from exc
 
         logger.info(f"MCP config deleted: {config_id}")
         return {"status": "deleted", "id": config_id}
+
+    @classmethod
+    def _in_use_error(cls, linked: dict[str, int]) -> ExtendedHTTPException:
+        """The 409 for a config that assets still use, with per-type counts as details."""
+        return ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message=f"Cannot delete MCP configuration in use: {cls._linked_summary(linked)}",
+            details=linked,
+            help=f"Remove this MCP server from all {cls._asset_names()} before deleting",
+        )
+
+    @classmethod
+    def _recount_after_conflict(cls, config_id: str) -> dict[str, int] | None:
+        """Per-type counts read after the rollback; None when any type could not be read (never a mix)."""
+        counts = cls._linked_counts([config_id])
+        if any(counts[asset.response_field] is None for asset in cls.LINKED_ASSET_TYPES):
+            return None
+        return {
+            asset.response_field: counts[asset.response_field].get(config_id, 0) for asset in cls.LINKED_ASSET_TYPES
+        }
 
     @classmethod
     def _asset_names(cls) -> str:

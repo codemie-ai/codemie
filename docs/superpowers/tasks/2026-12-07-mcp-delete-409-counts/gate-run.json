@@ -1,0 +1,11 @@
+{"schema":1,"branch":"EPMCDME-18261_error-as-string","head":"d48f7e12e1b54edadd0dd5f696e2490d1150fa80","runner":"poetry","started_at":"2026-12-07T00:00:00Z","completed_at":"2026-12-07T00:10:00Z","status":"PASSED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":9000,"command":"make ruff","exit_code":0},
+{"id":"build","source":"guide","status":"PASS","duration_ms":0,"command":"make build","exit_code":0},
+{"id":"license","source":"guide","status":"PASS","duration_ms":0,"command":"make license-check","exit_code":0},
+{"id":"unit","source":"guide","status":"PASS","duration_ms":57000,"command":"pytest -n0 tests/codemie/service/test_mcp_config* in WSL against pgmcdme :55432","exit_code":0,"notes":"207 passed; scoped to affected area; filesystem_policy deselect had no matches in scope"},
+{"id":"gitleaks","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make gitleaks","exit_code":null,"notes":"Docker must not be touched per run constraints; run make gitleaks where Docker is available"},
+{"id":"sonar","source":"guide","status":"N/A","duration_ms":0,"command":"make sonar-local","exit_code":null,"notes":"needs credentials/network"},
+{"id":"test-harness","source":"guide","status":"N/A","duration_ms":0,"command":"make test-harness","exit_code":null,"notes":"MR-only, needs docker stack"},
+{"id":"strict-ruff","source":"guide","status":"PASS","duration_ms":0,"command":"poetry run python scripts/check_ruff_changed.py","exit_code":0,"notes":"no new issues"}],
+"failures":{}}
