@@ -800,10 +800,16 @@ _CREATE_USAGE_OLD = (
     f"CREATE TEMP TABLE IF NOT EXISTS {_USAGE_OLD} (session_id text, day date, model text, speed text, "
     "inference_geo text, scope_kind text, scope_name text, agent_id text, "
     + ", ".join(f"{c} bigint" for c in PRICE_TOKEN_COLUMNS)
-    + ", priced_cost_usd numeric(20, 9), price_status text, "
+    + ", priced_cost_usd numeric(20, 9), price_status text, priced_cache_read_cost_usd numeric(20, 9), "
     f"PRIMARY KEY ({', '.join(_USAGE_KEY_COLUMNS)})) ON COMMIT DELETE ROWS"
 )
-_OLD_COLUMNS = (*_USAGE_KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status")
+_OLD_COLUMNS = (
+    *_USAGE_KEY_COLUMNS,
+    *PRICE_TOKEN_COLUMNS,
+    "priced_cost_usd",
+    "price_status",
+    "priced_cache_read_cost_usd",
+)
 _COPY_USAGE_OLD = f"""INSERT INTO {_USAGE_OLD} ({", ".join(_OLD_COLUMNS)})
     SELECT {", ".join(f"u.{c}" for c in _OLD_COLUMNS)}
     FROM session_usage u
@@ -851,8 +857,9 @@ _SESSION_USAGE = [
     *_replace_daily(
         "session_usage",
         _USAGE,
-        f"""({", ".join(_USAGE_COLUMNS)}, priced_cost_usd, price_status)
-        SELECT {", ".join(f"a.{c}" for c in _USAGE_COLUMNS)}, o.priced_cost_usd, o.price_status
+        f"""({", ".join(_USAGE_COLUMNS)}, priced_cost_usd, price_status, priced_cache_read_cost_usd)
+        SELECT {", ".join(f"a.{c}" for c in _USAGE_COLUMNS)}, o.priced_cost_usd, o.price_status,
+               o.priced_cache_read_cost_usd
         FROM (
         SELECT x.session_id, x.day, coalesce(x.model, ''), coalesce(x.speed, ''), coalesce(x.inference_geo, ''),
                coalesce(x.scope_kind, ''), coalesce(x.scope_name, ''), coalesce(x.agent_id, ''),

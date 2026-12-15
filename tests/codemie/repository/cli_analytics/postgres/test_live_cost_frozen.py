@@ -58,6 +58,10 @@ P1 = {
     HAIKU: ModelRates(model=HAIKU, input=2e-06, output=1e-05),
 }
 
+# with a cache-read rate, for the stored cache-read cost (EPMCDME-18941)
+C0 = {SONNET: ModelRates(model=SONNET, input=3e-06, output=1.5e-05, cache_read=3e-07)}
+C1 = {SONNET: ModelRates(model=SONNET, input=6e-06, output=3e-05, cache_read=6e-07)}
+
 _TOKENS = {
     "input_tokens": 1000,
     "output_tokens": 100,
@@ -98,7 +102,7 @@ async def day_rows(run: _Run) -> list[tuple]:
     async with run.engine.acquire() as conn:
         rows = await conn.fetch(
             "SELECT day, model, speed, inference_geo, scope_kind, scope_name, agent_id, input_tokens, api_calls, "
-            "priced_cost_usd, price_status FROM session_usage WHERE session_id = $1 ORDER BY day, model",
+            "priced_cost_usd, price_status, priced_cache_read_cost_usd FROM session_usage WHERE session_id = $1 ORDER BY day, model",
             run.sid,
         )
     return [tuple(r.values()) for r in rows]
@@ -107,7 +111,8 @@ async def day_rows(run: _Run) -> list[tuple]:
 async def group_rows(run: _Run) -> list[tuple]:
     async with run.engine.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT model_name, input_tokens, priced_cost_usd, price_status, xmin::text FROM session_model_groups "
+            "SELECT model_name, input_tokens, priced_cost_usd, price_status, xmin::text, priced_cache_read_cost_usd "
+            "FROM session_model_groups "
             "WHERE session_id = $1 ORDER BY model_name",
             run.sid,
         )
@@ -241,3 +246,66 @@ async def test_a_day_priced_before_a_catalog_change_and_the_group_priced_after_i
         assert day_cost(days, SONNET, DAY_1) == day_cost(before, SONNET, DAY_1)  # still P0
         assert day_cost(days, SONNET, DAY_2) == (pytest.approx(priced(P1, SONNET, 2000, 200)), "priced")
         assert group_cost(groups, SONNET) == (pytest.approx(priced(P1, SONNET, 3000, 300)), "priced")
+
+
+def _money(value) -> float | None:
+    return None if value is None else float(value)
+
+
+@pytest.mark.asyncio
+async def test_the_refresher_stores_the_cache_read_cost_of_a_day_row_and_a_group_at_the_cost_rates(
+    schema_settings,  # noqa: F811
+) -> None:
+    async with _run(schema_settings) as run:
+        await run.ingest(
+            run.summary(10),
+            seed_usage(run, 5, cache_read_tokens=2000),
+            seed_usage(run, 6, HAIKU, cache_read_tokens=500),  # no rates for HAIKU: unpriced
+        )
+        await refresh(run, "v0", C0)
+        days, groups = await day_rows(run), await group_rows(run)
+
+        read = 2000 * C0[SONNET].cache_read
+        (day,) = [r for r in days if r[1] == SONNET]
+        assert _money(day[11]) == pytest.approx(read)
+        assert _money(day[9]) == pytest.approx(priced(C0, SONNET, 1000, 100) + read)  # same rates as the cost
+        (group,) = [g for g in groups if g[0] == SONNET]
+        assert _money(group[5]) == pytest.approx(read) and group[3] == "priced"
+        assert _money(group[2]) == pytest.approx(priced(C0, SONNET, 1000, 100) + read)
+
+        (unpriced_day,) = [r for r in days if r[1] == HAIKU]
+        (unpriced_group,) = [g for g in groups if g[0] == HAIKU]
+        assert (unpriced_day[9], unpriced_day[10], unpriced_day[11]) == (None, "unpriced", None)
+        assert (unpriced_group[2], unpriced_group[3], unpriced_group[5]) == (None, "unpriced", None)
+
+        # frozen like the cost: a catalog change and a recompute with unchanged tokens keep it
+        await recompute(run, "v1", C1, DAY_1)
+        assert await day_rows(run) == days and await group_rows(run) == groups
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_row_without_a_stored_cache_read_cost_keeps_it_null_while_its_tokens_are_unchanged(
+    schema_settings,  # noqa: F811
+) -> None:
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5, cache_read_tokens=2000))
+        await refresh(run, "v0", C0)
+        async with run.engine.acquire() as conn:  # a row stored before the column existed: status set, read NULL
+            await conn.execute(
+                "UPDATE session_usage SET priced_cache_read_cost_usd = NULL WHERE session_id = $1", run.sid
+            )
+            await conn.execute(
+                "UPDATE session_model_groups SET priced_cache_read_cost_usd = NULL WHERE session_id = $1", run.sid
+            )
+        days_before, groups_before = await day_rows(run), await group_rows(run)
+        assert day_cost(days_before, SONNET, DAY_1)[1] == "priced" and group_cost(groups_before, SONNET)[1] == "priced"
+
+        await recompute(run, "v1", C1, DAY_1)
+        async with run.engine.acquire() as conn:
+            await pending(run)
+            await backfill_model_groups(conn, _rates_for(C1), "v1", 100)
+
+        days, groups = await day_rows(run), await group_rows(run)
+        assert [r[11] for r in days] == [None] and [g[5] for g in groups] == [None]
+        assert days == days_before  # cost and status kept too
+        assert [g[:4] for g in groups] == [g[:4] for g in groups_before]

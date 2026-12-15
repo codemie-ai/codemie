@@ -193,6 +193,16 @@ def test_the_pricing_update_touches_only_the_rows_without_a_status_of_the_usage_
     assert "k.session_id <> ''" in DAY_PRICING_SQL
     assert cost_row_sql._KEYS_TABLE == rollups._KEYS and cost_row_sql._USAGE_BIT == rollups._USAGE
     assert DAY_PRICING_SQL.startswith("WITH priced AS (UPDATE session_usage u SET priced_cost_usd = ")
+    # the cache-read cost is stored next to the cost (EPMCDME-18941)
+    exprs = cost_row_sql.priced_row_exprs("g", "g.model_name")
+    assert (
+        cost_row_sql._numbered(
+            f"SET priced_cost_usd = {exprs.cost}, price_status = {exprs.status}, "
+            f"priced_cache_read_cost_usd = {exprs.cache_read} FROM (",
+            cost_row_sql.DAY_PRICING_PARAMS,
+        )
+        in DAY_PRICING_SQL
+    )
     assert "$rate_" not in DAY_PRICING_SQL and "$price_meta" not in DAY_PRICING_SQL
     assert "$8" in DAY_PRICING_SQL and "$9" not in DAY_PRICING_SQL
     assert cost_row_sql.DAY_PRICING_PARAMS[-2:] == ("price_meta_enabled", "meta_rate_ratio")
@@ -346,3 +356,21 @@ async def test_an_empty_catalog_also_leaves_the_restore_as_the_only_cost_source(
     await refresher.refresh_batch(conn)  # type: ignore[arg-type]
 
     assert _cost_writers(conn) == [] and _restore(conn) >= 0
+
+
+def test_the_sweep_day_pass_stores_the_cache_read_cost_and_rewrites_a_row_when_it_changes() -> None:
+    # the cache-read cost is stored next to the cost (EPMCDME-18941)
+    sql = " ".join(cost_row_sql.SESSION_DAY_PRICING_SQL.split())
+    exprs = cost_row_sql.priced_row_exprs("g", "g.model_name")
+    picked = cost_row_sql._numbered(
+        " ".join(f"{exprs.cost} AS cost, {exprs.status} AS status, {exprs.cache_read} AS cache_read,".split()),
+        cost_row_sql.SESSION_DAY_PRICING_PARAMS,
+    )
+    assert picked in sql
+    assert (
+        "SET priced_cost_usd = p.cost, price_status = p.status, priced_cache_read_cost_usd = p.cache_read FROM p" in sql
+    )
+    assert (
+        "AND (u.priced_cost_usd IS DISTINCT FROM p.cost OR u.price_status IS DISTINCT FROM p.status "
+        "OR u.priced_cache_read_cost_usd IS DISTINCT FROM p.cache_read))" in sql
+    )

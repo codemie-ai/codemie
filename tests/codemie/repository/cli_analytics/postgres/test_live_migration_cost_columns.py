@@ -37,7 +37,7 @@ from codemie.repository.cli_analytics.postgres.settings import AnalyticsPgSettin
 _LOCAL_PG_URL = os.environ.get("TEST_LOCAL_PG_URL", "")
 pytestmark = pytest.mark.skipif(not _LOCAL_PG_URL, reason="TEST_LOCAL_PG_URL is not set: no database to run against")
 
-_HEAD = "a1c1a0000023"
+_HEAD = "a1c1a0000024"  # a1c1a0000024 adds the stored cache-read columns; run_migrations reaches it
 _PREVIOUS = "a1c1a0000022"
 _NEW_COLUMNS = {
     ("session_usage", "priced_cost_usd"): ("numeric", 20, 9),
@@ -57,6 +57,11 @@ _SWITCH_COLUMNS = {
 _ALL_NEW = {**_NEW_COLUMNS, **_SWITCH_COLUMNS}
 _TABLES = ("session_usage", "session_model_groups", "session_dims", "session_sort_keys_control")
 _INDEX = "session_dims_price_meta_pending"
+# a1c1a0000024 adds these on top; this file checks the columns of a1c1a0000023 alone, so they are left out of the view
+_LATER_COLUMNS = {
+    ("session_usage", "priced_cache_read_cost_usd"),
+    ("session_model_groups", "priced_cache_read_cost_usd"),
+}
 
 
 @pytest.fixture
@@ -109,7 +114,9 @@ def _columns(connection, schema: str) -> dict[tuple[str, str], tuple]:
         ),
         {"s": schema, "t": list(_TABLES)},
     )
-    return {(r.table_name, r.column_name): tuple(r)[2:] for r in rows}
+    return {
+        (r.table_name, r.column_name): tuple(r)[2:] for r in rows if (r.table_name, r.column_name) not in _LATER_COLUMNS
+    }
 
 
 def _pending_index(connection, schema: str):

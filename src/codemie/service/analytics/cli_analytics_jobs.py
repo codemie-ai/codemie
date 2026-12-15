@@ -141,6 +141,32 @@ def model_rates_by_name(names: Iterable[str]) -> dict[str, ModelRates]:
     return {name: model_rates_for(name) for name in dict.fromkeys(names)}
 
 
+def load_request_catalog() -> bool:
+    """Load into this process the catalog a request prices with, for a standalone command (`sort_keys_cli`) that writes
+    money a later read keeps. The API loads the LiteLLM models at startup; a process that does not prices from the YAML
+    catalog until they are loaded. True when the catalog is the one a request uses: LiteLLM is off, or its models
+    loaded. False when LiteLLM is on and its models could not be loaded (the rates would be the YAML ones). The
+    LiteLLM service the load fetches through is created at API startup; a standalone process creates it here, the same
+    way (`initialize_litellm_from_config`), or the fetch finds no service and fails even with the proxy up."""
+    from codemie.enterprise.litellm import (
+        get_global_litellm_service,
+        initialize_litellm_from_config,
+        is_litellm_enabled,
+        set_global_litellm_service,
+    )
+
+    if not is_litellm_enabled():
+        return True
+    if get_global_litellm_service() is None:
+        service = initialize_litellm_from_config()
+        if service is None:
+            return False
+        set_global_litellm_service(service)
+    from codemie.rest_api.litellm_models_recovery import initialize_litellm_models
+
+    return initialize_litellm_models()
+
+
 def catalog_rates_version() -> str:
     """The version of everything the rate resolution reads (see `catalog_rate_fingerprint`): it changes whenever the
     rates of any raw model name can change, so a stamp equal to it names the rates `model_rates_by_name` answers."""

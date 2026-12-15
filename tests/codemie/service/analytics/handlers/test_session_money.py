@@ -20,7 +20,13 @@ import pytest
 
 from codemie.configs.llm_config import CostConfig
 from codemie.service.analytics.handlers.coding_agent_pricing import CatalogPricer
-from codemie.service.analytics.handlers.session_money import cost_available, token_counts, unpriced_session_ids
+from codemie.service.analytics.handlers.session_money import (
+    cost_available,
+    price_session_models,
+    stored_cache_read,
+    token_counts,
+    unpriced_session_ids,
+)
 
 _CATALOG = "codemie.service.analytics.handlers.coding_agent_pricing.llm_service.get_all_llm_model_info"
 
@@ -127,3 +133,52 @@ def test_token_counts_rounds_a_fractional_split_share_instead_of_truncating():
     )
     assert (counts.input, counts.output, counts.cache_read, counts.cache_creation) == (3, 2, 4, 6)
     assert (counts.cache_5m, counts.cache_1h) == (3, None)
+
+
+# EPMCDME-18941: the stored cache-read cost of a stored row. priced-model has a cache-read rate of 3e-07 here.
+_READ_CATALOG = [
+    _catalog_model("priced-model", CostConfig(input=3e-06, output=1.5e-05, cache_read_input_token_cost=3e-07))
+]
+_READ_ROW = {"session_id": "s1", "model_name": "priced-model", "input_tokens": 1_000, "cache_read_tokens": 10_000}
+
+
+def _stored(cost, status="priced", read=None) -> dict:
+    return {**_READ_ROW, "stored_cost_usd": cost, "price_status": status, "stored_cache_read_cost_usd": read}
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param(_stored(Decimal("0.5"), read=Decimal("0.002")), 0.002, id="stored"),
+        pytest.param(_stored(Decimal("0.5"), "partial", Decimal("0.002")), 0.002, id="stored-partial"),
+        pytest.param(_stored(Decimal("0.5")), None, id="legacy-null-read"),
+        pytest.param(_stored(None, read=Decimal("0.002")), None, id="damaged-no-cost"),
+        pytest.param(_stored(None, "unpriced", Decimal("0.002")), None, id="unpriced"),
+        pytest.param({**_READ_ROW, "stored_cache_read_cost_usd": Decimal("0.002")}, None, id="no-status"),
+    ],
+)
+def test_stored_cache_read_only_for_a_stored_row_with_a_stored_value(row, expected):
+    assert stored_cache_read(row) == expected
+
+
+def test_price_session_models_reads_the_stored_cache_read_of_a_stored_row_whatever_the_catalog():
+    row = _stored(Decimal("0.5"), read=Decimal("0.002"))
+    for catalog in (_READ_CATALOG, []):
+        with patch(_CATALOG, return_value=catalog):
+            money = price_session_models([row], CatalogPricer())
+        assert (money.total, money.cache_read, money.cache_read_by_session) == (0.5, 0.002, {"s1": 0.002})
+
+
+def test_price_session_models_caps_the_live_cache_read_of_a_legacy_stored_row_at_its_cost():
+    with patch(_CATALOG, return_value=_READ_CATALOG):
+        legacy = price_session_models([_stored(Decimal("0.5"))], CatalogPricer())
+        capped = price_session_models([_stored(Decimal("0.001"))], CatalogPricer())
+    assert legacy.cache_read == pytest.approx(10_000 * 3e-07)
+    assert capped.cache_read == pytest.approx(0.001)
+
+
+def test_price_session_models_prices_the_cache_read_of_a_live_row_live():
+    with patch(_CATALOG, return_value=_READ_CATALOG):
+        money = price_session_models([{**_READ_ROW, "stored_cache_read_cost_usd": Decimal("9")}], CatalogPricer())
+    assert money.cache_read == pytest.approx(10_000 * 3e-07)
+    assert money.total == pytest.approx(1_000 * 3e-06 + 10_000 * 3e-07)

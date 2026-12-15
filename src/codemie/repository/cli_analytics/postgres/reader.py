@@ -173,6 +173,7 @@ from codemie.repository.cli_analytics.postgres.stored_mode import (
     expressible,
     model_groups_mode,
     report_framework_groups,
+    without_stored_cache_read,
 )
 from codemie.repository.cli_analytics.scope import (
     sql_detail_condition,
@@ -197,6 +198,12 @@ _API_REQUEST = int(EventKind.API_REQUEST)
 _LLM_REQUEST = int(SpanKind.LLM_REQUEST)
 
 logger = logging.getLogger(__name__)
+
+
+def _stored_text(mode: ModelGroupsMode, sql: str) -> str:
+    """`sql` as the request may run it: before migration a1c1a0000024 has added the stored cache-read column, a stored
+    read selects NULL for it (EPMCDME-18941)."""
+    return sql if not mode.stored or mode.cache_read_column else without_stored_cache_read(sql)
 
 
 def _text_array(values: tuple[str, ...]) -> str:
@@ -1237,7 +1244,7 @@ class PostgresCliAnalyticsReader:
                 live = priced_groups_cte()
                 assert live in sql
                 sql, params = sql.replace(live, priced_groups_cte(stored=True)), {**params, "stale": list(mode.stale)}
-            return await self._fetch(conn, sql, params, exact=exact)
+            return await self._fetch(conn, _stored_text(mode, sql), params, exact=exact)
 
     async def _q_with_stored_cost(
         self, session_ids: Sequence[str] | None, build: Callable[[bool], str], params: dict[str, Any]
@@ -1250,7 +1257,7 @@ class PostgresCliAnalyticsReader:
             mode = await self._model_groups_mode_of(conn, session_ids)
             if mode.stored:
                 params = {**params, "stale": list(mode.stale)}
-            return await self._fetch(conn, build(mode.stored), params)
+            return await self._fetch(conn, _stored_text(mode, build(mode.stored)), params)
 
     async def _drop_sel(self, conn: Any) -> None:
         temp, self._sel_temp = self._sel_temp, None
@@ -1660,7 +1667,7 @@ class PostgresCliAnalyticsReader:
                     STORED_COST_COLUMNS,
                     f"LEFT JOIN {STORED_COST_SOURCE} m ON m.session_id = c.session_id "
                     "AND m.model_name = c.model_name",
-                    ", m.priced_cost_usd, m.price_status",
+                    ", m.priced_cost_usd, m.price_status, m.priced_cache_read_cost_usd",
                 )
                 if stored
                 else (NO_STORED_COST, "", "")
@@ -1715,7 +1722,7 @@ class PostgresCliAnalyticsReader:
             mode = await self._model_groups_mode(conn, f)
             if mode.stored:
                 params["stale"] = list(mode.stale)
-            return await self._fetch(conn, statement(priced_groups_cte(stored=mode.stored)), params)
+            return await self._fetch(conn, _stored_text(mode, statement(priced_groups_cte(stored=mode.stored))), params)
 
     async def _model_groups_mode(self, conn: Any, f: LocalAnalyticsFilter) -> ModelGroupsMode:
         """`model_groups_mode` for a request: any error reading the switch or S (in a savepoint, so the request's

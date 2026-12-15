@@ -26,6 +26,8 @@
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli mark-partial-reprice [--batch N]
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli disable-price-meta [--batch N]
     python -m codemie.repository.cli_analytics.postgres.sort_keys_cli enable-price-meta
+    python -m codemie.repository.cli_analytics.postgres.sort_keys_cli backfill-cache-read
+        [--batch N] [--pause-ms MS] [--max-batches N] [--after SESSION_ID]
 
 `backfill` derives the sessions without stored keys, `reprice` re-derives those priced by another rate set, `disable`
 clears the switch and records the operator's intent (the maintenance job never turns the readers on again) and `enable`
@@ -61,6 +63,17 @@ them from the catalog and stamps NULL. `enable-price-meta` clears the operator's
 turns the switch on once no older code is connected. Both print how many sessions were marked and how many are still
 pending.
 
+`backfill-cache-read` (EPMCDME-18941) fills, once, the stored cache-read cost of the legacy stored rows of
+`session_model_groups` and `session_usage` (a stored cost from before migration a1c1a0000024, no stored cache-read):
+the cache-read term at the current effective rates, capped at the stored cost (`cache_read_backfill`). It writes that
+column only, never the cost, the status or the price meta keys, and marks the user rollup days of the sessions it
+filled. `--batch` sessions per transaction, `--pause-ms` between batches, at most `--max-batches` batches when given,
+only the sessions after `--after` when given; a rerun fills nothing it filled before. It prints how many rows it filled
+and the last session it walked: a row the current rates cannot price stays NULL and is walked again by a run that starts
+before it, so continue a run stopped by `--max-batches` with `--after` that session. Run it once no pod of the previous
+release is left (rows an old pod writes meanwhile stay NULL); it has no index of its own, so on a large table raise
+CLI_ANALYTICS_PG_STATEMENT_TIMEOUT_MS and lower `--batch` as for `backfill`.
+
 The rates come from the service layer's catalog, which the repository cannot import: `--rates` names the `RatesFor`
 callable `module:function` that resolves raw model names as a request does, `--rates-version` the callable that answers
 the current catalog version (defaults: the ones the application prices and stamps with).
@@ -79,7 +92,7 @@ from typing import Any
 
 from codemie.configs.config import config
 from codemie.repository.cli_analytics.ports import RatesFor
-from codemie.repository.cli_analytics.postgres import price_meta_switch, session_sort_keys
+from codemie.repository.cli_analytics.postgres import cache_read_backfill, price_meta_switch, session_sort_keys
 from codemie.repository.cli_analytics.postgres.engine import AnalyticsPgEngine
 from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
 from codemie.repository.cli_analytics.postgres.settings import AnalyticsPgSettings
@@ -90,11 +103,14 @@ MAINTENANCE_LOCK = "maintenance"
 # Names, resolved at run time.
 DEFAULT_RATES = "codemie.service.analytics.cli_analytics_jobs:model_rates_by_name"
 DEFAULT_RATES_VERSION = "codemie.service.analytics.cli_analytics_jobs:catalog_rates_version"
+DEFAULT_CATALOG = "codemie.service.analytics.cli_analytics_jobs:load_request_catalog"
 DEFAULT_BATCH = 1_000
 DEFAULT_PAUSE_S = 0.05
 DEFAULT_PAUSE_MS = 50
 EXIT_LOCKED = 1
 _STATUS_TIMEOUT_S = 330.0
+_RATES_HELP = "module:function resolving raw model names to rates"
+_RATES_VERSION_HELP = "module:function answering the catalog version"
 _BATCH_HELP = "sessions per transaction"
 
 
@@ -133,10 +149,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help=_BATCH_HELP)
         sub.add_argument("--pause", type=float, default=DEFAULT_PAUSE_S, help="seconds between batches")
         sub.add_argument("--budget", type=float, default=None, help="stop after this many seconds (default: no limit)")
-        sub.add_argument("--rates", default=DEFAULT_RATES, help="module:function resolving raw model names to rates")
-        sub.add_argument(
-            "--rates-version", default=DEFAULT_RATES_VERSION, help="module:function answering the catalog version"
-        )
+        sub.add_argument("--rates", default=DEFAULT_RATES, help=_RATES_HELP)
+        sub.add_argument("--rates-version", default=DEFAULT_RATES_VERSION, help=_RATES_VERSION_HELP)
     enable = commands.add_parser("enable")
     when = enable.add_mutually_exclusive_group(required=True)
     when.add_argument(
@@ -154,9 +168,19 @@ def _parser() -> argparse.ArgumentParser:
         "--pause-ms", type=_non_negative_int, default=DEFAULT_PAUSE_MS, help="milliseconds between batches"
     )
     groups.add_argument("--max-batches", type=_positive_int, default=None, help="stop after this many batches")
-    groups.add_argument("--rates", default=DEFAULT_RATES, help="module:function resolving raw model names to rates")
-    groups.add_argument(
-        "--rates-version", default=DEFAULT_RATES_VERSION, help="module:function answering the catalog version"
+    groups.add_argument("--rates", default=DEFAULT_RATES, help=_RATES_HELP)
+    groups.add_argument("--rates-version", default=DEFAULT_RATES_VERSION, help=_RATES_VERSION_HELP)
+    cache_read = commands.add_parser("backfill-cache-read")
+    cache_read.add_argument("--batch", type=_positive_int, default=DEFAULT_BATCH, help=_BATCH_HELP)
+    cache_read.add_argument(
+        "--pause-ms", type=_non_negative_int, default=DEFAULT_PAUSE_MS, help="milliseconds between batches"
+    )
+    cache_read.add_argument("--max-batches", type=_positive_int, default=None, help="stop after this many batches")
+    cache_read.add_argument("--after", default="", help="walk only the sessions after this session id (key order)")
+    cache_read.add_argument("--rates", default=DEFAULT_RATES, help=_RATES_HELP)
+    cache_read.add_argument("--rates-version", default=DEFAULT_RATES_VERSION, help=_RATES_VERSION_HELP)
+    cache_read.add_argument(
+        "--catalog", default=DEFAULT_CATALOG, help="module:function loading the catalog a request prices with"
     )
     commands.add_parser("enable-groups")
     commands.add_parser("disable-groups")
@@ -225,6 +249,24 @@ async def _backfill_groups(conn, args: argparse.Namespace, rates: RatesFor | Non
     )
 
 
+async def _backfill_cache_read(conn, args: argparse.Namespace, rates: RatesFor | None, version) -> str:
+    # The fill freezes what it writes, so it prices with the catalog a request uses: with LiteLLM on, this process
+    # reads the YAML rates until it has loaded the LiteLLM models, and a row filled at them would stay wrong.
+    if rates is None and not load_rates(args.catalog)():
+        raise SystemExit(
+            "backfill-cache-read: the LiteLLM models could not be loaded, nothing filled (the YAML rates would be "
+            "frozen); retry when the proxy answers"
+        )
+    _current_rates_version(args, version)  # an empty catalog has no figure to fill
+    done = await cache_read_backfill.backfill_cache_read(
+        conn,
+        rates or load_rates(args.rates),
+        cache_read_backfill.CacheReadBackfillRun(args.batch, args.pause_ms, args.max_batches, args.after),
+    )
+    last = f", last session {done.last}" if done.last is not None else ""
+    return f"backfill-cache-read: {done.filled} filled in {done.batches} batches, {done.duration_s:.1f}s{last}"
+
+
 async def _switch(conn, args: argparse.Namespace) -> str:
     """The commands that turn the stored readers on or off (`enable` also nulls the stamps)."""
     if args.command in ("disable-price-meta", "enable-price-meta"):
@@ -244,6 +286,15 @@ async def _switch(conn, args: argparse.Namespace) -> str:
     return "disable: the stored readers are off"
 
 
+# The commands that derive or fill rows with the catalog rates, by name.
+_DERIVE_COMMANDS = {
+    "backfill": _price_sessions,
+    "reprice": _price_sessions,
+    "backfill-groups": _backfill_groups,
+    "backfill-cache-read": _backfill_cache_read,
+}
+
+
 async def run(
     engine: AnalyticsPgEngine,
     args: argparse.Namespace,
@@ -257,10 +308,9 @@ async def run(
     async with engine.advisory_lock(MAINTENANCE_LOCK) as conn:
         if conn is None:
             return None
-        if args.command in ("backfill", "reprice"):
-            return await _price_sessions(conn, args, rates, version)
-        if args.command == "backfill-groups":
-            return await _backfill_groups(conn, args, rates, version)
+        derive = _DERIVE_COMMANDS.get(args.command)
+        if derive is not None:
+            return await derive(conn, args, rates, version)
         if args.command == "mark-partial-reprice":
             done = await price_meta_switch.mark_partial_reprice(conn, args.batch)
             return (

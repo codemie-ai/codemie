@@ -30,6 +30,7 @@ from typing import NamedTuple
 
 from codemie.repository.cli_analytics.postgres.kind_masks import RATE_COLUMNS
 from codemie.repository.cli_analytics.postgres.cost_key_sql import (
+    cache_read_term,
     cost_terms,
     priced_test,
     unpriced_test,
@@ -52,6 +53,7 @@ class PricedExprs(NamedTuple):
     cost: str  # numeric, NULL when unpriced
     status: str  # 'priced' | 'partial' | 'unpriced'
     rates_join: str  # the effective rates join (`session_rates`) keyed on the row's own model name
+    cache_read: str  # numeric, the cache-read part of `cost` at the same rates; NULL when unpriced (EPMCDME-18941)
 
 
 # The largest value of `priced_cost_usd numeric(20, 9)`. A cost above it (a mis-scaled catalog rate times a huge token
@@ -70,20 +72,25 @@ def _relation(text: str, rel: str) -> str:
 
 
 def priced_row_exprs(rel: str, name_col: str, session_alias: str | None = None) -> PricedExprs:
-    """Cost and status of the token row `rel` (columns of a token group), rates joined on `name_col`: the session's
-    price meta for the models it lists, else the catalog (`session_rates.effective_rates_join`). `session_alias` is the
-    statement's `session_dims` row of `rel`'s session, placed before `rates_join`; without it `rates_join` joins it on
-    `rel.session_id`. Needs the rate alias `r` of `rates_join`."""
+    """Cost, status and cache-read cost of the token row `rel` (columns of a token group), rates joined on
+    `name_col`: the session's price meta for the models it lists, else the catalog
+    (`session_rates.effective_rates_join`). `session_alias` is the statement's `session_dims` row of `rel`'s session,
+    placed before `rates_join`; without it `rates_join` joins it on `rel.session_id`.
+    Needs the rate alias `r` of `rates_join`."""
     unpriced, priced = _relation(unpriced_test(), rel), _relation(priced_test(), rel)
     terms = _relation(cost_terms(), rel)
     rounded = f"round(({terms})::numeric, 9)"
     cost = f"CASE WHEN {unpriced} AND NOT {priced} THEN NULL ELSE {_clamped(rounded)} END"
     status = f"CASE WHEN {unpriced} AND NOT {priced} THEN 'unpriced' WHEN {unpriced} THEN 'partial' ELSE 'priced' END"
+    # One term of `cost` at the same rates (EPMCDME-18941), capped like it: above the cap the term alone overflows
+    # `priced_cache_read_cost_usd numeric(20, 9)` and would fail the batch the cap protects.
+    read = _relation(cache_read_term(), rel)
+    cache_read = f"CASE WHEN {unpriced} AND NOT {priced} THEN NULL ELSE {_clamped(f'round(({read})::numeric, 9)')} END"
     if session_alias is None:
         join = effective_rates_join(session_alias="pmd", model_expr=name_col, session_id_expr=f"{rel}.session_id")
     else:
         join = effective_rates_join(session_alias=session_alias, model_expr=name_col)
-    return PricedExprs(cost, status, join)
+    return PricedExprs(cost, status, join, cache_read)
 
 
 def day_row_as_group(alias: str) -> str:
@@ -128,7 +135,8 @@ def _day_pricing_sql() -> str:
     keys = ", ".join(f"d.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
     same_row = " AND ".join(f"u.{c} = g.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
     sql = (
-        f"WITH priced AS (UPDATE session_usage u SET priced_cost_usd = {exprs.cost}, price_status = {exprs.status} "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"WITH priced AS (UPDATE session_usage u SET priced_cost_usd = {exprs.cost}, price_status = {exprs.status}, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"priced_cache_read_cost_usd = {exprs.cache_read} "
         f"FROM (SELECT {keys}, {day_row_as_group('d')} FROM session_usage d "
         f"JOIN {_KEYS_TABLE} k ON k.session_id = d.session_id AND k.day = d.day "
         f"WHERE k.kinds & {_USAGE_BIT} <> 0 AND k.session_id <> '' AND d.price_status IS NULL) g "
@@ -162,13 +170,16 @@ def _session_day_pricing_sql() -> str:
     picked = ", ".join(f"g.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
     same_row = " AND ".join(f"u.{c} = p.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
     sql = (
-        f"WITH p AS (SELECT {picked}, {exprs.cost} AS cost, {exprs.status} AS status, r.meta_bounded "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"WITH p AS (SELECT {picked}, {exprs.cost} AS cost, {exprs.status} AS status, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"{exprs.cache_read} AS cache_read, r.meta_bounded "
         f"FROM (SELECT {keys}, {day_row_as_group('d')} FROM session_usage d "
         "WHERE d.session_id = ANY($session_ids::text[])) g "
         f"{exprs.rates_join}), "
-        "w AS (UPDATE session_usage u SET priced_cost_usd = p.cost, price_status = p.status FROM p "
+        "w AS (UPDATE session_usage u SET priced_cost_usd = p.cost, price_status = p.status, "
+        "priced_cache_read_cost_usd = p.cache_read FROM p "
         f"WHERE {same_row} "
-        "AND (u.priced_cost_usd IS DISTINCT FROM p.cost OR u.price_status IS DISTINCT FROM p.status)) "
+        "AND (u.priced_cost_usd IS DISTINCT FROM p.cost OR u.price_status IS DISTINCT FROM p.status "
+        "OR u.priced_cache_read_cost_usd IS DISTINCT FROM p.cache_read)) "
         "SELECT p.session_id, count(*) FILTER (WHERE p.meta_bounded) AS bounded_rows FROM p "
         "GROUP BY p.session_id HAVING bool_or(p.meta_bounded)"
     )
@@ -177,6 +188,6 @@ def _session_day_pricing_sql() -> str:
 
 # The day pass of the price meta sweep (B4): re-prices every stored `session_usage` row of the `$9` sessions with the
 # effective rates, whatever its status or day (the stored tokens; not limited to raw retention), rewriting a row only
-# when its cost or status changes. Returns, per session with any, how many of its rows the bound sent back to the
-# catalog (`r.meta_bounded`).
+# when its cost, status or cache-read cost changes. Returns, per session with any, how many of its rows the bound sent
+# back to the catalog (`r.meta_bounded`).
 SESSION_DAY_PRICING_SQL = _session_day_pricing_sql()

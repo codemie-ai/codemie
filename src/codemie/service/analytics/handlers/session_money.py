@@ -109,6 +109,15 @@ def stored_cost(row: dict[str, Any]) -> float | None:
     return None
 
 
+def stored_cache_read(row: dict[str, Any]) -> float | None:
+    """The cache-read cost frozen next to the stored cost of this row (EPMCDME-18941), or None: a row that prices live
+    (`stored_cost` None), or a legacy stored row whose cache-read was stored before the column existed (NULL until
+    `sort_keys_cli backfill-cache-read` fills it)."""
+    if stored_cost(row) is None or row.get("stored_cache_read_cost_usd") is None:
+        return None
+    return float(row["stored_cache_read_cost_usd"])
+
+
 def _meta_of(row: dict[str, Any], meta_models: MetaModels) -> MetaModels:
     """The session meta a row prices with: the one given (the detail's session), else the row's own column."""
     return meta_models if meta_models is not None else row.get("price_meta_models")
@@ -178,10 +187,12 @@ def price_session_models(
         cost, missing, _ = price_row(money.pricer, row, model, counts, meta)
         if missing:
             money.unpriced_by_session.setdefault(sid, set()).add(model)
-        cache_read = money.pricer.price(model, TokenCounts(cache_read=counts.cache_read), meta)
-        if stored_cost(row) is not None:
-            # no stored cache-read column: it stays at the live effective rate, never above the frozen cost of its row
-            cache_read = min(cache_read, cost)
+        cache_read = stored_cache_read(row)
+        if cache_read is None:
+            cache_read = money.pricer.price(model, TokenCounts(cache_read=counts.cache_read), meta)
+            if stored_cost(row) is not None:
+                # a legacy stored row (no stored cache-read yet): the live effective rate, never above its frozen cost
+                cache_read = min(cache_read, cost)
         money.total += cost
         money.cache_read += cache_read
         money.by_session[sid] = money.by_session.get(sid, 0.0) + cost

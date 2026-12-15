@@ -23,6 +23,7 @@ a non-empty S logs a WARNING, at most once per reason per `FALLBACK_LOG_INTERVAL
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from collections.abc import Sequence
@@ -53,8 +54,14 @@ GROUPS_S_OVER_CAP = "model_groups_s_over_cap"
 GROUPS_S_MERGED = "model_groups_s_merged"  # not a fallback: the stored read merged a non-empty S
 GROUPS_READ_ERROR = "model_groups_read_error"  # the switch or S could not be read: the request reads live
 # The kill switch of the stored groups: on, and not recorded as turned off by an operator (that wins); no row is off.
+# The same round trip answers whether `session_model_groups` has the stored cache-read column yet (migration
+# a1c1a0000024, EPMCDME-18941). The migration runs in the background after a pod starts, so a request can come before
+# it: the stored read then selects NULL for the column (`without_stored_cache_read`) and keeps its stored totals,
+# rather than failing on it.
 GROUPS_ENABLED_SQL = (
-    "SELECT coalesce(bool_and(model_groups_enabled AND NOT model_groups_operator_disabled), false) "
+    "SELECT coalesce(bool_and(model_groups_enabled AND NOT model_groups_operator_disabled), false) AS enabled, "
+    "EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('session_model_groups') "
+    "AND attname = 'priced_cache_read_cost_usd' AND NOT attisdropped) AS cache_read_column "
     "FROM session_sort_keys_control"
 )
 # S: the sessions whose groups are not valid (trusted iff `rates_version IS NOT NULL AND model_groups_rev = 1`),
@@ -87,6 +94,17 @@ class ModelGroupsMode:
     stored: bool
     reason: str | None = None
     stale: tuple[str, ...] = ()
+    cache_read_column: bool = True  # False: the stored read selects NULL for the stored cache-read (not migrated yet)
+
+
+# The stored cache-read column as the stored reads name it (`m` the stored groups, `sm` their source subselect).
+_CACHE_READ_REF = re.compile(r"\b(?:m|sm)\.priced_cache_read_cost_usd\b")
+
+
+def without_stored_cache_read(sql: str) -> str:
+    """`sql` with every reference to the stored cache-read column replaced by NULL, for a database the migration has
+    not reached yet: a stored row then reads like a legacy one (its cache-read live, capped at its stored cost)."""
+    return _CACHE_READ_REF.sub("NULL::numeric", sql)
 
 
 def expressible(scope: Any) -> bool:
@@ -145,7 +163,8 @@ async def model_groups_mode(
     statement keeps the members that are in its own `sel`. `session_ids` (a request narrowed to some sessions) keeps
     only those, after the cap check. Each fallback and each merge of a non-empty S logs a rate-limited WARNING."""
     cap = GROUPS_S_CAP if s_cap is None else s_cap
-    if not await conn.fetchval(GROUPS_ENABLED_SQL):
+    switch = await conn.fetchrow(GROUPS_ENABLED_SQL)
+    if not switch["enabled"]:
         FALLBACK_WARNINGS.warn_groups(GROUPS_DISABLED, " not read")
         return ModelGroupsMode(False, GROUPS_DISABLED)
     rows = await conn.fetch(GROUPS_STALE_SQL, cap + 1)
@@ -158,4 +177,4 @@ async def model_groups_mode(
         stale = [s for s in stale if s in asked]
     if stale:
         FALLBACK_WARNINGS.warn_groups(GROUPS_S_MERGED, f"={len(stale)}")
-    return ModelGroupsMode(True, None, tuple(stale))
+    return ModelGroupsMode(True, None, tuple(stale), bool(switch["cache_read_column"]))

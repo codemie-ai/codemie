@@ -62,6 +62,22 @@ def test_cost_is_null_for_unpriced_and_rounded_to_nine_decimals() -> None:
     assert "ELSE 0" not in cost.split("THEN NULL", 1)[0]
 
 
+def test_the_cache_read_cost_is_the_cache_read_term_null_for_unpriced_rounded_and_capped_like_the_cost() -> None:
+    # EPMCDME-18941: the cache-read cost is stored next to the cost, at the same rates; capped at COST_MAX like the
+    # cost, so a mis-scaled rate cannot overflow `priced_cache_read_cost_usd numeric(20, 9)` and fail the batch
+    from codemie.repository.cli_analytics.postgres.cost_row_sql import COST_MAX
+
+    unpriced, priced = cost_key_sql.unpriced_test(), cost_key_sql.priced_test()
+    for rel in ("g", "x"):
+        exprs = priced_row_exprs(rel, f"{rel}.model_name")
+        rounded = f"round(({cost_key_sql.cache_read_term()})::numeric, 9)"
+        expected = (
+            f"CASE WHEN {unpriced} AND NOT {priced} THEN NULL "
+            f"ELSE nullif(least(coalesce({rounded}, -1), {COST_MAX}::numeric), -1) END"
+        )
+        assert exprs.cache_read == (expected if rel == "g" else re.sub(r"\bg\.", "x.", expected))
+
+
 def test_the_cache_split_clamp_text_is_present_for_the_group_and_the_day_shim() -> None:
     exprs = priced_row_exprs("g", "g.model_name")
     for tokens in KIND_TOKENS:
@@ -87,6 +103,7 @@ def test_group_form_and_other_alias_form_differ_only_in_the_alias() -> None:
     assert isinstance(group, PricedExprs)
     assert other.cost == re.sub(r"\bg\.", "x.", group.cost)
     assert other.status == re.sub(r"\bg\.", "x.", group.status)
+    assert other.cache_read == re.sub(r"\bg\.", "x.", group.cache_read)
     assert "x.model_name" in other.rates_join and "g.model_name" in group.rates_join
 
 
@@ -114,6 +131,7 @@ def test_day_and_group_statements_embed_the_same_cost_and_status_text() -> None:
 
     for text in (day, group):
         assert _flat(exprs.cost) in text and _flat(exprs.status) in text
+        assert _flat(exprs.cache_read) in text  # the cache-read cost is stored next to the cost
 
 
 def test_cache_split_5m_1h_is_priced_by_the_same_clamped_kind_terms_on_both_forms() -> None:
@@ -165,8 +183,9 @@ def test_known_difference_clamp_is_applied_per_row_of_the_relation() -> None:
 
 def test_known_difference_rounding_is_once_per_row_not_once_per_session() -> None:
     day, group, _ = _day_and_group_forms()
-    # each stored row is rounded to 9 decimals on its own: N day rows differ from the group by at most N * 5e-10
-    assert day.count("round((") == 1 and group.count("round((") >= 1
+    # each stored row is rounded to 9 decimals on its own: N day rows differ from the group by at most N * 5e-10.
+    # Two rounds per row: the cache-read cost is stored next to the cost (EPMCDME-18941), each rounded once.
+    assert day.count("round((") == 2 and group.count("round((") >= 2
 
 
 def test_known_difference_row_set_day_rows_are_per_scope_and_group_rows_per_model() -> None:
@@ -295,6 +314,11 @@ def _python_price(rates: tuple[float | None, ...], counts: dict[str, int]) -> tu
 
 
 async def _sql_price(rates: tuple[float | None, ...], counts: dict[str, int]) -> tuple[Decimal | None, str]:
+    row = await _sql_row(rates, counts)
+    return row["cost"], row["status"]
+
+
+async def _sql_row(rates: tuple[float | None, ...], counts: dict[str, int]) -> dict:
     from codemie.repository.cli_analytics.ports import ModelRates
     from codemie.repository.cli_analytics.postgres import session_rates
     from tests.codemie.repository.cli_analytics.support.live_engine import get_live_engine
@@ -306,7 +330,7 @@ async def _sql_price(rates: tuple[float | None, ...], counts: dict[str, int]) ->
     }
     names = ["rate_models", *(f"rate_{c}" for c in RATE_COLUMNS), "price_meta_enabled", "meta_rate_ratio"]
     sql = (
-        f"SELECT {exprs.cost} AS cost, {exprs.status} AS status FROM (VALUES ('chain-session', 'chain-model', "  # noqa: S608 - code constants
+        f"SELECT {exprs.cost} AS cost, {exprs.status} AS status, {exprs.cache_read} AS cache_read FROM (VALUES ('chain-session', 'chain-model', "  # noqa: S608 - code constants
         "$9::bigint, $10::bigint, $11::bigint, $12::bigint, $13::bigint, $14::bigint)) "
         f"AS g(session_id, model_name, {', '.join(PRICE_COLUMNS)}) {exprs.rates_join}"
     )
@@ -322,7 +346,7 @@ async def _sql_price(rates: tuple[float | None, ...], counts: dict[str, int]) ->
             row = await conn.fetchrow(sql, *(params[n] for n in names), *tokens)
     finally:
         await engine.close()
-    return row["cost"], row["status"]
+    return dict(row)
 
 
 @pytest.mark.asyncio
@@ -361,3 +385,17 @@ async def test_a_model_without_rates_stays_unpriced_with_a_null_cost() -> None:
         None,
         "unpriced",
     )
+
+
+@pytest.mark.asyncio
+async def test_the_cache_read_cost_is_null_for_an_unpriced_row_and_the_read_term_otherwise() -> None:
+    # EPMCDME-18941: no rates at all: the cost and the cache-read cost are both NULL, never 0
+    unpriced = await _sql_row((None,) * 5, {"cache_read": 1_000, "input": 10})
+    assert (unpriced["cost"], unpriced["cache_read"], unpriced["status"]) == (None, None, "unpriced")
+    # own cache-read rate: 1000 reads at 0.10e-6
+    own = await _sql_row(_NO_1H_RATES, {"input": 7, "cache_read": 1_000})
+    assert own["cache_read"] == Decimal("0.000100000") and own["status"] == "priced"
+    # no cache-read rate: the chain prices the reads at input, as the cost does
+    chained = await _sql_row(_NO_CACHE_RATES, {"input": 3, "cache_read": 1_000})
+    assert chained["cache_read"] == Decimal("0.003000000") and chained["status"] == "partial"
+    assert chained["cost"] == Decimal("0.003009000")

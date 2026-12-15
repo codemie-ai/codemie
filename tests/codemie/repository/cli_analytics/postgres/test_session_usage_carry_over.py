@@ -43,7 +43,8 @@ def test_the_copy_runs_before_both_deletes_and_only_for_usage_keys() -> None:
 def test_the_copy_covers_the_key_days_and_the_subagent_totals_rows_of_those_sessions() -> None:
     assert "k.day = u.day" in COPY
     assert "u.attrs->>'token_source' = 'subagent_usage'" in COPY
-    for column in (*KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status"):
+    # the cache-read cost is stored next to the cost (EPMCDME-18941), so it is carried over with it
+    for column in (*KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status", "priced_cache_read_cost_usd"):
         assert f"u.{column}" in COPY
 
 
@@ -52,17 +53,21 @@ def test_the_temp_table_holds_the_key_the_price_tokens_and_the_cost() -> None:
 
     assert create.startswith(f"CREATE TEMP TABLE IF NOT EXISTS {OLD} (")
     assert create.endswith("ON COMMIT DELETE ROWS")
-    for column in (*KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status"):
+    for column in (*KEY_COLUMNS, *PRICE_TOKEN_COLUMNS, "priced_cost_usd", "price_status", "priced_cache_read_cost_usd"):
         assert f"{column} " in create
+    assert "priced_cache_read_cost_usd numeric(20, 9)" in create
     assert "api_calls" not in create and "thinking_tokens" not in create and "attrs" not in create
 
 
 def test_the_insert_writes_the_cost_columns_from_a_subquery_joined_to_the_old_rows() -> None:
-    assert re.search(r"\(session_id, day, .*, attrs, priced_cost_usd, price_status\) SELECT", INSERT)
+    # the cache-read cost is stored next to the cost (EPMCDME-18941)
+    assert re.search(
+        r"\(session_id, day, .*, attrs, priced_cost_usd, price_status, priced_cache_read_cost_usd\) SELECT", INSERT
+    )
     assert re.search(
         rf"FROM \( SELECT x\.session_id, x\.day.* \) a \(session_id, day, .* attrs\) LEFT JOIN {OLD} o ON", INSERT
     )
-    assert "o.priced_cost_usd, o.price_status" in INSERT
+    assert "o.priced_cost_usd, o.price_status, o.priced_cache_read_cost_usd" in INSERT
     join = INSERT.split(f"LEFT JOIN {OLD} o ON", 1)[1]
     for column in KEY_COLUMNS:
         assert f"o.{column} = a.{column}" in join

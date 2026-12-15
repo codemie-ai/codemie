@@ -322,3 +322,80 @@ async def test_an_overview_read_that_fails_does_not_skip_the_remaining_windows()
     assert cache.get(dc.rollup_key(first, "overview-rollup")) is None  # the failed read warmed nothing
     assert cache.get(dc.rollup_key(second, "overview-rollup")) is overview  # the next window was warmed
     assert cache.get(dc.rollup_key(second, "overview-rollup", True)) is overview  # and for a request that counts users
+
+
+def test_the_request_catalog_needs_no_load_without_litellm():
+    with (
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=False),
+        patch("codemie.rest_api.litellm_models_recovery.initialize_litellm_models") as load,
+    ):
+        assert cli_analytics_jobs.load_request_catalog() is True
+    load.assert_not_called()
+
+
+@pytest.fixture
+def litellm_on():
+    """LiteLLM is on, for the catalog load and for the service lookup of the model fetch."""
+    with (
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=True),
+        patch("codemie.enterprise.litellm.dependencies.is_litellm_enabled", return_value=True),
+    ):
+        yield
+
+
+@pytest.fixture
+def no_litellm_service():
+    """A process the API lifespan never ran in: no global LiteLLM service, and none left behind."""
+    from codemie.enterprise.litellm import get_global_litellm_service, set_global_litellm_service
+
+    before = get_global_litellm_service()
+    set_global_litellm_service(None)
+    yield
+    set_global_litellm_service(before)
+
+
+def test_a_standalone_process_creates_the_litellm_service_and_loads_the_models(litellm_on, no_litellm_service):
+    # The real load path, not a patched `initialize_litellm_models`: without the service the API creates at startup,
+    # `get_available_models` raises "LiteLLM service is not available" and the load fails even with the proxy up
+    from codemie.configs.llm_config import LiteLLMModels, LLMModel
+    from codemie.enterprise.litellm import get_global_litellm_service
+
+    service = MagicMock()
+    service.get_available_models.return_value = [{"model_name": "m0"}]
+    models = LiteLLMModels(chat_models=[LLMModel(base_name="m0", deployment_name="m0", enabled=True)])
+    with (
+        patch("codemie.enterprise.litellm.initialize_litellm_from_config", return_value=service) as create,
+        patch("codemie.enterprise.litellm.dependencies._map_raw_models", return_value=models),
+        patch("codemie.service.llm_proxy.provider_registry.get_active_llm_proxy_provider"),
+        patch("codemie.service.llm_service.llm_service.llm_service") as llm,
+    ):
+        assert cli_analytics_jobs.load_request_catalog() is True
+        assert get_global_litellm_service() is service
+
+    create.assert_called_once_with()
+    service.get_available_models.assert_called_once()
+    llm.initialize_default_litellm_models.assert_called_once_with(models)
+
+
+def test_the_request_catalog_is_not_loaded_when_the_litellm_service_cannot_be_created(litellm_on, no_litellm_service):
+    with (
+        patch("codemie.enterprise.litellm.initialize_litellm_from_config", return_value=None),
+        patch("codemie.rest_api.litellm_models_recovery.initialize_litellm_models") as load,
+    ):
+        assert cli_analytics_jobs.load_request_catalog() is False
+    load.assert_not_called()
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_the_request_catalog_loads_the_litellm_models_and_says_whether_they_loaded(loaded):
+    # A standalone command prices from YAML until the LiteLLM models are loaded, as the API loads them at startup
+    # A service the API (or an earlier call) created is reused, not created again
+    with (
+        patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=True),
+        patch("codemie.enterprise.litellm.get_global_litellm_service", return_value=MagicMock()),
+        patch("codemie.enterprise.litellm.initialize_litellm_from_config") as create,
+        patch("codemie.rest_api.litellm_models_recovery.initialize_litellm_models", return_value=loaded) as load,
+    ):
+        assert cli_analytics_jobs.load_request_catalog() is loaded
+    load.assert_called_once_with()
+    create.assert_not_called()

@@ -96,7 +96,9 @@ def test_alembic_upgrades_one_revision_at_a_time_ending_at_the_head_on_that_conn
 
     targets = [call.args[1] for call in upgrade.call_args_list]
     assert len(targets) > 3 and len(set(targets)) == len(targets)
-    assert targets[0] == "a1c1a0000001" and targets[-1] == "a1c1a0000023"  # the first and the head
+    assert (
+        targets[0] == "a1c1a0000001" and targets[-1] == "a1c1a0000024"
+    )  # the first and the head; a1c1a0000024 adds the stored cache-read columns
     assert targets.index("a1c1a0000010") < targets.index("a1c1a0000011")  # main's publication contract first
     cfg = upgrade.call_args.args[0]
     assert cfg.attributes == {"connection": connection, "schema": "codemie_analytics"}
@@ -472,8 +474,9 @@ def _declared_columns() -> dict[str, set[str]]:
             declared.setdefault(altered.group(1), set()).update(
                 re.findall(r"ADD COLUMN (?:IF NOT EXISTS )?(\w+)", statement)
             )
-    for table, name, _ in COST_COLUMNS.COLUMNS:  # a1c1a0000023 adds its columns inside guarded DO blocks
-        declared.setdefault(table, set()).add(name)
+    for revision in (COST_COLUMNS, STORED_CACHE_READ):  # a1c1a0000023/24 add their columns inside guarded DO blocks
+        for table, name, _ in revision.COLUMNS:
+            declared.setdefault(table, set()).add(name)
     return declared
 
 
@@ -628,7 +631,7 @@ def test_the_activity_facts_are_one_revision_after_the_publication_contract_with
         module = _load_revision(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - {down for down in revisions.values() if down}
-    assert heads == {"a1c1a0000023"}  # the cost columns follow the ranking and Efficiency rollups
+    assert heads == {"a1c1a0000024"}  # a1c1a0000024 adds the stored cache-read columns
 
 
 def test_the_activity_columns_are_nullable_without_default_under_a_bounded_lock_wait() -> None:
@@ -753,7 +756,7 @@ def test_the_sort_keys_are_one_revision_after_the_activity_facts_with_one_head()
         module = _load_revision(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - {down for down in revisions.values() if down}
-    assert heads == {"a1c1a0000023"}
+    assert heads == {"a1c1a0000024"}  # a1c1a0000024 adds the stored cache-read columns
 
 
 def test_the_column_step_adds_nullable_columns_without_default_and_a_disabled_control_row() -> None:
@@ -995,7 +998,9 @@ def test_the_cost_columns_revision_is_the_one_head_of_the_chain() -> None:
         module = _load_revision(path.name)
         revisions[module.revision] = module.down_revision
 
-    assert set(revisions) - {down for down in revisions.values() if down} == {"a1c1a0000023"}
+    assert set(revisions) - {down for down in revisions.values() if down} == {
+        "a1c1a0000024"
+    }  # a1c1a0000024 adds the stored cache-read columns
     assert COST_COLUMNS.branch_labels is None and COST_COLUMNS.depends_on is None
 
 
@@ -1004,3 +1009,42 @@ def test_price_meta_is_a_declared_session_dims_column_and_a_recompute_column() -
     assert "price_meta" in rollups._SESSION_DIMS_COLUMNS
     assert {"priced_cost_usd", "price_status"} <= _declared_columns()["session_usage"]
     assert {"priced_cost_usd", "price_status"} <= _declared_columns()["session_model_groups"]
+
+
+STORED_CACHE_READ = _load_revision("a1c1a0000024_cli_analytics_stored_cache_read.py")
+_STORED_CACHE_READ_SPECS = [
+    ("session_usage", "priced_cache_read_cost_usd", "numeric(20,9)"),
+    ("session_model_groups", "priced_cache_read_cost_usd", "numeric(20,9)"),
+]
+
+
+def test_the_stored_cache_read_revision_follows_the_cost_columns_revision_and_is_the_head() -> None:
+    assert STORED_CACHE_READ.revision == "a1c1a0000024"
+    assert STORED_CACHE_READ.down_revision == COST_COLUMNS.revision == "a1c1a0000023"
+    assert STORED_CACHE_READ.branch_labels is None and STORED_CACHE_READ.depends_on is None
+    revisions = {}
+    for path in (Path(migrations.ALEMBIC_DIR) / "versions").glob("a1c1a*.py"):
+        module = _load_revision(path.name)
+        revisions[module.revision] = module.down_revision
+    assert set(revisions) - {down for down in revisions.values() if down} == {"a1c1a0000024"}
+
+
+def test_the_stored_cache_read_upgrade_sets_the_lock_wait_then_adds_the_two_guarded_columns_without_a_default() -> None:
+    assert STORED_CACHE_READ.COLUMNS == _STORED_CACHE_READ_SPECS
+    statements = _normalised(STORED_CACHE_READ.UPGRADE)
+
+    assert statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert len(statements) == 1 + len(_STORED_CACHE_READ_SPECS)
+    assert [_ADD_COLUMN.search(s).groups() for s in statements[1:]] == _STORED_CACHE_READ_SPECS
+    for table, name, _ in _STORED_CACHE_READ_SPECS:
+        assert f"attrelid = '{table}'::regclass AND attname = '{name}' AND NOT attisdropped" in " ".join(statements)
+    assert not any("DEFAULT" in s or "CREATE INDEX" in s for s in statements)  # no rewrite, no index
+
+
+def test_the_stored_cache_read_downgrade_drops_the_two_columns_in_reverse_order() -> None:
+    statements = _normalised(STORED_CACHE_READ.DOWNGRADE)
+
+    assert statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert statements[1:] == [
+        f"ALTER TABLE {table} DROP COLUMN IF EXISTS {name}" for table, name, _ in reversed(_STORED_CACHE_READ_SPECS)
+    ]

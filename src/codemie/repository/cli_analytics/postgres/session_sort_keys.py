@@ -186,13 +186,14 @@ mg_upsert AS (
     INSERT INTO session_model_groups AS m
         (session_id, model_name, normalized_model_name, input_tokens, output_tokens, cache_read_tokens,
          cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, has_cost_daily,
-         priced_cost_usd, price_status)
+         priced_cost_usd, price_status, priced_cache_read_cost_usd)
     SELECT g.session_id, g.model_name, {normalized_model_name("g.model_name")},
            g.input_tokens, g.output_tokens, g.cache_read_tokens, g.cache_creation_tokens,
            g.cache_creation_5m_tokens, g.cache_creation_1h_tokens,
            EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id),
            CASE WHEN $11::boolean THEN {_GROUP_PRICE.cost} END,
-           CASE WHEN $11::boolean THEN {_GROUP_PRICE.status} END
+           CASE WHEN $11::boolean THEN {_GROUP_PRICE.status} END,
+           CASE WHEN $11::boolean THEN {_GROUP_PRICE.cache_read} END
     FROM g
     JOIN facts f ON f.session_id = g.session_id AND f.model_groups_rev = {MODEL_GROUPS_REV}
     JOIN session_dims d ON d.session_id = g.session_id
@@ -203,7 +204,8 @@ mg_upsert AS (
         cache_creation_tokens = EXCLUDED.cache_creation_tokens,
         cache_creation_5m_tokens = EXCLUDED.cache_creation_5m_tokens,
         cache_creation_1h_tokens = EXCLUDED.cache_creation_1h_tokens, has_cost_daily = EXCLUDED.has_cost_daily,
-        {_frozen_unless_tokens_change("priced_cost_usd")}, {_frozen_unless_tokens_change("price_status")}
+        {_frozen_unless_tokens_change("priced_cost_usd")}, {_frozen_unless_tokens_change("price_status")},
+        {_frozen_unless_tokens_change("priced_cache_read_cost_usd")}
     WHERE m.normalized_model_name IS DISTINCT FROM EXCLUDED.normalized_model_name
        OR m.input_tokens IS DISTINCT FROM EXCLUDED.input_tokens
        OR m.output_tokens IS DISTINCT FROM EXCLUDED.output_tokens
@@ -213,7 +215,8 @@ mg_upsert AS (
        OR m.cache_creation_1h_tokens IS DISTINCT FROM EXCLUDED.cache_creation_1h_tokens
        OR m.has_cost_daily IS DISTINCT FROM EXCLUDED.has_cost_daily
        OR ({_REPRICED} AND (m.priced_cost_usd IS DISTINCT FROM EXCLUDED.priced_cost_usd
-                            OR m.price_status IS DISTINCT FROM EXCLUDED.price_status))
+                            OR m.price_status IS DISTINCT FROM EXCLUDED.price_status
+                            OR m.priced_cache_read_cost_usd IS DISTINCT FROM EXCLUDED.priced_cache_read_cost_usd))
 ),
 mg_delete AS (
     DELETE FROM session_model_groups m USING facts f

@@ -66,6 +66,7 @@ from codemie.repository.cli_analytics.postgres.rollups import (
     _one_to_one,
 )
 from codemie.repository.cli_analytics.postgres.session_page_sql import SORT_KEYS_ENABLED_SQL
+from codemie.repository.cli_analytics.postgres.stored_mode import GROUPS_ENABLED_SQL
 from codemie.repository.cli_analytics.postgres.session_derived import (
     CLASSIFIER_NAMES_SQL,
     classifier_names_by_session_sql,
@@ -3571,18 +3572,24 @@ async def test_the_tools_rollup_read_passes_the_rates_version_and_the_age(monkey
 
 
 class _StoredModeRecorder(_ArgsRecorder):
-    """A database whose kill switch is on and whose S is empty, so a read opens the stored form."""
+    """A database whose kill switch is on and whose S is empty, so a read opens the stored form. `cache_read_column`
+    False: migration a1c1a0000024 has not added the stored cache-read column yet (EPMCDME-18941)."""
 
-    def __init__(self, enabled: bool = True) -> None:
+    def __init__(self, enabled: bool = True, cache_read_column: bool = True) -> None:
         super().__init__()
         self.enabled = enabled
+        self.cache_read_column = cache_read_column
 
     async def fetchval(self, *_args):
         return self.enabled
 
+    async def fetchrow(self, sql, *_args):
+        assert sql == GROUPS_ENABLED_SQL
+        return {"enabled": self.enabled, "cache_read_column": self.cache_read_column}
 
-async def _stored_cost_sql(call, enabled: bool = True) -> str:
-    recorder = _StoredModeRecorder(enabled)
+
+async def _stored_cost_sql(call, enabled: bool = True, cache_read_column: bool = True) -> str:
+    recorder = _StoredModeRecorder(enabled, cache_read_column)
     await call(PostgresCliAnalyticsReader(recorder))  # type: ignore[arg-type]
     return " ".join(recorder.statements[-1].split())
 
@@ -3636,6 +3643,18 @@ async def test_the_python_priced_reads_yield_null_stored_columns_in_fallback_mod
 
     assert "NULL::numeric AS stored_cost_usd, NULL::text AS price_status" in sql
     assert "session_model_groups" not in sql and "priced_cost_usd" not in sql.replace("AS stored_cost_usd", "")
+    assert "NULL::numeric AS stored_cache_read_cost_usd" in sql  # EPMCDME-18941: the rows price live
+
+
+@pytest.mark.parametrize("read", list(_STORED_COST_READS))
+@pytest.mark.asyncio
+async def test_the_python_priced_reads_select_the_stored_cache_read_cost(read):
+    """EPMCDME-18941: every Python-priced read carries the stored cache-read next to the stored cost."""
+    sql = await _stored_cost_sql(_STORED_COST_READS[read])
+
+    assert "m.priced_cache_read_cost_usd AS stored_cache_read_cost_usd" in sql
+    if read == "funding_costs":  # the read groups its token rows: the stored columns are grouping keys
+        assert "m.priced_cost_usd, m.price_status, m.priced_cache_read_cost_usd" in sql.split("GROUP BY")[-1]
 
 
 _RATES = [ModelRates(model="m", input=1e-6)]
@@ -3650,6 +3669,20 @@ _STORED_MONEY_READS = {
     "repository_buckets": lambda r: r.get_repository_buckets(_flt(), None, _RATES, ["a"]),
     "project_buckets": lambda r: r.get_project_buckets(_flt(), _RATES),
 }
+
+
+@pytest.mark.parametrize("read", [*_STORED_COST_READS, *_STORED_MONEY_READS])
+@pytest.mark.asyncio
+async def test_before_the_cache_read_migration_every_stored_read_runs_without_the_column(read):
+    """EPMCDME-18941: a request that comes before migration a1c1a0000024 runs the stored form with NULL in place of the
+    stored cache-read column (it would fail on the missing column), and keeps the stored totals."""
+    call = {**_STORED_COST_READS, **_STORED_MONEY_READS}[read]
+    sql = await _stored_cost_sql(call, cache_read_column=False)
+    migrated = await _stored_cost_sql(call)
+
+    assert re.search(r"\b(?:m|sm)\.priced_cache_read_cost_usd\b", migrated)
+    assert not re.search(r"\b(?:m|sm)\.priced_cache_read_cost_usd\b", sql)
+    assert "session_model_groups" in sql and "m.priced_cost_usd" in sql  # still the stored form
 
 
 @pytest.mark.parametrize("read", list(_STORED_MONEY_READS))

@@ -111,7 +111,8 @@ _LIVE_CTE = """live AS MATERIALIZED (
 # build of the sessions of `live`. Both arms carry the same columns, `g` is the alias the pricing expressions read.
 _STORED_ARM = """SELECT m.session_id, m.model_name, m.normalized_model_name, m.input_tokens, m.output_tokens,
                        m.cache_read_tokens, m.cache_creation_tokens, m.cache_creation_5m_tokens,
-                       m.cache_creation_1h_tokens, m.has_cost_daily, m.priced_cost_usd, m.price_status
+                       m.cache_creation_1h_tokens, m.has_cost_daily, m.priced_cost_usd, m.price_status,
+                       m.priced_cache_read_cost_usd AS priced_cache_read_cost_usd
                 FROM session_model_groups m
                 JOIN sel x ON x.session_id = m.session_id
                 LEFT JOIN live l ON l.session_id = m.session_id
@@ -138,7 +139,8 @@ def priced_groups_cte(stored: bool = False) -> str:
     if stored:
         tokens = f"""(SELECT g.*,
                        EXISTS (SELECT 1 FROM cost_daily cd WHERE cd.session_id = g.session_id) AS has_cost_daily,
-                       NULL::numeric AS priced_cost_usd, NULL::text AS price_status
+                       NULL::numeric AS priced_cost_usd, NULL::text AS price_status,
+                       NULL::numeric AS priced_cache_read_cost_usd
                 FROM {_token_groups_joined_to_sel("live")})"""
         source = f"""(({_STORED_ARM})
                 UNION ALL
@@ -151,10 +153,14 @@ def priced_groups_cte(stored: bool = False) -> str:
         cost_expr = f"CASE WHEN {stored_row} THEN g.priced_cost_usd ELSE {cost_expr} END"
         unpriced_expr = f"CASE WHEN {stored_row} THEN g.price_status = 'partial' ELSE {unpriced_expr} END"
         has_rate_expr = f"CASE WHEN {stored_row} THEN {used} ELSE {has_rate_expr} END"
-        # No stored cache-read column: it stays at the live catalog but never above the frozen cost of its row
-        # (the same cap as `price_session_models`, partial rows included).
+        # A stored row reads its stored cache-read (EPMCDME-18941). A legacy stored row (stored before the column,
+        # NULL until `sort_keys_cli backfill-cache-read` fills it) stays at the live catalog but never above the
+        # frozen cost of its row (the same rule as `price_session_models`, partial rows included).
         capped = f"LEAST({cache_read_expr}, g.priced_cost_usd)"
-        cache_read_expr = f"CASE WHEN {stored_row} THEN {capped} ELSE {cache_read_expr} END"
+        cache_read_expr = (
+            f"CASE WHEN {stored_row} AND g.priced_cache_read_cost_usd IS NOT NULL THEN g.priced_cache_read_cost_usd "
+            f"WHEN {stored_row} THEN {capped} ELSE {cache_read_expr} END"
+        )
     else:
         source = _token_groups_joined_to_sel()
         prefix = ""

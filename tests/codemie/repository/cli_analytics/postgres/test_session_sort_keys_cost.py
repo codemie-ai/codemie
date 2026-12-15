@@ -40,11 +40,14 @@ SET_CLAUSE = MG_UPSERT.split("DO UPDATE SET", 1)[1].split(" WHERE m.", 1)[0]
 
 def test_the_upsert_writes_the_cost_columns_and_the_delete_does_not() -> None:
     assert "INSERT INTO session_model_groups" in MG_UPSERT and "IS DISTINCT FROM" in MG_UPSERT
-    for name in ("priced_cost_usd", "price_status"):
+    for name in ("priced_cost_usd", "price_status", "priced_cache_read_cost_usd"):
         assert name in MG_UPSERT
         assert name not in MG_DELETE
     exprs = priced_row_exprs("g", "g.model_name", session_alias="d")
     assert _flat(exprs.cost) in MG_UPSERT and _flat(exprs.status) in MG_UPSERT
+    # the cache-read cost is stored next to the cost (EPMCDME-18941)
+    assert "has_cost_daily, priced_cost_usd, price_status, priced_cache_read_cost_usd)" in MG_UPSERT
+    assert f"CASE WHEN $11::boolean THEN {_flat(exprs.cache_read)} END FROM g" in MG_UPSERT
     # the effective rates read the meta of the group's own `session_dims` row `d`, joined before them
     join = _flat(session_sort_keys._numbered(exprs.rates_join))
     assert join in MG_UPSERT
@@ -53,17 +56,19 @@ def test_the_upsert_writes_the_cost_columns_and_the_delete_does_not() -> None:
 
 
 def test_a_rate_change_alone_never_rewrites_a_group() -> None:
-    for name in ("priced_cost_usd", "price_status", "$11"):
+    for name in ("priced_cost_usd", "price_status", "priced_cache_read_cost_usd", "$11"):
         assert name not in CONFLICT_WHERE_UNLESS_REPRICED
-    # only the sweep's own sessions are rewritten for a changed cost
+    # only the sweep's own sessions are rewritten for a changed cost; the cache-read cost is stored next to the cost
+    # (EPMCDME-18941), so a change of it alone rewrites a re-priced group too
     assert CONFLICT_WHERE.endswith(
         f"OR ({REPRICED} AND (m.priced_cost_usd IS DISTINCT FROM EXCLUDED.priced_cost_usd "
-        "OR m.price_status IS DISTINCT FROM EXCLUDED.price_status)) ),"
+        "OR m.price_status IS DISTINCT FROM EXCLUDED.price_status "
+        "OR m.priced_cache_read_cost_usd IS DISTINCT FROM EXCLUDED.priced_cache_read_cost_usd)) ),"
     )
 
 
 def test_the_set_clause_keeps_the_cost_unless_a_price_token_changed() -> None:
-    for name in ("priced_cost_usd", "price_status"):
+    for name in ("priced_cost_usd", "price_status", "priced_cache_read_cost_usd"):
         assert f"{name} = CASE WHEN" in SET_CLAUSE
         assert f"THEN (CASE WHEN $11::boolean THEN EXCLUDED.{name} ELSE NULL END) ELSE m.{name} END" in SET_CLAUSE
     for column in PRICE_TOKEN_COLUMNS:
@@ -145,6 +150,6 @@ def test_the_freeze_guard_is_token_only_and_covers_exactly_the_six_price_columns
 
 
 def test_the_flag_only_decides_what_a_changed_group_takes_never_whether_an_unchanged_one_is_kept() -> None:
-    for name in ("priced_cost_usd", "price_status"):
+    for name in ("priced_cost_usd", "price_status", "priced_cache_read_cost_usd"):
         assert f"ELSE m.{name} END" in SET_CLAUSE  # unchanged tokens: the old value, flag or not
         assert f"ELSE NULL END) ELSE m.{name}" in SET_CLAUSE  # changed, no flag: NULL

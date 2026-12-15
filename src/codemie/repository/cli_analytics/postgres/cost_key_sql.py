@@ -304,13 +304,19 @@ def merged_kind_flags_sql(live_flags: str, keyed: bool = False) -> str:
     )
 
 
-# The stored cost of a (session, model) group, read next to live tokens by the Python-priced reads (Sessions list,
-# Sessions detail, project funding buckets). `m` is the alias of the stored rows; a session in `live` (the sessions of
-# S) has none, so its rows price live. The source joins `sel` (a join, never `IN (subselect)`: 18 s on 600K sessions)
-# and needs the CTE `live`. Without the stored form the columns are NULL (all rows price live).
-STORED_COST_COLUMNS = "m.priced_cost_usd AS stored_cost_usd, m.price_status"
-NO_STORED_COST = "NULL::numeric AS stored_cost_usd, NULL::text AS price_status"
-STORED_COST_SOURCE = """(SELECT sm.session_id, sm.model_name, sm.priced_cost_usd, sm.price_status
+# The stored cost and stored cache-read cost (EPMCDME-18941) of a (session, model) group, read next to live tokens by
+# the Python-priced reads (Sessions list, Sessions detail, project funding buckets). `m` is the alias of the stored
+# rows; a session in `live` (the sessions of S) has none, so its rows price live. The source joins `sel` (a join, never
+# `IN (subselect)`: 18 s on 600K sessions) and needs the CTE `live`. Without the stored form the columns are NULL (all
+# rows price live).
+STORED_COST_COLUMNS = (
+    "m.priced_cost_usd AS stored_cost_usd, m.price_status, m.priced_cache_read_cost_usd AS stored_cache_read_cost_usd"
+)
+NO_STORED_COST = (
+    "NULL::numeric AS stored_cost_usd, NULL::text AS price_status, NULL::numeric AS stored_cache_read_cost_usd"
+)
+STORED_COST_SOURCE = """(SELECT sm.session_id, sm.model_name, sm.priced_cost_usd, sm.price_status,
+                       sm.priced_cache_read_cost_usd AS priced_cache_read_cost_usd
                 FROM session_model_groups sm
                 JOIN sel x ON x.session_id = sm.session_id
                 LEFT JOIN live l ON l.session_id = sm.session_id

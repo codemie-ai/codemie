@@ -229,3 +229,99 @@ async def test_mark_partial_reprice_runs_under_the_lock_without_rates_and_report
 
     assert text.startswith("mark-partial-reprice: 4 sessions marked in 2 batches")
     assert work.await_args.args[1] == 3
+
+
+# ── EPMCDME-18941: backfill-cache-read ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_backfill_cache_read_takes_a_batch_a_pause_in_milliseconds_and_an_optional_cap_on_batches() -> None:
+    args = _parse("backfill-cache-read")
+    assert (args.batch, args.pause_ms, args.max_batches, args.after) == (sort_keys_cli.DEFAULT_BATCH, 50, None, "")
+    args = _parse(
+        "backfill-cache-read", "--batch", "250", "--pause-ms", "2000", "--max-batches", "3", "--after", "s-42"
+    )
+    assert (args.batch, args.pause_ms, args.max_batches, args.after) == (250, 2000, 3, "s-42")
+
+
+@pytest.mark.parametrize("option", ["--batch", "--max-batches"])
+def test_backfill_cache_read_refuses_a_batch_or_a_cap_of_zero(option: str, capsys) -> None:
+    with pytest.raises(SystemExit):
+        _parse("backfill-cache-read", option, "0")
+    assert "must be greater than 0" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_backfill_cache_read_runs_under_the_lock_with_the_pause_in_milliseconds_and_reports() -> None:
+    from codemie.repository.cli_analytics.postgres.cache_read_backfill import CacheReadBackfill, CacheReadBackfillRun
+
+    work = AsyncMock(return_value=CacheReadBackfill(filled=9, batches=3, duration_s=1.25, last="s-9"))
+    args = _parse("backfill-cache-read", "--batch", "50", "--pause-ms", "250", "--max-batches", "2", "--after", "s-1")
+    rates = lambda names: {}  # noqa: E731
+
+    with patch.object(sort_keys_cli.cache_read_backfill, "backfill_cache_read", work):
+        text = await sort_keys_cli.run(_engine_with_lock(), args, rates, lambda: "v1")
+
+    assert text == "backfill-cache-read: 9 filled in 3 batches, 1.2s, last session s-9"
+    _conn, got_rates, got_run = work.await_args.args
+    assert got_rates is rates
+    assert got_run == CacheReadBackfillRun(batch=50, pause_ms=250, max_batches=2, after="s-1")
+    assert await sort_keys_cli.run(_engine_with_lock(held=True), args, rates, lambda: "v1") is None
+
+
+@pytest.mark.asyncio
+async def test_backfill_cache_read_refuses_an_empty_catalog() -> None:
+    from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
+
+    with pytest.raises(SystemExit, match="no rates"):
+        await sort_keys_cli.run(
+            _engine_with_lock(), _parse("backfill-cache-read"), lambda names: {}, lambda: EMPTY_RATES_VERSION
+        )
+
+
+def _loaders(catalog_loaded: bool, calls: list[str]):
+    """`load_rates` of the command line: the catalog loader answers `catalog_loaded`, the rates none, the version v1."""
+    answers = {
+        sort_keys_cli.DEFAULT_CATALOG: lambda: catalog_loaded,
+        sort_keys_cli.DEFAULT_RATES: lambda names: {},
+        sort_keys_cli.DEFAULT_RATES_VERSION: lambda: "v1",
+    }
+
+    def load(spec: str):
+        calls.append(spec)
+        return answers[spec]
+
+    return load
+
+
+@pytest.mark.asyncio
+async def test_backfill_cache_read_writes_nothing_when_the_litellm_models_cannot_be_loaded() -> None:
+    # The fill freezes what it writes: without the LiteLLM models this process would price at the YAML catalog
+    from codemie.repository.cli_analytics.postgres.cache_read_backfill import CacheReadBackfill
+
+    calls: list[str] = []
+    work = AsyncMock(return_value=CacheReadBackfill(filled=0, batches=0, duration_s=0.0))
+    with (
+        patch.object(sort_keys_cli, "load_rates", _loaders(False, calls)),
+        patch.object(sort_keys_cli.cache_read_backfill, "backfill_cache_read", work),
+        pytest.raises(SystemExit, match="LiteLLM models could not be loaded, nothing filled"),
+    ):
+        await sort_keys_cli.run(_engine_with_lock(), _parse("backfill-cache-read"))
+
+    assert calls == [sort_keys_cli.DEFAULT_CATALOG]
+    work.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_backfill_cache_read_loads_the_request_catalog_before_its_rates() -> None:
+    from codemie.repository.cli_analytics.postgres.cache_read_backfill import CacheReadBackfill
+
+    calls: list[str] = []
+    work = AsyncMock(return_value=CacheReadBackfill(filled=1, batches=1, duration_s=0.0, last="s1"))
+    with (
+        patch.object(sort_keys_cli, "load_rates", _loaders(True, calls)),
+        patch.object(sort_keys_cli.cache_read_backfill, "backfill_cache_read", work),
+    ):
+        text = await sort_keys_cli.run(_engine_with_lock(), _parse("backfill-cache-read"))
+
+    assert text is not None and text.startswith("backfill-cache-read: 1 filled in 1 batches")
+    assert calls == [sort_keys_cli.DEFAULT_CATALOG, sort_keys_cli.DEFAULT_RATES_VERSION, sort_keys_cli.DEFAULT_RATES]
