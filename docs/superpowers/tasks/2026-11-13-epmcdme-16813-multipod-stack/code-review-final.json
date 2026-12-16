@@ -1,0 +1,123 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "targeted verifier: CR-001..003 fixed, 0 findings, high confidence"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "3 major patch findings CR-001..CR-003 (.env check, STANDALONE/ELASTIC_URL, customer config copy)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "targeted verifier: CR-001..003 fixed, 0 findings, high confidence"
+    }
+  ],
+  "reviewed_head": "aa7e7c4652ed5e54bcbd768d0b92457df9417d29",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check at HEAD 10edb910: all 3 prior blocking findings resolved on current source (.env guard in multipod-up; STANDALONE=false in the pod env, which wins over .env because load_dotenv uses override=False; the default image customer config with FEATURE_WORKFLOW_RECOVERY=true, which the FEATURE_* load-time override applies to features:workflowRecovery). Business and standards rows carried forward from the final round; no new findings by design.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "Makefile",
+      "line": 87,
+      "title": "multipod-up does not check for .env",
+      "problem": "The multipod-up target checks GITBUD_TOKEN but not that a repo-root .env exists. Both pods bind-mount ./.env:/app/.env with short syntax (docker-compose.multipod.yml:73), so when .env is missing Docker creates a .env directory on the host.",
+      "impact": "The pods start without the LLM configuration, and the leftover .env directory at the repo root also breaks the developer's normal stack until it is removed by hand. The README names .env as a prerequisite, but nothing enforces it.",
+      "recommendation": "In the multipod-up target, before the docker build, add `@[ -f .env ] || { echo \".env is missing (see docker/multipod/README.md)\" >&2; exit 1; }` so a missing .env stops the run instead of letting Docker create a .env directory for the ./.env:/app/.env bind mount.",
+      "status": "resolved",
+      "check_notes": "Makefile multipod-up now runs `[ -f .env ] || { ...; exit 1; }` before docker build.",
+      "fix": {
+        "change": "multipod-up stops with '.env is missing' before docker build when the repo-root .env file is absent",
+        "test": "scratchpad check_mp.sh: make -f Makefile multipod-up from a dir without .env prints the message and creates no .env"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docker-compose.multipod.yml",
+      "line": 13,
+      "title": "STANDALONE .env enables retrieval against dead ES",
+      "problem": "The pod environment disables retrieval with RETRIEVAL_BACKEND=none and points ELASTIC_URL at http://127.0.0.1:1, but does not set STANDALONE. The pods mount the developer's .env; if it sets STANDALONE=true, retrieval_available() (src/codemie/configs/config.py:1368) reads only ELASTIC_URL, which is non-empty.",
+      "impact": "Retrieval is reported as available, and datasource/search calls go to a dead 127.0.0.1:1 and fail instead of being disabled. STANDALONE=true also changes other startup behaviour in the stack. Reachability was not confirmed: it depends on the content of the developer's .env.",
+      "recommendation": "In x-pod-environment, also set `STANDALONE: \"false\"` (or set `ELASTIC_URL: \"\"`) so retrieval_available() returns false whatever the developer's .env says.",
+      "status": "resolved",
+      "check_notes": "x-pod-environment sets STANDALONE: \"false\" (both pods via anchor); process env takes precedence over .env (load_dotenv override=False).",
+      "fix": {
+        "change": "x-pod-environment pins STANDALONE=\"false\", so retrieval_available() follows RETRIEVAL_BACKEND=none whatever .env says",
+        "test": "check_mp.sh: docker compose config shows STANDALONE=false on pod-a and pod-b"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docker-compose.multipod.yml",
+      "line": 17,
+      "title": "Multipod customer config drops all other features",
+      "problem": "CUSTOMER_CONFIG_DIR points at docker/multipod/customer, which holds one customer-config.yaml with only features:workflowRecovery; the default config/customer holds 77 components plus managed-MCP files. is_feature_enabled() returns False for any component not in the file (src/codemie/configs/customer_config.py:519).",
+      "impact": "Every other feature toggle is off in the multipod stack, so it behaves differently from the developer's normal stack: for example sub-workflows are rejected because features:subWorkflow is off (src/codemie/workflows/workflow.py:632), which can block demo workflows that use them. Managed MCP servers are also absent (MCP itself is out of scope).",
+      "recommendation": "Copy config/customer/customer-config.yaml into docker/multipod/customer/ and set features:workflowRecovery enabled there (or mount the default config dir and override only that flag), so the other feature toggles keep their default values.",
+      "status": "resolved",
+      "check_notes": "CUSTOMER_CONFIG_DIR override and mp-customer mount removed; image default /app/config/customer used, FEATURE_WORKFLOW_RECOVERY=true enables the flag.",
+      "fix": {
+        "change": "Dropped the one-component multipod customer config, its mount and CUSTOMER_CONFIG_DIR; pods use the image default config with FEATURE_WORKFLOW_RECOVERY=\"true\" (existing FEATURE_* override)",
+        "test": "check_mp.sh: FEATURE_WORKFLOW_RECOVERY=true, no CUSTOMER_CONFIG_DIR, no mp-customer mount, file removed"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not in the compact review profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not in the compact review profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not in the compact review profile."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Compact profile: only the edge-case lens ran; acceptance did not run (no spec), so confidence is low and no criteria were audited; standards audit is not part of this profile. Three edge-case findings were verified against source and kept as blocking patches (CR-002 reachability depends on the developer's .env, unconfirmed, capped at major); 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

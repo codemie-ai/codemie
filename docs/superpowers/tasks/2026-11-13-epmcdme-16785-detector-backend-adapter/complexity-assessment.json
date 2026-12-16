@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Implement the backend recovery port's candidate listing (managed IN_PROGRESS roots / RECOVERING roots) and the guarded RECOVERING+generation write, and make startup recovery, execution history formatter/view and abort-by-conversation handle the RECOVERING status.",
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches BackendRecoveryPort (two members, one signature change), the WorkflowExecution model/repository (new candidate query and new status+generation guarded write), startup recovery, history formatter, history materializer and WorkflowExecutionService abort-by-conversation: 4+ components across bridge, model and service layers, reusing existing guard conventions rather than new abstractions." },
+    { "dimension": "requirements_clarity", "reason": "Several story statements are contradicted by the code: D6 start-time generation write (EPMCDME-16777) is absent so managed IN_PROGRESS candidates would be empty; the Protocol returns None so 'not applied' has no channel; enum value vs member-name mismatch; form of the two candidate calls and the need for a status index are open design decisions." },
+    { "dimension": "technical_risk", "reason": "No precedent for a whole-table status query with root filter and running-step lookup, nor for a write of status+generation conditioned on current status (the two 16778 writers each cover one column). Concurrency-sensitive ownership semantics, unindexed large table with heavy JSON columns and no limit (D12); a possible index migration must respect the no-CONCURRENTLY/lock_timeout constraints. Existing PG guard tests give a template for the idempotence and not-applied edge cases, so no further bump." },
+    { "dimension": "file_change_estimate", "reason": "About 6 source files modified (port.py, workflow_execution.py, workflow_execution_service.py, workflow_execution_history_formatter.py, history_materializer.py, possibly startup_recovery.py/bridge.py) plus ~6 test files (test_port, guard PG tests, startup recovery, formatter, materializer, service) and 1-2 new files (optional alembic index migration, candidate-query tests) across enterprise/, core/, service/ and alembic directories." },
+    { "dimension": "affected_layers", "reason": "Enterprise bridge (integration with the codemie_enterprise package), service layer, DB-persistence (new queries and a likely status index migration) and the conversation history API payload consumed by the UI." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

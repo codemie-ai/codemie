@@ -1,0 +1,208 @@
+{
+  "decision": "request-changes",
+  "rationale": "Blocking: AC8 (non-member status rejected after mutation, on save and on API read) is only partially met, and the new migration test module violates code-quality.md typing rules. Edge-case and acceptance lenses ran (blind and verification-gap not in balanced profile); 0 deferred; 3 dismissed (startup-recovery, abort and history-materializer handling of the new statuses is unreachable: no producer sets them, accepted out of scope per spec non-goals). Four ACs are pending-stage-7 runtime evidence.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: shared enum adds RECOVERING=\"RECOVERING\" and NEEDS_TRIAGE=\"NEEDS_TRIAGE\"; seven existing members/values unchanged incl. INTERRUPTED=\"Interrupted\"",
+      "status": "pass",
+      "notes": "workflow_execution.py:39-40 appends both; existing members untouched; test_existing_status_values_are_unchanged covers the seven"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: after upgrade the PostgreSQL enum accepts both labels; execution and execution state can each be saved with each new status",
+      "status": "pending-stage-7",
+      "notes": "migration f0a1b2c3d4e5 adds both labels; shared enum used by overall_status and state.status; live save evidence only via migration/DB run (diff test is static regex over migration sources)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: reapplying migration succeeds without duplicate labels; migration does not read features:workflowRecovery",
+      "status": "pass",
+      "notes": "ADD VALUE IF NOT EXISTS in upgrade() (migration lines 31-32); no flag/config import in migration"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: execution saved with each new status returned by execution API as overall_status, state returned by state API as status, without server error",
+      "status": "pending-stage-7",
+      "notes": "no API code change needed (response uses shared enum); diff contains no API-read test against persisted rows, so proof is runtime evidence only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: OpenAPI baseline adds both exact strings to execution status enum and no other change; snapshot passes when env/permission available",
+      "status": "pending-stage-7",
+      "notes": "openapi.json hunk @@35651 adds only RECOVERING and NEEDS_TRIAGE; snapshot run (needs enterprise package) is execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: flag off - existing outcomes do not produce new statuses; flag on - no code path sets either status",
+      "status": "pass",
+      "notes": "diff adds no assignment of RECOVERING/NEEDS_TRIAGE in src; test_existing_lifecycle_persists_existing_status covers finish/fail/abort/interrupt/auth-required"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: downgrade succeeds without removing either enum label",
+      "status": "pass",
+      "notes": "downgrade() is pass (migration lines 35-36); test_downgrade_keeps_labels asserts no op calls"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: non-member status string remains rejected on save and on API read; not assumed satisfied by generic validation hook",
+      "status": "partial",
+      "notes": "test_unknown_status_is_rejected covers construction only; no evidence for rejection after mutation/on save or on API read, which spec explicitly says must not be assumed"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: extend existing PostgreSQL enum with unconditional, irreversible migration modeled on AUTHENTICATION_REQUIRED precedent",
+      "status": "pass",
+      "notes": "same ALTER TYPE ... ADD VALUE IF NOT EXISTS pattern as d2e3f4a5b6c7; no-op downgrade; down_revision b7e2d4f6a8c1 has no other child"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: uppercase string values identical to member names",
+      "status": "pass",
+      "notes": "RECOVERING=\"RECOVERING\", NEEDS_TRIAGE=\"NEEDS_TRIAGE\""
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: one shared execution/state status contract, no separate enums or DB types",
+      "status": "pass",
+      "notes": "only WorkflowExecutionStatusEnum and workflowexecutionstatusenum extended"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no recovery/takeover/operator actions or producers of new statuses",
+      "status": "pass",
+      "notes": "no src change beyond enum and migration"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no adding/changing features:workflowRecovery flag",
+      "status": "pass",
+      "notes": "no flag code in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to abort, polling, final-status, startup-recovery or history behavior",
+      "status": "pass",
+      "notes": "service code unchanged; only a test added in test_workflow_execution_service.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no SDK, UI, harness, enterprise or unrelated API changes",
+      "status": "pass",
+      "notes": "changed files limited to backend enum, migration, tests, baseline, task docs"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no label removal on downgrade, no migration history rewrite, no unrelated OpenAPI/route-precedence baseline changes",
+      "status": "pass",
+      "notes": "new revision only; baseline hunk limited to enum list"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Status list contains RECOVERING=\"RECOVERING\" and NEEDS_TRIAGE=\"NEEDS_TRIAGE\"; 7 existing members unchanged incl. INTERRUPTED",
+      "status": "pass",
+      "notes": "workflow_execution.py:39-40; existing-values test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "After migrations, PG type accepts both values; execution and execution state can be saved with each",
+      "status": "pending-stage-7",
+      "notes": "migration present; DB save evidence is runtime"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Migration applied again ends without error and without duplicate value",
+      "status": "pass",
+      "notes": "ADD VALUE IF NOT EXISTS"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Flag off and flag on yield same schema (migration does not read flag)",
+      "status": "pass",
+      "notes": "migration has no flag/config reference"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Execution saved with RECOVERING/NEEDS_TRIAGE read via execution API returns it as overall_status, state as status, no server error",
+      "status": "pending-stage-7",
+      "notes": "no code change needed; no API-read test in diff (story D8 names this the proof); runtime evidence required"
+    },
+    {
+      "kind": "story-ac",
+      "item": "OpenAPI snapshot test passes; baseline lists both values and no other change",
+      "status": "pending-stage-7",
+      "notes": "baseline hunk is exactly the two strings; snapshot run outstanding"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Flag off: no existing outcome (success, failure, abort, interruption, auth required) gives RECOVERING/NEEDS_TRIAGE",
+      "status": "pass",
+      "notes": "no producer in diff; lifecycle parametrized test in test_workflow_execution_service.py"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Flag on: no code path of this story sets RECOVERING/NEEDS_TRIAGE",
+      "status": "pass",
+      "notes": "no assignment of new statuses in src"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Downgrade ends without error and both values stay in the type",
+      "status": "pass",
+      "notes": "downgrade() no-op; covered by mock test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Non-member status string still rejected when execution is saved or read through the API",
+      "status": "partial",
+      "notes": "only construction-time ValidationError tested; save and API-read rejection paths not evidenced"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "both subjects in 4d5635444..HEAD follow the documented EPMCDME-####: Description format (git-workflow.md Commit Message Format)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "model change (two enum members in WorkflowExecutionStatusEnum) is in the owning module; new alembic revision has the Apache header and its typing.Union usage sits under the configured src/external/* ignore that the guide says to respect; but the new module tests/codemie/migrations/test_workflow_recovery_statuses.py omits from __future__ import annotations and its helper _revision_module() has no return type, against code-quality.md Types And Imports"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "changed code is an enum extension, a migration that runs static ALTER TYPE strings with no external input, tests and an OpenAPI baseline; no auth, secret-logging or untrusted-input handling touched, and no concrete security issue seen"
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/core/workflow_models/test_workflow_execution.py",
+      "line": 54,
+      "title": "AC8 rejection proven only at construction",
+      "problem": "Spec AC8 and the story AC require a non-member status string to stay rejected on save and on API read, and the spec says this must not be assumed from the generic validation hook. test_unknown_status_is_rejected only checks that model construction raises ValidationError; nothing shows rejection after field mutation, on save to PostgreSQL, or on API read (validate_fields is a no-op by default per technical-analysis.md).",
+      "impact": "A required acceptance criterion is partial: the change ships without proof that an invalid status cannot be persisted or returned after mutation, which is the exact risk the spec names.",
+      "recommendation": "Prove AC8 end to end: add tests that a non-member status is rejected after field mutation (or make the model reject it), on save (persist path raises instead of writing), and on API read (response serialization rejects or the endpoint does not return it). If a path does not reject today, add the guard in the model or service. Do not rely on construction-time validation alone (spec open risks; technical-analysis.md section 2 notes validate_fields is a no-op by default)."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/migrations/test_workflow_recovery_statuses.py",
+      "line": 20,
+      "title": "New migration test module misses typing rules",
+      "problem": "code-quality.md Types And Imports requires from __future__ import annotations in new modules and explicit return types on new functions; the new module has no future import and _revision_module() has no return annotation.",
+      "impact": "Violates a documented blocking code-quality standard for new code; the standards audit marks code-quality partial.",
+      "recommendation": "Add `from __future__ import annotations` after the module docstring and annotate `_revision_module()` with its return type (`types.ModuleType`)."
+    }
+  ],
+  "deferred": []
+}

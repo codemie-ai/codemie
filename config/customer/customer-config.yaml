@@ -343,6 +343,15 @@ components:
       maxParallelCalls: 5
       name: "Workspace Script Bridge"
       description: "Allow scripts run in the workspace sandbox to call the backend during their run"
+
+  # Starts the workflow recovery service in enterprise pods. Off by default; read once at startup.
+  # A customer ConfigMap that replaces this file must add this component itself;
+  # without it recovery stays off.
+  - id: "features:workflowRecovery"
+    settings:
+      enabled: false
+      name: "Workflow Recovery"
+      description: "Recover workflow executions after a pod is lost"
   - id: "features:usageAttribution"
     settings:
       enabled: false

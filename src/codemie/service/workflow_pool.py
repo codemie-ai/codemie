@@ -95,10 +95,12 @@ class WorkflowPool:
                 deque.append(graph)
 
     def _compile_for(self, workflow_config: WorkflowConfig) -> CompiledStateGraph:
+        from codemie.workflows.ownership import Ownership
         from codemie.workflows.workflow import WorkflowExecutor
 
         shell = object.__new__(WorkflowExecutor)
         shell.workflow_config = workflow_config
+        shell._ownership = Ownership.none()  # a pooled graph is rebound to its executor's ownership when used
         return shell._compile_graph(workflow_config)
 
     def _config_hash(self, workflow_config: WorkflowConfig) -> str:

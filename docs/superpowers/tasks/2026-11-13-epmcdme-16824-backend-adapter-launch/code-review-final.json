@@ -1,0 +1,115 @@
+{
+  "decision": "request-changes",
+  "rationale": "All four lenses and the standards audit ran; 5 blocking findings: the enterprise branch pin the spec says must become a release pin (CR-001), spec B3/B1/AC8 partials (CR-002, CR-003, CR-005), and a prompt-cache ContextVar not carried into the run thread whose reachability was unconfirmed (CR-004). 1 deferred (permanent prepare refusal re-enters RECOVERING because mark_execution_triage is still a later-story stub) -> code-review-deferred.local.md; 17 candidates dismissed as noise, notably the NOT_APPLIED slot leak, which the enterprise launcher already releases.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "B1 Port: reserve_slot/release_slot delegate to registry with per-pod limit", "status": "pass", "notes": "port.py delegates to execution_registry with the config limit; tested"},
+    {"kind": "spec", "item": "B1 Port: async resume_locally -> StartResult via to_thread, no semaphore; ERROR raises", "status": "pass", "notes": "semaphore removed, outcomes mapped, RuntimeError on ERROR after slot release"},
+    {"kind": "spec", "item": "B1 Port: is_draining False; is_execution_live reads the execution registry", "status": "pass", "notes": "is_draining returns False; is_execution_live unchanged"},
+    {"kind": "spec", "item": "B1 Port: module docstring describes this contract", "status": "partial", "notes": "docstring only names the member that still raises; see CR-003"},
+    {"kind": "spec", "item": "B2 Registry reserve_slot(id, limit)->bool: idempotent for held id, False at limit", "status": "pass", "notes": "reserve_slot/_holds_slot; tests cover idempotence and limit"},
+    {"kind": "spec", "item": "B2 Registry release_slot(id): drops pending; no-op otherwise; run() converts", "status": "pass", "notes": "set.discard; run() discards pending; tested"},
+    {"kind": "spec", "item": "B3 mark_in_progress_from_recovering: one conditional UPDATE, status+update date, rowcount == 1", "status": "partial", "notes": "returns rowcount >= 1, not == 1; see CR-002"},
+    {"kind": "spec", "item": "B4 AUTOMATIC order: no claim, no set_recovery_generation, conditional write before prepare", "status": "pass", "notes": "guarded by source != AUTOMATIC; tests cover order and NOT_APPLIED"},
+    {"kind": "spec", "item": "B4 failure after write -> ERROR with mirror conditional revert", "status": "pass", "notes": "_revert_automatic -> revert_in_progress_to_recovering; tested"},
+    {"kind": "spec", "item": "B4 MANUAL and OPERATOR keep current order and write", "status": "pass", "notes": "_mark_in_progress_unless_written; non-automatic tests unchanged"},
+    {"kind": "spec", "item": "B5 automatic_resume.py: load execution/config, owner via resolve_trigger_user, refusals raise", "status": "pass", "notes": "prepare; inactive/missing owner tests"},
+    {"kind": "spec", "item": "B5 READ access and non-AUTONOMOUS checks before executor build", "status": "pass", "notes": "Ability READ and mode checks precede create_executor; tested"},
+    {"kind": "spec", "item": "B5 Request summary and prompt-cache default; create_executor(resume_execution=True)", "status": "pass", "notes": "implemented; ContextVar propagation to the run thread raised as CR-004"},
+    {"kind": "spec", "item": "B5 start runs stream in daemon thread, release_slot in finally; bridge/router unchanged", "status": "pass", "notes": "daemon thread with finally release_slot; bridge.py and router absent from diff"},
+    {"kind": "spec", "item": "B6 Continue from checkpoint; executor guarded writes accept claimed generation", "status": "pass", "notes": "row re-read fallback; PG ownership test"},
+    {"kind": "spec", "item": "B7 Automatic run has no user bearer token; no token stored", "status": "pass", "notes": "no request_headers passed; nothing stores a token"},
+    {"kind": "spec", "item": "AC1 RECOVERING at g -> one conditional write IN_PROGRESS, generation g, STARTED", "status": "pass", "notes": "PG test and port StartResult test"},
+    {"kind": "spec", "item": "AC2 Final/NEEDS_TRIAGE/IN_PROGRESS/other generation -> unchanged, NOT_APPLIED", "status": "pass", "notes": "parametrized guard test and PG tests"},
+    {"kind": "spec", "item": "AC3 Abort after claim before write -> stays ABORTED, NOT_APPLIED; real PG", "status": "pass", "notes": "PG test [ABORTED]"},
+    {"kind": "spec", "item": "AC4 After STARTED, next guarded write at claimed generation accepted", "status": "pass", "notes": "PG test writes with held=3 after STARTED"},
+    {"kind": "spec", "item": "AC5 reserve_slot/release_slot semantics", "status": "pass", "notes": "registry and port slot tests"},
+    {"kind": "spec", "item": "AC6 Resumed run continues after last completed step, ends normally, slot freed", "status": "pending-stage-7", "notes": "implemented; end-to-end checkpoint continuation needs execution evidence"},
+    {"kind": "spec", "item": "AC7 Port resume_locally holds no semaphore; ERROR raises", "status": "pass", "notes": "not-serialised and error tests"},
+    {"kind": "spec", "item": "AC8 Protocol-signature test vs 2.3.52; is_draining; is_execution_live False for held-only and pending-only ids", "status": "partial", "notes": "no test for a HeldExecutions-only id; see CR-005"},
+    {"kind": "spec", "item": "AC9 Conditional-write tests run on real PG", "status": "pass", "notes": "pg_engine fixture"},
+    {"kind": "spec", "item": "AC10 MANUAL and OPERATOR behaviour and tests unchanged", "status": "pass", "notes": "only AUTOMATIC tests changed"},
+    {"kind": "spec", "item": "AC11 Flag off / OSS -> no resume_locally or slot calls", "status": "pass", "notes": "bridge.py unchanged; flag-off test exists"},
+    {"kind": "spec", "item": "AC12 Owner without READ or AUTONOMOUS workflow -> no executor, raises", "status": "pass", "notes": "tested"},
+    {"kind": "spec", "item": "AC13 Abort between conditional write and raising prepare -> stays ABORTED; real PG", "status": "pass", "notes": "PG test"},
+    {"kind": "spec", "item": "NG No backoff/drain/detector/generation/launcher/triage/manual endpoint change", "status": "pass", "notes": "none in diff"},
+    {"kind": "spec", "item": "Risk: branch-ref pin of codemie-enterprise replaced by a release tag before merge", "status": "fail", "notes": "pyproject.toml:57 still pins branch EPMCDME-16816; see CR-001"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "all 6 subjects in 0424e434..HEAD follow git-workflow.md 'EPMCDME-####: Description' (EPMCDME-16824: <Capitalized description>)"},
+    {"kind": "code-quality", "status": "pass", "notes": "new module src/codemie/service/workflow_recovery/automatic_resume.py has the Apache 2.0 header, from __future__ import annotations, typed public build_callbacks and parameterized generics; added methods in workflow_execution.py, port.py, resume_locally.py, execution_registry.py are typed with X | None unions and no Optional/bare list/dict; workflow_execution.py (750 lines) gains conditional status writes beside existing generation-guarded writes (update_guarded, lock_generation_for_step), which is the WorkflowExecution model's own concern, so the Module Cohesion rule is not judged broken; Ruff/license gates not run (read-only review)"},
+    {"kind": "security", "status": "pass", "notes": "automatic resume runs without a request token but loads the owner through the existing resolve_trigger_user helper (no new claims-snapshot read site) and checks Ability READ before building the executor; failure log in automatic_resume.py:86 logs only the exception class name, and the rowcount warning in workflow_execution.py logs only status names and execution_id; no secrets, hardcoded keys or lossy input parsing introduced; pyproject.toml pins the optional codemie-enterprise git dependency to a mutable branch (EPMCDME-16816), which no guide forbids and poetry.lock fixes to a commit"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "pyproject.toml",
+      "line": 57,
+      "title": "Enterprise dependency pinned to a git branch",
+      "problem": "The spec's risk item requires the codemie-enterprise git branch pin to be replaced by a release tag before merge. pyproject.toml:57 still declares branch = \"EPMCDME-16816\" and poetry.lock records that branch as the source reference. Blind lens also notes a branch is a moving target and may drop changes that exist only on the previous branch 16784.",
+      "impact": "Merging ships a dependency on a mutable, unreleased branch; the backend builds against whatever the branch holds at lock time, contrary to the cross-repo rule that the enterprise package is released and pinned first. Required spec item is failed, so the gate blocks.",
+      "recommendation": "Replace the branch reference with the released codemie-enterprise 2.3.52 version (or an immutable tag) once the enterprise MR is released, and regenerate poetry.lock so `[package.source]` no longer references branch EPMCDME-16816."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 463,
+      "title": "Conditional status write returns rowcount >= 1",
+      "problem": "Spec B3 requires mark_in_progress_from_recovering to return rowcount == 1. _switch_status_at_generation matches by execution_id (indexed, not unique) and returns result.rowcount >= 1, only logging a warning when more than one row changed.",
+      "impact": "If duplicate execution_id rows exist, a multi-row update is reported as a successful claim-to-IN_PROGRESS write instead of an anomaly, deviating from the specified contract of the conditional write that the abort race relies on.",
+      "recommendation": "Return `result.rowcount == 1` from `_switch_status_at_generation` as spec B3 requires (keep the >1 warning), and update the docstring and the parametrized guard test accordingly."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/workflow_recovery_service/port.py",
+      "line": 15,
+      "title": "Port docstring omits the port contract",
+      "problem": "Spec B1 requires the port module docstring to describe the contract. The new docstring only says every member is real except mark_execution_triage; it does not mention the slot calls, StartResult mapping, the removed semaphore, or that is_draining is a constant False (so 'every member is real' overstates is_draining).",
+      "impact": "Spec B1 is only partially met; the bound on concurrency now depends entirely on the launcher reserving a slot first, and nothing in the module states that obligation to future callers.",
+      "recommendation": "Extend the module docstring to describe the contract required by spec B1: reserve_slot/release_slot delegate to the execution registry under WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD, resume_locally maps to StartResult (STARTED/NOT_APPLIED) and raises on error after releasing the slot, no semaphore (the launcher holds the slot), and is_draining always returns False."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_recovery/automatic_resume.py",
+      "line": 90,
+      "title": "Prompt-cache flag lost in run thread",
+      "problem": "prepare calls set_disable_prompt_cache(True), which sets a contextvars.ContextVar (core/dependecies.py:134), inside the asyncio.to_thread worker. start then runs executor.stream() on a raw threading.Thread, which does not inherit contextvars, so get_disable_prompt_cache() read during LLM setup (dependecies.py:401) returns the default False in the run thread.",
+      "impact": "Automatic resumes may run with prompt caching enabled, unlike the manual default (spec B5). Reachability unconfirmed: create_executor also receives disable_cache=True, and whether that alone covers every LLM build was not established.",
+      "recommendation": "Start the run thread inside a copy of the prepare context, e.g. `ctx = contextvars.copy_context()` captured in `prepare`/`start` and `threading.Thread(target=ctx.run, args=(run,), ...)`, or call `set_disable_prompt_cache(True)` at the top of `run()`; add a test that `get_disable_prompt_cache()` is True inside the run thread."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/enterprise/workflow_recovery_service/test_port.py",
+      "title": "No AC8 test for HeldExecutions-only id",
+      "problem": "AC8 requires is_execution_live to be False for an id holding only a HeldExecutions record and for a pending-slot-only id. The added test test_pending_slot_is_not_live_but_a_running_id_is covers only the pending-slot case.",
+      "impact": "The requirement that liveness reflects the registry, not HeldExecutions, is unguarded by tests; a regression that reads held claims as live would block the launcher from resuming claimed executions without any test failing.",
+      "recommendation": "Add a test that `is_execution_live` returns False for an id that has only a HeldExecutions record (no registry run), next to `test_pending_slot_is_not_live_but_a_running_id_is`."
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/workflow_recovery/resume_locally.py",
+      "title": "Permanent prepare refusal loops via RECOVERING",
+      "problem": "A permanent automatic prepare refusal reverts the row to RECOVERING and raises; the launcher marks it RECOVERING again, so it can be retried every pass.",
+      "preexisting": "mark_execution_triage was a raising stub before this change; triage is a later story excluded by the spec non-goals."
+    }
+  ]
+}

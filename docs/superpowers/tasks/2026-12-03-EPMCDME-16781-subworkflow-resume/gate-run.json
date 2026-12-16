@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16781_subworkflow-resume",
+  "head": "cb79ff9357e4d96d5038a1c02be8ec744b5d0cce",
+  "runner": "poetry",
+  "started_at": "2026-12-03T13:40:00Z",
+  "completed_at": "2026-12-03T14:12:44.238597Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 30000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "no leaks found"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 489000,
+      "command": "poetry run pytest tests/ -n 2",
+      "exit_code": 1,
+      "notes": "9 failed, 42918 passed; all 9 in tests/codemie/repository/cli_analytics/postgres (LocalAnalyticsFilter missing 'scope' arg, 1 unpack ValueError); none in changed files (checkpoint_saver.py, test_user_token_stop_real_executor.py). Baseline not re-run."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "not run per caller constraint"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "needs Sonar config/credentials; not run locally"
+    },
+    {
+      "id": "pre-push-hook",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "covered by tests + sonar-local; sonar not run"
+    }
+  ],
+  "failures": {
+    "tests": "  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/src/codemie/service/mcp_config_service.py:726: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/src/codemie/service/mcp_config_service.py:427: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/marketplace_management/test_gate_errors.py::test_body_carries_the_failing_rules_and_every_finding\n  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/tests/codemie/service/marketplace_management/test_gate_errors.py:28: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    error = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1])\n\ntests/codemie/service/marketplace_management/test_gate_errors.py::test_only_the_help_text_may_differ_between_callers\n  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/tests/codemie/service/marketplace_management/test_gate_errors.py:41: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    publish = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1])\n\ntests/codemie/service/marketplace_management/test_gate_errors.py::test_only_the_help_text_may_differ_between_callers\n  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/tests/codemie/service/marketplace_management/test_gate_errors.py:42: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    approve = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1], help=\"use force-publish\")\n\ntests/codemie/service/provider/test_provider_service.py::test_create\ntests/codemie/service/provider/test_provider_service.py::test_create_allow_user_context_defaults_true\ntests/codemie/service/provider/test_provider_service.py::test_create_allow_user_context_explicit_true\n  /Users/oleg_sotnichenko/Library/Caches/pypoetry/virtualenvs/codemie-_O1eQszL-py3.12/lib/python3.12/site-packages/pydantic/main.py:475: UserWarning: Pydantic serializer warnings:\n    PydanticSerializationUnexpectedValue(Expected `<class 'pydantic.networks.HttpUrl'>` but got `<class 'str'>` with value `'http://path1.com/'` - serialized value may not be as expected.)\n    return self.__pydantic_serializer__.to_python(\n\ntests/codemie/service/settings/test_scheduler_settings_service.py::test_validate_timezone_string_invalid[UTC+2]\ntests/codemie/service/settings/test_scheduler_settings_service.py::test_validate_timezone_string_invalid[Europe/Nowhere]\ntests/codemie/service/settings/test_scheduler_settings_service.py::test_validate_timezone_string_invalid[Bad/Zone]\ntests/codemie/service/settings/test_scheduler_settings_service.py::test_validate_timezone_string_invalid[not_a_timezone]\ntests/codemie/service/settings/test_scheduler_settings_service.py::test_validate_timezone_string_invalid[]\n  /Users/oleg_sotnichenko/codemie-dev/codemie-16781sw/tests/codemie/service/settings/test_scheduler_settings_service.py:91: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_timezone_string(tz)\n\ntests/enterprise/workflow_recovery_service/test_bridge.py::test_redis_endpoint_placeholder_on_bad_url\n  tests/enterprise/workflow_recovery_service/test_bridge.py:209: PytestWarning: The test <Function test_redis_endpoint_placeholder_on_bad_url> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.\n    def test_redis_endpoint_placeholder_on_bad_url() -> None:\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\n9 failed, 42918 passed, 1075 skipped, 7 xfailed, 742 warnings in 489.16s (0:08:09)"
+  }
+}

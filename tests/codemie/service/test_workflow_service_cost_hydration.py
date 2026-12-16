@@ -58,7 +58,8 @@ class TestASettledExecutionIsSavedOnce:
         assert (usage.money_spent_pending, usage.money_spent_unavailable) == (False, False)
         assert execution.tokens_usage is usage, "the row carries the settled usage"
         # Settling a cost is not a run: the execution's "Finished" (its update_date) must not move.
-        execution.update.assert_called_once_with(touch_timestamp=False)
+        execution.write_tokens_usage.assert_called_once_with()
+        execution.update.assert_not_called()
 
     def test_the_tokens_travel_with_the_settled_figure(self, ledger):
         ledger.return_value = RequestCost.settled(Decimal("0.75"))

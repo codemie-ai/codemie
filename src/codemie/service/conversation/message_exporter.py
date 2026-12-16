@@ -955,7 +955,7 @@ class MessageExporter:
 
         # Pattern: ![alt text](path/to/image.svg)
         # [^][] excludes both ] and [; outside char class, ] needs no escape
-        svg_pattern = r'!\[([^][*)]]\(([^)]+\.svg)\)'
+        svg_pattern = r'!\[([^][]*)]\(([^)]+\.svg)\)'
 
         def replace_svg(match):
             alt_text = match.group(1)

@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Backend: a recovered workflow run without a user token stops in AUTHENTICATION_REQUIRED (not FAILED) for provider bearer tools, broker token exchange and MCP token forwarding, records a cause, and manual resume continues from the same step.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches BaseNode handler, exception family, provider API client, broker token provider, MCP toolkit service, workflow execution service and a recovered-run marker; the agent layers wrap exceptions, so the signal must survive wrapping." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the MCP-only AUTHENTICATION_REQUIRED path (base_node._handle_mcp_auth_required), but it is MCP-shaped and does not cover the token-handling aspect (no token in Redis, DB or checkpoint). Unverified: checkpoint restart from the same step, and whether the pinned enterprise package claim accepts the status. Test posture has no missing-token coverage, and the AC list has many edge cases (AC5, AC7, AC8)." },
+    { "dimension": "file_change_estimate", "reason": "About 6-8 source files modified plus 1-3 new tests across several test directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: security-sensitive token handling plus unverified resume and checkpoint semantics",
+    "Borderline 20/21: not bumped because Technical Risk is L (not XL) and the MCP auth path covers a large part of the shape"
+  ],
+  "split_recommendation": null
+}

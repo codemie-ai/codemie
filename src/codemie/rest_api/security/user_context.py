@@ -25,7 +25,7 @@ downstream components (like MCP toolkit service) for placeholder resolution
 in headers and other configuration.
 """
 
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 
 from codemie.rest_api.security.user import User
 
@@ -115,6 +115,33 @@ def clear_current_auth_token() -> None:
     automatically handles context isolation between requests.
     """
     _current_auth_token.set(None)
+
+
+_recovered_run: ContextVar[bool | None] = ContextVar('recovered_run', default=None)
+
+
+def set_recovered_run(value: bool) -> Token | None:
+    """Mark the ROOT run on this context as restarted (or not) by automatic recovery.
+
+    Return the token for reset_recovered_run. Return None when a root already set the flag on this context: a
+    sub-workflow child runs on its parent's thread and context, so it keeps the root's value and owns no reset.
+
+    Rule for new code: a ContextVar does not follow work into a new thread. Run every new hop into a worker thread
+    inside a copy of the caller's context (`contextvars.copy_context().run`), or the flag and the user token are lost.
+    """
+    if _recovered_run.get() is not None:
+        return None
+    return _recovered_run.set(value)
+
+
+def reset_recovered_run(token: Token | None) -> None:
+    if token is not None:
+        _recovered_run.reset(token)
+
+
+def is_recovered_run() -> bool:
+    """True when the run on this context was restarted by automatic recovery (a sub-workflow child sees its root)."""
+    return bool(_recovered_run.get())
 
 
 def set_current_client_access_token(token: str | None) -> None:

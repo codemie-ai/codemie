@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "In repo codemie: column-scoped mark_execution_in_progress with generation check, registry slot reserve/release through the port, start of local resume, and codemie-enterprise version pin bump.",
+  "generated": "2026-11-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components in codemie: WorkflowExecutionService column-scoped status write, backend port adapter (reserve/release, retry-policy values), resume_locally start, and the pyproject pin. Several depend on contracts of earlier tasks that are not in code yet." },
+    { "dimension": "technical_risk", "reason": "No exact precedent: existing status writes are full-row merge under RLock; a column-scoped write with a generation check (RECOVERING to IN_PROGRESS, no-op otherwise) is new and concurrency-sensitive. Slot reserve/release must be paired on every failure path. The crash window between claim and status write is an open gap (stuck execution). Closest pattern does not cover this defensive pattern." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at L: concurrency and generation-guarded write with no exact precedent, and edge cases (stale generation, aborted, crash window) need parameterized tests",
+    "Dependencies: cross-repo pin of codemie-enterprise requires the enterprise release first (coupling 4)"
+  ],
+  "split_recommendation": null
+}

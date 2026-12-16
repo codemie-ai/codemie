@@ -1,0 +1,194 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User delegated routine gates; full profile, all lenses ran, 0 findings, confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User delegated routine gates; full profile, all lenses ran, 0 findings, confidence high"
+    }
+  ],
+  "reviewed_head": "01d0664393e600cabea3c9cfc622825ffc50c96e",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; every candidate was checked against source and none survived. 17 candidates dismissed (unreachable reserve paths with no caller, inline sub-workflow children share the parent context, plain-method run scope, by-design no-expiry/per-process limit per spec, gate-covered style); 0 deferred. AC15: Poetry 2.4.0 lock confirmed in poetry.lock header; the MR-description note (!84 origin, temporary pin) is owned by MR creation.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Registry singleton with run/reserve/release/count/is_live/has_capacity under one lock; memory only",
+      "status": "pass",
+      "notes": "execution_registry.py matches the interface; no I/O"
+    },
+    {
+      "kind": "spec",
+      "item": "registry.run(execution_id) wraps the whole _execute_workflow_stream body",
+      "status": "pass",
+      "notes": "workflow.py:977 first statement; stream() and stream_to_client() both reach it"
+    },
+    {
+      "kind": "spec",
+      "item": "ContextVar nesting marker; exit removes entry then resets token, each in own try",
+      "status": "pass",
+      "notes": "nested try/finally in run()"
+    },
+    {
+      "kind": "spec",
+      "item": "Flag helper enables registry and warns on WORKERS>1, called before start_workflow_recovery",
+      "status": "pass",
+      "notes": "bridge.py enable_execution_registry"
+    },
+    {
+      "kind": "spec",
+      "item": "Operations note next to WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD",
+      "status": "pass",
+      "notes": "config.py comment present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: each launch kind counts 1 and id is live while it runs",
+      "status": "pass",
+      "notes": "test_stream_counts_run, test_stream_to_client_counts_run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: unread streaming response creates no entry",
+      "status": "pass",
+      "notes": "test_unread_streaming_response_no_entry"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: second run of a live id counts 2",
+      "status": "pass",
+      "notes": "RunHandle eq=False; test_duplicate_id_counts_twice"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: sub-workflow child adds no entry",
+      "status": "pass",
+      "notes": "children run inline in parent context; test_sub_workflow_child_not_counted"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: entry removed on every exit path; reused thread counted after set-up failure",
+      "status": "pass",
+      "notes": "test_entry_removed_on_error_and_interrupt, test_setup_failure_releases_and_thread_reusable"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: 50 concurrent runs end at count 0, bounded [0,50]",
+      "status": "pass",
+      "notes": "test_concurrent_50_runs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: lookup live / not live after end / unknown id",
+      "status": "pass",
+      "notes": "test_run_counts_and_is_live"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: port is_execution_live returns bool, does not raise; backend port only",
+      "status": "pass",
+      "notes": "port.py; test_is_execution_live"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: has_local_capacity is count < limit read per call; other stubs still raise",
+      "status": "pass",
+      "notes": "port.py; test_has_local_capacity_count_below_limit, test_is_draining_still_raises"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: reserve/convert/release semantics, race one winner, duplicate refused",
+      "status": "pass",
+      "notes": "reserve/release identity check; reserve tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: one warning when flag on and WORKERS > 1; none otherwise",
+      "status": "pass",
+      "notes": "test_workers_warning_once, test_no_warning_single_worker_or_flag_off"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: registry writes nothing to Redis; heartbeat has no capacity field",
+      "status": "pass",
+      "notes": "no I/O in registry"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: flag off - no entry, count 0, no Redis writes, no new log line",
+      "status": "pass",
+      "notes": "test_flag_off_no_entry, test_disabled_run_is_noop"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: no lease renewal, claim, Redis write, watchdog or thread stop in the diff",
+      "status": "pass",
+      "notes": "heartbeat tests relaxed for extra package lease-store client"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: test_port updated; pin EPMCDME-16758 locked with Poetry 2.4.0; MR description states !84 origin and temporary pin",
+      "status": "pending-stage-7",
+      "notes": "test_port and pin done; poetry.lock header shows Poetry 2.4.0; MR description text is written at MR creation"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: bridge start failure leaves registry enabled",
+      "status": "pass",
+      "notes": "test_attach_enables_registry_even_if_start_fails"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no reserve caller, no is_draining, no metrics, no enterprise change",
+      "status": "pass",
+      "notes": "none present in diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 5 commit subjects in 8a4f169..HEAD match the git-workflow.md format EPMCDME-####: Description (ticket EPMCDME-16735, colon, capitalised sentence)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "code-quality.md checked: new concern placed in its own module src/codemie/workflows/execution_registry.py (Module Cohesion) and only wired into the 1351-line workflow.py via a with-block; new source and test files carry the Apache 2.0 header; new module has from __future__ import annotations, X | None unions, parameterized dict generics and typed public methods; small typed additions in port.py, bridge.py and config.py; Ruff conformance not executed (no linters run by this agent)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security-patterns.md checked: no auth code touched, no secrets hardcoded or logged (bridge.py warning logs only config names), no external input parsed; registry is in-memory with no I/O. pyproject.toml pins codemie-enterprise to a git branch rather than a published version, which no repo guide forbids, so it is not recorded as a violation"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran; every candidate was checked against source and none survived. 17 candidates dismissed (unreachable reserve paths with no caller, inline sub-workflow children share the parent context, plain-method run scope, by-design no-expiry/per-process limit per spec, gate-covered style); 0 deferred. AC15: Poetry 2.4.0 lock confirmed in poetry.lock header; the MR-description note (!84 origin, temporary pin) is owned by MR creation.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

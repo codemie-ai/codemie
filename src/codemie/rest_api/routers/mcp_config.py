@@ -153,13 +153,13 @@ def get_mcp_config(
     description="List all MCP server configurations with filtering and pagination",
 )
 def list_mcp_configs(  # noqa: PLR0913 - FastAPI query parameters of the list endpoint
-    user: User = Depends(authenticate),
-    page: int = Query(0, ge=0, description="Page number (0-indexed)"),
-    per_page: int = Query(20, ge=1, le=100, description="Items per page (max 100)"),
-    category: Optional[str] = Query(None, description="Filter by category"),
-    search: Optional[str] = Query(None, description="Search in name and description"),
-    is_public: Optional[bool] = Query(None, description="Filter by public/private status"),
-    active_only: bool = Query(True, description="Only return active configurations"),
+    user: Annotated[User, Depends(authenticate)],
+    page: Annotated[int, Query(ge=0, description="Page number (0-indexed)")] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100, description="Items per page (max 100)")] = 20,
+    category: Annotated[Optional[str], Query(description="Filter by category")] = None,
+    search: Annotated[Optional[str], Query(description="Search in name and description")] = None,
+    is_public: Annotated[Optional[bool], Query(description="Filter by public/private status")] = None,
+    active_only: Annotated[bool, Query(description="Only return active configurations")] = True,
     sort_by: Annotated[MCPConfigSortBy | None, Query(description="Sort key; name is the only one")] = None,
     sort_order: Annotated[Literal["asc", "desc"], Query(description="Sort direction; ignored without sort_by")] = "asc",
     sort_by_usage: Annotated[

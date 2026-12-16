@@ -1,0 +1,708 @@
+diff --git a/src/codemie/core/exceptions.py b/src/codemie/core/exceptions.py
+index c3336879f4..6240138b39 100644
+--- a/src/codemie/core/exceptions.py
++++ b/src/codemie/core/exceptions.py
+@@ -127,6 +127,22 @@ class InterruptedException(Exception):
+         super().__init__(message)
+ 
+ 
++class OwnershipLostError(Exception):
++    """A guarded execution write was refused: another owner holds a newer recovery generation.
++
++    Deliberately not a ``StaleDataError``: the row still exists, and the writer must stop, not retry.
++    """
++
++    RETRYABLE = False
++
++    def __init__(self, execution_id: str, expected_generation: int | None) -> None:
++        self.execution_id = execution_id
++        self.expected_generation = expected_generation
++        super().__init__(
++            f"Workflow execution {execution_id} is no longer owned by recovery generation {expected_generation}"
++        )
++
++
+ class MCPAuthenticationRequiredException(Exception):
+     """Raised when an MCP server requires user authentication before tools can be used.
+ 
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 357859fe10..9a00e2ff36 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -17,6 +17,7 @@ from enum import Enum
+ from typing import Any, List, Optional
+ 
+ from codemie.core.ability import Ability, Action, Owned
++from codemie.core.exceptions import OwnershipLostError
+ from codemie.core.models import FileNamesCountValidatorMixin, RunAttributesValidatorMixin, TokensUsage, UserEntity
+ from codemie.core.run_attributes import RUN_ATTRIBUTES_RESPONSE_DESC, WORKFLOW_RUN_ATTRIBUTES_REQUEST_DESC
+ from codemie.rest_api.models.base import BaseModelWithSQLSupport, CommonBaseModel, PydanticListType, PydanticType
+@@ -25,7 +26,7 @@ from codemie.rest_api.models.standard import PostResponse
+ from codemie.rest_api.security.user import User
+ from codemie.clients.postgres import get_session
+ from pydantic import BaseModel, Field, field_validator
+-from sqlalchemy import inspect, update as sql_update
++from sqlalchemy import inspect, or_, update as sql_update
+ from sqlalchemy.dialects.postgresql import JSONB
+ from sqlalchemy.orm.attributes import set_committed_value
+ from sqlalchemy.orm.exc import StaleDataError
+@@ -33,6 +34,9 @@ from sqlmodel import Column
+ from sqlmodel import Field as SQLField
+ from sqlmodel import Index, Session, select, text
+ 
++# Columns that ordinary full-row writes never touch: each has its own dedicated writer.
++_DEDICATED_COLUMNS = frozenset({"checkpoints", "recovery_generation"})
++
+ 
+ class WorkflowExecutionStatusEnum(str, Enum):
+     IN_PROGRESS = "In Progress"
+@@ -184,46 +188,110 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+     conversation_id: Optional[str] = SQLField(default=None, index=True)
+     parent_execution_id: Optional[str] = SQLField(default=None, index=True)
+     active_sub_execution_id: Optional[str] = SQLField(default=None, index=True)
++    recovery_generation: Optional[int] = SQLField(default=None, nullable=True)
+     # Custom PostgreSQL indexes
+     __table_args__ = (Index('ix_workflow_executions_created_by_user_id', text("(created_by->>'user_id')")),)
+ 
+     def save(self, refresh: bool = False, validate: bool = True) -> PostResponse:
+-        # Inserts retain their checkpoint values; ordinary writes of existing
++        # Inserts retain their dedicated column values; ordinary writes of existing
+         # executions must never include a stale or deliberately reassigned one.
+         if not inspect(self).transient:
+-            set_committed_value(self, "checkpoints", self.checkpoints)
++            for column in _DEDICATED_COLUMNS:
++                set_committed_value(self, column, getattr(self, column))
+         return super().save(refresh=refresh, validate=validate)
+ 
+     def update(self, refresh: bool = False, validate: bool = True, touch_timestamp: bool = True) -> PostResponse:
++        self._execute_write(self._update_values(validate, touch_timestamp), guarded=False)
++        return PostResponse(id=self.id)
++
++    def write_checkpoints(self) -> None:
++        """Persist only checkpoints, without changing unrelated execution fields."""
++        self._execute_write({"checkpoints": self.checkpoints}, guarded=False)
++
++    def update_guarded(
++        self,
++        *,
++        expected_generation: int | None,
++        clear_generation: bool = False,
++        refresh: bool = False,
++        validate: bool = True,
++        touch_timestamp: bool = True,
++    ) -> PostResponse:
++        """Like ``update``, refused with ``OwnershipLostError`` when the row holds another recovery generation.
++
++        ``expected_generation`` comes from the caller, never from ``self.recovery_generation``.
++        ``clear_generation`` also sets the column to null, which leaves the row unmanaged.
++        """
++        values = self._update_values(validate, touch_timestamp)
++        if clear_generation:
++            values["recovery_generation"] = None
++        self._execute_write(values, guarded=True, expected_generation=expected_generation)
++        return PostResponse(id=self.id)
++
++    def write_checkpoints_guarded(self, *, expected_generation: int | None) -> None:
++        """Like ``write_checkpoints``, refused with ``OwnershipLostError`` for a stale recovery generation."""
++        self._execute_write({"checkpoints": self.checkpoints}, guarded=True, expected_generation=expected_generation)
++
++    def _update_values(self, validate: bool, touch_timestamp: bool) -> dict[str, Any]:
+         if touch_timestamp:
+             self.update_date = datetime.now()
+         if validate:
+             validation_message = self.validate_fields()
+             if validation_message:
+                 raise ValueError(validation_message)
+-
+-        values = {
+-            column.key: getattr(self, column.key)
+-            for column in self.__table__.columns
+-            if column.key not in {"id", "checkpoints"}
++        excluded = {"id"} | _DEDICATED_COLUMNS
++        return {
++            column.key: getattr(self, column.key) for column in self.__table__.columns if column.key not in excluded
+         }
++
++    def _execute_write(self, values: dict[str, Any], *, guarded: bool, expected_generation: int | None = None) -> None:
++        """Run the single UPDATE behind every execution write.
++
++        A guarded write adds the generation condition only when workflow recovery is enabled. A null
++        row stays writable for every writer, so rows written before recovery keep today's behaviour.
++        """
++        model = type(self)
++        statement = sql_update(model).where(model.id == self.id).values(**values)
++        if guarded:
++            from codemie.enterprise.workflow_recovery import is_workflow_recovery_enabled
++
++            if is_workflow_recovery_enabled():
++                column = model.recovery_generation
++                statement = statement.where(or_(column.is_(None), column == expected_generation))
+         with get_session(self.get_engine()) as session:
+-            result = session.execute(sql_update(type(self)).where(type(self).id == self.id).values(**values))
++            result = session.execute(statement)
+             if result.rowcount == 0:
++                if guarded:
++                    self._raise_refused_or_deleted(session, self.id, expected_generation)
+                 raise StaleDataError(f"Record {self.id} has been deleted")
+             session.commit()
+-        return PostResponse(id=self.id)
+ 
+-    def write_checkpoints(self) -> None:
+-        """Persist only checkpoints, without changing unrelated execution fields."""
+-        with get_session(self.get_engine()) as session:
+-            result = session.execute(
+-                sql_update(type(self)).where(type(self).id == self.id).values(checkpoints=self.checkpoints)
+-            )
++    @classmethod
++    def set_recovery_generation(cls, id: str, expected_previous: int | None, generation: int | None) -> None:
++        """Compare-and-set the recovery generation; both values come from the caller.
++
++        The recovery flag does not apply. Only the generation column is written, and only
++        when the row still holds ``expected_previous`` (null matches null only).
++        """
++        column = cls.recovery_generation
++        statement = (
++            sql_update(cls)
++            .where(cls.id == id, column.is_not_distinct_from(expected_previous))
++            .values(recovery_generation=generation)
++        )
++        with get_session(cls.get_engine()) as session:
++            result = session.execute(statement)
+             if result.rowcount == 0:
+-                raise StaleDataError(f"Record {self.id} has been deleted")
++                cls._raise_refused_or_deleted(session, id, expected_previous)
+             session.commit()
+ 
++    @classmethod
++    def _raise_refused_or_deleted(cls, session: Session, execution_id: str, expected: int | None) -> None:
++        """After a refused UPDATE: a present row lost ownership, a missing row was deleted."""
++        if session.execute(select(cls.id).where(cls.id == execution_id)).first() is not None:
++            raise OwnershipLostError(execution_id, expected)
++        raise StaleDataError(f"Record {execution_id} has been deleted")
++
+     @classmethod
+     def get_by_workflow_id(cls, workflow_id: str, user: Optional[User] = None):
+         entries = cls.get_all_by_fields({"workflow_id": workflow_id})
+diff --git a/src/codemie/rest_api/routers/workflow_executions.py b/src/codemie/rest_api/routers/workflow_executions.py
+index 45fb6007bf..46a20843ac 100644
+--- a/src/codemie/rest_api/routers/workflow_executions.py
++++ b/src/codemie/rest_api/routers/workflow_executions.py
+@@ -18,6 +18,7 @@ from typing import Annotated, Dict, List, NoReturn, Optional
+ 
+ from elasticsearch import NotFoundError
+ from fastapi import APIRouter, Query, status, Depends, BackgroundTasks, Body, Request
++from fastapi.encoders import jsonable_encoder
+ 
+ from starlette.responses import StreamingResponse
+ 
+@@ -340,7 +341,7 @@ def create_workflow_execution(
+         stream = getattr(workflow, "stream")
+         background_tasks.add_task(stream)
+ 
+-        return execution
++        return jsonable_encoder(execution, exclude={"recovery_generation"})
+     except Exception as e:
+         raise ExtendedHTTPException(
+             code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+diff --git a/src/external/alembic/versions/c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py b/src/external/alembic/versions/c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py
+new file mode 100644
+index 0000000000..27aee549c2
+--- /dev/null
++++ b/src/external/alembic/versions/c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py
+@@ -0,0 +1,41 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Add workflow_executions.recovery_generation.
++
++Revision ID: c7d2e9a4b1f6
++Revises: f0a1b2c3d4e5
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++from alembic import op
++
++revision: str = "c7d2e9a4b1f6"
++down_revision: Union[str, None] = "f0a1b2c3d4e5"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++_LOCK_TIMEOUT = "10s"
++
++
++def upgrade() -> None:
++    # A nullable column without a default is a catalog-only change; fail fast instead of queueing behind writers.
++    op.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'")
++    op.add_column("workflow_executions", sa.Column("recovery_generation", sa.Integer(), nullable=True))
++
++
++def downgrade() -> None:
++    op.drop_column("workflow_executions", "recovery_generation")
+diff --git a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+new file mode 100644
+index 0000000000..fe3271bf1a
+--- /dev/null
++++ b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+@@ -0,0 +1,393 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Recovery generation column and the write guard on workflow executions.
++
++The PostgreSQL tests use the opt-in pg_engine fixture and skip without TEST_LOCAL_PG_URL.
++"""
++
++import threading
++import time
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import contextmanager
++from unittest.mock import MagicMock, patch
++from uuid import uuid4
++
++import pytest
++from sqlalchemy import event, text
++from sqlalchemy.dialects import postgresql
++from sqlalchemy.orm.exc import StaleDataError
++from sqlmodel import Session
++
++from codemie.core.exceptions import OwnershipLostError
++from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionCheckpoint, WorkflowExecutionStatusEnum
++from codemie.core.workflow_models.workflow_models import WorkflowRetryPolicy
++from tests.codemie.workflows.test_checkpoint_postgres_concurrency import pg_engine  # noqa: F401
++
++MODULE = "codemie.core.workflow_models.workflow_execution"
++
++
++def make_execution():
++    execution = WorkflowExecution(
++        workflow_id="workflow",
++        execution_id=uuid4().hex,
++        overall_status=WorkflowExecutionStatusEnum.IN_PROGRESS,
++        checkpoints=[WorkflowExecutionCheckpoint(timestamp="old", data="old", metadata="old")],
++    )
++    execution.save()
++    return execution
++
++
++def set_generation_raw(engine, execution_id, value):
++    with engine.begin() as connection:
++        connection.execute(
++            text("UPDATE workflow_executions SET recovery_generation = :value WHERE id = :id"),
++            {"value": value, "id": execution_id},
++        )
++
++
++def read_row(engine, execution_id):
++    with engine.connect() as connection:
++        return (
++            connection.execute(
++                text("SELECT recovery_generation, overall_status, output FROM workflow_executions WHERE id = :id"),
++                {"id": execution_id},
++            )
++            .mappings()
++            .one()
++        )
++
++
++def stale_copy(execution):
++    with Session(WorkflowExecution.get_engine()) as session:
++        copy = session.get(WorkflowExecution, execution.id)
++        session.expunge(copy)
++    return copy
++
++
++def compiled_set_columns(statement):
++    compiled = statement.compile(dialect=postgresql.dialect())
++    set_clause = str(compiled).split(" SET ", 1)[1].split(" WHERE ", 1)[0]
++    return {part.split("=", 1)[0].strip() for part in set_clause.split(", ")}
++
++
++@contextmanager
++def captured_statements():
++    statements = []
++    session = MagicMock()
++
++    def execute(statement):
++        statements.append(statement)
++        return MagicMock(rowcount=1)
++
++    session.execute.side_effect = execute
++
++    @contextmanager
++    def fake_session(_engine):
++        yield session
++
++    with (
++        patch(f"{MODULE}.get_session", fake_session),
++        patch.object(WorkflowExecution, "get_engine", classmethod(lambda cls: None)),
++    ):
++        yield statements
++
++
++# --- Task 1: column and dedicated columns -------------------------------------------------------
++
++
++def test_update_set_excludes_dedicated_columns():
++    execution = WorkflowExecution(id="exec-1", workflow_id="workflow", execution_id="e", recovery_generation=3)
++    with captured_statements() as statements:
++        execution.update(validate=False)
++    assert len(statements) == 1
++    columns = compiled_set_columns(statements[0])
++    assert "recovery_generation" not in columns
++    assert "checkpoints" not in columns
++    assert "id" not in columns
++    assert "overall_status" in columns
++
++
++def test_insert_writes_null_generation(pg_engine):  # noqa: F811
++    execution = make_execution()
++    assert read_row(pg_engine, execution.id)["recovery_generation"] is None
++
++
++def test_update_does_not_write_recovery_generation(pg_engine):  # noqa: F811
++    execution = make_execution()
++    set_generation_raw(pg_engine, execution.id, 7)
++    copy = stale_copy(execution)
++    copy.recovery_generation = 99
++    copy.output = "changed"
++    copy.update()
++    row = read_row(pg_engine, execution.id)
++    assert row["recovery_generation"] == 7
++    assert row["output"] == "changed"
++
++
++def test_save_existing_does_not_write_recovery_generation(pg_engine):  # noqa: F811
++    execution = make_execution()
++    set_generation_raw(pg_engine, execution.id, 7)
++    copy = stale_copy(execution)
++    copy.recovery_generation = 99
++    copy.output = "changed"
++    copy.save()
++    row = read_row(pg_engine, execution.id)
++    assert row["recovery_generation"] == 7
++    assert row["output"] == "changed"
++
++
++# --- Task 2: guarded writes ---------------------------------------------------------------------
++
++FLAG = "codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled"
++
++
++@pytest.fixture
++def flag_on():
++    with patch(FLAG, return_value=True):
++        yield
++
++
++@pytest.fixture
++def flag_off():
++    with patch(FLAG, return_value=False):
++        yield
++
++
++def managed_execution(engine, generation):
++    execution = make_execution()
++    set_generation_raw(engine, execution.id, generation)
++    return stale_copy(execution)
++
++
++def capture_updates(engine):
++    updates = []
++
++    @event.listens_for(engine, "before_cursor_execute")
++    def capture(conn, cursor, statement, parameters, context, executemany):
++        if statement.lstrip().upper().startswith("UPDATE WORKFLOW_EXECUTIONS"):
++            updates.append(statement)
++
++    return updates
++
++
++def set_columns(statement):
++    set_clause = statement.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
++    return {part.split("=", 1)[0].strip() for part in set_clause.split(", ")}
++
++
++def where_clause(statement):
++    return statement.split(" WHERE ", 1)[1]
++
++
++def test_current_generation_accepted(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    copy.output = "new"
++    copy.update_guarded(expected_generation=5)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] == "new"
++    assert row["recovery_generation"] == 5
++
++
++def test_stale_generation_rejected(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    copy.output = "stale"
++    copy.overall_status = WorkflowExecutionStatusEnum.FAILED
++    with pytest.raises(OwnershipLostError) as raised:
++        copy.update_guarded(expected_generation=4)
++    assert not isinstance(raised.value, StaleDataError)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] is None
++    assert row["overall_status"] == WorkflowExecutionStatusEnum.IN_PROGRESS.name
++    assert row["recovery_generation"] == 5
++
++
++def test_deleted_row_raises_stale_data_error(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    with pg_engine.begin() as connection:
++        connection.execute(text("DELETE FROM workflow_executions WHERE id = :id"), {"id": copy.id})
++    with pytest.raises(StaleDataError):
++        copy.update_guarded(expected_generation=5)
++    with pytest.raises(StaleDataError):
++        copy.write_checkpoints_guarded(expected_generation=5)
++
++
++def test_copy_equal_to_row_with_n_minus_1_rejected(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    assert copy.recovery_generation == 5
++    copy.output = "stale"
++    with pytest.raises(OwnershipLostError):
++        copy.update_guarded(expected_generation=4)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] is None
++    assert row["recovery_generation"] == 5
++
++
++def test_none_expected_rejected_on_managed_row(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    copy.output = "stale"
++    with pytest.raises(OwnershipLostError):
++        copy.update_guarded(expected_generation=None)
++    assert read_row(pg_engine, copy.id)["output"] is None
++
++
++def test_null_row_accepted_flag_on(pg_engine, flag_on):  # noqa: F811
++    copy = stale_copy(make_execution())
++    copy.output = "new"
++    copy.update_guarded(expected_generation=3)
++    copy.output = "newer"
++    copy.update_guarded(expected_generation=None)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] == "newer"
++    assert row["recovery_generation"] is None
++
++
++@pytest.mark.parametrize("flag", [True, False], ids=["flag_on", "flag_off"])
++def test_clear_with_status_unmanages(pg_engine, flag):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    with patch(FLAG, return_value=flag):
++        copy.overall_status = WorkflowExecutionStatusEnum.SUCCEEDED
++        copy.update_guarded(expected_generation=5, clear_generation=True)
++        row = read_row(pg_engine, copy.id)
++        assert row["recovery_generation"] is None
++        assert row["overall_status"] == WorkflowExecutionStatusEnum.SUCCEEDED.name
++    with patch(FLAG, return_value=True):
++        copy.output = "later"
++        copy.update_guarded(expected_generation=42)
++    assert read_row(pg_engine, copy.id)["output"] == "later"
++
++
++def test_flag_off_where_has_no_generation_condition(pg_engine, flag_off):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    updates = capture_updates(pg_engine)
++    copy.update()
++    copy.update_guarded(expected_generation=4)
++    copy.update_guarded(expected_generation=4, clear_generation=True)
++    assert len(updates) == 3
++    plain, guarded, cleared = updates
++    assert "recovery_generation" not in where_clause(guarded)
++    assert where_clause(guarded) == where_clause(plain)
++    assert set_columns(guarded) == set_columns(plain)
++    assert set_columns(cleared) == set_columns(plain) | {"recovery_generation"}
++    assert read_row(pg_engine, copy.id)["recovery_generation"] is None
++
++
++def test_flag_on_where_has_generation_condition(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    updates = capture_updates(pg_engine)
++    copy.update_guarded(expected_generation=5)
++    assert "recovery_generation" in where_clause(updates[0])
++    assert "recovery_generation" not in set_columns(updates[0])
++
++
++def test_checkpoints_guarded_stale_rejected(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    copy.checkpoints = [WorkflowExecutionCheckpoint(timestamp="new", data="new", metadata="new")]
++    with pytest.raises(OwnershipLostError):
++        copy.write_checkpoints_guarded(expected_generation=4)
++    with Session(pg_engine) as session:
++        assert session.get(WorkflowExecution, copy.id).checkpoints[0].data == "old"
++    copy.write_checkpoints_guarded(expected_generation=5)
++    with Session(pg_engine) as session:
++        assert session.get(WorkflowExecution, copy.id).checkpoints[0].data == "new"
++
++
++def test_retry_policy_skips_ownership_lost():
++    assert WorkflowRetryPolicy.custom_retry_on(OwnershipLostError("x", 1)) is False
++
++
++def test_ownership_lost_is_not_stale_data_error():
++    assert not issubclass(OwnershipLostError, StaleDataError)
++    assert OwnershipLostError.RETRYABLE is False
++
++
++def test_race_two_sessions(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 1)
++    copy.output = "stale"
++    barrier = threading.Barrier(2)
++    with pg_engine.connect() as connection_b:
++        transaction_b = connection_b.begin()
++        connection_b.execute(
++            text("UPDATE workflow_executions SET recovery_generation = 2 WHERE id = :id"), {"id": copy.id}
++        )
++
++        def writer_a():
++            barrier.wait()
++            copy.update_guarded(expected_generation=1)
++
++        with ThreadPoolExecutor(max_workers=1) as pool:
++            future = pool.submit(writer_a)
++            barrier.wait()
++            time.sleep(0.5)
++            assert not future.done(), "writer A must block on B's row lock"
++            transaction_b.commit()
++            with pytest.raises(OwnershipLostError):
++                future.result(timeout=10)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] is None
++    assert row["recovery_generation"] == 2
++
++
++# --- Task 3: set_recovery_generation compare-and-set ------------------------------------------
++
++
++def test_set_from_null(pg_engine):  # noqa: F811
++    execution = make_execution()
++    WorkflowExecution.set_recovery_generation(execution.id, None, 1)
++    assert read_row(pg_engine, execution.id)["recovery_generation"] == 1
++
++
++def test_set_then_new_accepted_old_rejected(pg_engine, flag_on):  # noqa: F811
++    copy = managed_execution(pg_engine, 3)
++    WorkflowExecution.set_recovery_generation(copy.id, 3, 4)
++    copy.output = "new owner"
++    copy.update_guarded(expected_generation=4)
++    copy.output = "old owner"
++    with pytest.raises(OwnershipLostError):
++        copy.update_guarded(expected_generation=3)
++    row = read_row(pg_engine, copy.id)
++    assert row["output"] == "new owner"
++    assert row["recovery_generation"] == 4
++
++
++def test_set_stale_previous_rejected(pg_engine):  # noqa: F811
++    copy = managed_execution(pg_engine, 5)
++    with pytest.raises(OwnershipLostError):
++        WorkflowExecution.set_recovery_generation(copy.id, 4, 5)
++    assert read_row(pg_engine, copy.id)["recovery_generation"] == 5
++
++
++def test_set_on_cleared_row_rejected(pg_engine):  # noqa: F811
++    copy = managed_execution(pg_engine, 3)
++    set_generation_raw(pg_engine, copy.id, None)
++    with pytest.raises(OwnershipLostError):
++        WorkflowExecution.set_recovery_generation(copy.id, 3, 4)
++    assert read_row(pg_engine, copy.id)["recovery_generation"] is None
++
++
++def test_set_deleted_row_raises_stale_data_error(pg_engine):  # noqa: F811
++    copy = managed_execution(pg_engine, 3)
++    with pg_engine.begin() as connection:
++        connection.execute(text("DELETE FROM workflow_executions WHERE id = :id"), {"id": copy.id})
++    with pytest.raises(StaleDataError) as raised:
++        WorkflowExecution.set_recovery_generation(copy.id, 3, 4)
++    assert not isinstance(raised.value, OwnershipLostError)
++
++
++def test_set_writes_only_generation(pg_engine):  # noqa: F811
++    execution = make_execution()
++    updates = capture_updates(pg_engine)
++    WorkflowExecution.set_recovery_generation(execution.id, None, 1)
++    assert len(updates) == 1
++    assert set_columns(updates[0]) == {"recovery_generation"}
+diff --git a/tests/codemie/rest_api/routers/test_workflow_executions.py b/tests/codemie/rest_api/routers/test_workflow_executions.py
+index 32c62be81a..c4e14e006c 100644
+--- a/tests/codemie/rest_api/routers/test_workflow_executions.py
++++ b/tests/codemie/rest_api/routers/test_workflow_executions.py
+@@ -20,6 +20,7 @@ from typing import Dict
+ import pytest
+ from bs4 import BeautifulSoup
+ from fastapi import status, BackgroundTasks
++from fastapi.encoders import jsonable_encoder
+ from fastapi.testclient import TestClient
+ from httpx import AsyncClient, ASGITransport, Response
+ from unittest.mock import AsyncMock, patch, MagicMock
+@@ -137,6 +138,43 @@ async def test_create_workflow_execution_success(
+     assert response.json()["execution_id"] == WORKFLOW_EXECUTION.execution_id
+ 
+ 
++@pytest.mark.usefixtures(
++    "mock_request_summary_manager",
++    "mock_workflow_executor",
++    "mock_background_tasks",
++    "mock_validate_remote_entities",
++)
++@pytest.mark.asyncio
++async def test_create_execution_body_hides_recovery_generation(
++    mock_workflow_service: MagicMock,
++    mock_authentication: MagicMock,
++    mock_ability: MagicMock,
++    request_headers: dict,
++) -> None:
++    execution = WorkflowExecution(
++        workflow_id=WORKFLOW_ID,
++        execution_id=EXECUTION_ID,
++        name=WORKFLOW_NAME,
++        date=datetime.datetime(2026, 11, 12, 10, 0, 0),
++        recovery_generation=7,
++    )
++    mock_workflow_service.return_value.create_workflow_execution.return_value = execution
++    mock_ability.can.return_value = True
++    mock_authentication.authenticate.return_value = USER
++    request = CreateWorkflowExecutionRequest(user_input="input_data")
++
++    transport = ASGITransport(app=app)
++    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
++        response = await ac.post(WORKFLOW_EXECUTIONS_URL, json=request.model_dump(), headers=request_headers)
++
++    assert response.status_code == 200
++    body = response.json()
++    assert "recovery_generation" not in body
++    expected = jsonable_encoder(execution)
++    expected.pop("recovery_generation")
++    assert body == expected
++
++
+ @pytest.mark.usefixtures(
+     "mock_request_summary_manager",
+     "mock_workflow_executor",

@@ -32,6 +32,7 @@ from codemie.rest_api.core_gating import log_core_gating as _log_core_gating, sc
 from codemie.configs.customer_config import customer_config as _customer_config
 from codemie.clients.elasticsearch import ElasticSearchClient
 from codemie.configs.config import ENV_LOCAL, retrieval_available
+from codemie.enterprise.workflow_recovery_service.bridge import attach_workflow_recovery, detach_workflow_recovery
 from codemie.enterprise.observability import get_observability_provider
 from codemie.enterprise.litellm import (
     close_llm_proxy_client,
@@ -1204,6 +1205,8 @@ async def _shutdown_services(app: FastAPI, tasks: list):  # noqa: PLR0915  # one
         except Exception as e:
             logger.error(f"Error shutting down plugin service: {e}", exc_info=True)
 
+    await detach_workflow_recovery(app)
+
     _stop_scheduler(app, 'conversation_analysis_scheduler', 'Conversation analysis scheduler')
     _stop_scheduler(app, 'budget_reset_scheduler', 'Budget reset scheduler')
     _stop_scheduler(app, 'spend_uploader_scheduler', 'Spend uploader scheduler')
@@ -1371,6 +1374,9 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
 
     # Load dynamic configuration before anything reads a feature flag
     await _warm_customer_config()
+
+    # Read the recovery flag once, right after the customer config is warm (a flag change needs a restart)
+    await attach_workflow_recovery(app)
 
     # Initialize optional features
     _initialize_optional_features()

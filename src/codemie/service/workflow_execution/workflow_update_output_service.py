@@ -17,7 +17,11 @@ from codemie.core.workflow_models import (
     WorkflowExecutionState,
     WorkflowExecutionStateThought,
     WorkflowExecution,
+    WorkflowExecutionStatusEnum,
 )
+from codemie.core.exceptions import ExtendedHTTPException
+from fastapi import status
+from codemie.service.workflow_execution.workflow_execution_guards import validate_execution_workflow
 from codemie.service.workflow_service import WorkflowService
 from codemie.configs import logger
 
@@ -26,17 +30,59 @@ class WorkflowUpdateOutputService:
     """Update the output of the last state of a workflow execution"""
 
     @classmethod
-    def run(cls, execution_id: str, state_id: str, new_output: str):
-        cls(execution_id, state_id, new_output).execute()
+    def run(cls, workflow_id: str, execution_id: str, state_id: str, new_output: str):
+        cls(workflow_id, execution_id, state_id, new_output).execute()
 
-    def __init__(self, execution_id: str, state_id: str, new_output: str):
+    def __init__(self, workflow_id: str, execution_id: str, state_id: str, new_output: str):
+        self.workflow_id = workflow_id
         self.execution_id = execution_id
         self.state_id = state_id
         self.new_output = new_output
 
     def execute(self):
         """Update the state, root thought and checkpoint output"""
-        self._update_state()
+        try:
+            workflow = WorkflowService().get_workflow(self.workflow_id)
+        except KeyError:
+            workflow = None
+        if not workflow:
+            raise ExtendedHTTPException(
+                code=status.HTTP_404_NOT_FOUND,
+                message="Workflow Not Found",
+                details="The specified workflow was not found.",
+                help="Please ensure that the workflow exists and try again. If the issue persists, contact support.",
+            )
+
+        execution = WorkflowService.find_workflow_execution_by_id(self.execution_id)
+        validate_execution_workflow(execution, self.execution_id, self.workflow_id)
+        try:
+            state = WorkflowExecutionState.get_by_id(self.state_id)
+        except KeyError:
+            state = None
+        if not state:
+            raise ExtendedHTTPException(
+                code=status.HTTP_404_NOT_FOUND,
+                message="State Not Found",
+                details=f"The specified state {self.state_id} was not found.",
+                help="",
+            )
+        if state.execution_id != self.execution_id:
+            raise ExtendedHTTPException(
+                code=status.HTTP_400_BAD_REQUEST,
+                message="Invalid Request",
+                details=f"State {self.state_id} does not belong to execution {self.execution_id}.",
+                help="Please verify the execution_id and state_id match.",
+            )
+        if execution.overall_status != WorkflowExecutionStatusEnum.INTERRUPTED:
+            raise ExtendedHTTPException(
+                code=status.HTTP_409_CONFLICT,
+                message="Workflow execution is not interrupted",
+                details=(
+                    f"Execution [{self.execution_id}] has status [{execution.overall_status}] and cannot be edited."
+                ),
+                help="Only executions with status INTERRUPTED support output editing.",
+            )
+        self._update_state(state)
         self._update_thought()
         CheckpointSaver().update_last_checkpoint(
             self.execution_id,
@@ -44,9 +90,8 @@ class WorkflowUpdateOutputService:
             output_key=self._get_output_key(),
         )
 
-    def _update_state(self):
+    def _update_state(self, state):
         """Update the state output"""
-        state = WorkflowExecutionState.get_by_id(self.state_id)
         state.output = self.new_output
         # The user has replaced the output, so the "may be incomplete" marker no longer applies.
         state.truncated = False

@@ -1,0 +1,77 @@
+diff --git a/Makefile b/Makefile
+index 4060e9ca8a..a8b75588a0 100755
+--- a/Makefile
++++ b/Makefile
+@@ -89,6 +89,7 @@ multipod-up:
+ 	    echo "GITBUD_TOKEN is not set (try: export GITBUD_TOKEN=\$$(glab config get token --host gitbud.epam.com))" >&2; \
+ 	    exit 1; \
+ 	fi
++	@[ -f .env ] || { echo ".env is missing (see docker/multipod/README.md)" >&2; exit 1; }
+ 	docker build --build-arg INSTALL_ENTERPRISE=false -t codemie-mp-base:local .
+ 	docker compose -f docker-compose.multipod.yml -p codemie-mp up -d --build
+ 
+diff --git a/docker-compose.multipod.yml b/docker-compose.multipod.yml
+index 43c98e606d..95338bf4a6 100644
+--- a/docker-compose.multipod.yml
++++ b/docker-compose.multipod.yml
+@@ -12,9 +12,12 @@ x-pod-environment: &pod-environment
+   REDIS_SSL: "false"
+   ELASTIC_URL: http://127.0.0.1:1
+   RETRIEVAL_BACKEND: none
++  # Pin non-standalone mode, so a STANDALONE=true in .env cannot turn retrieval on against the dead ELASTIC_URL.
++  STANDALONE: "false"
+   KEYCLOAK_LOGOUT_URL: http://localhost:5010/docs
+   GOOGLE_APPLICATION_CREDENTIALS: /app/credentials.json
+-  CUSTOMER_CONFIG_DIR: /app/mp-customer
++  # Default customer config from the image, with only workflow recovery switched on.
++  FEATURE_WORKFLOW_RECOVERY: "true"
+   POD_NAME: pod-a
+   # Short timings (ratio rules: dead_after >= 3 x interval, stale_after >= 3 x renew, ttl > renew).
+   PLATFORM_HEARTBEAT_INTERVAL_SECONDS: "2"
+@@ -71,7 +74,6 @@ services:
+     volumes: !override
+       - ./src:/app/src
+       - ./.env:/app/.env
+-      - ./docker/multipod/customer:/app/mp-customer:ro
+     ports: !override
+       - "${MP_POD_A_PORT:-18080}:8080"
+     depends_on: !override
+diff --git a/docker/multipod/README.md b/docker/multipod/README.md
+index 408b8a671c..c902b701e9 100644
+--- a/docker/multipod/README.md
++++ b/docker/multipod/README.md
+@@ -48,7 +48,8 @@ docker kill codemie-mp-pod-a-1
+ ```
+ 
+ The pod stays dead: no restart policy, no `--reload`, and uvicorn runs as PID 1.
+-After about 6 seconds its heartbeat is stale and the other pod sees it as dead.
++After about 6 seconds its heartbeat is stale (dead-after). The detector of EPMCDME-16785 will then
++see the pod as dead.
+ 
+ ## Recovery record
+ 
+@@ -62,7 +63,8 @@ The pinned enterprise build (2.3.49) does not write this record yet.
+ 
+ > **Blocked** until EPMCDME-16785, EPMCDME-16816 and EPMCDME-16824 are merged.
+ 
+-1. Log in to pod A (local IDP, `/v1/local-auth`).
++1. Call the API of pod A as in the normal local stack: header `user-id: dev-local`, or log in with
++   `/v1/local-auth` when `.env` has `ENABLE_USER_MANAGEMENT=true`.
+ 2. Start a 5-step workflow with `POST /v1/workflows/{id}/executions` on port 18080.
+ 3. Kill pod A after step 2.
+ 4. The execution goes `RECOVERING`.
+diff --git a/docker/multipod/customer/customer-config.yaml b/docker/multipod/customer/customer-config.yaml
+deleted file mode 100644
+index 7f719578ca..0000000000
+--- a/docker/multipod/customer/customer-config.yaml
++++ /dev/null
+@@ -1,9 +0,0 @@
+-# Customer config for the local multi-pod stack only (docker-compose.multipod.yml).
+-# Mounted read-only at /app/mp-customer (CUSTOMER_CONFIG_DIR). Turns workflow recovery on.
+----
+-components:
+-  - id: "features:workflowRecovery"
+-    settings:
+-      enabled: true
+-      name: "Workflow Recovery"
+-      description: "Recover workflow executions after a pod is lost"

@@ -21,13 +21,9 @@ from sqlmodel import Session, select
 
 from codemie.configs import logger
 from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionState, WorkflowExecutionStatusEnum
+from codemie.core.workflow_models.workflow_execution import TERMINAL_STATUSES
 
-_TERMINAL_STATUSES = (
-    WorkflowExecutionStatusEnum.FAILED,
-    WorkflowExecutionStatusEnum.SUCCEEDED,
-    WorkflowExecutionStatusEnum.ABORTED,
-    WorkflowExecutionStatusEnum.INTERRUPTED,
-)
+_TERMINAL_STATUSES = TERMINAL_STATUSES
 _TERMINAL_NON_INTERRUPTED = (
     WorkflowExecutionStatusEnum.FAILED,
     WorkflowExecutionStatusEnum.SUCCEEDED,

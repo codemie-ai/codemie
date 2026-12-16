@@ -1,0 +1,212 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Routine gate per user instruction: all 3 findings resolved, tests green (227 passed)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Routine gate per user instruction: 3 minor findings (1 test gap, 2 module cohesion); fix all in the one fix-up round."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Routine gate per user instruction: all 3 findings resolved, tests green (227 passed)."
+    }
+  ],
+  "reviewed_head": "05fee95d9fd834db56ca0bdfe29a57876c373978",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 3 prior blocking findings resolved: claim-release context manager and root resolution/release wrappers moved into recovery hooks.py (router and service keep thin calls), and a duplicate-start test now covers the stop branch. CR-003's source file workflow.py was untouched because the fix is a test; judged resolved from the test source. Router and service files are still over 500 lines overall, which was pre-existing.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 379,
+      "title": "Claim-release context manager in 973-line router",
+      "problem": "code-quality.md Module Cohesion: _release_recovery_claim_on_error is a recovery concern added to a 973-line router module that is not its core job.",
+      "impact": "Documented code-quality standard with a partial result; blocks the workflow.",
+      "recommendation": "Place the context manager in the recovery hooks module and import it into the router.",
+      "status": "resolved",
+      "check_notes": "release_claim_on_error now in hooks.py; router calls recovery_hooks.release_claim_on_error",
+      "fix": {
+        "change": "Moved the claim-release context manager into recovery hooks.py as release_claim_on_error; router imports it via recovery_hooks",
+        "test": "tests/codemie/rest_api/routers/test_resume_workflow_execution.py"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 122,
+      "title": "Recovery root resolution appended to 863-line service",
+      "problem": "code-quality.md Module Cohesion: _recovery_root_id with its cache field, the release wrappers and the progress wrapper are added to a service whose core job is execution status writing.",
+      "impact": "Documented code-quality standard with a partial result; blocks the workflow.",
+      "recommendation": "Move _recovery_root_id and the fail-open release/progress wrappers into recovery hooks.py or a sibling module and have the service call them.",
+      "status": "resolved",
+      "check_notes": "find_root_id and safe_* wrappers in hooks.py; service keeps thin delegating methods",
+      "fix": {
+        "change": "Moved root-id walk and fail-open release/progress wrappers into hooks.py; service methods are thin delegates",
+        "test": "tests/codemie/service/workflow_execution/test_workflow_execution_service.py"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1052,
+      "title": "Duplicate-start stop branch has no test",
+      "problem": "_execute_workflow_stream catches RecoveryRecordExistsError and skips finish and auto-delete. Tests only check that on_workflow_start raises; no test runs the except or finally handling.",
+      "impact": "If the except branch or the 'not record_exists' guard is removed, a duplicate start would mark the owner pod's execution FAILED or delete its data, with no failing test.",
+      "recommendation": "Add a test of _execute_workflow_stream with _run_workflow_execution raising RecoveryRecordExistsError and delete_on_completion=True, asserting finish, _handle_task_exception and _auto_delete_execution are not called.",
+      "status": "resolved",
+      "check_notes": "test_duplicate_start_touches_no_status_or_data asserts finish, _handle_task_exception, _auto_delete_execution not called",
+      "fix": {
+        "change": "Added test running _execute_workflow_stream with RecoveryRecordExistsError",
+        "test": "tests/codemie/workflows/test_workflow_recovery_create.py::test_duplicate_start_touches_no_status_or_data"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Service access: module-level holder in bridge.py",
+      "status": "pass",
+      "notes": "holder, getter, attach/detach tested"
+    },
+    {
+      "kind": "spec",
+      "item": "hooks.py fail-open hooks",
+      "status": "pass",
+      "notes": "warning logs id and class name only"
+    },
+    {
+      "kind": "spec",
+      "item": "Root-only create/release; progress resolves child to root",
+      "status": "pass",
+      "notes": "tests for two-level walk and child no-release"
+    },
+    {
+      "kind": "spec",
+      "item": "Create at normal start with manage_recovery flag",
+      "status": "pass",
+      "notes": "both routes pass True; ALREADY_EXISTS stops the run"
+    },
+    {
+      "kind": "spec",
+      "item": "Evaluation runs and executor fallback never managed (D12)",
+      "status": "pass",
+      "notes": "default False"
+    },
+    {
+      "kind": "spec",
+      "item": "Manual resume claim before try; 409 not rewrapped",
+      "status": "pass",
+      "notes": "release on error covered by tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Terminal and interruption hooks after Postgres write",
+      "status": "pass",
+      "notes": "finish/fail/abort/interrupt covered"
+    },
+    {
+      "kind": "spec",
+      "item": "Progress in finish_state with root id",
+      "status": "pass",
+      "notes": "checkpoint=True"
+    },
+    {
+      "kind": "spec",
+      "item": "Pin EPMCDME-16729 to EPMCDME-16758",
+      "status": "pass",
+      "notes": "lock touches codemie-enterprise only"
+    },
+    {
+      "kind": "spec",
+      "item": "A1: 409 when record owner not null after NOT_APPLIED",
+      "status": "pass",
+      "notes": "read before try; read error fails open"
+    },
+    {
+      "kind": "spec",
+      "item": "A2: lease not renewed until registry 16735",
+      "status": "na",
+      "notes": "MR-description item"
+    },
+    {
+      "kind": "spec",
+      "item": "Real-Redis opt-in e2e test",
+      "status": "pass",
+      "notes": "owner, generation, release, claim asserted"
+    },
+    {
+      "kind": "spec",
+      "item": "Unit test matrix",
+      "status": "pass",
+      "notes": "duplicate-stop branch of the executor is not exercised, see CR-003"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals respected",
+      "status": "pass",
+      "notes": "no Postgres write, no generation column"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 subjects in the review range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion: recovery concern appended to workflow_execution_service.py (863 lines) and workflow_executions.py (973 lines)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no auth, secret or untrusted-input issue; logs carry the exception class name only"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Three blocking findings: two Module Cohesion standards partials (service and router files over 500 lines) and an untested duplicate-start stop branch. Package wraps RedisError into RecoveryRecordError and _store exists at the pinned ref, so the fail-open/raw-exception lens claims were dismissed; about 22 candidates were filtered as noise, none deferred. Story AC outside the spec were not audited by the acceptance lens, and not every candidate was read at its call site.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

@@ -1,0 +1,249 @@
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 9a00e2ff36..4090f552b3 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -188,7 +188,7 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+     conversation_id: Optional[str] = SQLField(default=None, index=True)
+     parent_execution_id: Optional[str] = SQLField(default=None, index=True)
+     active_sub_execution_id: Optional[str] = SQLField(default=None, index=True)
+-    recovery_generation: Optional[int] = SQLField(default=None, nullable=True)
++    recovery_generation: int | None = SQLField(default=None, nullable=True)
+     # Custom PostgreSQL indexes
+     __table_args__ = (Index('ix_workflow_executions_created_by_user_id', text("(created_by->>'user_id')")),)
+ 
+diff --git a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+index fe3271bf1a..aa14af6a87 100644
+--- a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
++++ b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+@@ -25,8 +25,9 @@ from unittest.mock import MagicMock, patch
+ from uuid import uuid4
+ 
+ import pytest
+-from sqlalchemy import event, text
++from sqlalchemy import event, inspect, text
+ from sqlalchemy.dialects import postgresql
++from sqlalchemy.orm import make_transient_to_detached
+ from sqlalchemy.orm.exc import StaleDataError
+ from sqlmodel import Session
+ 
+@@ -83,13 +84,16 @@ def compiled_set_columns(statement):
+ 
+ 
+ @contextmanager
+-def captured_statements():
++def captured_statements(rowcount=1, row_exists=True):
++    """Capture statements without PostgreSQL; an UPDATE reports ``rowcount``, a SELECT finds the row or not."""
+     statements = []
+     session = MagicMock()
+ 
+     def execute(statement):
+         statements.append(statement)
+-        return MagicMock(rowcount=1)
++        if statement.is_select:
++            return MagicMock(first=MagicMock(return_value=("row",) if row_exists else None))
++        return MagicMock(rowcount=rowcount)
+ 
+     session.execute.side_effect = execute
+ 
+@@ -391,3 +395,130 @@ def test_set_writes_only_generation(pg_engine):  # noqa: F811
+     WorkflowExecution.set_recovery_generation(execution.id, None, 1)
+     assert len(updates) == 1
+     assert set_columns(updates[0]) == {"recovery_generation"}
++
++
++# --- Guard statements without PostgreSQL --------------------------------------------------------
++
++
++def compiled_where(statement):
++    return str(statement.whereclause.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
++
++
++def detached_execution(generation=5):
++    execution = WorkflowExecution(id="exec-1", workflow_id="workflow", execution_id="e", recovery_generation=generation)
++    make_transient_to_detached(execution)
++    return execution
++
++
++def test_guarded_where_flag_on_without_pg(flag_on):
++    execution = detached_execution()
++    with captured_statements() as statements:
++        execution.update_guarded(expected_generation=5)
++        execution.write_checkpoints_guarded(expected_generation=5)
++    expected = (
++        "workflow_executions.id = 'exec-1' AND (workflow_executions.recovery_generation IS NULL"
++        " OR workflow_executions.recovery_generation = 5)"
++    )
++    assert [compiled_where(statement) for statement in statements] == [expected, expected]
++    assert "recovery_generation" not in compiled_set_columns(statements[0])
++    assert compiled_set_columns(statements[1]) == {"checkpoints"}
++
++
++def test_guarded_where_flag_off_without_pg(flag_off):
++    execution = detached_execution()
++    with captured_statements() as statements:
++        execution.update_guarded(expected_generation=5)
++        execution.update_guarded(expected_generation=5, clear_generation=True)
++    assert [compiled_where(statement) for statement in statements] == ["workflow_executions.id = 'exec-1'"] * 2
++    assert "recovery_generation" not in compiled_set_columns(statements[0])
++    assert "recovery_generation" in compiled_set_columns(statements[1])
++
++
++@pytest.mark.parametrize("write", ["update_guarded", "write_checkpoints_guarded"])
++def test_accepted_write_raises_nothing_and_skips_existence_check_without_pg(flag_on, write):
++    execution = detached_execution()
++    with captured_statements(rowcount=1, row_exists=True) as statements:
++        getattr(execution, write)(expected_generation=4)
++    assert len(statements) == 1
++    assert not statements[0].is_select
++
++
++@pytest.mark.parametrize("write", ["update_guarded", "write_checkpoints_guarded"])
++def test_refused_present_row_raises_ownership_lost_without_pg(flag_on, write):
++    execution = detached_execution()
++    with captured_statements(rowcount=0, row_exists=True) as statements:
++        with pytest.raises(OwnershipLostError) as raised:
++            getattr(execution, write)(expected_generation=4)
++    assert not isinstance(raised.value, StaleDataError)
++    assert raised.value.expected_generation == 4
++    assert statements[1].is_select
++
++
++@pytest.mark.parametrize("write", ["update_guarded", "write_checkpoints_guarded"])
++def test_refused_missing_row_raises_stale_data_without_pg(flag_on, write):
++    execution = detached_execution()
++    with captured_statements(rowcount=0, row_exists=False):
++        with pytest.raises(StaleDataError) as raised:
++            getattr(execution, write)(expected_generation=4)
++    assert not isinstance(raised.value, OwnershipLostError)
++
++
++def test_unguarded_missing_row_raises_stale_data_without_select():
++    execution = detached_execution()
++    with captured_statements(rowcount=0, row_exists=True) as statements:
++        with pytest.raises(StaleDataError):
++            execution.update(validate=False)
++    assert len(statements) == 1
++
++
++@pytest.mark.parametrize(
++    ("previous", "expected_where"),
++    [
++        (
++            None,
++            "workflow_executions.id = 'exec-1' AND workflow_executions.recovery_generation IS NOT DISTINCT FROM NULL",
++        ),
++        (3, "workflow_executions.id = 'exec-1' AND workflow_executions.recovery_generation IS NOT DISTINCT FROM 3"),
++    ],
++)
++def test_set_recovery_generation_statement_without_pg(previous, expected_where):
++    with captured_statements() as statements:
++        WorkflowExecution.set_recovery_generation("exec-1", previous, 4)
++    assert len(statements) == 1
++    assert compiled_where(statements[0]) == expected_where
++    assert compiled_set_columns(statements[0]) == {"recovery_generation"}
++
++
++@pytest.mark.parametrize(("row_exists", "error"), [(True, OwnershipLostError), (False, StaleDataError)])
++def test_set_recovery_generation_refused_without_pg(row_exists, error):
++    with captured_statements(rowcount=0, row_exists=row_exists):
++        with pytest.raises(error) as raised:
++            WorkflowExecution.set_recovery_generation("exec-1", 3, 4)
++    assert type(raised.value) is error
++
++
++def test_save_existing_pins_recovery_generation_without_pg():
++    execution = detached_execution(generation=5)
++    execution.recovery_generation = 99
++    assert inspect(execution).attrs.recovery_generation.history.has_changes()
++    seen = {}
++
++    def fake_save(self, refresh=False, validate=True):
++        seen["changed"] = inspect(self).attrs.recovery_generation.history.has_changes()
++
++    with patch("codemie.rest_api.models.base.BaseModelWithSQLSupport.save", fake_save):
++        execution.save()
++    assert seen == {"changed": False}
++
++
++def test_save_new_keeps_recovery_generation_without_pg():
++    execution = WorkflowExecution(workflow_id="workflow", execution_id="e", recovery_generation=2)
++    seen = {}
++
++    def fake_save(self, refresh=False, validate=True):
++        seen["value"] = self.recovery_generation
++        seen["transient"] = inspect(self).transient
++
++    with patch("codemie.rest_api.models.base.BaseModelWithSQLSupport.save", fake_save):
++        execution.save()
++    assert seen == {"value": 2, "transient": True}
+diff --git a/tests/codemie/migrations/test_c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py b/tests/codemie/migrations/test_c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py
+new file mode 100644
+index 0000000000..daa874501a
+--- /dev/null
++++ b/tests/codemie/migrations/test_c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py
+@@ -0,0 +1,65 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Checks for revision c7d2e9a4b1f6, which adds ``workflow_executions.recovery_generation``."""
++
++from __future__ import annotations
++
++from pathlib import Path
++from types import ModuleType
++from unittest import mock
++
++import sqlalchemy as sa
++from alembic.script import ScriptDirectory
++
++ALEMBIC_DIR = Path(__file__).resolve().parents[3] / "src" / "external" / "alembic"
++REVISION_ID = "c7d2e9a4b1f6"
++
++
++def _revision_module() -> ModuleType:
++    return ScriptDirectory(str(ALEMBIC_DIR)).get_revision(REVISION_ID).module
++
++
++def test_revision_follows_recovery_statuses():
++    module = _revision_module()
++
++    assert module.revision == REVISION_ID
++    assert module.down_revision == "f0a1b2c3d4e5"
++
++
++def test_upgrade_sets_lock_timeout_then_adds_nullable_integer_column():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.upgrade()
++
++    assert [call[0] for call in op.mock_calls] == ["execute", "add_column"]
++    assert op.execute.call_args.args == ("SET LOCAL lock_timeout = '10s'",)
++    table, column = op.add_column.call_args.args
++    assert table == "workflow_executions"
++    assert isinstance(column, sa.Column)
++    assert column.name == "recovery_generation"
++    assert isinstance(column.type, sa.Integer)
++    assert column.nullable is True
++    assert column.server_default is None
++
++
++def test_downgrade_drops_the_column():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.downgrade()
++
++    op.drop_column.assert_called_once_with("workflow_executions", "recovery_generation")
++    assert len(op.mock_calls) == 1

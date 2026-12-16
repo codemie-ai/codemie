@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 39,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "20 source files across agents, workflow nodes, MCP toolkit, provider client, security services and the workflow execution service; new recovered_run_stop and stop_output modules." },
+    { "dimension": "technical_risk", "reason": "Token resolution, OIDC/broker token exchange and sign-in stop handling for recovered runs are auth-sensitive; recovery record pinned in Redis." },
+    { "dimension": "file_change_estimate", "reason": "39 files changed (20 source, 19 test), 2433 insertions, 52 deletions; diff base is the S1 branch, not main." },
+    { "dimension": "affected_layers", "reason": "API router, service, Redis persistence and external token broker; no schema migration." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk raised: affects authentication and token exchange",
+    "Scored from the task statement and file list only; file contents were not re-read"
+  ],
+  "split_recommendation": null
+}

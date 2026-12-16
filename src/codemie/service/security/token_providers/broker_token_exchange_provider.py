@@ -15,13 +15,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import httpx
 from concurrent.futures import ThreadPoolExecutor
 
 from codemie.configs import config
 from codemie.configs.logger import logger
-from codemie.rest_api.security.user_context import get_current_user
-from codemie.service.security.principal_token_resolver import resolve_current_bearer_token
+from codemie.core.exceptions import STEP_KIND_BROKER_EXCHANGE, UserTokenRequiredException, user_token_required_payload
+from codemie.rest_api.security.user_context import get_current_user, is_recovered_run
+from codemie.service.security.principal_token_resolver import PrincipalType, resolve_current_bearer_token
 from codemie.service.security.token_providers.base_provider import (
     BaseTokenProvider,
     BrokerAuthRequiredException,
@@ -240,6 +242,11 @@ class BrokerTokenExchangeProvider(BaseTokenProvider):
             # Step 1: Get the caller's bearer token from context (user or client principal)
             current_token, principal_type = resolve_current_bearer_token()
 
+            if is_recovered_run() and principal_type != PrincipalType.USER:
+                # A recovered run has no user token: stop it. A client token must not replace the user.
+                logger.warning(f"Recovered run has no user token for broker exchange, user_id={user_id}")
+                raise UserTokenRequiredException(user_token_required_payload(STEP_KIND_BROKER_EXCHANGE))
+
             if not current_token:
                 logger.debug(f"No bearer token available in context for user_id={user_id}")
                 return None
@@ -268,8 +275,8 @@ class BrokerTokenExchangeProvider(BaseTokenProvider):
             logger.info(f"Successfully completed {num_hops}-hop broker token exchange for user_id={user_id}")
             return current_token
 
-        except TokenProviderException:
-            # Re-raise our custom exceptions
+        except (TokenProviderException, UserTokenRequiredException):
+            # Re-raise our custom exceptions and the run stop
             raise
 
         except Exception as e:
@@ -293,8 +300,10 @@ class BrokerTokenExchangeProvider(BaseTokenProvider):
         if in_running_loop:
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
+            # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
+            caller_context = contextvars.copy_context()
             with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(lambda: asyncio.run(self._aget_token()))
+                future = executor.submit(caller_context.run, lambda: asyncio.run(self._aget_token()))
                 return future.result()
         else:
             # No loop is running, so run the coroutine directly.

@@ -764,3 +764,85 @@ def test_execute_tolerates_none_parent_exec_at_terminal_clear(node, state_schema
         result = node.execute(state_schema, {})
 
     assert result == "child output"
+
+
+def test_pooled_child_uses_child_execution_id(node, state_schema):
+    """A parent and a pooled child never share the parent's thread identifier."""
+    parent = MagicMock(active_sub_execution_id=None)
+    child = MagicMock(execution_id="child-execution")
+    child_config = MagicMock(max_nesting_level=None)
+    with (
+        patch("codemie.workflows.nodes.sub_workflow_node.customer_config") as flags,
+        patch("codemie.workflows.nodes.sub_workflow_node.WorkflowService") as service,
+        patch("codemie.workflows.nodes.sub_workflow_node.workflow_pool") as pool,
+        patch("codemie.workflows.workflow.WorkflowExecutor") as executor,
+    ):
+        flags.is_feature_enabled.return_value = True
+        service.return_value.get_workflow.return_value = child_config
+        service.get_nesting_depth.return_value = 0
+        service.create_workflow_execution.return_value = child
+        service.find_workflow_execution_by_id.side_effect = [
+            parent,
+            MagicMock(overall_status=WorkflowExecutionStatusEnum.SUCCEEDED),
+            parent,
+        ]
+        node.execute(state_schema, {})
+    assert executor.create_executor.call_args.kwargs["execution_id"] == "child-execution"
+    assert executor.create_executor.call_args.kwargs["execution_id"] != node.execution_id
+    assert executor.create_executor.call_args.kwargs["compiled_graph"] is pool.acquire.return_value
+
+
+# ── Review d45f6064: a child that lost ownership stops the parent before any outcome handling ──
+
+
+def stopped_child_executor():
+    from codemie.workflows.ownership import Ownership
+    from codemie.workflows.workflow import WorkflowExecutor
+
+    child_executor = MagicMock(spec=WorkflowExecutor)
+    child_executor._ownership = Ownership(held=3, root_execution_id="root-exec")
+    child_executor._ownership.mark_stopped()  # the child stream consumed its refusal and returned
+    child_executor.raise_if_ownership_lost.side_effect = lambda: WorkflowExecutor.raise_if_ownership_lost(
+        child_executor
+    )
+    return child_executor
+
+
+@pytest.mark.parametrize("path", ["create", "resume"])
+def test_stopped_child_raises_a_refusal_before_the_parent_row_is_touched(node, state_schema, path):
+    from codemie.core.exceptions import OwnershipLostError
+
+    parent = MagicMock(active_sub_execution_id=None if path == "create" else "child-execution")
+    child = MagicMock(execution_id="child-execution", overall_status=WorkflowExecutionStatusEnum.IN_PROGRESS)
+    child_executor = stopped_child_executor()
+    with (
+        patch("codemie.workflows.nodes.sub_workflow_node.customer_config") as flags,
+        patch("codemie.workflows.nodes.sub_workflow_node.WorkflowService") as service,
+        patch("codemie.workflows.nodes.sub_workflow_node.workflow_pool") as pool,
+        patch("codemie.workflows.workflow.WorkflowExecutor") as executor,
+    ):
+        flags.is_feature_enabled.return_value = True
+        service.return_value.get_workflow.return_value = MagicMock(max_nesting_level=None)
+        service.get_nesting_depth.return_value = 0
+        service.create_workflow_execution.return_value = child
+        service.find_workflow_execution_by_id.side_effect = [parent, child] if path == "resume" else [parent]
+        executor.create_executor.return_value = child_executor
+        with pytest.raises(OwnershipLostError) as raised:
+            node.execute(state_schema, {})
+    assert (raised.value.execution_id, raised.value.expected_generation) == ("root-exec", 3)
+    child_executor.stream.assert_called_once()
+    # Only the create path writes the parent, and only before the child runs: the active child stays recorded.
+    assert parent.save.call_count == (1 if path == "create" else 0)
+    assert parent.active_sub_execution_id == "child-execution"
+    service.find_last_execution_state_output.assert_not_called()
+    if path == "create":
+        pool.release.assert_called_once()
+
+
+def test_owned_child_executor_raises_nothing():
+    from codemie.workflows.ownership import Ownership
+    from codemie.workflows.workflow import WorkflowExecutor
+
+    child_executor = MagicMock(spec=WorkflowExecutor)
+    child_executor._ownership = Ownership(held=3, root_execution_id="root-exec")
+    WorkflowExecutor.raise_if_ownership_lost(child_executor)  # nothing raised

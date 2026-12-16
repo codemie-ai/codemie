@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Backend hooks for the workflow recovery execution record: create at root start, release on terminal/interrupt, progress incl. children, 409 on owned manual resume, enterprise pin switch to a git ref.",
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Router (start, resume, abort), WorkflowExecutor start path, sub_workflow_node, WorkflowExecutionService terminal writers and finish_state, and a new service accessor in the enterprise bridge. Hot, shared code paths for every workflow run." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the enterprise bridge with fail-open and ExtendedHTTPException. It does not cover ABORTED-wins ordering, finish() overwriting FAILED, child-to-root progress on parallel threads, or the 500 wrapper that swallows a 409. The ACs list many edge cases and the atomicity proof needs opt-in real Redis, so Technical Risk was bumped." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 source files (workflow_executions.py, workflow.py, workflow_execution_service.py, sub_workflow_node.py, bridge.py/loader, pyproject.toml, poetry.lock, base_node.py) plus several new and extended test files, and the OpenAPI baseline check." },
+    { "dimension": "affected_layers", "reason": "API router, runtime and service, Redis state through the package (external), and dependency/lock infrastructure. No Postgres schema change." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: enumerated edge cases (ABORTED vs terminal, ALREADY_EXISTS, Redis down) with no existing parameterized test template for the defensive pattern",
+    "Affects multiple workflows: root and child executions share the same writers"
+  ],
+  "split_recommendation": null
+}

@@ -17,7 +17,7 @@ from codemie.configs import logger
 
 from codemie.agents.assistant_agent import AIToolsAgent, TaskResult
 from codemie.enterprise.observability import get_observability_provider
-from codemie.core.exceptions import TaskException
+from codemie.core.exceptions import RUN_STOP_EXCEPTIONS, TaskException
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.rest_api.security.user import User
 from codemie.service.tools.dynamic_value_utils import process_string
@@ -358,6 +358,9 @@ class AgentNode(BaseNode[AgentMessages]):
             TaskException: If the agent execution failed, includes the original exception
         """
         if not output.success:
+            # A stop that came back inside a failed result must still stop the run.
+            if isinstance(output.original_exc, RUN_STOP_EXCEPTIONS):
+                raise output.original_exc
             raise TaskException(f"Graph node execution failed. {output.result}", original_exc=output.original_exc)
 
         return output.result

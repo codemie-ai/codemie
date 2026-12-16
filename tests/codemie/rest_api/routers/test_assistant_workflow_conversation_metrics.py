@@ -409,7 +409,8 @@ class TestAPendingExecutionSettlesFromTheLedgerOnRead:
         assert metrics.money_spent_pending is False
         assert metrics.money_spent_unavailable is False
         assert execution.tokens_usage.money_spent == 0.75
-        execution.update.assert_called_once_with(touch_timestamp=False)
+        execution.write_tokens_usage.assert_called_once_with()
+        execution.update.assert_not_called()
         ledger.assert_awaited_once_with(request_id="e-1")
 
     def test_an_execution_the_ledger_still_lacks_stays_awaiting(self, ledger):

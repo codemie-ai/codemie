@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+from types import SimpleNamespace
+
 import pytest
 import json
 import threading
@@ -63,6 +66,36 @@ def _make_state(state_id, status):
     s.state_id = state_id
     s.status = status
     return s
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "expected"),
+    [
+        ("finish", (), WorkflowExecutionStatusEnum.SUCCEEDED),
+        ("fail", ("Error", "failed"), WorkflowExecutionStatusEnum.FAILED),
+        ("abort", (), WorkflowExecutionStatusEnum.ABORTED),
+        ("interrupt", ("",), WorkflowExecutionStatusEnum.INTERRUPTED),
+        ("mark_authentication_required", ("auth",), WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED),
+    ],
+)
+def test_existing_lifecycle_persists_existing_status(service, method, args, expected):
+    execution = MagicMock()
+    execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+    service.workflow_execution = execution
+    persisted = []
+    execution.update.side_effect = lambda **kwargs: persisted.append(execution.overall_status)
+    with (
+        patch.object(service, "_refresh_workflow_execution"),
+        patch.object(service, "_calculate_tokens_usage", return_value=None),
+        patch.object(service, "_update_assistant_response_in_history"),
+        patch.object(service, "_cleanup_inflight_states"),
+        patch.object(service, "_abort_active_sub_execution"),
+        patch.object(service, "_send_interrupted_event"),
+        patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowMonitoringService"),
+        patch("codemie.service.workflow_execution.workflow_execution_service.request_summary_manager"),
+    ):
+        getattr(service, method)(*args)
+    assert persisted == [expected]
 
 
 class TestInterruptPredecessorState:
@@ -248,6 +281,51 @@ class TestResumeStates:
         service.resume_states()
 
         state_a.save.assert_not_called()
+
+    @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState")
+    def test_managed_resume_aborts_step_row_left_running_and_repeat_gets_new_row(self, mock_state_cls, service):
+        """The row of the step the lost pod ran is closed ABORTED; the repeated step starts a new row."""
+        lost = _make_state("state_a", WorkflowExecutionStatusEnum.IN_PROGRESS)
+        done = _make_state("state_0", WorkflowExecutionStatusEnum.SUCCEEDED)
+        repeat = MagicMock(name="repeat_row")
+        mock_state_cls.get_all_by_fields.return_value = [done, lost]
+        mock_state_cls.return_value = repeat
+        service._ownership.acquire(2, EXECUTION_ID)
+
+        service.resume_states()
+        service.start_state(workflow_state_id="state_a", task="do something")
+
+        assert lost.status == WorkflowExecutionStatusEnum.ABORTED
+        assert lost.completed_at is not None
+        lost.save_guarded.assert_called_once()
+        done.save_guarded.assert_not_called()
+        # The repeat is a different row, created IN_PROGRESS; the old row is not reused.
+        assert mock_state_cls.call_args.kwargs["status"] == WorkflowExecutionStatusEnum.IN_PROGRESS
+        assert repeat is not lost
+        assert repeat.save_guarded.call_count == 1
+        assert lost.status == WorkflowExecutionStatusEnum.ABORTED
+
+    @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState.get_all_by_fields")
+    def test_unmanaged_resume_leaves_running_step_row_alone(self, mock_get_states, service):
+        lost = _make_state("state_a", WorkflowExecutionStatusEnum.IN_PROGRESS)
+        mock_get_states.return_value = [lost]
+
+        service.resume_states()
+
+        assert lost.status == WorkflowExecutionStatusEnum.IN_PROGRESS
+        lost.save.assert_not_called()
+
+    @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState.get_all_by_fields")
+    def test_interrupted_row_still_becomes_succeeded_when_a_running_row_is_closed(self, mock_get_states, service):
+        waiting = _make_state("state_b", WorkflowExecutionStatusEnum.INTERRUPTED)
+        lost = _make_state("state_a", WorkflowExecutionStatusEnum.IN_PROGRESS)
+        mock_get_states.return_value = [waiting, lost]
+        service._ownership.acquire(2, EXECUTION_ID)
+
+        service.resume_states()
+
+        assert waiting.status == WorkflowExecutionStatusEnum.SUCCEEDED
+        assert lost.status == WorkflowExecutionStatusEnum.ABORTED
 
 
 class TestStartProgress:
@@ -782,7 +860,7 @@ class TestAbortByConversationId:
         executions = [self._execution("e1"), self._execution("e2")]
         user = MagicMock()
         with (
-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=executions),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=executions),
             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
         ):
@@ -800,7 +878,7 @@ class TestAbortByConversationId:
     def test_failure_of_one_does_not_skip_others(self):
         executions = [self._execution("e1"), self._execution("e2")]
         with (
-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=executions),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=executions),
             patch("codemie.service.workflow_service.WorkflowService"),
             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
         ):
@@ -812,9 +890,7 @@ class TestAbortByConversationId:
 
     def test_missing_workflow_config_still_aborts_execution(self):
         with (
-            patch(
-                f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[self._execution("e1")]
-            ),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[self._execution("e1")]),
             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
         ):
@@ -827,7 +903,7 @@ class TestAbortByConversationId:
 
     def test_no_executions_aborts_nothing(self):
         with (
-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[]),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[]),
             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
         ):
             count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
@@ -835,22 +911,62 @@ class TestAbortByConversationId:
         assert count == (0, 0)
         mock_service_cls.assert_not_called()
 
-    def test_completed_executions_are_left_untouched(self):
-        """The lookup filters IN_PROGRESS in the query, so terminal executions never reach abort() (AC3)."""
+    def test_terminal_executions_are_left_untouched(self):
+        """The lookup returns only active executions, so terminal ones never reach abort() (AC3)."""
         with (
-            patch(
-                "codemie.core.workflow_models.workflow_execution.WorkflowExecution.get_all_by_fields",
-                return_value=[],
-            ) as mock_get_all,
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[]),
             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
         ):
             count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
 
         assert count == (0, 0)
         mock_service_cls.assert_not_called()
-        mock_get_all.assert_called_once_with(
-            {"conversation_id": "conv-1", "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
-        )
+
+    def test_aborts_recovering_execution_with_flag_off(self, workflow_config):
+        """A RECOVERING row found by conversation id is aborted; the flag is off (no recovery gate on abort)."""
+        execution = MagicMock()
+        execution.execution_id = "e1"
+        execution.workflow_id = "wf-1"
+        execution.overall_status = WorkflowExecutionStatusEnum.RECOVERING
+        execution.active_sub_execution_id = None
+        execution.parent_execution_id = None
+
+        with (
+            patch("codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled", return_value=False),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[execution]),
+            patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
+            patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
+            patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
+            patch(f"{self.SVC}.WorkflowMonitoringService"),
+            patch(f"{self.SVC}.request_summary_manager") as mock_summary,
+        ):
+            mock_summary.get_summary.return_value = None
+            mock_wf_service.return_value.get_workflow.return_value = workflow_config
+            count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
+
+        assert count == (1, 0)
+        assert execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
+
+    def test_abort_by_execution_id_sets_aborted_on_recovering_row_with_flag_off(self, workflow_config):
+        execution = MagicMock()
+        execution.execution_id = "e1"
+        execution.overall_status = WorkflowExecutionStatusEnum.RECOVERING
+        execution.active_sub_execution_id = None
+        execution.parent_execution_id = None
+
+        with (
+            patch("codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled", return_value=False),
+            patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
+            patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
+            patch(f"{self.SVC}.WorkflowMonitoringService"),
+            patch(f"{self.SVC}.request_summary_manager") as mock_summary,
+        ):
+            mock_summary.get_summary.return_value = None
+            WorkflowExecutionService(
+                workflow_config=workflow_config, workflow_execution_id="e1", user=MagicMock()
+            ).abort()
+
+        assert execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
 
     def test_stop_marks_in_progress_execution_aborted(self, workflow_config):
         """Stop with only the DB layer mocked: the real abort() flips the execution to ABORTED (AC1/AC7)."""
@@ -861,7 +977,7 @@ class TestAbortByConversationId:
         execution.active_sub_execution_id = None
 
         with (
-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[execution]),
+            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[execution]),
             patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
             patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
@@ -1107,6 +1223,238 @@ class TestRunAttributesOnMetrics:
         call = mock_monitoring.send_workflow_execution_metric.call_args.kwargs
         assert call["workflow_execution_config"] is None
         assert call["run_attributes"] == {"team": "core"}
+
+
+MODULE = "codemie.service.workflow_execution.workflow_execution_service"
+HOOKS = f"{MODULE}.recovery_hooks"
+
+
+@contextlib.contextmanager
+def _patched_hooks(active=True, holds=False):
+    """Patch the recovery primitives on the real hooks module, so its helpers still run."""
+    from codemie.enterprise.workflow_recovery_service import hooks as real
+
+    mocks = {n: MagicMock() for n in ['release_terminal', 'release_interruption', 'record_progress', 'holds']}
+    mocks['holds'].return_value = holds
+    mocks['is_active'] = MagicMock(return_value=active)
+    with patch.multiple(real, **mocks):
+        yield SimpleNamespace(**mocks)
+
+
+def _recovery_service(service, status, parent=None):
+    execution = MagicMock()
+    execution.overall_status = status
+    execution.parent_execution_id = parent
+    execution.execution_id = EXECUTION_ID
+    service.workflow_execution = execution
+    return execution
+
+
+def _run_writer(service, method, args=(), holds=False):
+    with (
+        patch.object(service, "_refresh_workflow_execution"),
+        patch.object(service, "_calculate_tokens_usage", return_value=None),
+        patch.object(service, "_update_assistant_response_in_history"),
+        patch.object(service, "_cleanup_inflight_states"),
+        patch.object(service, "_abort_active_sub_execution"),
+        patch.object(service, "_send_interrupted_event"),
+        patch(f"{MODULE}.WorkflowMonitoringService"),
+        patch(f"{MODULE}.request_summary_manager"),
+        _patched_hooks(holds=holds) as hooks,
+    ):
+        getattr(service, method)(*args)
+    return hooks
+
+
+class TestRecoveryRelease:
+    def test_finish_releases_succeeded(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        hooks = _run_writer(service, "finish")
+        hooks.release_terminal.assert_called_once_with(EXECUTION_ID, "SUCCEEDED")
+        hooks.release_interruption.assert_not_called()
+
+    def test_finish_keeping_auth_required_releases_interruption(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED)
+        hooks = _run_writer(service, "finish")
+        hooks.release_interruption.assert_called_once_with(EXECUTION_ID)
+        hooks.release_terminal.assert_not_called()
+
+    def test_fail_releases_failed(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        hooks = _run_writer(service, "fail", ("Err", "boom"))
+        hooks.release_terminal.assert_called_once_with(EXECUTION_ID, "FAILED")
+
+    @pytest.mark.parametrize(
+        "before",
+        [
+            WorkflowExecutionStatusEnum.IN_PROGRESS,
+            WorkflowExecutionStatusEnum.SUCCEEDED,
+            WorkflowExecutionStatusEnum.FAILED,
+        ],
+    )
+    def test_abort_releases_aborted_whatever_the_row_held(self, service, before):
+        _recovery_service(service, before)
+        hooks = _run_writer(service, "abort")
+        hooks.release_terminal.assert_called_once_with(EXECUTION_ID, "ABORTED")
+
+    def test_interrupt_releases_interruption(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        hooks = _run_writer(service, "interrupt", ("",))
+        hooks.release_interruption.assert_called_once_with(EXECUTION_ID)
+        hooks.release_terminal.assert_not_called()
+
+    ABORTED_WRITERS = [
+        ("finish", ()),
+        ("fail", ("E", "m")),
+        ("interrupt", ("",)),
+        ("mark_authentication_required", ("o",)),
+    ]
+
+    @pytest.mark.parametrize("method, args", ABORTED_WRITERS)
+    def test_early_return_on_aborted_row_not_held_calls_nothing(self, service, method, args):
+        _recovery_service(service, WorkflowExecutionStatusEnum.ABORTED)
+        hooks = _run_writer(service, method, args)
+        hooks.holds.assert_called_once_with(EXECUTION_ID)
+        hooks.release_terminal.assert_not_called()
+        hooks.release_interruption.assert_not_called()
+
+    @pytest.mark.parametrize("method, args", ABORTED_WRITERS)
+    def test_early_return_on_aborted_row_still_held_releases_aborted(self, service, method, args):
+        """Abort ran before the record existed, or on another pod: this pod still holds the execution."""
+        execution = _recovery_service(service, WorkflowExecutionStatusEnum.ABORTED)
+        hooks = _run_writer(service, method, args, holds=True)
+        hooks.release_terminal.assert_called_once_with(EXECUTION_ID, "ABORTED")
+        hooks.release_interruption.assert_not_called()
+        assert execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
+        execution.update.assert_not_called()
+
+    @pytest.mark.parametrize("method, args", ABORTED_WRITERS)
+    def test_aborted_child_still_held_calls_nothing(self, service, method, args):
+        _recovery_service(service, WorkflowExecutionStatusEnum.ABORTED, parent="root-1")
+        hooks = _run_writer(service, method, args, holds=True)
+        hooks.release_terminal.assert_not_called()
+
+    def test_interrupt_releases_after_the_tail_and_outside_the_lock(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        order = []
+        with (
+            patch.object(service, "_refresh_workflow_execution"),
+            patch.object(service, "_calculate_tokens_usage", return_value=None),
+            patch.object(service, "_interrupt_predecessor_state", side_effect=lambda *_: order.append("predecessor")),
+            patch.object(service, "_send_interrupted_event", side_effect=lambda *_: order.append("event")),
+            _patched_hooks() as hooks,
+        ):
+            hooks.release_interruption.side_effect = lambda _id: order.append(
+                ("release", service.workflow_execution_lock._is_owned())
+            )
+            service.interrupt("step-1", {"k": "v"})
+        assert order == ["predecessor", "event", ("release", False)]
+
+    @pytest.mark.parametrize(
+        "method, args", [("finish", ()), ("fail", ("E", "m")), ("abort", ()), ("interrupt", ("",))]
+    )
+    def test_child_execution_calls_nothing(self, service, method, args):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS, parent="root-1")
+        hooks = _run_writer(service, method, args)
+        hooks.release_terminal.assert_not_called()
+        hooks.release_interruption.assert_not_called()
+
+    def test_hook_failure_does_not_fail_the_writer(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        with patch(f"{MODULE}.recovery_hooks.release_terminal", side_effect=RuntimeError("x")):
+            with (
+                patch.object(service, "_refresh_workflow_execution"),
+                patch.object(service, "_calculate_tokens_usage", return_value=None),
+                patch.object(service, "_update_assistant_response_in_history"),
+                patch(f"{MODULE}.WorkflowMonitoringService"),
+                patch(f"{MODULE}.request_summary_manager"),
+            ):
+                service.finish()  # must not raise
+
+
+def _finish_state(service):
+    with patch(f"{MODULE}.WorkflowExecutionState.find_by_id") as find:
+        find.return_value = MagicMock()
+        service.thought_queue = None
+        with (
+            patch.object(service, "_refresh_workflow_execution"),
+            patch.object(service, "_calculate_tokens_usage", return_value=None),
+        ):
+            service.finish_state("s-1", "out", WorkflowExecutionStatusEnum.SUCCEEDED)
+
+
+class TestRecoveryProgress:
+    def test_root_step_reports_progress_with_its_own_id(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        with _patched_hooks() as hooks:
+            _finish_state(service)
+        hooks.record_progress.assert_called_once_with(EXECUTION_ID)
+
+    def test_child_step_reports_progress_for_the_root_two_levels_up(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS, parent="mid")
+        mid = MagicMock(parent_execution_id="root")
+        root = MagicMock(parent_execution_id=None)
+        with (
+            _patched_hooks() as hooks,
+            patch("codemie.service.workflow_service.WorkflowService.find_workflow_execution_by_id") as find,
+        ):
+            find.side_effect = lambda eid: {"mid": mid, "root": root}[eid]
+            _finish_state(service)
+            _finish_state(service)
+        assert hooks.record_progress.call_args_list == [(("root",),), (("root",),)]
+        assert find.call_count == 2  # walked once, second step uses the cache
+
+    def test_two_child_services_of_one_root_on_two_threads(self, workflow_config):
+        root = MagicMock(parent_execution_id=None)
+        services = []
+        for i in range(2):
+            with (
+                patch(f"{MODULE}.WorkflowExecution.get_by_execution_id"),
+                patch(f"{MODULE}.request_summary_manager"),
+            ):
+                svc = WorkflowExecutionService(workflow_config, f"child-{i}", MagicMock())
+            _recovery_service(svc, WorkflowExecutionStatusEnum.IN_PROGRESS, parent="root")
+            services.append(svc)
+        with (
+            _patched_hooks() as hooks,
+            patch("codemie.service.workflow_service.WorkflowService.find_workflow_execution_by_id", return_value=root),
+        ):
+            threads = [threading.Thread(target=_finish_state, args=(svc,)) for svc in services]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        assert [c.args for c in hooks.record_progress.call_args_list] == [("root",), ("root",)]
+
+    def test_recovery_off_skips_the_parent_walk(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS, parent="mid")
+        with (
+            _patched_hooks(active=False) as hooks,
+            patch(f"{MODULE}.recovery_hooks.find_root_id") as find_root,
+        ):
+            _finish_state(service)
+        find_root.assert_not_called()
+        hooks.record_progress.assert_not_called()
+
+    def test_progress_is_written_outside_the_lock(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        with _patched_hooks() as hooks:
+            hooks.record_progress.side_effect = lambda _id: held.append(service.workflow_execution_lock._is_owned())
+            held = []
+            _finish_state(service)
+        assert held == [False]
+
+    def test_missing_row_does_not_cache_the_child_as_its_own_root(self, service):
+        service.workflow_execution = None
+        with _patched_hooks() as hooks:
+            _finish_state(service)
+        hooks.record_progress.assert_not_called()
+        assert service._recovery_root is None
+
+    def test_hook_failure_never_fails_finish_state(self, service):
+        _recovery_service(service, WorkflowExecutionStatusEnum.IN_PROGRESS)
+        with patch(f"{MODULE}.recovery_hooks.record_progress", side_effect=RuntimeError("x")):
+            _finish_state(service)  # must not raise
 
 
 class TestHeadroomMetric:

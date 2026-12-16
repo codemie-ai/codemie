@@ -198,6 +198,26 @@ class TestGetCompletedExecutions:
             assert len(result) == 1
             assert result[0].execution_id == "exec-1"
 
+    def test_filters_out_recovering_executions(self):
+        """A RECOVERING execution is still active and must be excluded."""
+        done = MagicMock(spec=WorkflowExecution)
+        done.execution_id = "exec-1"
+        done.overall_status = WorkflowExecutionStatusEnum.SUCCEEDED
+        done.date = datetime(2024, 1, 1, 10, 0, 0)
+
+        recovering = MagicMock(spec=WorkflowExecution)
+        recovering.execution_id = "exec-2"
+        recovering.overall_status = WorkflowExecutionStatusEnum.RECOVERING
+        recovering.date = datetime(2024, 1, 1, 11, 0, 0)
+
+        with patch(
+            'codemie.service.workflow_execution.workflow_execution_history_formatter.WorkflowExecution.get_by_workflow_id',
+            return_value=[done, recovering],
+        ):
+            result = _get_completed_executions(["exec-1", "exec-2"], "workflow-123")
+
+        assert [e.execution_id for e in result] == ["exec-1"]
+
     def test_filters_out_not_started_executions(self):
         """Test that not-started executions are excluded."""
         mock_exec1 = MagicMock(spec=WorkflowExecution)

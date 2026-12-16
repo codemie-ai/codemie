@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from datetime import datetime
 import threading
 
 from codemie.chains.base import StreamedGenerationResult, WorkflowStateEvent, WorkflowStateEventType
 from codemie.configs import logger
+from codemie.core.exceptions import NotFoundException, OwnershipLostError
+from codemie.service.workflow_execution.stop_output import clear_output_of_resolved_stop
 from codemie.core.workflow_models import (
     WorkflowConfig,
     WorkflowExecution,
@@ -25,6 +27,8 @@ from codemie.core.workflow_models import (
     WorkflowExecutionState,
 )
 from codemie.core.thread import MessageQueue
+from codemie.workflows.ownership import Ownership
+from codemie.enterprise.workflow_recovery_service import hooks as recovery_hooks
 from codemie.core.constants import ChatRole
 from codemie.core.dependecies import get_current_project
 from codemie.rest_api.security.user import User
@@ -54,13 +58,52 @@ def _load_workflow_config_for_abort(workflow_service, execution) -> Optional[Wor
 
 
 class WorkflowExecutionService:
+    @staticmethod
+    def get_checkpoint_definition_change(
+        execution_id: str,
+    ) -> Literal["may_have_changed", "not_changed", "unknown"]:
+        """Compare the current definition with the graph that wrote the latest checkpoint."""
+        from codemie.workflows.checkpoint_saver import CheckpointSaver, WORKFLOW_DEFINITION_UPDATE_DATE
+
+        executions = WorkflowExecution.get_by_execution_id(execution_id)
+        if not executions:
+            raise NotFoundException(f"Workflow execution {execution_id} not found")
+        execution = executions[0]
+        workflow_id = execution.workflow_id
+        workflow = WorkflowConfig.find_by_id(workflow_id)
+        if workflow is None:
+            raise NotFoundException(f"Workflow {workflow_id} not found")
+        if not execution.checkpoints:
+            raise NotFoundException(f"Checkpoint for execution {execution_id} not found")
+
+        try:
+            metadata = CheckpointSaver()._deserialize(execution.checkpoints[-1].metadata)
+        except Exception:
+            # Serialized legacy metadata is untrusted; a decoder failure is indeterminate.
+            return "unknown"
+        try:
+            timestamp = metadata[WORKFLOW_DEFINITION_UPDATE_DATE]
+            if not isinstance(timestamp, str) or "T" not in timestamp:
+                return "unknown"
+            recorded = datetime.fromisoformat(timestamp)
+            current = workflow.update_date
+            if current == recorded:
+                return "not_changed"
+            if current > recorded:
+                return "may_have_changed"
+        except (ValueError, TypeError, KeyError, AttributeError):  # UnicodeError is a ValueError
+            pass
+        return "unknown"
+
     def __init__(
         self,
         workflow_config: WorkflowConfig,
         workflow_execution_id: str,
         user: User,
         thought_queue: Optional[MessageQueue] = None,
+        ownership: Ownership | None = None,
     ):
+        self._ownership = ownership if ownership is not None else Ownership.none()
         self.workflow_config = workflow_config
         self.user = user
         self.workflow_execution_id = workflow_execution_id
@@ -68,10 +111,19 @@ class WorkflowExecutionService:
         self.thought_queue = thought_queue  # For streaming state events
         self.workflow_execution = None
         self._run_attributes: dict[str, str] | None = None
+        self._recovery_root: str | None = None
         # Set by WorkflowExecutor: one runtime contract checker per executor, shared by all its nodes
         self.runtime_contract_checker: Any = None
+        # Set by WorkflowExecutor: False when the run has no checkpointer, so a stopped step cannot be resumed.
+        self.stop_is_resumable = True
+        # True once a node of this run wrote AUTHENTICATION_REQUIRED for a stop (read by the executor and finish()).
+        self.stop_recorded = False
         self._refresh_workflow_execution()
         self._current_history_index = self._compute_current_history_index()
+
+    @property
+    def ownership(self) -> Ownership:
+        return self._ownership
 
     def _is_aborted(self, action: str) -> bool:
         """True when the refreshed execution is ABORTED, so a late status write must not overwrite it."""
@@ -83,7 +135,50 @@ class WorkflowExecutionService:
         )
         return True
 
+    def _is_root_execution(self) -> bool:
+        return self.workflow_execution is not None and self.workflow_execution.parent_execution_id is None
+
+    def _release_recovery_terminal(self, status: str) -> None:
+        """Release the Redis recovery record of a root execution that just reached a terminal status."""
+        if self._is_root_execution():
+            recovery_hooks.safe_release_terminal(self.workflow_execution_id, status)
+
+    def _release_recovery_interruption(self) -> None:
+        """Release the Redis recovery record of a root execution that stopped waiting for the user."""
+        if self._is_root_execution():
+            recovery_hooks.safe_release_interruption(self.workflow_execution_id)
+
+    def _release_recovery_if_aborted_elsewhere(self) -> None:
+        """Release a root execution found ABORTED while this pod still holds it.
+
+        The abort may have run before the record existed, or on another pod: either way this pod's entry is not
+        dropped. A second ABORTED release applies again, drops the entry and sets the expiry.
+        """
+        if self._is_root_execution() and recovery_hooks.holds(self.workflow_execution_id):
+            recovery_hooks.safe_release_terminal(self.workflow_execution_id, "ABORTED")
+
+    def _record_recovery_progress(self) -> None:
+        if not recovery_hooks.is_active():
+            return
+        if self._recovery_root is None:
+            if self.workflow_execution is None:
+                return  # unknown parent: do not cache this execution as its own root
+            try:
+                self._recovery_root = recovery_hooks.find_root_id(self.workflow_execution_id, self.workflow_execution)
+            except Exception as exc:  # progress is best effort: a hook must never fail a step
+                logger.warning(
+                    f"Recovery progress failed for execution {self.workflow_execution_id} ({type(exc).__name__})"
+                )
+                return
+        recovery_hooks.safe_record_progress(self._recovery_root)
+
     def fail(self, error_class: str, error_message: str):
+        if self._ownership.stopped:
+            # Another owner runs this execution: no status, metric, summary or recovery release from this attempt.
+            logger.warning(
+                f"Execution {self.workflow_execution_id} lost ownership; not reporting failure {error_class}"
+            )
+            return
         aborted = False
         with self.workflow_execution_lock:
             self._refresh_workflow_execution()
@@ -106,15 +201,16 @@ class WorkflowExecutionService:
 
                 self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.FAILED
                 self.workflow_execution.tokens_usage = self._calculate_tokens_usage(self.workflow_execution_id)
-                self.workflow_execution.output = error_message
+                self.workflow_execution.output = error_message  # replaces a stop payload of an earlier stop
 
                 # Update assistant response in history
                 self._update_assistant_response_in_history(error_message)
 
-                self.workflow_execution.update(refresh=True)
+                self._ownership.write_row(self.workflow_execution, refresh=True)
                 self._cleanup_inflight_states()
 
         if aborted:
+            self._release_recovery_if_aborted_elsewhere()
             return
         if not self.workflow_execution:
             self._flush_llm_usage_metric(
@@ -132,6 +228,14 @@ class WorkflowExecutionService:
             run_attributes=self._run_attributes,
         )
         self._finish_summary()
+        self._release_recovery_terminal("FAILED")
+
+    def _save_state(self, state, *, guarded: bool) -> None:
+        """Save a step row through the ownership guard; an abort writes the plain row."""
+        if guarded:
+            self._ownership.save_state(state)
+        else:
+            state.save()
 
     def _cleanup_inflight_states(
         self, target_status: WorkflowExecutionStatusEnum = WorkflowExecutionStatusEnum.FAILED
@@ -151,7 +255,9 @@ class WorkflowExecutionService:
                 try:
                     state.status = target_status
                     state.completed_at = datetime.now()
-                    state.save()
+                    self._save_state(state, guarded=target_status != WorkflowExecutionStatusEnum.ABORTED)
+                except OwnershipLostError:
+                    raise
                 except Exception as cleanup_exc:
                     logger.error(
                         f"Failed to mark state as {target_status} for execution "
@@ -172,6 +278,7 @@ class WorkflowExecutionService:
                     f"set to {WorkflowExecutionStatusEnum.ABORTED}"
                 )
                 self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.ABORTED
+                clear_output_of_resolved_stop(self.workflow_execution, self.workflow_execution_id)
                 calculated_tokens = self._calculate_tokens_usage(self.workflow_execution_id)
                 if calculated_tokens is not None:
                     self.workflow_execution.tokens_usage = calculated_tokens
@@ -191,11 +298,13 @@ class WorkflowExecutionService:
             run_attributes=self._run_attributes,
         )
         self._finish_summary()
+        # The status just written is ABORTED, whatever the row held before.
+        self._release_recovery_terminal("ABORTED")
         self._abort_active_sub_execution()
 
     @staticmethod
     def abort_by_conversation_id(conversation_id: str, user: User) -> tuple[int, int]:
-        """Abort all IN_PROGRESS workflow executions of a conversation; returns (aborted, failed) counts.
+        """Abort all active (IN_PROGRESS or RECOVERING) executions of a conversation; returns (aborted, failed) counts.
 
         Failures are logged per execution so one failure does not skip the others.
         If the workflow config cannot be loaded (e.g. the workflow was deleted) the execution is
@@ -207,7 +316,7 @@ class WorkflowExecutionService:
 
         aborted = 0
         failed = 0
-        for execution in WorkflowExecution.get_in_progress_by_conversation_id(conversation_id):
+        for execution in WorkflowExecution.get_active_by_conversation_id(conversation_id):
             try:
                 workflow_config = _load_workflow_config_for_abort(WorkflowService(), execution)
                 WorkflowExecutionService(
@@ -263,6 +372,10 @@ class WorkflowExecutionService:
             )
 
     def interrupt(self, interrupted_state: str, checkpoint_state: Optional[dict] = None):
+        if self._ownership.stopped:
+            # Another owner runs this execution: no status, event or recovery release from this attempt.
+            logger.warning(f"Execution {self.workflow_execution_id} lost ownership; not reporting the interruption")
+            return
         with self.workflow_execution_lock:
             self._refresh_workflow_execution()
             if not self.workflow_execution:
@@ -272,23 +385,27 @@ class WorkflowExecutionService:
                 )
                 return
 
-            if self._is_aborted("interrupt"):
-                return
+            aborted = self._is_aborted("interrupt")
+            if not aborted:
+                self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.INTERRUPTED
+                self.workflow_execution.tokens_usage = self._calculate_tokens_usage(self.workflow_execution_id)
+                self._ownership.write_row(self.workflow_execution, refresh=True)
 
-            self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.INTERRUPTED
-            self.workflow_execution.tokens_usage = self._calculate_tokens_usage(self.workflow_execution_id)
-            self.workflow_execution.update(refresh=True)
+                logger.warning(
+                    f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
+                    f"set to {WorkflowExecutionStatusEnum.INTERRUPTED}"
+                )
 
-            logger.warning(
-                f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
-                f"set to {WorkflowExecutionStatusEnum.INTERRUPTED}"
-            )
+                predecessor_execution_id = None
+                if interrupted_state:
+                    predecessor_execution_id = self._interrupt_predecessor_state(interrupted_state, checkpoint_state)
 
-            predecessor_execution_id = None
-            if interrupted_state:
-                predecessor_execution_id = self._interrupt_predecessor_state(interrupted_state, checkpoint_state)
-
-            self._send_interrupted_event(interrupted_state, predecessor_execution_id)
+                self._send_interrupted_event(interrupted_state, predecessor_execution_id)
+        # Outside the lock and after the predecessor state and the event: a resume on another pod may claim from here.
+        if aborted:
+            self._release_recovery_if_aborted_elsewhere()
+        else:
+            self._release_recovery_interruption()
 
     def start_progress(self) -> WorkflowExecutionStatusEnum | None:
         """Mark the execution IN_PROGRESS unless it is ABORTED; return the status it replaced.
@@ -313,7 +430,8 @@ class WorkflowExecutionService:
                 return previous_status
 
             self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
-            self.workflow_execution.update(refresh=True)
+            # Refused when another owner holds a newer recovery generation.
+            self._ownership.write_row(self.workflow_execution, refresh=True)
             logger.info(
                 f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
                 f"set to {WorkflowExecutionStatusEnum.IN_PROGRESS}"
@@ -344,7 +462,14 @@ class WorkflowExecutionService:
         for state in states:
             if state.status == WorkflowExecutionStatusEnum.INTERRUPTED:
                 state.status = WorkflowExecutionStatusEnum.SUCCEEDED
-                state.save()
+                self._ownership.save_state(state)
+            elif state.status == WorkflowExecutionStatusEnum.IN_PROGRESS and self._ownership.managed:
+                # A step the lost pod left running. The run repeats it in a new row, so this row is closed now.
+                # ABORTED, not INTERRUPTED: INTERRUPTED rows are turned into SUCCEEDED by this method, and startup
+                # recovery fails them under a terminal execution. It leaves ABORTED rows as they are.
+                state.status = WorkflowExecutionStatusEnum.ABORTED
+                state.completed_at = datetime.now()
+                self._ownership.save_state(state)
 
     def mark_authentication_required(self, output: str) -> None:
         """Set the overall workflow execution status to AUTHENTICATION_REQUIRED.
@@ -368,19 +493,36 @@ class WorkflowExecutionService:
                 )
                 return
 
-            if self._is_aborted("mark_authentication_required"):
-                return
+            aborted = self._is_aborted("mark_authentication_required")
+            if not aborted:
+                logger.info(
+                    f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
+                    f"set to {WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED}"
+                )
+                self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED
+                self.workflow_execution.output = output
+                self._ownership.write_row(self.workflow_execution, refresh=True)
+                self.stop_recorded = True
+        if aborted:
+            self._release_recovery_if_aborted_elsewhere()
 
-            logger.info(
-                f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
-                f"set to {WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED}"
-            )
-            self.workflow_execution.overall_status = WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED
-            self.workflow_execution.output = output
-            self.workflow_execution.update(refresh=True)
+    def clear_stop_output(self) -> None:
+        """Drop the payload of an earlier stop from the output of a run that resumes, once, when it starts.
+
+        The resumed run shows the output of its last step, as a normal run does. A new stop writes the payload again.
+        """
+        with self.workflow_execution_lock:
+            self._refresh_workflow_execution()
+            if not self.workflow_execution or not self.workflow_execution.output:
+                return
+            clear_output_of_resolved_stop(self.workflow_execution, self.workflow_execution_id)
+            if not self.workflow_execution.output:
+                self._ownership.write_row(self.workflow_execution, refresh=True)
 
     def finish(self):
         aborted = False
+        auth_required = False
+        superseded = False
         with self.workflow_execution_lock:
             self._refresh_workflow_execution()
             if not self.workflow_execution:
@@ -390,12 +532,19 @@ class WorkflowExecutionService:
                 )
             elif self.workflow_execution.overall_status == WorkflowExecutionStatusEnum.ABORTED:
                 aborted = True
+            elif (
+                self.stop_recorded
+                and self.workflow_execution.overall_status != WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED
+            ):
+                # This run stopped, and a resume already took the row over: the row belongs to the resumed run.
+                superseded = True
             else:
                 self.workflow_execution.tokens_usage = self._calculate_tokens_usage(
                     self.workflow_execution_id,
                 )
 
                 if self.workflow_execution.overall_status == WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED:
+                    auth_required = True
                     logger.info(
                         f"Overall status for Execution ID: {self.workflow_execution.execution_id} "
                         f"preserved as {WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED}"
@@ -410,9 +559,17 @@ class WorkflowExecutionService:
                 # Update assistant response in history with final output
                 self._update_assistant_response_in_history(self.workflow_execution.output)
 
-                self.workflow_execution.update(refresh=True)
+                self._ownership.write_row(self.workflow_execution, refresh=True)
 
+        if superseded:
+            logger.warning(
+                f"Execution {self.workflow_execution_id} was resumed while the stopped run was still ending: "
+                "the stopped run writes no status"
+            )
+            self._finish_summary()
+            return
         if aborted:
+            self._release_recovery_if_aborted_elsewhere()
             return
         if not self.workflow_execution:
             self._flush_llm_usage_metric(WorkflowExecutionStatusEnum.SUCCEEDED)
@@ -426,6 +583,10 @@ class WorkflowExecutionService:
             run_attributes=self._run_attributes,
         )
         self._finish_summary()
+        if auth_required:
+            self._release_recovery_interruption()
+        else:
+            self._release_recovery_terminal("SUCCEEDED")
 
     def _compute_current_history_index(self) -> int:
         """Return the history_index for states created in this execution run.
@@ -464,7 +625,7 @@ class WorkflowExecutionService:
                 iteration_number=iteration_number,
                 history_index=self._current_history_index,
             )
-            state.save()
+            self._ownership.save_state(state)
 
             # Stream state start event to client
             if self.thought_queue:
@@ -506,7 +667,7 @@ class WorkflowExecutionService:
                     calculated_tokens = self._calculate_tokens_usage(self.workflow_execution_id)
                     if calculated_tokens is not None:
                         self.workflow_execution.tokens_usage = calculated_tokens
-                        self.workflow_execution.update(refresh=REFRESH_WAIT_FOR)
+                        self._ownership.write_row(self.workflow_execution, refresh=REFRESH_WAIT_FOR)
             else:
                 logger.warning(
                     f"Workflow execution not found for execution_id: {self.workflow_execution_id}. "
@@ -531,7 +692,7 @@ class WorkflowExecutionService:
             completed_at = datetime.now()
             state.completed_at = completed_at
 
-            state.save()
+            self._ownership.save_state(state)
             print_output = output or ""
             print_output = print_output if len(print_output) <= 100 else f"{print_output[0:50]}...{print_output[-50:]}"
             logger.debug(f"Successfuly saved state execution {execution_state_id} with output: {print_output}")
@@ -551,6 +712,9 @@ class WorkflowExecutionService:
                 )
                 result = StreamedGenerationResult(workflow_state=state_event)
                 self.thought_queue.send(result.model_dump_json())
+
+        # Outside the lock: on a slow Redis the write must not stall parallel branches of this execution.
+        self._record_recovery_progress()
 
     def record_transition(
         self,
@@ -767,7 +931,7 @@ class WorkflowExecutionService:
             ):
                 try:
                     state.status = WorkflowExecutionStatusEnum.INTERRUPTED
-                    state.save()
+                    self._ownership.save_state(state)
                 except Exception as exc:
                     logger.error(
                         f"Failed to mark predecessor state as INTERRUPTED for execution "

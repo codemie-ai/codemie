@@ -1,0 +1,1175 @@
+diff --git a/poetry.lock b/poetry.lock
+index 2d0441582d..7c9ee85a2c 100644
+--- a/poetry.lock
++++ b/poetry.lock
+@@ -1700,7 +1700,7 @@ files = [
+ 
+ [[package]]
+ name = "codemie-enterprise"
+-version = "2.3.51"
++version = "2.3.52"
+ description = "CodeMie Enterprise Package - Closed-source enterprise features"
+ optional = true
+ python-versions = "^3.12"
+@@ -1729,8 +1729,8 @@ sqlalchemy = "^2.0.35"
+ [package.source]
+ type = "git"
+ url = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git"
+-reference = "EPMCDME-16784"
+-resolved_reference = "ed88f3b7569e4ac8a979fe6672aa1a7d8f59647b"
++reference = "EPMCDME-16816"
++resolved_reference = "cb6805c6c242f7897779c20ca59755df4e41a0f6"
+ 
+ [[package]]
+ name = "codemie-sdk-python"
+@@ -13102,4 +13102,4 @@ pdf-svg = ["cairosvg"]
+ [metadata]
+ lock-version = "2.1"
+ python-versions = ">=3.12,<3.14"
+-content-hash = "82976b89230947ecfa226bbb7c8d2a03b70a77c9cbe5d1fe327f39681a642cc0"
++content-hash = "4be6ec167c41f8f8040e05f81a24a8535cbda7ff14f021dcbd2e077e389d4281"
+diff --git a/pyproject.toml b/pyproject.toml
+index 8020ac77ab..f164a1ffb0 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -54,7 +54,7 @@ nats-py = "2.10.0"
+ protobuf = ">=5.29.6,<6.0"
+ pathspec = "^0.12.1"
+ openhands_aci = "0.1.2"
+-codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16784", optional = true}
++codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16816", optional = true}
+ #codemie-enterprise = {path = "../codemie-enterprise", develop = true, optional = true}
+ # Security (EPMCDME-13446): pin >=2.8.4 to fix CVE-2026-49476, CVE-2026-49477 (HIGH, transitive via beautifulsoup4)
+ soupsieve = ">=2.8.4"
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 3a563ce623..59aa9073ec 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -409,6 +409,58 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+             logger.warning(f"mark_recovering matched {result.rowcount} rows for execution_id={execution_id}")
+         return result.rowcount >= 1
+ 
++    @classmethod
++    def mark_in_progress_from_recovering(cls, execution_id: str, generation: int) -> bool:
++        """Move a RECOVERING execution to IN_PROGRESS when it still holds ``generation``, in one conditional UPDATE."""
++        return cls._switch_status_at_generation(
++            execution_id,
++            generation,
++            expected=WorkflowExecutionStatusEnum.RECOVERING,
++            target=WorkflowExecutionStatusEnum.IN_PROGRESS,
++        )
++
++    @classmethod
++    def revert_in_progress_to_recovering(cls, execution_id: str, generation: int) -> bool:
++        """Mirror of ``mark_in_progress_from_recovering``: IN_PROGRESS at ``generation`` back to RECOVERING."""
++        return cls._switch_status_at_generation(
++            execution_id,
++            generation,
++            expected=WorkflowExecutionStatusEnum.IN_PROGRESS,
++            target=WorkflowExecutionStatusEnum.RECOVERING,
++        )
++
++    @classmethod
++    def _switch_status_at_generation(
++        cls,
++        execution_id: str,
++        generation: int,
++        expected: WorkflowExecutionStatusEnum,
++        target: WorkflowExecutionStatusEnum,
++    ) -> bool:
++        """Write only status and update date, only when the row holds ``expected`` at ``generation``.
++
++        Matches by ``execution_id`` (not the primary key). Never writes the generation.
++        The recovery flag does not apply. Returns True when at least one row changed.
++        """
++        statement = (
++            sql_update(cls)
++            .where(
++                cls.execution_id == execution_id,
++                cls.overall_status == expected,
++                cls.recovery_generation == generation,
++            )
++            .values(overall_status=target, update_date=datetime.now())
++        )
++        with get_session(cls.get_engine()) as session:
++            result = session.execute(statement)
++            session.commit()
++        if result.rowcount > 1:
++            logger.warning(
++                f"status switch {expected.name}->{target.name} matched {result.rowcount} rows "
++                f"for execution_id={execution_id}"
++            )
++        return result.rowcount >= 1
++
+     @classmethod
+     def lock_generation_for_step(
+         cls, session: Session, root_execution_id: str, expected_generation: int | None
+diff --git a/src/codemie/enterprise/workflow_recovery_service/port.py b/src/codemie/enterprise/workflow_recovery_service/port.py
+index ff1dd21af8..f892a30fc4 100644
+--- a/src/codemie/enterprise/workflow_recovery_service/port.py
++++ b/src/codemie/enterprise/workflow_recovery_service/port.py
+@@ -14,8 +14,7 @@
+ 
+ """Backend port of the workflow recovery service.
+ 
+-pod_id, has_local_capacity, is_execution_live, resume_locally, list_recovery_candidates and
+-mark_execution_recovering are real; the rest belong to later recovery stories and raise until then.
++Every member is real except mark_execution_triage, which belongs to a later recovery story and raises.
+ """
+ 
+ from __future__ import annotations
+@@ -23,33 +22,16 @@ from __future__ import annotations
+ import asyncio
+ import os
+ import socket
+-from collections.abc import Callable
+-from typing import TYPE_CHECKING, Any, Literal
++from typing import TYPE_CHECKING, Literal
+ 
+ from codemie.configs import config
+ from codemie.workflows.execution_registry import execution_registry
+ 
+ if TYPE_CHECKING:
+-    from codemie_enterprise.workflow_recovery.models import RecoveryCandidate
+-
+-# (execution_id, generation) -> (prepare, start) for the resume service. The launcher supplies it later.
+-CallbacksFactory = Callable[[str, int], tuple[Callable[..., Any], Callable[..., Any]]]
++    from codemie_enterprise.workflow_recovery.models import RecoveryCandidate, StartResult
+ 
+ _CANDIDATE_STATUSES = frozenset({"IN_PROGRESS", "RECOVERING"})
+ 
+-_semaphore: asyncio.Semaphore | None = None
+-_semaphore_loop: asyncio.AbstractEventLoop | None = None
+-
+-
+-def _resume_semaphore() -> asyncio.Semaphore:
+-    """One semaphore per pod and event loop, sized by WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD."""
+-    global _semaphore, _semaphore_loop
+-    loop = asyncio.get_running_loop()
+-    if _semaphore is None or _semaphore_loop is not loop:
+-        _semaphore = asyncio.Semaphore(max(1, config.WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD))
+-        _semaphore_loop = loop
+-    return _semaphore
+-
+ 
+ class WorkflowRecoveryNotImplementedError(NotImplementedError):
+     """A port member that a later recovery story implements."""
+@@ -58,9 +40,6 @@ class WorkflowRecoveryNotImplementedError(NotImplementedError):
+ class BackendRecoveryPort:
+     """Implements the package RecoveryBackendPort."""
+ 
+-    def __init__(self, callbacks_factory: CallbacksFactory | None = None) -> None:
+-        self._callbacks_factory = callbacks_factory
+-
+     @staticmethod
+     def _not_implemented(member: str) -> WorkflowRecoveryNotImplementedError:
+         return WorkflowRecoveryNotImplementedError(f"Workflow recovery port member '{member}' is not implemented yet")
+@@ -76,8 +55,16 @@ class BackendRecoveryPort:
+         """True while a run of the execution is active in this process. Memory only; never raises."""
+         return bool(execution_registry.is_live(execution_id))
+ 
++    def reserve_slot(self, execution_id: str) -> bool:
++        """Reserve a run slot for the execution under the per-pod limit. A held id takes no second slot."""
++        return execution_registry.reserve_slot(execution_id, config.WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD)
++
++    def release_slot(self, execution_id: str) -> None:
++        """Release the slot held for the execution. Does nothing when it holds none."""
++        execution_registry.release_slot(execution_id)
++
+     def is_draining(self) -> bool:
+-        raise self._not_implemented("is_draining")
++        return False
+ 
+     async def list_recovery_candidates(self, status: Literal["IN_PROGRESS", "RECOVERING"]) -> list[RecoveryCandidate]:
+         """Managed root executions in `status`, each with its newest running step name and recovery generation."""
+@@ -114,24 +101,29 @@ class BackendRecoveryPort:
+     async def mark_execution_triage(self, execution_id: str, reason: str) -> None:
+         raise self._not_implemented("mark_execution_triage")
+ 
+-    async def resume_locally(self, execution_id: str, generation: int) -> None:
+-        """Resume an execution the recovery service already claimed at `generation`. Raises when it cannot be started.
++    async def resume_locally(self, execution_id: str, generation: int) -> StartResult:
++        """Resume an execution the recovery service already claimed at `generation`.
+ 
+-        A refused generation (another owner moved on) returns quietly: the execution is not this pod's any more.
++        NOT_APPLIED means another owner moved on: the execution is not this pod's any more.
++        Raises when the run cannot be started, after releasing the slot (a start that fails after a launcher
++        timeout would otherwise leave a pending slot).
+         """
+-        if self._callbacks_factory is None:
+-            raise self._not_implemented("resume_locally")
++        from codemie.service.workflow_recovery import automatic_resume
+         from codemie.service.workflow_recovery import resume_locally as resume_service
+-
+-        prepare, start = self._callbacks_factory(execution_id, generation)
+-        async with _resume_semaphore():
+-            outcome = await asyncio.to_thread(
+-                resume_service.resume_locally,
+-                execution_id,
+-                resume_service.ResumeSource.AUTOMATIC,
+-                prepare,
+-                start,
+-                held_generation=generation,
+-            )
+-        if outcome.result is resume_service.ResumeResult.ERROR:
+-            raise RuntimeError(f"Resume of execution {execution_id} failed ({outcome.reason})") from outcome.error
++        from codemie_enterprise.workflow_recovery.models import StartResult
++
++        prepare, start = automatic_resume.build_callbacks(execution_id)
++        outcome = await asyncio.to_thread(
++            resume_service.resume_locally,
++            execution_id,
++            resume_service.ResumeSource.AUTOMATIC,
++            prepare,
++            start,
++            held_generation=generation,
++        )
++        if outcome.result is resume_service.ResumeResult.STARTED:
++            return StartResult.STARTED
++        if outcome.result is resume_service.ResumeResult.NOT_APPLIED:
++            return StartResult.NOT_APPLIED
++        self.release_slot(execution_id)
++        raise RuntimeError(f"Resume of execution {execution_id} failed ({outcome.reason})") from outcome.error
+diff --git a/src/codemie/service/workflow_recovery/automatic_resume.py b/src/codemie/service/workflow_recovery/automatic_resume.py
+new file mode 100644
+index 0000000000..24d6f5d7e5
+--- /dev/null
++++ b/src/codemie/service/workflow_recovery/automatic_resume.py
+@@ -0,0 +1,92 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Request-free prepare/start callbacks for an automatic resume (no HTTP request, no user token).
++
++`resume_locally(..., ResumeSource.AUTOMATIC, prepare, start, held_generation=g)` calls `prepare` after it wrote
++IN_PROGRESS under the claimed generation, then `start`. Both callbacks raise plain exceptions on a refusal:
++`resume_locally` turns them into an ERROR result.
++"""
++
++from __future__ import annotations
++
++import threading
++from typing import Callable
++
++from codemie.configs import logger
++from codemie.core.ability import Ability, Action
++from codemie.core.dependecies import set_disable_prompt_cache
++from codemie.core.workflow_models.workflow_config import WorkflowMode
++from codemie.service.request_summary_manager import request_summary_manager as request_summary_manager_module
++from codemie.service.workflow_service import WorkflowService
++from codemie.workflows.execution_registry import execution_registry
++from codemie.workflows.ownership import Ownership
++from codemie.workflows.workflow import WorkflowExecutor
++
++
++def build_callbacks(
++    execution_id: str,
++) -> tuple[Callable[[Ownership], WorkflowExecutor], Callable[[WorkflowExecutor], None]]:
++    """Return (prepare, start) for one automatic resume of `execution_id`."""
++
++    def prepare(ownership: Ownership) -> WorkflowExecutor:
++        # Deferred: the trigger bindings package pulls in heavy modules.
++        from codemie.triggers.bindings.utils import resolve_trigger_user
++
++        execution = WorkflowService().find_workflow_execution_by_id(execution_id)
++        if execution is None:
++            raise ValueError(f"Workflow execution {execution_id} not found")
++        if execution.created_by is None or not execution.created_by.user_id:
++            raise ValueError(f"Workflow execution {execution_id} has no owner")
++
++        workflow_config = WorkflowService().get_workflow(execution.workflow_id)
++        user = resolve_trigger_user(execution.created_by.user_id)
++        if user is None:
++            raise ValueError(f"Owner of workflow execution {execution_id} is not active")
++
++        if not Ability(user).can(Action.READ, workflow_config):
++            raise PermissionError(f"Owner has no read access to workflow {execution.workflow_id}")
++
++        if workflow_config.mode == WorkflowMode.AUTONOMOUS:
++            raise ValueError("Autonomous workflows are disabled: only sequential workflows can be executed")
++
++        request_summary_manager_module.create_request_summary(
++            request_id=execution.execution_id,
++            project_name=workflow_config.project,
++            user=user.as_user_model(),
++        )
++        set_disable_prompt_cache(True)
++
++        return WorkflowExecutor.create_executor(
++            workflow_config=workflow_config,
++            user_input=None,
++            user=user,
++            resume_execution=True,
++            execution_id=execution.execution_id,
++            disable_cache=True,
++        )
++
++    def start(executor: WorkflowExecutor) -> None:
++        def run() -> None:
++            try:
++                executor.stream()
++            except Exception as exc:
++                # Class name only: messages can echo connection strings or user data.
++                logger.error(f"Automatic resume of execution {execution_id} failed ({type(exc).__name__})")
++            finally:
++                execution_registry.release_slot(execution_id)
++
++        threading.Thread(target=run, name=f"auto-resume-{execution_id}", daemon=True).start()
++
++    return prepare, start
+diff --git a/src/codemie/service/workflow_recovery/resume_locally.py b/src/codemie/service/workflow_recovery/resume_locally.py
+index d7ebe34b4e..e9827b2131 100644
+--- a/src/codemie/service/workflow_recovery/resume_locally.py
++++ b/src/codemie/service/workflow_recovery/resume_locally.py
+@@ -99,6 +99,15 @@ def _mark_in_progress(execution_id: str, ownership: Ownership, source: ResumeSou
+         ownership.write_row(row)
+ 
+ 
++def _mark_in_progress_unless_written(
++    execution_id: str, ownership: Ownership, source: ResumeSource, written: bool
++) -> bool:
++    """Manual and operator resumes write IN_PROGRESS after `prepare`; an automatic one wrote it before."""
++    if not written:
++        _mark_in_progress(execution_id, ownership, source)
++    return True
++
++
+ def _restore_status(execution_id: str, ownership: Ownership, previous_status: Any) -> None:
+     try:
+         row = WorkflowService.find_workflow_execution_by_id(execution_id)
+@@ -109,6 +118,14 @@ def _restore_status(execution_id: str, ownership: Ownership, previous_status: An
+         _warn("status restore", execution_id, exc)
+ 
+ 
++def _revert_automatic(execution_id: str, generation: int | None) -> None:
++    """Undo the automatic IN_PROGRESS write; conditional, so a concurrent abort or triage stays as it is."""
++    try:
++        WorkflowExecution.revert_in_progress_to_recovering(execution_id, generation)
++    except Exception as exc:
++        _warn("status revert", execution_id, exc)
++
++
+ def resume_locally(
+     execution_id: str,
+     source: ResumeSource,
+@@ -142,8 +159,10 @@ def resume_locally(
+             claimed = source is not ResumeSource.AUTOMATIC
+             claimed_generation = claim.generation
+             ownership = Ownership(held=claim.generation, root_execution_id=execution_id)
+-            # The record moved to the claimed generation; the row follows, or the guarded writes below are refused.
+-            WorkflowExecution.set_recovery_generation(execution.id, row_generation, claim.generation)
++            if source is not ResumeSource.AUTOMATIC:
++                # The record moved to the claimed generation; the row follows, or the guarded writes below are refused.
++                # An automatic resume holds the generation the row already has: the detector wrote it at takeover.
++                WorkflowExecution.set_recovery_generation(execution.id, row_generation, claim.generation)
+         else:
+             if claim.result == recovery_hooks.NOT_APPLIED and not (proceed_if_refused and proceed_if_refused()):
+                 return ResumeLocallyOutcome(ResumeResult.NOT_APPLIED, "claim_refused")
+@@ -156,12 +175,18 @@ def resume_locally(
+             _release_own(execution_id, claimed_generation, previous_status_name)
+         return ResumeLocallyOutcome(ResumeResult.ERROR, "claim_error", error=exc)
+ 
++    automatic = source is ResumeSource.AUTOMATIC
+     written = False
+     try:
++        if automatic:
++            # Conditional write before the executor exists: a row that is no longer RECOVERING at this generation
++            # (aborted, triaged, taken over) starts nothing.
++            written = WorkflowExecution.mark_in_progress_from_recovering(execution_id, held_generation)
++            if not written:
++                return ResumeLocallyOutcome(ResumeResult.NOT_APPLIED, "status_changed")
+         executor = prepare(ownership)
+         executor.progress_written = True
+-        _mark_in_progress(execution_id, ownership, source)
+-        written = True
++        written = _mark_in_progress_unless_written(execution_id, ownership, source, written)
+         value = start(executor)
+         return ResumeLocallyOutcome(ResumeResult.STARTED, None, value)
+     except Exception as exc:
+@@ -169,7 +194,9 @@ def resume_locally(
+             # A new owner holds a newer generation: the claim and the status are theirs now.
+             return ResumeLocallyOutcome(ResumeResult.NOT_APPLIED, "ownership_lost")
+         _warn("start", execution_id, exc)
+-        if written:
++        if written and automatic:
++            _revert_automatic(execution_id, held_generation)
++        elif written:
+             _restore_status(execution_id, ownership, previous_status)
+         if claimed:
+             # An operator resume restores NEEDS_TRIAGE on the row; the package has no triage release, so the record
+diff --git a/src/codemie/workflows/execution_registry.py b/src/codemie/workflows/execution_registry.py
+index b79ff883e4..ff16a69e32 100644
+--- a/src/codemie/workflows/execution_registry.py
++++ b/src/codemie/workflows/execution_registry.py
+@@ -34,13 +34,6 @@ class RunHandle:
+     execution_id: str
+ 
+ 
+-@dataclass(eq=False)
+-class Reservation:
+-    """A capacity slot held for an execution id before its run starts. Compared by identity."""
+-
+-    execution_id: str
+-
+-
+ # Set while a root run is active in this context; a nested run sees it and is not counted.
+ _current_run: ContextVar[RunHandle | None] = ContextVar("codemie_current_workflow_run", default=None)
+ 
+@@ -52,7 +45,7 @@ class ExecutionRegistry:
+         self._lock = threading.Lock()
+         self._enabled = False
+         self._runs: dict[RunHandle, str] = {}
+-        self._pending: dict[str, Reservation] = {}
++        self._pending: set[str] = set()
+ 
+     def set_enabled(self, enabled: bool) -> None:
+         self._enabled = enabled
+@@ -71,7 +64,7 @@ class ExecutionRegistry:
+         handle = RunHandle(execution_id)
+         with self._lock:
+             # A pending reservation for this id becomes the run's entry: the count does not change.
+-            self._pending.pop(execution_id, None)
++            self._pending.discard(execution_id)
+             self._runs[handle] = execution_id
+         token = _current_run.set(handle)
+         try:
+@@ -88,25 +81,30 @@ class ExecutionRegistry:
+         """Caller holds the lock."""
+         return len(self._runs) + len(self._pending) < limit
+ 
+-    def reserve(self, execution_id: str, limit: int) -> Reservation | None:
+-        """Hold one slot for a run that starts later. Return None when the count is at the limit
+-        or the id already has a pending reservation.
++    def _holds_slot(self, execution_id: str) -> bool:
++        """Caller holds the lock."""
++        return execution_id in self._pending or execution_id in self._runs.values()
++
++    def reserve_slot(self, execution_id: str, limit: int) -> bool:
++        """Hold one slot for a run that starts later. Return False when the count is at the limit.
+ 
+-        The caller must call ``release`` in a ``finally``: a reservation never expires.
++        Idempotent: an id that already holds a slot (pending or running) takes no second one.
++        The caller must call ``release_slot`` in a ``finally``: a reservation never expires.
+         Works whether or not run counting is enabled.
+         """
+         with self._lock:
+-            if execution_id in self._pending or not self._has_room(limit):
+-                return None
+-            reservation = Reservation(execution_id)
+-            self._pending[execution_id] = reservation
+-            return reservation
+-
+-    def release(self, reservation: Reservation) -> None:
+-        """Drop a reservation. Idempotent; a no-op once a run converted it or for another object."""
++            if self._holds_slot(execution_id):
++                return True
++            if not self._has_room(limit):
++                return False
++            self._pending.add(execution_id)
++            return True
++
++    def release_slot(self, execution_id: str) -> None:
++        """Drop a pending reservation. A no-op for an unknown id, a repeat call, or once a run
++        converted the reservation (the run's own exit frees that slot)."""
+         with self._lock:
+-            if self._pending.get(reservation.execution_id) is reservation:
+-                del self._pending[reservation.execution_id]
++            self._pending.discard(execution_id)
+ 
+     def count(self) -> int:
+         with self._lock:
+diff --git a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+index da0abd8cce..9883b30bb9 100644
+--- a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
++++ b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+@@ -791,6 +791,40 @@ def test_mark_recovering_writes_only_status_and_generation(pg_engine, flag_off):
+     assert set_columns(updates[0]) == {"overall_status", "recovery_generation"}
+ 
+ 
++@pytest.mark.parametrize(
++    "status, generation, expected",
++    [
++        (RECOVERING, 3, True),
++        (WorkflowExecutionStatusEnum.SUCCEEDED, 3, False),
++        (WorkflowExecutionStatusEnum.FAILED, 3, False),
++        (WorkflowExecutionStatusEnum.ABORTED, 3, False),
++        (WorkflowExecutionStatusEnum.NEEDS_TRIAGE, 3, False),
++        (IN_PROGRESS, 3, False),
++        (RECOVERING, 4, False),
++    ],
++)
++def test_mark_in_progress_from_recovering_applies_only_to_recovering_at_generation(
++    pg_engine,  # noqa: F811
++    flag_off,
++    status,
++    generation,
++    expected,  # noqa: F811
++):
++    execution = seeded_execution(pg_engine, status, generation)
++    assert WorkflowExecution.mark_in_progress_from_recovering(execution.execution_id, 3) is expected
++    after = IN_PROGRESS if expected else status
++    assert status_and_generation(pg_engine, execution.id) == (after.name, generation)
++
++
++def test_revert_in_progress_to_recovering_keeps_aborted(pg_engine, flag_off):  # noqa: F811
++    running = seeded_execution(pg_engine, IN_PROGRESS, 3)
++    aborted = seeded_execution(pg_engine, WorkflowExecutionStatusEnum.ABORTED, 3)
++    assert WorkflowExecution.revert_in_progress_to_recovering(running.execution_id, 3) is True
++    assert status_and_generation(pg_engine, running.id) == (RECOVERING.name, 3)
++    assert WorkflowExecution.revert_in_progress_to_recovering(aborted.execution_id, 3) is False
++    assert status_and_generation(pg_engine, aborted.id) == (WorkflowExecutionStatusEnum.ABORTED.name, 3)
++
++
+ def test_write_tokens_usage_keeps_a_concurrent_recovery_takeover(pg_engine, flag_off):  # noqa: F811
+     from codemie.core.models import TokensUsage
+ 
+diff --git a/tests/codemie/service/workflow_recovery/test_automatic_resume.py b/tests/codemie/service/workflow_recovery/test_automatic_resume.py
+new file mode 100644
+index 0000000000..6c7e66a004
+--- /dev/null
++++ b/tests/codemie/service/workflow_recovery/test_automatic_resume.py
+@@ -0,0 +1,114 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Request-free prepare/start callbacks for the automatic resume."""
++
++from types import SimpleNamespace
++from unittest.mock import MagicMock, patch
++
++import pytest
++
++from codemie.core.workflow_models.workflow_config import WorkflowMode
++from codemie.service.workflow_recovery import automatic_resume as module
++from codemie.workflows.execution_registry import ExecutionRegistry
++
++EXEC_ID = "exec-1"
++OWNERSHIP = MagicMock(name="ownership")
++
++
++@pytest.fixture
++def env():
++    execution = SimpleNamespace(execution_id=EXEC_ID, workflow_id="wf-1", created_by=SimpleNamespace(user_id="u-1"))
++    config = SimpleNamespace(id="wf-1", mode=WorkflowMode.SEQUENTIAL, project="proj")
++    user = MagicMock(id="u-1")
++    ability = MagicMock()
++    ability.can.return_value = True
++    with (
++        patch.object(module.WorkflowService, "find_workflow_execution_by_id", return_value=execution),
++        patch.object(module.WorkflowService, "get_workflow", return_value=config),
++        patch("codemie.triggers.bindings.utils.resolve_trigger_user", return_value=user) as resolve,
++        patch.object(module, "Ability", return_value=ability),
++        patch.object(module.request_summary_manager_module, "create_request_summary") as summary,
++        patch.object(module, "set_disable_prompt_cache") as cache,
++        patch.object(module.WorkflowExecutor, "create_executor") as create,
++    ):
++        yield SimpleNamespace(
++            execution=execution, config=config, user=user, ability=ability, resolve=resolve,
++            summary=summary, cache=cache, create=create,
++        )  # fmt: skip
++
++
++def _prepare():
++    prepare, _ = module.build_callbacks(EXEC_ID)
++    return prepare(OWNERSHIP)
++
++
++def test_prepare_refuses_owner_without_read_access(env):
++    env.ability.can.return_value = False
++    with pytest.raises(PermissionError):
++        _prepare()
++    env.create.assert_not_called()
++
++
++def test_prepare_refuses_autonomous_workflow(env):
++    env.config.mode = WorkflowMode.AUTONOMOUS
++    with pytest.raises(ValueError):
++        _prepare()
++    env.create.assert_not_called()
++
++
++def test_prepare_refuses_inactive_owner(env):
++    env.resolve.return_value = None
++    with pytest.raises(ValueError):
++        _prepare()
++    env.create.assert_not_called()
++
++
++def test_prepare_refuses_missing_created_by(env):
++    env.execution.created_by = None
++    with pytest.raises(ValueError):
++        _prepare()
++    env.create.assert_not_called()
++
++
++def test_prepare_builds_executor_that_resumes_from_checkpoint(env):
++    result = _prepare()
++
++    env.create.assert_called_once()
++    kwargs = env.create.call_args.kwargs
++    assert kwargs["resume_execution"] is True
++    assert kwargs["user_input"] is None
++    assert kwargs["execution_id"] == EXEC_ID
++    assert kwargs["user"] is env.user
++    assert kwargs["workflow_config"] is env.config
++    assert "request_headers" not in kwargs and "file_names" not in kwargs
++    assert result is env.create.return_value
++    env.summary.assert_called_once()
++    env.cache.assert_called_once_with(True)
++
++
++def test_start_frees_pending_slot_when_stream_raises():
++    registry = ExecutionRegistry()
++    assert registry.reserve_slot(EXEC_ID, 5)
++    executor = MagicMock()
++    executor.stream.side_effect = RuntimeError("boom")
++    _, start = module.build_callbacks(EXEC_ID)
++
++    with patch.object(module, "execution_registry", registry), patch.object(module.threading, "Thread") as thread_cls:
++        # Run the thread target inline to keep the test deterministic.
++        thread_cls.side_effect = lambda target, **kw: SimpleNamespace(start=target, daemon=kw.get("daemon"))
++        start(executor)
++
++    assert registry.count() == 0
++    assert thread_cls.call_args.kwargs.get("daemon") is True
+diff --git a/tests/codemie/service/workflow_recovery/test_resume_locally.py b/tests/codemie/service/workflow_recovery/test_resume_locally.py
+index 3c9cb29ce6..24097e8db0 100644
+--- a/tests/codemie/service/workflow_recovery/test_resume_locally.py
++++ b/tests/codemie/service/workflow_recovery/test_resume_locally.py
+@@ -27,6 +27,7 @@ from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionSta
+ from codemie.enterprise.workflow_recovery_service import hooks
+ from codemie.service.workflow_recovery import resume_locally as module
+ from codemie.service.workflow_recovery.resume_locally import ResumeResult, ResumeSource, resume_locally
++from codemie.workflows.ownership import Ownership
+ from tests.codemie.workflows.test_checkpoint_postgres_concurrency import pg_engine  # noqa: F401
+ 
+ FLAG = "codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled"
+@@ -44,6 +45,8 @@ def env():
+     with (
+         patch.object(module.WorkflowService, "find_workflow_execution_by_id", return_value=row) as find,
+         patch.object(module.WorkflowExecution, "set_recovery_generation") as cas,
++        patch.object(module.WorkflowExecution, "mark_in_progress_from_recovering", return_value=True) as mark,
++        patch.object(module.WorkflowExecution, "revert_in_progress_to_recovering", return_value=True) as revert,
+         patch.object(module.recovery_hooks, "manual_resume_claim") as manual,
+         patch.object(module.recovery_hooks, "operator_resume_claim") as operator,
+         patch.object(module.recovery_hooks, "safe_release_interruption") as release_interruption,
+@@ -56,6 +59,8 @@ def env():
+             row=row,
+             find=find,
+             cas=cas,
++            mark=mark,
++            revert=revert,
+             manual=manual,
+             operator=operator,
+             release_interruption=release_interruption,
+@@ -117,28 +122,86 @@ def test_operator_with_recovery_flag_off_clears_the_generation(env):
+     }
+ 
+ 
+-def test_automatic_takes_no_claim_and_uses_the_held_generation(env):
+-    _, prepare, start = _callbacks()
++def test_automatic_takes_no_claim_and_writes_in_progress_before_prepare(env):
++    executor, prepare, start = _callbacks()
++    order = MagicMock()
++    order.attach_mock(env.mark, "mark")
++    order.attach_mock(prepare, "prepare")
++    order.attach_mock(start, "start")
++    prepare.return_value = executor
+ 
+-    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=4)
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
+ 
+     assert outcome.result == ResumeResult.STARTED
+     env.manual.assert_not_called()
+     env.operator.assert_not_called()
+-    env.cas.assert_called_once_with("row-1", 3, 4)
+-    assert prepare.call_args.args[0].held == 4
++    env.cas.assert_not_called()
++    env.mark.assert_called_once_with(EXEC_ID, 3)
++    assert [call[0] for call in order.mock_calls] == ["mark", "prepare", "start"]
++    ownership = prepare.call_args.args[0]
++    assert ownership.held == 3 and ownership.root_execution_id == EXEC_ID
++    assert executor.progress_written is True
++    env.row.update_guarded.assert_not_called()
++    env.revert.assert_not_called()
++
+ 
++def test_automatic_not_applied_write_builds_no_executor(env):
++    env.mark.return_value = False
++    _, prepare, start = _callbacks()
++
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.NOT_APPLIED, "status_changed")
++    prepare.assert_not_called()
++    start.assert_not_called()
++    env.cas.assert_not_called()
++    env.revert.assert_not_called()
+ 
+-def test_automatic_start_failure_keeps_the_launchers_claim(env):
++
++def test_automatic_prepare_failure_reverts_the_write_and_keeps_the_claim(env):
++    _, prepare, start = _callbacks()
++    prepare.side_effect = RuntimeError("no executor")
++
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.ERROR, "start_error")
++    env.revert.assert_called_once_with(EXEC_ID, 3)
++    env.row.update_guarded.assert_not_called()
++    env.release_interruption.assert_not_called()
++
++
++def test_automatic_start_failure_reverts_the_write_and_keeps_the_launchers_claim(env):
+     _, prepare, start = _callbacks()
+     start.side_effect = RuntimeError("boom")
+ 
+-    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=4)
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
+ 
+     assert outcome.result == ResumeResult.ERROR
++    env.revert.assert_called_once_with(EXEC_ID, 3)
++    env.row.update_guarded.assert_not_called()
+     env.release_interruption.assert_not_called()
+ 
+ 
++def test_automatic_revert_exception_is_logged_and_the_error_stays(env):
++    _, prepare, start = _callbacks()
++    start.side_effect = RuntimeError("boom")
++    env.revert.side_effect = RuntimeError("db down")
++
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.ERROR, "start_error")
++
++
++def test_automatic_ownership_refusal_after_the_write_is_not_applied(env):
++    _, prepare, start = _callbacks()
++    prepare.side_effect = OwnershipLostError(EXEC_ID, 3)
++
++    outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start, held_generation=3)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.NOT_APPLIED, "ownership_lost")
++    env.revert.assert_not_called()
++
++
+ def test_automatic_without_a_generation_is_an_error(env):
+     _, prepare, start = _callbacks()
+     outcome = resume_locally(EXEC_ID, ResumeSource.AUTOMATIC, prepare, start)
+@@ -365,15 +428,64 @@ def test_pg_row_at_n_held_n_plus_one_writes_in_progress(pg_engine):  # noqa: F81
+     assert generation == 4 and status == WorkflowExecutionStatusEnum.IN_PROGRESS.name
+ 
+ 
+-def test_pg_automatic_row_at_n_held_n_plus_one_writes_in_progress(pg_engine):  # noqa: F811
+-    execution = _insert(WorkflowExecutionStatusEnum.INTERRUPTED, 3)
++def _automatic(execution, prepare, start, generation=3):
++    with patch(FLAG, return_value=True):
++        return resume_locally(
++            execution.execution_id, ResumeSource.AUTOMATIC, prepare, start, held_generation=generation
++        )
++
++
++def test_pg_automatic_recovering_at_g_writes_in_progress_and_ownership_is_accepted(pg_engine):  # noqa: F811
++    execution = _insert(WorkflowExecutionStatusEnum.RECOVERING, 3)
+     prepare, start = _plain_callbacks()
+ 
+-    with patch(FLAG, return_value=True):
+-        outcome = resume_locally(execution.execution_id, ResumeSource.AUTOMATIC, prepare, start, held_generation=4)
++    outcome = _automatic(execution, prepare, start)
+ 
+     assert outcome.result == ResumeResult.STARTED
+-    assert _read(pg_engine, execution)[0] == 4
++    generation, status = _read(pg_engine, execution)
++    assert generation == 3 and status == WorkflowExecutionStatusEnum.IN_PROGRESS.name
++    row = module.WorkflowService.find_workflow_execution_by_id(execution.execution_id)
++    Ownership(held=3, root_execution_id=execution.execution_id).write_row(row)
++
++
++@pytest.mark.parametrize("status", [WorkflowExecutionStatusEnum.ABORTED, WorkflowExecutionStatusEnum.NEEDS_TRIAGE])
++def test_pg_automatic_changed_status_is_not_applied_and_row_unchanged(pg_engine, status):  # noqa: F811
++    execution = _insert(status, 3)
++    prepare, start = _plain_callbacks()
++
++    outcome = _automatic(execution, prepare, start)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.NOT_APPLIED, "status_changed")
++    assert tuple(_read(pg_engine, execution)) == (3, status.name)
++    prepare.assert_not_called()
++    start.assert_not_called()
++
++
++def test_pg_automatic_other_generation_is_not_applied(pg_engine):  # noqa: F811
++    execution = _insert(WorkflowExecutionStatusEnum.RECOVERING, 3)
++    prepare, start = _plain_callbacks()
++
++    outcome = _automatic(execution, prepare, start, generation=4)
++
++    assert outcome.result == ResumeResult.NOT_APPLIED
++    assert tuple(_read(pg_engine, execution)) == (3, WorkflowExecutionStatusEnum.RECOVERING.name)
++
++
++def test_pg_automatic_abort_between_write_and_failing_prepare_stays_aborted(pg_engine):  # noqa: F811
++    execution = _insert(WorkflowExecutionStatusEnum.RECOVERING, 3)
++    _, start = _plain_callbacks()
++
++    def prepare(_ownership):
++        with WorkflowExecution.get_engine().begin() as connection:
++            connection.execute(
++                text("UPDATE workflow_executions SET overall_status = 'ABORTED' WHERE id = :id"), {"id": execution.id}
++            )
++        raise RuntimeError("no executor")
++
++    outcome = _automatic(execution, MagicMock(side_effect=prepare), start)
++
++    assert (outcome.result, outcome.reason) == (ResumeResult.ERROR, "start_error")
++    assert tuple(_read(pg_engine, execution)) == (3, WorkflowExecutionStatusEnum.ABORTED.name)
+ 
+ 
+ def test_pg_lost_triage_claim_leaves_needs_triage(pg_engine):  # noqa: F811
+diff --git a/tests/codemie/workflows/test_execution_registry.py b/tests/codemie/workflows/test_execution_registry.py
+index 2b94f7668f..28c225ade7 100644
+--- a/tests/codemie/workflows/test_execution_registry.py
++++ b/tests/codemie/workflows/test_execution_registry.py
+@@ -16,7 +16,7 @@ import threading
+ 
+ import pytest
+ 
+-from codemie.workflows.execution_registry import ExecutionRegistry, Reservation, execution_registry
++from codemie.workflows.execution_registry import ExecutionRegistry, execution_registry
+ 
+ 
+ @pytest.fixture
+@@ -168,55 +168,65 @@ def test_has_capacity_strict(registry):
+         _stop(leave, threads)
+ 
+ 
+-def test_reserve_counts_converts_releases(registry):
+-    r = registry.reserve("x", 5)
+-    assert r is not None
++def test_reserve_slot_is_idempotent_for_a_held_id(registry):
++    assert registry.reserve_slot("x", 5) is True
+     assert registry.count() == 1
+     assert not registry.is_live("x")
+ 
++    # Duplicate while pending: no second slot.
++    assert registry.reserve_slot("x", 5) is True
++    assert registry.count() == 1
++
++    # Duplicate while running: no second slot.
+     with registry.run("x"):
+         assert registry.count() == 1
+         assert registry.is_live("x")
+-        registry.release(r)
++        assert registry.reserve_slot("x", 5) is True
+         assert registry.count() == 1
+-        assert registry.is_live("x")
+-    assert registry.count() == 0
+-
+-    r2 = registry.reserve("y", 5)
+-    assert registry.count() == 1
+-    registry.release(r2)
+-    assert registry.count() == 0
+-    registry.release(r2)
+     assert registry.count() == 0
+ 
+ 
+-def test_reserve_works_when_disabled():
+-    reg = ExecutionRegistry()
+-    r = reg.reserve("x", 5)
+-    assert r is not None
+-    assert reg.count() == 1
+-    reg.release(r)
+-    assert reg.count() == 0
+-
+-
+-def test_reserve_refused_at_limit_and_duplicate(registry):
++def test_reserve_slot_refused_at_limit(registry):
+     leave, threads = _hold_runs(registry, [f"e{i}" for i in range(5)])
+     try:
+-        assert registry.reserve("x", 5) is None
++        assert registry.reserve_slot("x", 5) is False
++        assert registry.count() == 5
+     finally:
+         _stop(leave, threads)
+ 
+-    first = registry.reserve("x", 5)
+-    assert first is not None
+-    assert registry.reserve("x", 5) is None
+ 
+-    registry.release(Reservation("x"))
++def test_release_slot_drops_pending_and_is_idempotent(registry):
++    registry.release_slot("unknown")
++    assert registry.count() == 0
++
++    assert registry.reserve_slot("y", 5)
+     assert registry.count() == 1
+-    registry.release(first)
++    registry.release_slot("y")
++    assert registry.count() == 0
++    registry.release_slot("y")
++    assert registry.count() == 0
++
++
++def test_release_slot_after_run_converted_reservation_is_noop(registry):
++    assert registry.reserve_slot("x", 5)
++    with registry.run("x"):
++        registry.release_slot("x")
++        assert registry.count() == 1
++        assert registry.is_live("x")
++    assert registry.count() == 0
++    registry.release_slot("x")
+     assert registry.count() == 0
+ 
+ 
+-def test_reserve_race_one_winner(registry):
++def test_reserve_slot_works_when_disabled():
++    reg = ExecutionRegistry()
++    assert reg.reserve_slot("x", 5) is True
++    assert reg.count() == 1
++    reg.release_slot("x")
++    assert reg.count() == 0
++
++
++def test_reserve_slot_race_one_winner(registry):
+     leave, threads = _hold_runs(registry, [f"e{i}" for i in range(4)])
+     try:
+         barrier = threading.Barrier(2)
+@@ -224,7 +234,7 @@ def test_reserve_race_one_winner(registry):
+ 
+         def reserver(execution_id):
+             barrier.wait()
+-            results[execution_id] = registry.reserve(execution_id, 5)
++            results[execution_id] = registry.reserve_slot(execution_id, 5)
+ 
+         racers = [threading.Thread(target=reserver, args=(i,)) for i in ("a", "b")]
+         for t in racers:
+@@ -232,10 +242,10 @@ def test_reserve_race_one_winner(registry):
+         for t in racers:
+             t.join(5)
+ 
+-        winners = [r for r in results.values() if r is not None]
++        winners = [i for i, ok in results.items() if ok]
+         assert len(winners) == 1
+         assert registry.count() == 5
+-        registry.release(winners[0])
++        registry.release_slot(winners[0])
+     finally:
+         _stop(leave, threads)
+     assert registry.count() == 0
+diff --git a/tests/enterprise/workflow_recovery_service/test_port.py b/tests/enterprise/workflow_recovery_service/test_port.py
+index 32802f14ad..c0c474dce1 100644
+--- a/tests/enterprise/workflow_recovery_service/test_port.py
++++ b/tests/enterprise/workflow_recovery_service/test_port.py
+@@ -48,13 +48,12 @@ def test_has_local_capacity_count_below_limit(monkeypatch, registry) -> None:
+     _set_limit(monkeypatch, 2)
+     with registry.run("e1"):
+         assert port.has_local_capacity() is True
+-        held = registry.reserve("e2", 2)
+-        assert held is not None
++        assert registry.reserve_slot("e2", 2) is True
+         assert port.has_local_capacity() is False
+         # The setting is read per call: a new limit applies without a restart.
+         _set_limit(monkeypatch, 3)
+         assert port.has_local_capacity() is True
+-        registry.release(held)
++        registry.release_slot("e2")
+ 
+ 
+ def test_is_execution_live(registry) -> None:
+@@ -66,20 +65,36 @@ def test_is_execution_live(registry) -> None:
+     assert port.is_execution_live("e1") is False
+ 
+ 
+-def test_is_draining_still_raises() -> None:
+-    with pytest.raises(WorkflowRecoveryNotImplementedError):
+-        BackendRecoveryPort().is_draining()
++def test_is_draining_is_false() -> None:
++    assert BackendRecoveryPort().is_draining() is False
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_async_members_raise_when_awaited() -> None:
++def test_reserve_and_release_slot_delegate_with_the_config_limit(monkeypatch, registry) -> None:
+     port = BackendRecoveryPort()
+-    for call in (
+-        port.mark_execution_triage("e", "r"),
+-        port.resume_locally("e", 1),
+-    ):
+-        with pytest.raises(WorkflowRecoveryNotImplementedError):
+-            await call
++    _set_limit(monkeypatch, 1)
++    assert port.reserve_slot("e1") is True
++    assert port.reserve_slot("e1") is True  # a held id takes no second slot
++    assert port.reserve_slot("e2") is False
++    port.release_slot("e1")
++    assert port.reserve_slot("e2") is True
++    port.release_slot("e2")
++    port.release_slot("e2")  # idempotent
++
++
++def test_pending_slot_is_not_live_but_a_running_id_is(monkeypatch, registry) -> None:
++    port = BackendRecoveryPort()
++    _set_limit(monkeypatch, 2)
++    assert port.reserve_slot("e1") is True
++    assert port.is_execution_live("e1") is False
++    port.release_slot("e1")
++    with registry.run("e1"):
++        assert port.is_execution_live("e1") is True
++
++
++@pytest.mark.asyncio
++async def test_mark_execution_triage_raises_when_awaited() -> None:
++    with pytest.raises(WorkflowRecoveryNotImplementedError):
++        await BackendRecoveryPort().mark_execution_triage("e", "r")
+ 
+ 
+ def test_is_notimplementederror_subclass() -> None:
+@@ -168,82 +183,103 @@ async def test_mark_execution_recovering_delegates_and_returns_the_bool() -> Non
+     assert [c.args for c in mark.call_args_list] == [("e", 3), ("e", 4)]
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_resume_locally_without_callbacks_factory_is_not_implemented() -> None:
+-    with pytest.raises(WorkflowRecoveryNotImplementedError):
+-        await BackendRecoveryPort().resume_locally("e", 1)
+-
+-
+ @pytest.mark.asyncio
+ async def test_resume_locally_runs_the_service_under_the_passed_generation_without_a_second_claim() -> None:
+     from types import SimpleNamespace
+     from unittest.mock import MagicMock, patch
+ 
++    from codemie.service.workflow_recovery import automatic_resume
+     from codemie.service.workflow_recovery import resume_locally as module
+ 
+     executor = SimpleNamespace(progress_written=False)
+     prepare, start = MagicMock(return_value=executor), MagicMock()
+-    row = MagicMock(id="row-1", recovery_generation=3)
+-    port = BackendRecoveryPort(callbacks_factory=lambda execution_id, generation: (prepare, start))
++    row = MagicMock(id="row-1", recovery_generation=4)
+ 
+     with (
++        patch.object(automatic_resume, "build_callbacks", return_value=(prepare, start)) as build,
+         patch.object(module.WorkflowService, "find_workflow_execution_by_id", return_value=row),
+         patch.object(module.WorkflowExecution, "set_recovery_generation") as cas,
++        patch.object(module.WorkflowExecution, "mark_in_progress_from_recovering", return_value=True) as mark,
+         patch.object(module.recovery_hooks, "manual_resume_claim") as manual,
+         patch.object(module.recovery_hooks, "operator_resume_claim") as operator,
+     ):
+-        await port.resume_locally("e", 4)
++        await BackendRecoveryPort().resume_locally("e", 4)
+ 
++    build.assert_called_once_with("e")
+     manual.assert_not_called()
+     operator.assert_not_called()
+-    cas.assert_called_once_with("row-1", 3, 4)
++    cas.assert_not_called()
++    mark.assert_called_once_with("e", 4)
+     assert prepare.call_args.args[0].held == 4
+     start.assert_called_once_with(executor)
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_resume_locally_raises_on_error_and_returns_on_not_applied() -> None:
++async def test_resume_locally_returns_start_result() -> None:
+     from unittest.mock import patch
+ 
++    from codemie_enterprise.workflow_recovery.models import StartResult
++
++    from codemie.service.workflow_recovery import automatic_resume
+     from codemie.service.workflow_recovery import resume_locally as module
+ 
+-    port = BackendRecoveryPort(callbacks_factory=lambda execution_id, generation: (None, None))
+-    error = module.ResumeLocallyOutcome(module.ResumeResult.ERROR, "start_error", error=ValueError("boom"))
++    started = module.ResumeLocallyOutcome(module.ResumeResult.STARTED)
+     refused = module.ResumeLocallyOutcome(module.ResumeResult.NOT_APPLIED, "ownership_lost")
+-    with patch.object(module, "resume_locally", return_value=error):
++    port = BackendRecoveryPort()
++    with patch.object(automatic_resume, "build_callbacks", return_value=(None, None)):
++        with patch.object(module, "resume_locally", return_value=started):
++            assert await port.resume_locally("e", 4) is StartResult.STARTED
++        with patch.object(module, "resume_locally", return_value=refused):
++            assert await port.resume_locally("e", 4) is StartResult.NOT_APPLIED
++
++
++@pytest.mark.asyncio
++async def test_resume_locally_error_releases_the_slot_and_raises(monkeypatch, registry) -> None:
++    from unittest.mock import patch
++
++    from codemie.service.workflow_recovery import automatic_resume
++    from codemie.service.workflow_recovery import resume_locally as module
++
++    _set_limit(monkeypatch, 1)
++    port = BackendRecoveryPort()
++    assert port.reserve_slot("e") is True
++    error = module.ResumeLocallyOutcome(module.ResumeResult.ERROR, "start_error", error=ValueError("boom"))
++    with (
++        patch.object(automatic_resume, "build_callbacks", return_value=(None, None)),
++        patch.object(module, "resume_locally", return_value=error),
++    ):
+         with pytest.raises(RuntimeError):
+             await port.resume_locally("e", 4)
+-    with patch.object(module, "resume_locally", return_value=refused):
+-        assert await port.resume_locally("e", 4) is None
++    assert port.has_local_capacity() is True
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_resume_locally_calls_are_bounded_by_the_semaphore() -> None:
++async def test_resume_locally_calls_are_not_serialised() -> None:
+     import asyncio
+     import threading
+     from unittest.mock import patch
+ 
+-    from codemie.enterprise.workflow_recovery_service import port as port_module
++    from codemie.service.workflow_recovery import automatic_resume
+     from codemie.service.workflow_recovery import resume_locally as module
+ 
+     running, peak, lock = 0, 0, threading.Lock()
++    all_in = threading.Barrier(6, timeout=5)
+ 
+     def slow_service(*args, **kwargs):
+         nonlocal running, peak
+         with lock:
+             running += 1
+             peak = max(peak, running)
+-        threading.Event().wait(0.05)
++        all_in.wait()  # only passes when all six calls run at once
+         with lock:
+             running -= 1
+         return module.ResumeLocallyOutcome(module.ResumeResult.STARTED)
+ 
+-    port = BackendRecoveryPort(callbacks_factory=lambda execution_id, generation: (None, None))
++    port = BackendRecoveryPort()
+     with (
+-        patch.object(port_module.config, "WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD", 2),
+-        patch.object(port_module, "_semaphore", None),
++        patch.object(automatic_resume, "build_callbacks", return_value=(None, None)),
+         patch.object(module, "resume_locally", side_effect=slow_service),
+     ):
+         await asyncio.gather(*(port.resume_locally(f"e{i}", 1) for i in range(6)))
+ 
+-    assert peak == 2
++    assert peak == 6

@@ -1,0 +1,1375 @@
+diff --git a/poetry.lock b/poetry.lock
+index e53158eaa1..28dad0374a 100644
+--- a/poetry.lock
++++ b/poetry.lock
+@@ -1700,7 +1700,7 @@ files = [
+ 
+ [[package]]
+ name = "codemie-enterprise"
+-version = "2.3.50"
++version = "2.3.51"
+ description = "CodeMie Enterprise Package - Closed-source enterprise features"
+ optional = true
+ python-versions = "^3.12"
+@@ -1729,8 +1729,8 @@ sqlalchemy = "^2.0.35"
+ [package.source]
+ type = "git"
+ url = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git"
+-reference = "EPMCDME-16758"
+-resolved_reference = "973c8cfa8b958217aa52ab52a3dd26f36dd63485"
++reference = "EPMCDME-16784"
++resolved_reference = "adb00a369daefde635a9c11ec464cbe176dd82c4"
+ 
+ [[package]]
+ name = "codemie-sdk-python"
+@@ -13122,4 +13122,4 @@ pdf-svg = ["cairosvg"]
+ [metadata]
+ lock-version = "2.1"
+ python-versions = ">=3.12,<3.14"
+-content-hash = "0b149e329a8d0372d4eaa922255f5d0aa78381ed26e1c0f1aa04b781cf04be6b"
++content-hash = "094767f3b1b4dde5773d612a28e8f43ae349ce59b1919844ccfa5ccfb534d791"
+diff --git a/pyproject.toml b/pyproject.toml
+index 61c8daea33..5aa1819599 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -54,7 +54,7 @@ nats-py = "2.10.0"
+ protobuf = ">=5.29.6,<6.0"
+ pathspec = "^0.12.1"
+ openhands_aci = "0.1.2"
+-codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16758", optional = true}
++codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16784", optional = true}
+ #codemie-enterprise = {path = "../codemie-enterprise", develop = true, optional = true}
+ # Security (EPMCDME-13446): pin >=2.8.4 to fix CVE-2026-49476, CVE-2026-49477 (HIGH, transitive via beautifulsoup4)
+ soupsieve = ">=2.8.4"
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 3fdf021baf..86828718c2 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -18,6 +18,7 @@ from enum import Enum
+ from typing import Any, List, Optional
+ 
+ from codemie.core.ability import Ability, Action, Owned
++from codemie.configs.logger import logger
+ from codemie.core.exceptions import OwnershipLostError
+ from codemie.core.models import FileNamesCountValidatorMixin, RunAttributesValidatorMixin, TokensUsage, UserEntity
+ from codemie.core.run_attributes import RUN_ATTRIBUTES_RESPONSE_DESC, WORKFLOW_RUN_ATTRIBUTES_REQUEST_DESC
+@@ -27,7 +28,7 @@ from codemie.rest_api.models.standard import PostResponse
+ from codemie.rest_api.security.user import User
+ from codemie.clients.postgres import get_session
+ from pydantic import BaseModel, Field, field_validator
+-from sqlalchemy import inspect, or_, update as sql_update
++from sqlalchemy import and_, inspect, or_, update as sql_update
+ from sqlalchemy.dialects.postgresql import JSONB
+ from sqlalchemy.orm.attributes import set_committed_value
+ from sqlalchemy.orm.exc import StaleDataError
+@@ -51,6 +52,19 @@ class WorkflowExecutionStatusEnum(str, Enum):
+     NEEDS_TRIAGE = "NEEDS_TRIAGE"
+ 
+ 
++ACTIVE_STATUSES: frozenset[WorkflowExecutionStatusEnum] = frozenset(
++    {WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.RECOVERING}
++)
++TERMINAL_STATUSES: frozenset[WorkflowExecutionStatusEnum] = frozenset(
++    {
++        WorkflowExecutionStatusEnum.SUCCEEDED,
++        WorkflowExecutionStatusEnum.FAILED,
++        WorkflowExecutionStatusEnum.ABORTED,
++        WorkflowExecutionStatusEnum.INTERRUPTED,
++    }
++)
++
++
+ class WorkflowExecutionCheckpoint(BaseModel):
+     timestamp: str
+     data: str
+@@ -134,6 +148,23 @@ class WorkflowExecutionState(BaseModelWithSQLSupport, BaseWorkflowExecutionState
+     __tablename__ = "workflow_execution_states"
+     output: Optional[str] = None
+ 
++    @classmethod
++    def latest_in_progress_step_names(cls, execution_ids: list[str]) -> dict[str, str]:
++        """Return, per execution id, the name of its IN_PROGRESS step with the latest ``started_at``.
++
++        One query. Steps with a null ``started_at`` rank last. Executions without an IN_PROGRESS step are absent.
++        """
++        if not execution_ids:
++            return {}
++        query = (
++            select(cls.execution_id, cls.name)
++            .where(cls.execution_id.in_(execution_ids), cls.status == WorkflowExecutionStatusEnum.IN_PROGRESS)
++            .distinct(cls.execution_id)
++            .order_by(cls.execution_id, cls.started_at.desc().nulls_last())
++        )
++        with get_session(cls.get_engine()) as session:
++            return {row[0]: row[1] for row in session.exec(query).all()}
++
+     def save_guarded(
+         self,
+         *,
+@@ -243,6 +274,10 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+         """Persist only checkpoints, without changing unrelated execution fields."""
+         self._execute_write({"checkpoints": self.checkpoints}, guarded=False)
+ 
++    def write_tokens_usage(self) -> None:
++        """Persist only tokens_usage: no update_date, and no status or generation a recovery writer owns."""
++        self._execute_write({"tokens_usage": self.tokens_usage}, guarded=False)
++
+     def update_guarded(
+         self,
+         *,
+@@ -320,6 +355,36 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+                 cls._raise_refused_or_deleted(session, id, expected_previous)
+             session.commit()
+ 
++    @classmethod
++    def mark_recovering(cls, execution_id: str, generation: int) -> bool:
++        """Mark a lost execution RECOVERING and bump its generation, in one conditional UPDATE.
++
++        Matches by ``execution_id`` (not the primary key). Only managed rows (non-null generation) qualify:
++        IN_PROGRESS below ``generation``, or RECOVERING at or below it (a repeat of the same mark).
++        Writes the status and generation columns only. The recovery flag does not apply.
++        Returns True when at least one row changed.
++        """
++        column = cls.recovery_generation
++        status = cls.overall_status
++        statement = (
++            sql_update(cls)
++            .where(
++                cls.execution_id == execution_id,
++                column.is_not(None),
++                or_(
++                    and_(status == WorkflowExecutionStatusEnum.IN_PROGRESS, column < generation),
++                    and_(status == WorkflowExecutionStatusEnum.RECOVERING, column <= generation),
++                ),
++            )
++            .values(overall_status=WorkflowExecutionStatusEnum.RECOVERING, recovery_generation=generation)
++        )
++        with get_session(cls.get_engine()) as session:
++            result = session.execute(statement)
++            session.commit()
++        if result.rowcount > 1:
++            logger.warning(f"mark_recovering matched {result.rowcount} rows for execution_id={execution_id}")
++        return result.rowcount >= 1
++
+     @classmethod
+     def lock_generation_for_step(
+         cls, session: Session, root_execution_id: str, expected_generation: int | None
+@@ -360,12 +425,32 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+         return cls.get_all_by_fields({"execution_id": execution_id})
+ 
+     @classmethod
+-    def get_in_progress_by_conversation_id(cls, conversation_id: str):
++    def list_managed_roots(
++        cls, status: WorkflowExecutionStatusEnum
++    ) -> list[tuple[str, WorkflowExecutionStatusEnum, int]]:
++        """Return ``(execution_id, overall_status, recovery_generation)`` of recovery-managed root executions.
++
++        A managed root has no parent and a non-null recovery generation. Selects only these columns; no limit.
++        """
++        query = select(cls.execution_id, cls.overall_status, cls.recovery_generation).where(
++            cls.parent_execution_id.is_(None),
++            cls.recovery_generation.is_not(None),
++            cls.overall_status == status,
++        )
++        with get_session(cls.get_engine()) as session:
++            return [(row[0], row[1], row[2]) for row in session.exec(query).all()]
++
++    @classmethod
++    def get_active_by_conversation_id(cls, conversation_id: str):
++        """Return the executions of a conversation that are IN_PROGRESS or RECOVERING."""
+         if not conversation_id:
+             return []
+-        return cls.get_all_by_fields(
+-            {"conversation_id": conversation_id, "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
++        query = select(cls).where(
++            cls.conversation_id == conversation_id,
++            cls.overall_status.in_(ACTIVE_STATUSES),
+         )
++        with get_session(cls.get_engine()) as session:
++            return list(session.exec(query).all())
+ 
+     @classmethod
+     def _delete_executions_cascade(cls, session: Session, execution_ids: list[str]) -> None:
+diff --git a/src/codemie/enterprise/workflow_recovery_service/port.py b/src/codemie/enterprise/workflow_recovery_service/port.py
+index 566dfce89f..b9aa3143e4 100644
+--- a/src/codemie/enterprise/workflow_recovery_service/port.py
++++ b/src/codemie/enterprise/workflow_recovery_service/port.py
+@@ -14,8 +14,8 @@
+ 
+ """Backend port of the workflow recovery service.
+ 
+-pod_id, is_execution_live and resume_locally are real; the mark_execution_* members and the rest belong to later
+-recovery stories and raise until then.
++pod_id, is_execution_live, resume_locally, list_recovery_candidates and mark_execution_recovering are real; the
++rest belong to later recovery stories and raise until then.
+ """
+ 
+ from __future__ import annotations
+@@ -24,13 +24,18 @@ import asyncio
+ import os
+ import socket
+ from collections.abc import Callable
+-from typing import Any
++from typing import TYPE_CHECKING, Any, Literal
+ 
+ from codemie.configs import config
+ 
++if TYPE_CHECKING:
++    from codemie_enterprise.workflow_recovery.models import RecoveryCandidate
++
+ # (execution_id, generation) -> (prepare, start) for the resume service. The launcher supplies it later.
+ CallbacksFactory = Callable[[str, int], tuple[Callable[..., Any], Callable[..., Any]]]
+ 
++_CANDIDATE_STATUSES = frozenset({"IN_PROGRESS", "RECOVERING"})
++
+ _semaphore: asyncio.Semaphore | None = None
+ _semaphore_loop: asyncio.AbstractEventLoop | None = None
+ 
+@@ -80,11 +85,37 @@ class BackendRecoveryPort:
+     def is_draining(self) -> bool:
+         raise self._not_implemented("is_draining")
+ 
+-    async def list_recovery_candidates(self, limit: int) -> list:
+-        raise self._not_implemented("list_recovery_candidates")
+-
+-    async def mark_execution_recovering(self, execution_id: str, reason: str) -> None:
+-        raise self._not_implemented("mark_execution_recovering")
++    async def list_recovery_candidates(self, status: Literal["IN_PROGRESS", "RECOVERING"]) -> list[RecoveryCandidate]:
++        """Managed root executions in `status`, each with its newest running step name and recovery generation."""
++        if status not in _CANDIDATE_STATUSES:
++            raise ValueError(f"Unsupported recovery candidate status: {status!r}")
++        from codemie.core.workflow_models.workflow_execution import (
++            WorkflowExecution,
++            WorkflowExecutionState,
++            WorkflowExecutionStatusEnum,
++        )
++        from codemie_enterprise.workflow_recovery.models import RecoveryCandidate
++
++        def load() -> list[RecoveryCandidate]:
++            roots = WorkflowExecution.list_managed_roots(WorkflowExecutionStatusEnum[status])
++            steps = WorkflowExecutionState.latest_in_progress_step_names([root[0] for root in roots])
++            return [
++                RecoveryCandidate(
++                    execution_id=execution_id,
++                    status=row_status.name,
++                    running_step=steps.get(execution_id),
++                    generation=generation,
++                )
++                for execution_id, row_status, generation in roots
++            ]
++
++        return await asyncio.to_thread(load)
++
++    async def mark_execution_recovering(self, execution_id: str, reason: str, generation: int) -> bool:
++        """Move the execution to RECOVERING at `generation`. `reason` is not stored. False when the row moved on."""
++        from codemie.core.workflow_models.workflow_execution import WorkflowExecution
++
++        return await asyncio.to_thread(WorkflowExecution.mark_recovering, execution_id, generation)
+ 
+     async def mark_execution_triage(self, execution_id: str, reason: str) -> None:
+         raise self._not_implemented("mark_execution_triage")
+diff --git a/src/codemie/rest_api/routers/workflow_executions.py b/src/codemie/rest_api/routers/workflow_executions.py
+index 8284487162..a26860aa68 100644
+--- a/src/codemie/rest_api/routers/workflow_executions.py
++++ b/src/codemie/rest_api/routers/workflow_executions.py
+@@ -47,6 +47,7 @@ from codemie.core.workflow_models import (
+ )
+ from codemie.core.utils import generate_zip, format_json_content, format_markdown_content
+ from codemie.core.workflow_models.workflow_config import WorkflowConfigBase, WorkflowMode
++from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
+ from codemie.rest_api.models.base import PaginatedListResponse
+ from codemie.rest_api.routers.utils import (
+     raise_access_denied,
+@@ -493,8 +494,12 @@ def resume_workflow_execution(
+         return BaseResponse(message="Workflow execution has been resumed")
+ 
+     def proceed_if_refused() -> bool:
++        # A RECOVERING row is being recovered by the detector: without the claim it must not run unmanaged.
+         # Only an IN_PROGRESS row can be running: an owner on any other status is a leftover and must not block.
+-        return execution.overall_status != WorkflowExecutionStatusEnum.IN_PROGRESS or not (
++        status = execution.overall_status
++        if status not in ACTIVE_STATUSES:
++            return True
++        return status == WorkflowExecutionStatusEnum.IN_PROGRESS and not (
+             recovery_hooks.is_owned_by_running_pod(execution_id)
+         )
+ 
+diff --git a/src/codemie/service/conversation/history_materializer.py b/src/codemie/service/conversation/history_materializer.py
+index af50fcfd04..b329d5b489 100644
+--- a/src/codemie/service/conversation/history_materializer.py
++++ b/src/codemie/service/conversation/history_materializer.py
+@@ -24,10 +24,11 @@ from typing import List, Optional
+ 
+ from codemie.configs import logger
+ from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionStatusEnum
++from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
+ from codemie.rest_api.models.conversation import GeneratedMessage
+ 
+ _VISIBLE_WITHOUT_OUTPUT = {
+-    WorkflowExecutionStatusEnum.IN_PROGRESS,
++    *ACTIVE_STATUSES,
+     WorkflowExecutionStatusEnum.ABORTED,
+     WorkflowExecutionStatusEnum.FAILED,
+     WorkflowExecutionStatusEnum.INTERRUPTED,
+@@ -129,8 +130,7 @@ def _materialize_execution_reference(message: GeneratedMessage, workflow_id: Opt
+ 
+ def _resolve_execution_output(execution: WorkflowExecution, thoughts: List[dict], execution_id: str) -> str:
+     """Return hydrated assistant text, empty while the workflow run is still in progress."""
+-    run_in_progress = execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
+-    if run_in_progress:
++    if execution.overall_status in ACTIVE_STATUSES:
+         return ""
+ 
+     final_output = execution.output or ""
+@@ -181,6 +181,7 @@ def _get_execution_thoughts(
+     from codemie.core.workflow_models import WorkflowExecutionState
+ 
+     run_is_live = run_status == WorkflowExecutionStatusEnum.IN_PROGRESS
++    run_is_recovering = run_status == WorkflowExecutionStatusEnum.RECOVERING
+ 
+     try:
+         states = WorkflowExecutionState.get_all_by_fields(
+@@ -201,7 +202,8 @@ def _get_execution_thoughts(
+                 "input_text": state.task or None,
+                 "children": [],
+                 "in_progress": run_is_live and state.status == WorkflowExecutionStatusEnum.IN_PROGRESS,
+-                "interrupted": state.status == WorkflowExecutionStatusEnum.INTERRUPTED,
++                "interrupted": state.status == WorkflowExecutionStatusEnum.INTERRUPTED
++                or (run_is_recovering and state.status == WorkflowExecutionStatusEnum.IN_PROGRESS),
+                 "aborted": state.status == WorkflowExecutionStatusEnum.ABORTED,
+                 "truncated": state.truncated,
+             }
+diff --git a/src/codemie/service/workflow_execution/startup_recovery.py b/src/codemie/service/workflow_execution/startup_recovery.py
+index e10f279b48..0482b04a41 100644
+--- a/src/codemie/service/workflow_execution/startup_recovery.py
++++ b/src/codemie/service/workflow_execution/startup_recovery.py
+@@ -21,13 +21,9 @@ from sqlmodel import Session, select
+ 
+ from codemie.configs import logger
+ from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionState, WorkflowExecutionStatusEnum
++from codemie.core.workflow_models.workflow_execution import TERMINAL_STATUSES
+ 
+-_TERMINAL_STATUSES = (
+-    WorkflowExecutionStatusEnum.FAILED,
+-    WorkflowExecutionStatusEnum.SUCCEEDED,
+-    WorkflowExecutionStatusEnum.ABORTED,
+-    WorkflowExecutionStatusEnum.INTERRUPTED,
+-)
++_TERMINAL_STATUSES = TERMINAL_STATUSES
+ _TERMINAL_NON_INTERRUPTED = (
+     WorkflowExecutionStatusEnum.FAILED,
+     WorkflowExecutionStatusEnum.SUCCEEDED,
+diff --git a/src/codemie/service/workflow_execution/workflow_execution_history_formatter.py b/src/codemie/service/workflow_execution/workflow_execution_history_formatter.py
+index a37a13d3a7..8618753537 100644
+--- a/src/codemie/service/workflow_execution/workflow_execution_history_formatter.py
++++ b/src/codemie/service/workflow_execution/workflow_execution_history_formatter.py
+@@ -29,6 +29,7 @@ from codemie.core.workflow_models import (
+     WorkflowExecutionState,
+     WorkflowExecutionStatusEnum,
+ )
++from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
+ from codemie.rest_api.models.conversation import Conversation, GeneratedMessage
+ 
+ 
+@@ -90,8 +91,8 @@ def _get_completed_executions(execution_ids: List[str], workflow_id: str) -> Lis
+     completed_executions = [
+         execution
+         for execution in conversation_executions
+-        if execution.overall_status
+-        not in (WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.NOT_STARTED)
++        if execution.overall_status not in ACTIVE_STATUSES
++        and execution.overall_status != WorkflowExecutionStatusEnum.NOT_STARTED
+     ]
+ 
+     if not completed_executions:
+diff --git a/src/codemie/service/workflow_execution/workflow_execution_service.py b/src/codemie/service/workflow_execution/workflow_execution_service.py
+index a079faa7f4..40e7e8421c 100644
+--- a/src/codemie/service/workflow_execution/workflow_execution_service.py
++++ b/src/codemie/service/workflow_execution/workflow_execution_service.py
+@@ -288,7 +288,7 @@ class WorkflowExecutionService:
+ 
+     @staticmethod
+     def abort_by_conversation_id(conversation_id: str, user: User) -> tuple[int, int]:
+-        """Abort all IN_PROGRESS workflow executions of a conversation; returns (aborted, failed) counts.
++        """Abort all active (IN_PROGRESS or RECOVERING) executions of a conversation; returns (aborted, failed) counts.
+ 
+         Failures are logged per execution so one failure does not skip the others.
+         If the workflow config cannot be loaded (e.g. the workflow was deleted) the execution is
+@@ -300,7 +300,7 @@ class WorkflowExecutionService:
+ 
+         aborted = 0
+         failed = 0
+-        for execution in WorkflowExecution.get_in_progress_by_conversation_id(conversation_id):
++        for execution in WorkflowExecution.get_active_by_conversation_id(conversation_id):
+             try:
+                 workflow_config = _load_workflow_config_for_abort(WorkflowService(), execution)
+                 WorkflowExecutionService(
+diff --git a/src/codemie/service/workflow_service.py b/src/codemie/service/workflow_service.py
+index 4e1e593870..17391352c2 100644
+--- a/src/codemie/service/workflow_service.py
++++ b/src/codemie/service/workflow_service.py
+@@ -495,7 +495,8 @@ class WorkflowService:
+             execution.tokens_usage = presented
+             # Not a change to the execution: its update_date is when it last ran, and the UI derives
+             # "Finished" and the runtime from it - a read settling the cost must not move either.
+-            execution.update(touch_timestamp=False)
++            # Only tokens_usage is written, so a status or recovery generation set concurrently survives.
++            execution.write_tokens_usage()
+         return presented
+ 
+     @classmethod
+diff --git a/src/external/alembic/versions/5b8e3a7c9d14_workflow_recovery_candidates_index.py b/src/external/alembic/versions/5b8e3a7c9d14_workflow_recovery_candidates_index.py
+new file mode 100644
+index 0000000000..9a3f7d050d
+--- /dev/null
++++ b/src/external/alembic/versions/5b8e3a7c9d14_workflow_recovery_candidates_index.py
+@@ -0,0 +1,59 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++
++"""Add partial index serving the workflow recovery candidate query.
++
++Revision ID: 5b8e3a7c9d14
++Revises: c7d2e9a4b1f6
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++from alembic import op
++
++revision: str = "5b8e3a7c9d14"
++down_revision: Union[str, None] = "c7d2e9a4b1f6"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++_INDEX_NAME = "ix_workflow_executions_recovery_candidates"
++_TABLE = "workflow_executions"
++_PREDICATE = (
++    "parent_execution_id IS NULL AND recovery_generation IS NOT NULL AND overall_status IN ('IN_PROGRESS','RECOVERING')"
++)
++
++
++def upgrade() -> None:
++    # CONCURRENTLY cannot run inside a transaction block.
++    with op.get_context().autocommit_block():
++        op.create_index(
++            _INDEX_NAME,
++            _TABLE,
++            ["overall_status"],
++            postgresql_where=sa.text(_PREDICATE),
++            postgresql_concurrently=True,
++            if_not_exists=True,
++        )
++
++
++def downgrade() -> None:
++    with op.get_context().autocommit_block():
++        op.drop_index(
++            _INDEX_NAME,
++            table_name=_TABLE,
++            postgresql_concurrently=True,
++            if_exists=True,
++        )
+diff --git a/tests/codemie/core/workflow_models/test_recovery_candidates_query.py b/tests/codemie/core/workflow_models/test_recovery_candidates_query.py
+new file mode 100644
+index 0000000000..7116e57597
+--- /dev/null
++++ b/tests/codemie/core/workflow_models/test_recovery_candidates_query.py
+@@ -0,0 +1,177 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Narrow read queries the workflow-recovery detector calls.
++
++The PostgreSQL tests use the opt-in pg_engine fixture and skip without TEST_LOCAL_PG_URL.
++"""
++
++from datetime import datetime, timedelta
++from unittest.mock import patch
++from uuid import uuid4
++
++import pytest
++from sqlalchemy import text
++from sqlalchemy.schema import CreateTable
++from sqlmodel import Session
++
++from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionState, WorkflowExecutionStatusEnum
++from tests.codemie.workflows.test_checkpoint_postgres_concurrency import pg_engine  # noqa: F401
++
++MODULE = "codemie.core.workflow_models.workflow_execution"
++IN_PROGRESS = WorkflowExecutionStatusEnum.IN_PROGRESS
++RECOVERING = WorkflowExecutionStatusEnum.RECOVERING
++
++
++@pytest.fixture
++def pg_with_states(pg_engine, monkeypatch):  # noqa: F811
++    """pg_engine creates only the executions table; add the states table and route the model to the same engine."""
++    # CreateTable alone: the status enum type already exists from the executions table
++    with pg_engine.begin() as connection:
++        connection.execute(CreateTable(WorkflowExecutionState.__table__))
++    monkeypatch.setattr(WorkflowExecutionState, "get_engine", classmethod(lambda cls: pg_engine))
++    return pg_engine
++
++
++def make_execution(status=IN_PROGRESS, generation=None, parent_execution_id=None):
++    execution = WorkflowExecution(
++        workflow_id="workflow",
++        execution_id=uuid4().hex,
++        overall_status=status,
++        parent_execution_id=parent_execution_id,
++    )
++    execution.save()
++    if generation is not None:
++        with WorkflowExecution.get_engine().begin() as connection:
++            connection.execute(
++                text("UPDATE workflow_executions SET recovery_generation = :value WHERE id = :id"),
++                {"value": generation, "id": execution.id},
++            )
++    return execution
++
++
++def make_step(execution_id, name, status=IN_PROGRESS, started_at=None):
++    step = WorkflowExecutionState(
++        id=str(uuid4()), date=datetime.now(), execution_id=execution_id, name=name, status=status, started_at=started_at
++    )
++    with Session(WorkflowExecutionState.get_engine()) as session:
++        session.add(step)
++        session.commit()
++
++
++def test_list_managed_roots_returns_managed_in_progress_roots(pg_engine):  # noqa: F811
++    root = make_execution(generation=3)
++    rows = WorkflowExecution.list_managed_roots(IN_PROGRESS)
++    assert (root.execution_id, IN_PROGRESS, 3) in rows
++
++
++def test_list_managed_roots_excludes_children_unmanaged_and_other_statuses(pg_engine):  # noqa: F811
++    root = make_execution(generation=1)
++    child = make_execution(generation=1, parent_execution_id=root.execution_id)
++    unmanaged = make_execution(generation=None)
++    completed = make_execution(status=WorkflowExecutionStatusEnum.SUCCEEDED, generation=1)
++    recovering = make_execution(status=RECOVERING, generation=2)
++
++    ids = {row[0] for row in WorkflowExecution.list_managed_roots(IN_PROGRESS)}
++
++    assert root.execution_id in ids
++    assert not {child.execution_id, unmanaged.execution_id, completed.execution_id, recovering.execution_id} & ids
++
++
++def test_list_managed_roots_recovering_returns_only_recovering_managed_roots(pg_engine):  # noqa: F811
++    in_progress = make_execution(generation=1)
++    recovering = make_execution(status=RECOVERING, generation=4)
++    recovering_unmanaged = make_execution(status=RECOVERING, generation=None)
++
++    rows = WorkflowExecution.list_managed_roots(RECOVERING)
++    ids = {row[0] for row in rows}
++
++    assert (recovering.execution_id, RECOVERING, 4) in rows
++    assert not {in_progress.execution_id, recovering_unmanaged.execution_id} & ids
++    assert all(row[1] == RECOVERING for row in rows)
++
++
++def test_list_managed_roots_has_no_limit(pg_engine):  # noqa: F811
++    created = {make_execution(generation=0).execution_id for _ in range(150)}
++    ids = {row[0] for row in WorkflowExecution.list_managed_roots(IN_PROGRESS)}
++    assert created <= ids
++
++
++def test_latest_in_progress_step_names_picks_latest_started_at(pg_with_states):
++    execution = make_execution()
++    base = datetime(2026, 1, 1, 12, 0, 0)
++    make_step(execution.execution_id, "early", started_at=base)
++    make_step(execution.execution_id, "late", started_at=base + timedelta(minutes=5))
++    make_step(execution.execution_id, "middle", started_at=base + timedelta(minutes=1))
++    make_step(
++        execution.execution_id,
++        "finished-latest",
++        status=WorkflowExecutionStatusEnum.SUCCEEDED,
++        started_at=base + timedelta(hours=1),
++    )
++
++    assert WorkflowExecutionState.latest_in_progress_step_names([execution.execution_id]) == {
++        execution.execution_id: "late"
++    }
++
++
++def test_latest_in_progress_step_names_omits_execution_without_in_progress_step(pg_with_states):
++    with_step = make_execution()
++    without_step = make_execution()
++    only_done = make_execution()
++    make_step(with_step.execution_id, "running", started_at=datetime(2026, 1, 1))
++    make_step(
++        only_done.execution_id, "done", status=WorkflowExecutionStatusEnum.SUCCEEDED, started_at=datetime(2026, 1, 1)
++    )
++
++    result = WorkflowExecutionState.latest_in_progress_step_names(
++        [with_step.execution_id, without_step.execution_id, only_done.execution_id]
++    )
++
++    assert result == {with_step.execution_id: "running"}
++
++
++def test_latest_in_progress_step_names_ranks_null_started_at_last(pg_with_states):
++    execution = make_execution()
++    make_step(execution.execution_id, "unknown-start", started_at=None)
++    make_step(execution.execution_id, "known-start", started_at=datetime(2026, 1, 1))
++
++    assert WorkflowExecutionState.latest_in_progress_step_names([execution.execution_id]) == {
++        execution.execution_id: "known-start"
++    }
++
++
++def test_latest_in_progress_step_names_empty_ids_returns_empty_without_query():
++    with patch(f"{MODULE}.get_session") as get_session:
++        assert WorkflowExecutionState.latest_in_progress_step_names([]) == {}
++    get_session.assert_not_called()
++
++
++def test_get_active_by_conversation_id_returns_in_progress_and_recovering_not_aborted(pg_engine):  # noqa: F811
++    conversation_id = f"conv-{uuid4().hex}"
++    other_conversation = make_execution(status=RECOVERING)
++    in_progress = make_execution(status=IN_PROGRESS)
++    recovering = make_execution(status=RECOVERING)
++    aborted = make_execution(status=WorkflowExecutionStatusEnum.ABORTED)
++    for row in (in_progress, recovering, aborted):
++        with WorkflowExecution.get_engine().begin() as connection:
++            connection.execute(
++                text("UPDATE workflow_executions SET conversation_id = :c WHERE id = :id"),
++                {"c": conversation_id, "id": row.id},
++            )
++
++    ids = {row.execution_id for row in WorkflowExecution.get_active_by_conversation_id(conversation_id)}
++
++    assert ids == {in_progress.execution_id, recovering.execution_id}
++    assert other_conversation.execution_id not in ids
+diff --git a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+index 3b9b0c523e..d7812b035c 100644
+--- a/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
++++ b/tests/codemie/core/workflow_models/test_recovery_generation_guard.py
+@@ -608,3 +608,113 @@ def test_takeover_waits_for_an_inflight_step_write_and_the_step_row_stays(state_
+             takeover.result(5)
+     assert state_count(state_table, execution.execution_id) == 1
+     assert read_row(state_table, execution.id)["recovery_generation"] == 2
++
++
++# --- Task 4: column-scoped mark writer ----------------------------------------------------------
++
++IN_PROGRESS = WorkflowExecutionStatusEnum.IN_PROGRESS
++RECOVERING = WorkflowExecutionStatusEnum.RECOVERING
++
++
++def seeded_execution(engine, status, generation):
++    execution = make_execution()
++    with engine.begin() as connection:
++        connection.execute(
++            text("UPDATE workflow_executions SET overall_status = :status, recovery_generation = :g WHERE id = :id"),
++            {"status": status.name, "g": generation, "id": execution.id},
++        )
++    return execution
++
++
++def status_and_generation(engine, execution_id):
++    row = read_row(engine, execution_id)
++    return row["overall_status"], row["recovery_generation"]
++
++
++def test_mark_recovering_takes_over_and_refuses_the_old_owner(pg_engine, flag_on):  # noqa: F811
++    execution = seeded_execution(pg_engine, IN_PROGRESS, 1)
++    old_owner = stale_copy(execution)
++    assert WorkflowExecution.mark_recovering(execution.execution_id, 2) is True
++    assert status_and_generation(pg_engine, execution.id) == (RECOVERING.name, 2)
++    with pytest.raises(OwnershipLostError):
++        old_owner.update_guarded(expected_generation=1)
++
++
++def test_mark_recovering_repeats_for_the_same_generation(pg_engine, flag_off):  # noqa: F811
++    execution = seeded_execution(pg_engine, RECOVERING, 2)
++    assert WorkflowExecution.mark_recovering(execution.execution_id, 2) is True
++    assert status_and_generation(pg_engine, execution.id) == (RECOVERING.name, 2)
++
++
++@pytest.mark.parametrize(
++    "status, generation, target",
++    [
++        (IN_PROGRESS, 2, 2),
++        (WorkflowExecutionStatusEnum.ABORTED, 1, 2),
++        (RECOVERING, 3, 2),
++        (IN_PROGRESS, None, 2),
++    ],
++)
++def test_mark_recovering_refuses_and_leaves_the_row(pg_engine, flag_off, status, generation, target):  # noqa: F811
++    execution = seeded_execution(pg_engine, status, generation)
++    assert WorkflowExecution.mark_recovering(execution.execution_id, target) is False
++    assert status_and_generation(pg_engine, execution.id) == (status.name, generation)
++
++
++def test_mark_recovering_returns_false_for_a_missing_id(pg_engine, flag_off):  # noqa: F811
++    assert WorkflowExecution.mark_recovering(uuid4().hex, 2) is False
++
++
++def test_mark_recovering_warns_when_several_rows_share_the_execution_id(pg_engine, flag_off):  # noqa: F811
++    first = seeded_execution(pg_engine, IN_PROGRESS, 1)
++    second = seeded_execution(pg_engine, IN_PROGRESS, 1)
++    with pg_engine.begin() as connection:
++        connection.execute(
++            text("UPDATE workflow_executions SET execution_id = :e WHERE id = :id"),
++            {"e": first.execution_id, "id": second.id},
++        )
++    with patch(f"{MODULE}.logger") as logger:
++        assert WorkflowExecution.mark_recovering(first.execution_id, 2) is True
++    assert status_and_generation(pg_engine, first.id) == (RECOVERING.name, 2)
++    assert status_and_generation(pg_engine, second.id) == (RECOVERING.name, 2)
++    logger.warning.assert_called_once()
++    assert first.execution_id in str(logger.warning.call_args)
++
++
++def test_mark_recovering_writes_only_status_and_generation(pg_engine, flag_off):  # noqa: F811
++    execution = seeded_execution(pg_engine, IN_PROGRESS, 1)
++    updates = capture_updates(pg_engine)
++    WorkflowExecution.mark_recovering(execution.execution_id, 2)
++    assert set_columns(updates[0]) == {"overall_status", "recovery_generation"}
++
++
++def test_write_tokens_usage_keeps_a_concurrent_recovery_takeover(pg_engine, flag_off):  # noqa: F811
++    from codemie.core.models import TokensUsage
++
++    execution = seeded_execution(pg_engine, IN_PROGRESS, 1)
++    stale = stale_copy(execution)
++    assert WorkflowExecution.mark_recovering(execution.execution_id, 2) is True
++    with pg_engine.connect() as connection:
++        update_date_before = connection.execute(
++            text("SELECT update_date FROM workflow_executions WHERE id = :id"), {"id": execution.id}
++        ).scalar_one()
++
++    usage = TokensUsage(input_tokens=7, output_tokens=3, money_spent=0.5)
++    stale.tokens_usage = usage
++    stale.write_tokens_usage()
++
++    assert status_and_generation(pg_engine, execution.id) == (RECOVERING.name, 2)
++    with pg_engine.connect() as connection:
++        row = (
++            connection.execute(
++                text("SELECT tokens_usage, update_date FROM workflow_executions WHERE id = :id"),
++                {"id": execution.id},
++            )
++            .mappings()
++            .one()
++        )
++    assert row["update_date"] == update_date_before
++    assert TokensUsage.model_validate(row["tokens_usage"]) == usage
++    assert row["tokens_usage"]["money_spent"] == 0.5
++    reloaded = stale_copy(execution)
++    assert reloaded.tokens_usage == usage
+diff --git a/tests/codemie/core/workflow_models/test_status_sets.py b/tests/codemie/core/workflow_models/test_status_sets.py
+new file mode 100644
+index 0000000000..0a52351f43
+--- /dev/null
++++ b/tests/codemie/core/workflow_models/test_status_sets.py
+@@ -0,0 +1,30 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++
++from codemie.core.workflow_models.workflow_execution import (
++    ACTIVE_STATUSES,
++    TERMINAL_STATUSES,
++    WorkflowExecutionStatusEnum as Status,
++)
++
++
++def test_status_sets():
++    assert frozenset({Status.IN_PROGRESS, Status.RECOVERING}) == ACTIVE_STATUSES
++    assert frozenset({Status.SUCCEEDED, Status.FAILED, Status.ABORTED, Status.INTERRUPTED}) == TERMINAL_STATUSES
++    assert isinstance(ACTIVE_STATUSES, frozenset)
++    assert isinstance(TERMINAL_STATUSES, frozenset)
++    for status in (Status.NEEDS_TRIAGE, Status.NOT_STARTED, Status.AUTHENTICATION_REQUIRED):
++        assert status not in ACTIVE_STATUSES
++        assert status not in TERMINAL_STATUSES
+diff --git a/tests/codemie/core/workflow_models/test_workflow_execution.py b/tests/codemie/core/workflow_models/test_workflow_execution.py
+index 7bd3ded9e7..e3b0d08396 100644
+--- a/tests/codemie/core/workflow_models/test_workflow_execution.py
++++ b/tests/codemie/core/workflow_models/test_workflow_execution.py
+@@ -164,25 +164,30 @@ class TestWorkflowExecution:
+             assert result[0].id == mock_workflow_execution.id
+             mock_get_all.assert_called_once_with({"execution_id": "exec_123"})
+ 
+-    def test_get_in_progress_by_conversation_id_filters_in_query(self):
++    def test_get_active_by_conversation_id_filters_active_statuses_in_query(self):
+         row = WorkflowExecution(
+             workflow_id='w',
+             execution_id='e0',
+-            overall_status=WorkflowExecutionStatusEnum.IN_PROGRESS,
++            overall_status=WorkflowExecutionStatusEnum.RECOVERING,
+             conversation_id='conv_1',
+         )
+-        with patch.object(WorkflowExecution, 'get_all_by_fields', return_value=[row]) as mock_get_all:
+-            result = WorkflowExecution.get_in_progress_by_conversation_id('conv_1')
++        with (
++            patch('codemie.core.workflow_models.workflow_execution.get_session') as mock_get_session,
++            patch.object(WorkflowExecution, 'get_engine'),
++        ):
++            session = mock_get_session.return_value.__enter__.return_value
++            session.exec.return_value.all.return_value = [row]
++            result = WorkflowExecution.get_active_by_conversation_id('conv_1')
+ 
+         assert result == [row]
+-        mock_get_all.assert_called_once_with(
+-            {"conversation_id": "conv_1", "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
+-        )
+-
+-    def test_get_in_progress_by_conversation_id_empty_id(self):
+-        with patch.object(WorkflowExecution, 'get_all_by_fields') as mock_get_all:
+-            assert WorkflowExecution.get_in_progress_by_conversation_id('') == []
+-        mock_get_all.assert_not_called()
++        sql = str(session.exec.call_args.args[0].compile(dialect=postgresql.dialect()))
++        assert 'conversation_id' in sql
++        assert 'overall_status IN' in sql
++
++    def test_get_active_by_conversation_id_empty_id(self):
++        with patch('codemie.core.workflow_models.workflow_execution.get_session') as mock_get_session:
++            assert WorkflowExecution.get_active_by_conversation_id('') == []
++        mock_get_session.assert_not_called()
+ 
+     @patch('codemie.core.workflow_models.workflow_execution.Session')
+     def test_delete(self, mock_session_class):
+diff --git a/tests/codemie/migrations/test_5b8e3a7c9d14_recovery_candidates_index.py b/tests/codemie/migrations/test_5b8e3a7c9d14_recovery_candidates_index.py
+new file mode 100644
+index 0000000000..360b0efed9
+--- /dev/null
++++ b/tests/codemie/migrations/test_5b8e3a7c9d14_recovery_candidates_index.py
+@@ -0,0 +1,135 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++
++"""Checks for revision 5b8e3a7c9d14, which adds the workflow recovery candidates partial index."""
++
++from __future__ import annotations
++
++import os
++import uuid
++from pathlib import Path
++from types import ModuleType
++from unittest import mock
++
++import pytest
++import sqlalchemy as sa
++from alembic.operations import Operations
++from alembic.runtime.migration import MigrationContext
++from alembic.script import ScriptDirectory
++
++ALEMBIC_DIR = Path(__file__).resolve().parents[3] / "src" / "external" / "alembic"
++REVISION_ID = "5b8e3a7c9d14"
++INDEX_NAME = "ix_workflow_executions_recovery_candidates"
++PREDICATE = (
++    "parent_execution_id IS NULL AND recovery_generation IS NOT NULL AND overall_status IN ('IN_PROGRESS','RECOVERING')"
++)
++
++
++def _revision_module() -> ModuleType:
++    return ScriptDirectory(str(ALEMBIC_DIR)).get_revision(REVISION_ID).module
++
++
++def test_revision_follows_recovery_generation():
++    module = _revision_module()
++
++    assert module.revision == REVISION_ID
++    assert module.down_revision == "c7d2e9a4b1f6"
++
++
++def test_upgrade_creates_partial_index_concurrently_in_autocommit_block():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.upgrade()
++
++    op.get_context.return_value.autocommit_block.assert_called_once_with()
++    op.get_context.return_value.autocommit_block.return_value.__enter__.assert_called_once()
++    op.create_index.assert_called_once()
++    args = op.create_index.call_args.args
++    kwargs = op.create_index.call_args.kwargs
++    assert args == (INDEX_NAME, "workflow_executions", ["overall_status"])
++    assert kwargs["postgresql_concurrently"] is True
++    assert kwargs["if_not_exists"] is True
++    assert str(kwargs["postgresql_where"]) == PREDICATE
++    assert not op.execute.called
++
++
++def test_downgrade_drops_index_concurrently_in_autocommit_block():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.downgrade()
++
++    op.get_context.return_value.autocommit_block.assert_called_once_with()
++    op.drop_index.assert_called_once_with(
++        INDEX_NAME,
++        table_name="workflow_executions",
++        postgresql_concurrently=True,
++        if_exists=True,
++    )
++    assert not op.execute.called
++
++
++@pytest.fixture
++def pg_scratch_schema():
++    url = os.environ.get("TEST_LOCAL_PG_URL")
++    if not url:
++        pytest.skip("TEST_LOCAL_PG_URL is not set")
++    schema = f"mig_{uuid.uuid4().hex[:10]}"
++    admin = sa.create_engine(url, isolation_level="AUTOCOMMIT")
++    with admin.connect() as conn:
++        conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
++        conn.execute(
++            sa.text(
++                f'CREATE TABLE "{schema}".workflow_executions (id varchar PRIMARY KEY, overall_status varchar, '
++                "parent_execution_id varchar, recovery_generation integer)"
++            )
++        )
++    engine = sa.create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
++    try:
++        yield engine, schema
++    finally:
++        engine.dispose()
++        with admin.connect() as conn:
++            conn.execute(sa.text(f'DROP SCHEMA "{schema}" CASCADE'))
++        admin.dispose()
++
++
++def _index_definitions(conn, schema: str) -> list[str]:
++    return list(
++        conn.execute(
++            sa.text("SELECT indexdef FROM pg_indexes WHERE schemaname = :s AND indexname = :i"),
++            {"s": schema, "i": INDEX_NAME},
++        ).scalars()
++    )
++
++
++def test_upgrade_and_downgrade_are_idempotent_on_postgres(pg_scratch_schema):
++    engine, schema = pg_scratch_schema
++    module = _revision_module()
++    with engine.connect() as conn:
++        context = MigrationContext.configure(conn)
++        with Operations.context(context), mock.patch.object(module, "op", Operations(context)):
++            with context.begin_transaction():
++                module.upgrade()
++                module.upgrade()
++            definitions = _index_definitions(conn, schema)
++            assert len(definitions) == 1
++            assert "WHERE" in definitions[0] and "RECOVERING" in definitions[0]
++
++            with context.begin_transaction():
++                module.downgrade()
++                module.downgrade()
++            assert _index_definitions(conn, schema) == []
+diff --git a/tests/codemie/rest_api/routers/test_assistant_workflow_conversation_metrics.py b/tests/codemie/rest_api/routers/test_assistant_workflow_conversation_metrics.py
+index 740cc8b1fd..0d69aacfbc 100644
+--- a/tests/codemie/rest_api/routers/test_assistant_workflow_conversation_metrics.py
++++ b/tests/codemie/rest_api/routers/test_assistant_workflow_conversation_metrics.py
+@@ -409,7 +409,8 @@ class TestAPendingExecutionSettlesFromTheLedgerOnRead:
+         assert metrics.money_spent_pending is False
+         assert metrics.money_spent_unavailable is False
+         assert execution.tokens_usage.money_spent == 0.75
+-        execution.update.assert_called_once_with(touch_timestamp=False)
++        execution.write_tokens_usage.assert_called_once_with()
++        execution.update.assert_not_called()
+         ledger.assert_awaited_once_with(request_id="e-1")
+ 
+     def test_an_execution_the_ledger_still_lacks_stays_awaiting(self, ledger):
+diff --git a/tests/codemie/rest_api/routers/test_resume_workflow_execution.py b/tests/codemie/rest_api/routers/test_resume_workflow_execution.py
+index c0c79bf303..a7dd044f0d 100644
+--- a/tests/codemie/rest_api/routers/test_resume_workflow_execution.py
++++ b/tests/codemie/rest_api/routers/test_resume_workflow_execution.py
+@@ -243,6 +243,19 @@ async def test_resume_owner_left_on_a_row_that_is_not_in_progress_runs(resume_en
+     executor_cls.create_executor.assert_called_once()
+ 
+ 
++@pytest.mark.asyncio
++async def test_resume_refused_on_recovering_row_without_consulting_owner(resume_env):
++    executor_cls, service, hooks = resume_env
++    service.find_workflow_execution_by_id.return_value.overall_status = WorkflowExecutionStatusEnum.RECOVERING
++    hooks.manual_resume_claim.return_value = _claim('not_applied')
++    hooks.is_owned_by_running_pod.return_value = False  # no live owner, yet the detector owns the recovery
++    response = await _resume()
++    assert response.status_code == 409
++    hooks.is_owned_by_running_pod.assert_not_called()
++    executor_cls.create_executor.assert_not_called()
++    service.append_user_message_on_resume.assert_not_called()
++
++
+ @pytest.mark.asyncio
+ async def test_resume_not_applied_and_not_owned_runs_as_today(resume_env):
+     executor_cls, _, hooks = resume_env
+diff --git a/tests/codemie/service/test_history_materializer.py b/tests/codemie/service/test_history_materializer.py
+index 9ed52f884f..e0ee76d70c 100644
+--- a/tests/codemie/service/test_history_materializer.py
++++ b/tests/codemie/service/test_history_materializer.py
+@@ -519,3 +519,42 @@ class TestGetExecutionThoughts:
+             thoughts = _get_execution_thoughts("exec-1")
+ 
+         assert thoughts[0]["truncated"] is False
++
++
++class TestMaterializeRecoveringRun:
++    """A RECOVERING run is still waiting: empty output, visible, its running step shown interrupted."""
++
++    def test_recovering_run_is_waiting_with_interrupted_step(self, mock_workflow_service):
++        mock_workflow_service.find_workflow_execution_by_id.return_value = _mock_execution(
++            status=WorkflowExecutionStatusEnum.RECOVERING, output="stale output"
++        )
++        running = _mock_state(output=None, status=WorkflowExecutionStatusEnum.IN_PROGRESS)
++
++        with patch(
++            "codemie.core.workflow_models.WorkflowExecutionState.get_all_by_fields",
++            return_value=[running],
++        ):
++            result = materialize_workflow_conversation([_execution_ref()])
++
++        msg = result.history[0]
++        assert msg.message == ""
++        assert msg.execution_status == WorkflowExecutionStatusEnum.RECOVERING
++        assert len(msg.thoughts) == 1
++        assert msg.thoughts[0].interrupted is True
++        assert msg.thoughts[0].in_progress is False
++
++    def test_in_progress_run_step_stays_live(self, mock_workflow_service):
++        mock_workflow_service.find_workflow_execution_by_id.return_value = _mock_execution(
++            status=WorkflowExecutionStatusEnum.IN_PROGRESS, output=""
++        )
++        running = _mock_state(output=None, status=WorkflowExecutionStatusEnum.IN_PROGRESS)
++
++        with patch(
++            "codemie.core.workflow_models.WorkflowExecutionState.get_all_by_fields",
++            return_value=[running],
++        ):
++            result = materialize_workflow_conversation([_execution_ref()])
++
++        msg = result.history[0]
++        assert msg.thoughts[0].in_progress is True
++        assert msg.thoughts[0].interrupted is False
+diff --git a/tests/codemie/service/test_workflow_service_cost_hydration.py b/tests/codemie/service/test_workflow_service_cost_hydration.py
+index 3cd72662cf..c2f2087a40 100644
+--- a/tests/codemie/service/test_workflow_service_cost_hydration.py
++++ b/tests/codemie/service/test_workflow_service_cost_hydration.py
+@@ -58,7 +58,8 @@ class TestASettledExecutionIsSavedOnce:
+         assert (usage.money_spent_pending, usage.money_spent_unavailable) == (False, False)
+         assert execution.tokens_usage is usage, "the row carries the settled usage"
+         # Settling a cost is not a run: the execution's "Finished" (its update_date) must not move.
+-        execution.update.assert_called_once_with(touch_timestamp=False)
++        execution.write_tokens_usage.assert_called_once_with()
++        execution.update.assert_not_called()
+ 
+     def test_the_tokens_travel_with_the_settled_figure(self, ledger):
+         ledger.return_value = RequestCost.settled(Decimal("0.75"))
+diff --git a/tests/codemie/service/workflow_execution/test_startup_recovery.py b/tests/codemie/service/workflow_execution/test_startup_recovery.py
+index 53cac0ec21..968d31eb48 100644
+--- a/tests/codemie/service/workflow_execution/test_startup_recovery.py
++++ b/tests/codemie/service/workflow_execution/test_startup_recovery.py
+@@ -331,3 +331,26 @@ def test_changed_parent_status_skips_child_update(mock_session):
+     )
+     session.execute.assert_not_called()
+     session.commit.assert_not_called()
++
++
++@patch("codemie.service.workflow_execution.startup_recovery.WorkflowExecution.get_by_execution_id")
++@patch("codemie.service.workflow_execution.startup_recovery.WorkflowExecutionState.get_all_by_fields")
++def test_startup_recovery_leaves_recovering_rows_and_steps(mock_state_query, mock_get_parent):
++    """A RECOVERING parent and its stuck steps are not written by startup recovery."""
++    mock_get_parent.return_value = [_make_execution("exec-a", WorkflowExecutionStatusEnum.RECOVERING)]
++    step_ip = _make_state(WorkflowExecutionStatusEnum.IN_PROGRESS)
++    step_int = _make_state(WorkflowExecutionStatusEnum.INTERRUPTED)
++    mock_state_query.side_effect = _states_by_status(
++        {
++            WorkflowExecutionStatusEnum.IN_PROGRESS: [step_ip],
++            WorkflowExecutionStatusEnum.INTERRUPTED: [step_int],
++        }
++    )
++
++    recover_orphaned_workflow_states()
++
++    step_ip.save.assert_not_called()
++    step_int.save.assert_not_called()
++    assert step_ip.status == WorkflowExecutionStatusEnum.IN_PROGRESS
++    assert step_int.status == WorkflowExecutionStatusEnum.INTERRUPTED
++    mock_get_parent.return_value[0].save.assert_not_called()
+diff --git a/tests/codemie/service/workflow_execution/test_workflow_execution_history_formatter.py b/tests/codemie/service/workflow_execution/test_workflow_execution_history_formatter.py
+index 5b86c358a8..ecd5e02165 100644
+--- a/tests/codemie/service/workflow_execution/test_workflow_execution_history_formatter.py
++++ b/tests/codemie/service/workflow_execution/test_workflow_execution_history_formatter.py
+@@ -186,6 +186,26 @@ class TestGetCompletedExecutions:
+             assert len(result) == 1
+             assert result[0].execution_id == "exec-1"
+ 
++    def test_filters_out_recovering_executions(self):
++        """A RECOVERING execution is still active and must be excluded."""
++        done = MagicMock(spec=WorkflowExecution)
++        done.execution_id = "exec-1"
++        done.overall_status = WorkflowExecutionStatusEnum.SUCCEEDED
++        done.date = datetime(2024, 1, 1, 10, 0, 0)
++
++        recovering = MagicMock(spec=WorkflowExecution)
++        recovering.execution_id = "exec-2"
++        recovering.overall_status = WorkflowExecutionStatusEnum.RECOVERING
++        recovering.date = datetime(2024, 1, 1, 11, 0, 0)
++
++        with patch(
++            'codemie.service.workflow_execution.workflow_execution_history_formatter.WorkflowExecution.get_by_workflow_id',
++            return_value=[done, recovering],
++        ):
++            result = _get_completed_executions(["exec-1", "exec-2"], "workflow-123")
++
++        assert [e.execution_id for e in result] == ["exec-1"]
++
+     def test_filters_out_not_started_executions(self):
+         """Test that not-started executions are excluded."""
+         mock_exec1 = MagicMock(spec=WorkflowExecution)
+diff --git a/tests/codemie/service/workflow_execution/test_workflow_execution_service.py b/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
+index 22cd10003a..f1d43fd481 100644
+--- a/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
++++ b/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
+@@ -746,7 +746,7 @@ class TestAbortByConversationId:
+         executions = [self._execution("e1"), self._execution("e2")]
+         user = MagicMock()
+         with (
+-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=executions),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=executions),
+             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
+             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
+         ):
+@@ -764,7 +764,7 @@ class TestAbortByConversationId:
+     def test_failure_of_one_does_not_skip_others(self):
+         executions = [self._execution("e1"), self._execution("e2")]
+         with (
+-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=executions),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=executions),
+             patch("codemie.service.workflow_service.WorkflowService"),
+             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
+         ):
+@@ -776,9 +776,7 @@ class TestAbortByConversationId:
+ 
+     def test_missing_workflow_config_still_aborts_execution(self):
+         with (
+-            patch(
+-                f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[self._execution("e1")]
+-            ),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[self._execution("e1")]),
+             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
+             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
+         ):
+@@ -791,7 +789,7 @@ class TestAbortByConversationId:
+ 
+     def test_no_executions_aborts_nothing(self):
+         with (
+-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[]),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[]),
+             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
+         ):
+             count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
+@@ -799,22 +797,62 @@ class TestAbortByConversationId:
+         assert count == (0, 0)
+         mock_service_cls.assert_not_called()
+ 
+-    def test_completed_executions_are_left_untouched(self):
+-        """The lookup filters IN_PROGRESS in the query, so terminal executions never reach abort() (AC3)."""
++    def test_terminal_executions_are_left_untouched(self):
++        """The lookup returns only active executions, so terminal ones never reach abort() (AC3)."""
+         with (
+-            patch(
+-                "codemie.core.workflow_models.workflow_execution.WorkflowExecution.get_all_by_fields",
+-                return_value=[],
+-            ) as mock_get_all,
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[]),
+             patch(f"{self.SVC}.WorkflowExecutionService") as mock_service_cls,
+         ):
+             count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
+ 
+         assert count == (0, 0)
+         mock_service_cls.assert_not_called()
+-        mock_get_all.assert_called_once_with(
+-            {"conversation_id": "conv-1", "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
+-        )
++
++    def test_aborts_recovering_execution_with_flag_off(self, workflow_config):
++        """A RECOVERING row found by conversation id is aborted; the flag is off (no recovery gate on abort)."""
++        execution = MagicMock()
++        execution.execution_id = "e1"
++        execution.workflow_id = "wf-1"
++        execution.overall_status = WorkflowExecutionStatusEnum.RECOVERING
++        execution.active_sub_execution_id = None
++        execution.parent_execution_id = None
++
++        with (
++            patch("codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled", return_value=False),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[execution]),
++            patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
++            patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
++            patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
++            patch(f"{self.SVC}.WorkflowMonitoringService"),
++            patch(f"{self.SVC}.request_summary_manager") as mock_summary,
++        ):
++            mock_summary.get_summary.return_value = None
++            mock_wf_service.return_value.get_workflow.return_value = workflow_config
++            count = WorkflowExecutionService.abort_by_conversation_id("conv-1", MagicMock())
++
++        assert count == (1, 0)
++        assert execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
++
++    def test_abort_by_execution_id_sets_aborted_on_recovering_row_with_flag_off(self, workflow_config):
++        execution = MagicMock()
++        execution.execution_id = "e1"
++        execution.overall_status = WorkflowExecutionStatusEnum.RECOVERING
++        execution.active_sub_execution_id = None
++        execution.parent_execution_id = None
++
++        with (
++            patch("codemie.enterprise.workflow_recovery.is_workflow_recovery_enabled", return_value=False),
++            patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
++            patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
++            patch(f"{self.SVC}.WorkflowMonitoringService"),
++            patch(f"{self.SVC}.request_summary_manager") as mock_summary,
++        ):
++            mock_summary.get_summary.return_value = None
++            WorkflowExecutionService(
++                workflow_config=workflow_config, workflow_execution_id="e1", user=MagicMock()
++            ).abort()
++
++        assert execution.overall_status == WorkflowExecutionStatusEnum.ABORTED
+ 
+     def test_stop_marks_in_progress_execution_aborted(self, workflow_config):
+         """Stop with only the DB layer mocked: the real abort() flips the execution to ABORTED (AC1/AC7)."""
+@@ -825,7 +863,7 @@ class TestAbortByConversationId:
+         execution.active_sub_execution_id = None
+ 
+         with (
+-            patch(f"{self.SVC}.WorkflowExecution.get_in_progress_by_conversation_id", return_value=[execution]),
++            patch(f"{self.SVC}.WorkflowExecution.get_active_by_conversation_id", return_value=[execution]),
+             patch(f"{self.SVC}.WorkflowExecution.get_by_execution_id", return_value=[execution]),
+             patch("codemie.service.workflow_service.WorkflowService") as mock_wf_service,
+             patch(f"{self.SVC}.WorkflowExecutionState.get_all_by_fields", return_value=[]),
+diff --git a/tests/enterprise/workflow_recovery_service/test_port.py b/tests/enterprise/workflow_recovery_service/test_port.py
+index e8d2e2b262..1a42e615df 100644
+--- a/tests/enterprise/workflow_recovery_service/test_port.py
++++ b/tests/enterprise/workflow_recovery_service/test_port.py
+@@ -41,8 +41,6 @@ def test_sync_members_raise() -> None:
+ async def test_async_members_raise_when_awaited() -> None:
+     port = BackendRecoveryPort()
+     for call in (
+-        port.list_recovery_candidates(5),
+-        port.mark_execution_recovering("e", "r"),
+         port.mark_execution_triage("e", "r"),
+         port.resume_locally("e", 1),
+     ):
+@@ -76,9 +74,64 @@ def test_mark_execution_members_still_raise() -> None:
+     import asyncio
+ 
+     port = BackendRecoveryPort()
+-    for call in (port.mark_execution_recovering("e", "r"), port.mark_execution_triage("e", "r")):
+-        with pytest.raises(WorkflowRecoveryNotImplementedError):
+-            asyncio.run(call)
++    with pytest.raises(WorkflowRecoveryNotImplementedError):
++        asyncio.run(port.mark_execution_triage("e", "r"))
++
++
++# --- list_recovery_candidates and mark_execution_recovering ------------------------------------------
++
++
++@pytest.mark.asyncio
++async def test_list_recovery_candidates_maps_rows_and_running_steps() -> None:
++    from unittest.mock import patch
++
++    from codemie.core.workflow_models.workflow_execution import (
++        WorkflowExecution,
++        WorkflowExecutionState,
++        WorkflowExecutionStatusEnum,
++    )
++
++    roots = [
++        ("e1", WorkflowExecutionStatusEnum.RECOVERING, 2),
++        ("e2", WorkflowExecutionStatusEnum.RECOVERING, 5),
++    ]
++    with (
++        patch.object(WorkflowExecution, "list_managed_roots", return_value=roots) as list_roots,
++        patch.object(WorkflowExecutionState, "latest_in_progress_step_names", return_value={"e1": "step-a"}) as steps,
++    ):
++        result = await BackendRecoveryPort().list_recovery_candidates("RECOVERING")
++
++    list_roots.assert_called_once_with(WorkflowExecutionStatusEnum.RECOVERING)
++    steps.assert_called_once_with(["e1", "e2"])
++    assert [(c.execution_id, c.status, c.running_step, c.generation) for c in result] == [
++        ("e1", "RECOVERING", "step-a", 2),
++        ("e2", "RECOVERING", None, 5),
++    ]
++
++
++@pytest.mark.asyncio
++async def test_list_recovery_candidates_rejects_unknown_status_before_any_query() -> None:
++    from unittest.mock import patch
++
++    from codemie.core.workflow_models.workflow_execution import WorkflowExecution
++
++    with patch.object(WorkflowExecution, "list_managed_roots") as list_roots:
++        with pytest.raises(ValueError):
++            await BackendRecoveryPort().list_recovery_candidates("SUCCEEDED")  # type: ignore[arg-type]
++    list_roots.assert_not_called()
++
++
++@pytest.mark.asyncio
++async def test_mark_execution_recovering_delegates_and_returns_the_bool() -> None:
++    from unittest.mock import patch
++
++    from codemie.core.workflow_models.workflow_execution import WorkflowExecution
++
++    with patch.object(WorkflowExecution, "mark_recovering", side_effect=[True, False]) as mark:
++        port = BackendRecoveryPort()
++        assert await port.mark_execution_recovering("e", "lease expired", 3) is True
++        assert await port.mark_execution_recovering("e", "lease expired", 4) is False
++    assert [c.args for c in mark.call_args_list] == [("e", 3), ("e", 4)]
+ 
+ 
+ def test_is_execution_live_reads_the_held_generation(monkeypatch) -> None:

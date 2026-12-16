@@ -132,5 +132,18 @@ sonar-local:
 run:
 	poetry run uvicorn codemie.rest_api.main:app --host=0.0.0.0 --port=8080 --reload --reload-dir src
 
+# Local two-pod stack with workflow recovery (project codemie-mp). Guide: docker/multipod/README.md
+multipod-up:
+	@if [ -z "$$GITBUD_TOKEN" ]; then \
+	    echo "GITBUD_TOKEN is not set (try: export GITBUD_TOKEN=\$$(glab config get token --host gitbud.epam.com))" >&2; \
+	    exit 1; \
+	fi
+	@[ -f .env ] || { echo ".env is missing (see docker/multipod/README.md)" >&2; exit 1; }
+	docker build --build-arg INSTALL_ENTERPRISE=false -t codemie-mp-base:local .
+	docker compose -f docker-compose.multipod.yml -p codemie-mp up -d --build
+
+multipod-down:
+	docker compose -f docker-compose.multipod.yml -p codemie-mp down
+
 test-harness:
 	uvx codemie-test-harness --sanity-api

@@ -20,13 +20,15 @@ from typing import Dict
 import pytest
 from bs4 import BeautifulSoup
 from fastapi import status, BackgroundTasks
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 from httpx import AsyncClient, ASGITransport, Response
-from unittest.mock import PropertyMock, patch, MagicMock
+from unittest.mock import AsyncMock, PropertyMock, patch, MagicMock
 
 from codemie.core.workflow_models import (
     CreateWorkflowExecutionRequest,
     WorkflowExecution,
+    WorkflowExecutionResponse,
     WorkflowExecutionState,
     WorkflowExecutionStateResponse,
     WorkflowExecutionStatusEnum,
@@ -61,6 +63,13 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
+def _core_row_store():
+    """The resume service reads and writes the row itself: keep it off the database."""
+    with patch('codemie.service.workflow_recovery.resume_locally.WorkflowService') as core_service_cls:
+        yield core_service_cls
+
+
+@pytest.fixture(autouse=True)
 def mock_dev_header_user(monkeypatch):
     monkeypatch.setattr(config, "ENV", "local")
     with patch(
@@ -85,6 +94,7 @@ def mock_workflow_service() -> MagicMock:
         mock_ser.create_workflow_execution.return_value = WORKFLOW_EXECUTION
         default_execution = MagicMock()
         default_execution.execution_id = EXECUTION_ID
+        default_execution.workflow_id = WORKFLOW_ID
         default_execution.conversation_id = None
         default_execution.history = []
         mock_ser.find_workflow_execution_by_id.return_value = default_execution
@@ -147,6 +157,46 @@ async def test_create_workflow_execution_success(
 
     assert response.status_code == 200
     assert response.json()["execution_id"] == WORKFLOW_EXECUTION.execution_id
+
+
+@pytest.mark.usefixtures(
+    "mock_request_summary_manager",
+    "mock_workflow_executor",
+    "mock_background_tasks",
+    "mock_validate_remote_entities",
+)
+@pytest.mark.asyncio
+async def test_create_execution_body_hides_recovery_generation(
+    mock_workflow_service: MagicMock,
+    mock_authentication: MagicMock,
+    mock_ability: MagicMock,
+    request_headers: dict,
+) -> None:
+    execution = WorkflowExecution(
+        workflow_id=WORKFLOW_ID,
+        execution_id=EXECUTION_ID,
+        name=WORKFLOW_NAME,
+        date=datetime.datetime(2026, 11, 12, 10, 0, 0),
+        recovery_generation=7,
+    )
+    mock_workflow_service.return_value.create_workflow_execution.return_value = execution
+    mock_ability.can.return_value = True
+    mock_authentication.authenticate.return_value = USER
+    request = CreateWorkflowExecutionRequest(user_input="input_data")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.post(WORKFLOW_EXECUTIONS_URL, json=request.model_dump(), headers=request_headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "recovery_generation" not in body
+    # The create body is the table row without the runtime-only columns (config_hash, findings_total: the latter
+    # comes back only while runtime checks are on) and without the recovery-only generation.
+    expected = jsonable_encoder(execution)
+    for hidden in ("recovery_generation", "config_hash", "findings_total"):
+        expected.pop(hidden, None)
+    assert body == expected
 
 
 @pytest.mark.usefixtures(
@@ -442,7 +492,7 @@ async def test_update_workflow_execution_output(
 
         assert response.json()['message'] == "Workflow execution output has been edited successfully"
         mock_update_output_service.assert_called_once_with(
-            execution_id="test_execution", state_id="Test State ID", new_output="New Output"
+            workflow_id=WORKFLOW_ID, execution_id="test_execution", state_id="Test State ID", new_output="New Output"
         )
 
 
@@ -1318,3 +1368,107 @@ async def test_abort_workflow_execution_access_denied(
 
     assert response.status_code == 401
     mock_exec_service.return_value.abort.assert_not_called()
+
+
+RECOVERY_STATUSES = [WorkflowExecutionStatusEnum.RECOVERING, WorkflowExecutionStatusEnum.NEEDS_TRIAGE]
+
+
+@pytest.mark.parametrize("execution_status", RECOVERY_STATUSES)
+@pytest.mark.asyncio
+async def test_get_workflow_execution_returns_recovery_status(
+    execution_status: WorkflowExecutionStatusEnum,
+    mock_workflow_service: MagicMock,
+    mock_ability: MagicMock,
+    mock_authentication: MagicMock,
+    request_headers: dict,
+) -> None:
+    mock_authentication.authenticate.return_value = USER
+    mock_ability.return_value.can.return_value = True
+    mock_workflow_service.return_value.find_workflow_execution_by_id.return_value = WorkflowExecution(
+        workflow_id=WORKFLOW_ID, execution_id=EXECUTION_ID, overall_status=execution_status
+    )
+    mock_workflow_service.hydrate_execution_cost = AsyncMock(return_value=None)
+    # The router builds the body with the real builder (runtime fields, EPMCDME-16507); the service is mocked whole.
+    mock_workflow_service.build_execution_response.side_effect = lambda execution, *args, **kwargs: (
+        WorkflowExecutionResponse(**execution.model_dump(exclude={"findings_total"}))
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get(f"{WORKFLOW_EXECUTIONS_URL}/{EXECUTION_ID}", headers=request_headers)
+
+    assert response.status_code == 200
+    assert response.json()["overall_status"] == execution_status.value
+
+
+@pytest.mark.parametrize("state_status", RECOVERY_STATUSES)
+@pytest.mark.asyncio
+@patch("codemie.rest_api.routers.workflow_executions.WorkflowService.get_workflow")
+@patch("codemie.service.workflow_execution.WorkflowExecutionStatesIndexService.run")
+async def test_index_workflow_execution_states_returns_recovery_status(
+    mock_run: MagicMock,
+    mock_get_workflow: MagicMock,
+    state_status: WorkflowExecutionStatusEnum,
+    mock_ability: MagicMock,
+    mock_authentication: MagicMock,
+    request_headers: dict,
+) -> None:
+    mock_authentication.authenticate.return_value = USER
+    mock_ability.return_value.can.return_value = True
+    mock_get_workflow.return_value = WORKFLOW_CONFIG
+    mock_run.return_value = {
+        "data": [WorkflowExecutionStateResponse(execution_id=EXECUTION_ID, name=STATE_ID, status=state_status)],
+        "pagination": {"page": 0, "per_page": 10, "total": 1, "pages": 1},
+    }
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get(f"{WORKFLOW_EXECUTIONS_URL}/{EXECUTION_ID}/states", headers=request_headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"][0]["status"] == state_status.value
+
+
+# ===== Recovery record management =====
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@patch("codemie.rest_api.routers.workflow_executions._validate_workflow_supports_files_and_raise")
+@patch("codemie.rest_api.routers.workflow_executions._validate_remote_entities_and_raise")
+@patch("codemie.rest_api.routers.workflow_executions.Ability")
+@patch("codemie.rest_api.routers.workflow_executions.request_summary_manager_module")
+@patch("codemie.rest_api.routers.workflow_executions.WorkflowExecutor")
+@patch("codemie.rest_api.routers.workflow_executions.WorkflowService")
+def test_create_workflow_execution_manages_recovery(
+    mock_workflow_service,
+    mock_workflow_executor,
+    mock_request_summary,
+    mock_ability,
+    mock_validate_remote,
+    mock_validate_files,
+    mock_background_tasks,
+    stream,
+):
+    """Both normal-start branches (background and streaming) ask the executor to manage the recovery record."""
+    service = MagicMock()
+    service.get_workflow.return_value = WORKFLOW_CONFIG
+    service.create_workflow_execution.return_value = WORKFLOW_EXECUTION
+    mock_workflow_service.return_value = service
+    mock_ability.return_value.can.return_value = True
+    mock_workflow_executor.create_executor.return_value = MagicMock()
+
+    from codemie.rest_api.routers.workflow_executions import create_workflow_execution
+    from fastapi import Request
+
+    raw_request = MagicMock(spec=Request)
+    raw_request.state = MagicMock()
+    with patch('codemie.rest_api.routers.workflow_executions.StreamingResponse'):
+        create_workflow_execution(
+            request=CreateWorkflowExecutionRequest(user_input='x', stream=stream),
+            workflow_id=WORKFLOW_ID,
+            background_tasks=mock_background_tasks,
+            raw_request=raw_request,
+            user=USER,
+        )
+
+    assert mock_workflow_executor.create_executor.call_args[1]['manage_recovery'] is True

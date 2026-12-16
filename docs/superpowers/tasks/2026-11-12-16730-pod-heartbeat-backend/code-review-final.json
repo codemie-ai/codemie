@@ -1,0 +1,189 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Delegated by user. Check round: approve, high confidence, CR-001 and CR-002 resolved, 0 findings."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Delegated by user. Two test-hygiene majors (CR-001 asyncio.run teardown, CR-002 real-Redis test needs opt-in not only runtime skip); fix both, one round."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Delegated by user. Check round: approve, high confidence, CR-001 and CR-002 resolved, 0 findings."
+    }
+  ],
+  "reviewed_head": "eb4f272ae43d1ac04ca5a678e8a2fcd493a174ce",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both prior blocking findings are resolved on current source: CR-001 fixture is now pytest_asyncio and awaits an idempotent service.stop() in the test loop; CR-002 module carries the real_redis marker, deselected by default via addopts.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py",
+      "line": 112,
+      "title": "Sync fixture teardown stops services via asyncio.run",
+      "problem": "The services fixture is synchronous and calls asyncio.run(service.stop()) for services that were started inside the async test's event loop; their writer tasks belong to that other loop. Services already stopped in the test are stopped again.",
+      "impact": "Teardown can error or leave writer tasks leaked, and asyncio.run can unset the current event loop for later tests. Reachability of the failure was not confirmed against the package's stop implementation.",
+      "recommendation": "Make the fixture async (pytest_asyncio) and await service.stop() in the test's own loop; remove services already stopped in the test from the list.",
+      "status": "resolved",
+      "check_notes": "services fixture is async and awaits stop(); stop() returns early when not running, so double stop is safe.",
+      "fix": {
+        "change": "services fixture is now pytest_asyncio and awaits service.stop() in the test loop (stop is idempotent)",
+        "test": "tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/enterprise/workflow_recovery_service/test_heartbeat_real_redis.py",
+      "title": "Real-Redis AC7 test not excluded from default run",
+      "problem": "Spec says the AC7 real-Redis test is not run in the unit-test selection by default. The module has only a runtime skip when Redis is unreachable; pytest.ini has no marker for it, so it joins the default run wherever Redis is reachable.",
+      "impact": "The spec's test-approach requirement is only partially met; the multi-second timing test runs in default and parallel (-n 3) runs on machines with Redis, risking flakiness.",
+      "recommendation": "Gate the module behind an opt-in (a marker deselected by default or an env switch) and keep REQUIRE_REAL_REDIS=1 failing when selected and Redis is down.",
+      "status": "resolved",
+      "check_notes": "real_redis marker registered in pytest.ini and applied via pytestmark; addopts adds -m 'not real_redis'; opt-in with -m real_redis.",
+      "fix": {
+        "change": "real_redis marker registered, applied to the AC7 module, deselected by default via addopts -m 'not real_redis'",
+        "test": "n/a"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Scope 1: pin branch changed to EPMCDME-16729 and lock regenerated, only codemie-enterprise entry changes",
+      "status": "pass",
+      "notes": "Only the codemie-enterprise lock entry and content-hash changed."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: package exposes heartbeat writer, reader, service; loader names still resolve",
+      "status": "pass",
+      "notes": "test_package_exports_resolve"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: key codemie:platform:heartbeat:pod:<pod_id> exists after one interval",
+      "status": "pass",
+      "notes": "test_key_written_with_pod_id_from_pod_name"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: POD_NAME gives pod_id, otherwise host name",
+      "status": "pass",
+      "notes": "POD_NAME and hostname fallback tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: WORKFLOW_RECOVERY_REDIS_URL used when set, else REDIS_* settings",
+      "status": "pass",
+      "notes": "URL override and fallback tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: write failure keeps backend running and no log line contains the URL password",
+      "status": "pass",
+      "notes": "fail-open and log-scan tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: after the bridge stops the service, the key is not updated again",
+      "status": "pass",
+      "notes": "test_no_write_after_stop and slow-redis variant"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: two pods on real Redis; stopped pod reads stale, live pod does not",
+      "status": "pending-stage-7",
+      "notes": "Implemented; proof needs a run against real Redis."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: flag false in enterprise edition creates no heartbeat key",
+      "status": "pass",
+      "notes": "test_flag_off_writes_nothing with positive twin"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: open-source edition (package missing) writes nothing to Redis",
+      "status": "pass",
+      "notes": "test_package_missing_writes_nothing with twin"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: no recovery-record or detector logic; nothing sets draining true",
+      "status": "pass",
+      "notes": "Diff adds only pin and tests."
+    },
+    {
+      "kind": "spec",
+      "item": "Test approach: AC7 real-Redis test not run in the default unit-test selection",
+      "status": "partial",
+      "notes": "Only a runtime skip when Redis is unreachable; no marker or selection exclusion."
+    },
+    {
+      "kind": "spec",
+      "item": "Test approach: tests use no package internals beyond exported names",
+      "status": "pass",
+      "notes": "Only PodHeartbeatReader and heartbeat_key imported."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no change to bridge, port, validation, URL builder, flag default, settings, other repos",
+      "status": "pass",
+      "notes": "Changed files: poetry.lock, pyproject.toml, two new test files."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2 new test files carry the Apache license header; no Optional or bare generics found by grep; new concern lives in its own new modules"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "changes are tests plus a codemie-enterprise branch pin; no credential logging, query building or input-derived paths seen"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two major test-hygiene findings: the real-Redis AC7 test is not excluded from the default selection (spec partial), and a sync fixture stops async services via asyncio.run (reachability unconfirmed). 10 lens candidates filtered as noise; 0 deferred; blind and verification-gap lenses not in balanced profile; AC7 real run is pending-stage-7. Fix pack written; no deferred backlog.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

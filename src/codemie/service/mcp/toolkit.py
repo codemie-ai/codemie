@@ -20,6 +20,7 @@ for integration with the CodeMie tool system.
 """
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import re
@@ -40,7 +41,7 @@ from codemie_tools.base.utils import get_encoding
 from codemie.agents.utils import sanitize_tool_name
 from codemie.configs.config import config
 from codemie.configs.logger import logger
-from codemie.core.exceptions import MCPAuthenticationRequiredException
+from codemie.core.exceptions import RUN_STOP_EXCEPTIONS
 from codemie.core.constants import TOOL_TYPE, ToolType
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.core.json_schema_utils import json_schema_to_model
@@ -233,7 +234,7 @@ class MCPTool(CodeMieTool):
                 # Re-raise known error types without modification
                 logger.error(str(e))
                 raise
-            if isinstance(e, MCPAuthenticationRequiredException):
+            if isinstance(e, RUN_STOP_EXCEPTIONS):
                 raise
             error_message = (
                 "\n**This is not an AI/Run CodeMie error**.\n"
@@ -271,9 +272,12 @@ class MCPTool(CodeMieTool):
         if in_running_loop:
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
+            # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
+            caller_context = contextvars.copy_context()
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
-                    lambda: asyncio.run(self._aexecute_with_context(execution_context=execution_context, **kwargs))
+                    caller_context.run,
+                    lambda: asyncio.run(self._aexecute_with_context(execution_context=execution_context, **kwargs)),
                 )
                 try:
                     return future.result(timeout=config.MCP_CLIENT_TIMEOUT)

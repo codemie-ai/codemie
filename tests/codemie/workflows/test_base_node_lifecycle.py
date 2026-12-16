@@ -1997,7 +1997,8 @@ class TestWorkflowTransitionOnNodeStart:
         }
 
         # Run the node
-        node(state_schema)
+        with pytest.raises(MCPAuthenticationRequiredException):
+            node(state_schema)
 
         # Check record_transition was still called
         mock_workflow_execution_service.record_transition.assert_called_once_with(

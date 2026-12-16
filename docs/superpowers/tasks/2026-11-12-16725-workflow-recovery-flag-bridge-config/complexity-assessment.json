@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Add features:workflowRecovery flag (default off), enterprise bridge for the recovery service, ~21 env settings with startup validation, and pin codemie-enterprise to a git ref in the codemie backend.",
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 4, "label": "L" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components in one repo: Config settings, customer-config YAML, enterprise loader plus new bridge (service, port, validation, Redis URL assembly), and lifespan start/stop in rest_api main." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the spend-uploader bridge (fail-open). It does not cover Redis URL assembly from REDIS_* fields (cert_reqs not expressible) or masking of a URL secret: to_safe_dict masks by key suffix and does not cover *_URL, a secret-handling gap. Port stubs must be async. The git-ref pin needs private gitbud access. Name clash with the existing flat enterprise/workflow_recovery.py. Edge-case validation table in AC (3x boundaries) adds test-design risk." },
+    { "dimension": "file_change_estimate", "reason": "About 7-9 modified (config.py, loader.py, enterprise/__init__.py, main.py, customer-config.yaml, pyproject.toml, poetry.lock, possibly Dockerfile) and 3-5 new (bridge module(s) and tests) across src, config, tests and root." },
+    { "dimension": "dependencies", "reason": "Existing codemie-enterprise moves from a registry version to a git ref: lock regeneration, content-hash change, Docker/CI credentials for gitbud unverified, and the branch API is unverified locally." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: secret handling (Redis URL password masking) is not covered by the existing to_safe_dict pattern",
+    "Technical Risk: AC enumerates validation edge cases (exactly 3x passes, etc.) with parameterized tests to be written, no existing template for this defensive pattern"
+  ],
+  "split_recommendation": null
+}

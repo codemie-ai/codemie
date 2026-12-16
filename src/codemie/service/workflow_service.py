@@ -31,6 +31,7 @@ from codemie.core.constants import ChatRole, MermaidMimeType
 from codemie.core.event_loop import run_coroutine_blocking
 from codemie.core.exceptions import ExtendedHTTPException, MaterializationFailedException
 from codemie.core.models import TokensUsage, UserEntity
+from codemie.workflows.ownership import Ownership
 from codemie.core.workflow_models import (
     WorkflowConfig,
     WorkflowConfigTemplate,
@@ -501,7 +502,8 @@ class WorkflowService:
             execution.tokens_usage = presented
             # Not a change to the execution: its update_date is when it last ran, and the UI derives
             # "Finished" and the runtime from it - a read settling the cost must not move either.
-            execution.update(touch_timestamp=False)
+            # Only tokens_usage is written, so a status or recovery generation set concurrently survives.
+            execution.write_tokens_usage()
         return presented
 
     @classmethod
@@ -752,12 +754,15 @@ class WorkflowService:
             logger.error(f"Failed to get workflow executions: {e}")
             raise e
 
-    def append_user_message_on_resume(self, execution: WorkflowExecution, user_input: str) -> None:
+    def append_user_message_on_resume(
+        self, execution: WorkflowExecution, user_input: str, ownership: Ownership | None = None
+    ) -> None:
         """Append a user message to execution history (and conversation history) on workflow resume.
 
         Args:
             execution: The workflow execution being resumed
             user_input: The user-provided input message to append
+            ownership: When given, the execution write is refused for a stale recovery generation
         """
         from codemie.rest_api.models.conversation import Conversation
         from codemie.service.conversation_service import _guard_finished
@@ -792,7 +797,10 @@ class WorkflowService:
             )
 
         execution.history = [*(execution.history or []), user_message]
-        execution.update(refresh=True)
+        if ownership is None:
+            execution.update(refresh=True)
+        else:
+            ownership.write_row(execution, refresh=True)
         logger.info(f"Appended user message to execution history on resume. ExecutionId={execution.execution_id}")
 
     def delete_workflow_execution(self, execution_config_id: str):

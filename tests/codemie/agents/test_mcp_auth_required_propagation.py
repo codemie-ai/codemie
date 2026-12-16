@@ -22,7 +22,7 @@ from opentelemetry import context
 
 from codemie.agents.assistant_agent import AIToolsAgent
 from codemie.agents.langgraph_agent import LangGraphAgent
-from codemie.core.exceptions import MCPAuthenticationRequiredException
+from codemie.core.exceptions import MCPAuthenticationRequiredException, UserTokenRequiredException
 
 
 def _auth_required_exception() -> MCPAuthenticationRequiredException:
@@ -134,3 +134,26 @@ def test_langgraph_invoke_agent_reraises_mcp_auth_required_from_stream_graph() -
         agent._invoke_agent({})
 
     assert exc_info.value is auth_error
+
+
+_TOKEN_PAYLOAD = {"error": "authentication_required", "cause": "user_token_required", "step_kind": "provider_tool"}
+
+
+@pytest.mark.parametrize("agent_factory", [_assistant_agent, _langgraph_agent])
+@pytest.mark.parametrize("method_name", ["invoke", "invoke_task", "generate", "stream"])
+def test_agents_propagate_the_user_token_stop(agent_factory, method_name: str) -> None:
+    agent = agent_factory()
+    stop = UserTokenRequiredException(_TOKEN_PAYLOAD)
+
+    if method_name == "stream":
+        agent._agent_streaming = MagicMock(side_effect=stop)
+    else:
+        agent._invoke_agent = MagicMock(side_effect=stop)
+
+    with pytest.raises(UserTokenRequiredException) as exc_info:
+        getattr(agent, method_name)()
+
+    assert exc_info.value is stop
+    if method_name == "stream":
+        agent.thread_generator.close.assert_called_once_with(stop)
+        agent.thread_generator.send.assert_not_called()

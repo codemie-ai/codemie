@@ -1,0 +1,223 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted CR-001 and CR-003 as known limits of the NEEDS_TRIAGE path (follow-up 16819/16823); CR-002 resolved."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Three real blocking findings (CR-001..003) on operator claim/rollback and claim-error release; fix-up round under the user's standing instruction to auto-handle routine gates."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted CR-001 and CR-003 as known limits of the NEEDS_TRIAGE path (follow-up 16819/16823); CR-002 resolved."
+    }
+  ],
+  "reviewed_head": "93ed62e72f55f72ed597ab398e05694f28fe8f31",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-002 resolved (claim ERROR now releases). CR-001 only partly fixed: an exception after operator_resume releases, but a refused claim after operator_resume still leaves the record advanced. CR-003 unresolved: operator rollback still releases as an interruption (code comment says the package has no triage release); tests were added.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/workflow_recovery_service/hooks.py",
+      "line": 155,
+      "title": "Operator claim leaves record advanced when claim fails",
+      "problem": "operator_resume_claim runs operator_resume, then claim. If claim is refused or raises, the record has already left NEEDS_TRIAGE while the row stays NEEDS_TRIAGE. Nothing releases or reverts it: the service sees NOT_APPLIED/ERROR and claimed is False.",
+      "impact": "Record and row disagree and no pod owns the execution; the triage resume can stall until the record expires.",
+      "recommendation": "After operator_resume applied and claim not applied or raising, release the record to the matching triage/interruption state (safe_release_interruption or a triage release). Add a test for this path.",
+      "status": "wont-fix",
+      "check_notes": "hooks.py:161-167 releases only on exception; a refused claim after operator_resume (line 159-160) returns NOT_APPLIED with no release.",
+      "fix": {
+        "change": "operator_resume_claim releases what this pod holds when the claim call raises after operator_resume applied",
+        "test": "tests/enterprise/workflow_recovery_service/test_hooks.py::test_operator_resume_claim_error_after_resume_releases_what_is_held"
+      },
+      "disposition": {
+        "rationale": "Accepted by the user as a known limit of the NEEDS_TRIAGE path: a refused claim after operator_resume leaves the record at N+1 with no owner. Needs a release for triage in the enterprise package (16819), used in 16823. Does not affect pod loss -> RECOVERING -> resume.",
+        "source": "hitl"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_recovery/resume_locally.py",
+      "line": 124,
+      "title": "Claim error returns without releasing possible claim",
+      "problem": "When the claim hook returns ERROR (the call raised), the service returns claim_error with no release. The hook docstring says the record may or may not be claimed. Spec AC3 requires error to release the claim.",
+      "impact": "A record claimed at N+1 with no run behind it stays claimed until expiry. Reachability of a partial Redis failure was not confirmed against the package.",
+      "recommendation": "On claim ERROR, make a guarded best-effort release (matching the source and previous status), or document and test why releasing is unsafe.",
+      "status": "resolved",
+      "check_notes": "resume_locally.py:124-128 releases on claim ERROR for non-automatic sources.",
+      "fix": {
+        "change": "service makes a guarded release on claim ERROR for manual and operator sources",
+        "test": "tests/codemie/service/workflow_recovery/test_resume_locally.py::test_claim_error_starts_nothing_and_makes_a_guarded_release"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_recovery/resume_locally.py",
+      "line": 158,
+      "title": "Operator failure rollback releases wrong record state, untested",
+      "problem": "On prepare/start failure for OPERATOR, _restore_status puts the row back to NEEDS_TRIAGE but _release calls release_interruption (non-terminal), so record and row disagree. No test covers the operator failure or rollback path; all failure tests use MANUAL.",
+      "impact": "A failed operator resume of a NEEDS_TRIAGE execution leaves the record as interrupted while the row says NEEDS_TRIAGE. Regressions here pass every current test.",
+      "recommendation": "Release to the record state matching the restored row for source OPERATOR (triage release). Add tests: operator prepare failure and start failure assert the release call and the restored NEEDS_TRIAGE status.",
+      "status": "wont-fix",
+      "check_notes": "Operator rollback still calls _release as interruption (lines 161-164); tests for operator failures exist (test_resume_locally.py:193,206) but record/row mismatch remains.",
+      "fix": {
+        "change": "operator failure paths tested; release kept as interruption because the package has no triage release (comment added)",
+        "test": "tests/codemie/service/workflow_recovery/test_resume_locally.py::test_operator_start_failure_restores_needs_triage_and_releases_the_claim"
+      },
+      "disposition": {
+        "rationale": "Accepted by the user as a known limit of the NEEDS_TRIAGE path: operator rollback releases the record as an interruption while the row stays NEEDS_TRIAGE. Same fix: triage release in the enterprise package (16819), used in 16823. Does not affect pod loss -> RECOVERING -> resume.",
+        "source": "hitl"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "title": "Generator queue not closed when prepare fails",
+      "problem": "ThreadedGenerator created in prepare is never closed if create_executor raises.",
+      "preexisting": "Blind lens notes the same leak existed in the old try/except around executor creation."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: started when claim applied, prepare ok, IN_PROGRESS written, start called",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: not_applied when claim refused, nothing written to the row",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: error on unexpected failure, claim released, never raises",
+      "status": "partial",
+      "notes": "claim-call exception returns claim_error with no release; record may be claimed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: NEEDS_TRIAGE resume ends IN_PROGRESS under held generation",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: two simultaneous resumes of one NEEDS_TRIAGE execution give one started",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: manual resume flag on: row N, held N+1, writes succeed",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: IN_PROGRESS write refused under a different owner generation; not_applied",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: IN_PROGRESS written once per resume; on_workflow_start skips when progress_written",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: prepare failure leaves status; start failure restores previous status",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: flag-off behaviour; claim exception with flag on gives error",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: manual resume uses the service, keeps HTTP codes, router tests green",
+      "status": "pending-stage-7",
+      "notes": "green run is execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: BackendRecoveryPort.resume_locally calls the service, no second claim",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: no Alembic revision",
+      "status": "pass",
+      "notes": ""
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 commit subjects in the range use the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new modules have license headers; new concern placed in new module service/workflow_recovery/resume_locally.py; no Optional[] or legacy typing imports in added src lines"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credential logging, lossy input parsing or auth reimplementation found in added src lines; guide checks met"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Findings: operator rollback and claim-failure paths leave record and row inconsistent, and AC3 is only partial. Reachability of CR-002 stayed unconfirmed (medium confidence). 1 deferred (generator queue leak, see code-review-deferred.local.md); about 14 lens candidates dismissed as noise or deliberate behaviour.",
+    "confidence": "medium",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

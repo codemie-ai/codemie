@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Add one shared resume_locally service (started/not_applied/error) used by manual resume and later the launcher, writing IN_PROGRESS after claim, including NEEDS_TRIAGE resume, all writes guarded.",
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the workflow_executions router (inline manual resume), a new shared resume service, the recovery port stubs (resume_locally, mark_execution_recovering/triage), hooks, and the executor/ownership path." },
+    { "dimension": "requirements_clarity", "reason": "IN_PROGRESS is already written by start_progress in on_workflow_start, which conflicts with the D10 wording (service writes it after claim). D10 text and the !4834 P1 are unverified. The port signatures differ from the package Protocol. The NEEDS_TRIAGE ownership semantics are open. Design decisions remain." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is manual_resume_claim plus the router's _release_claim_unless_taken_over. It does not cover the async port versus sync thread-pool bridge or the NEEDS_TRIAGE resume (owner null, nothing held). Claim and generation correctness is concurrency-sensitive. The AC enumerate result variants and no template exists for the new vocabulary." },
+    { "dimension": "file_change_estimate", "reason": "About 6-8 modified (router, hooks, port, workflow.py, workflow_execution.py, tests) and 2-3 new (service module, its tests) across 3+ directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: the sync/async bridge has no precedent and the NEEDS_TRIAGE resume path is new",
+    "Requirements Clarity at L: the D10 conflict with the existing start_progress writer and the unverified !4834 P1 leave design decisions open"
+  ],
+  "split_recommendation": null
+}

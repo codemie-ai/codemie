@@ -1256,6 +1256,11 @@ class TestShippedWorkspaceScriptToolCalls(unittest.TestCase):
     def test_feature_is_disabled_by_default(self) -> None:
         self.assertFalse(self._load_shipped().is_feature_enabled("workspaceScriptBridge"))
 
+    def test_shipped_yaml_flag_off(self) -> None:
+        config = self._load_shipped()
+        self.assertTrue(any(c.id == "features:workflowRecovery" for c in config.components))
+        self.assertFalse(config.is_feature_enabled("workflowRecovery"))
+
     def test_pre_existing_component_ids_are_unchanged(self) -> None:
         ids = [c.id for c in self._load_shipped().components]
 
@@ -1264,6 +1269,7 @@ class TestShippedWorkspaceScriptToolCalls(unittest.TestCase):
             ids[len(PRE_EXISTING_SHIPPED_COMPONENT_IDS) :],
             [
                 "features:workspaceScriptBridge",
+                "features:workflowRecovery",
                 "features:usageAttribution",
                 "features:headroom",
                 "features:mcpServerInstructions",

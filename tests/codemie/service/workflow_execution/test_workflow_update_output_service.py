@@ -20,17 +20,32 @@ from codemie.core.workflow_models import WorkflowState, WorkflowNextState
 from codemie.core.workflow_models.workflow_config import WorkflowConfig
 
 
-@patch("codemie.workflows.checkpoint_saver.CheckpointSaver.update_last_checkpoint")
-@patch("codemie.core.workflow_models.WorkflowExecutionStateThought.get_by_fields")
-@patch("codemie.core.workflow_models.WorkflowExecutionState.get_by_id")
-def test_run_update_output(mock_get_state, mock_get_thought, mock_update_checkpoint):
+def test_run_update_output():
+    from codemie.core.workflow_models import WorkflowExecutionStatusEnum
+
     mock_state = MagicMock()
-    mock_get_state.return_value = mock_state
-
+    mock_state.execution_id = "execution_id"
     mock_thought = MagicMock()
-    mock_get_thought.return_value = mock_thought
-
-    WorkflowUpdateOutputService.run(execution_id="execution_id", state_id="state_id", new_output="new_output")
+    execution = MagicMock(workflow_id="workflow_id", overall_status=WorkflowExecutionStatusEnum.INTERRUPTED)
+    with (
+        patch(
+            "codemie.service.workflow_execution.workflow_update_output_service.WorkflowService.get_workflow",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "codemie.service.workflow_execution.workflow_update_output_service.WorkflowService.find_workflow_execution_by_id",
+            return_value=execution,
+        ),
+        patch("codemie.core.workflow_models.WorkflowExecution.get_by_execution_id", return_value=[execution]),
+        patch("codemie.core.workflow_models.WorkflowExecutionState.get_by_id", return_value=mock_state),
+        patch(
+            "codemie.core.workflow_models.WorkflowExecutionStateThought.get_by_fields", return_value=mock_thought
+        ) as mock_get_thought,
+        patch("codemie.workflows.checkpoint_saver.CheckpointSaver.update_last_checkpoint") as mock_update_checkpoint,
+    ):
+        WorkflowUpdateOutputService.run(
+            workflow_id="workflow_id", execution_id="execution_id", state_id="state_id", new_output="new_output"
+        )
 
     mock_state.save.assert_called_once()
     assert mock_state.output == "new_output"
@@ -54,7 +69,10 @@ class TestGetOutputKey:
     def service(self):
         """Create service instance for testing."""
         return WorkflowUpdateOutputService(
-            execution_id="test-execution-id", state_id="test-state-id", new_output="test-output"
+            workflow_id="test-workflow-id",
+            execution_id="test-execution-id",
+            state_id="test-state-id",
+            new_output="test-output",
         )
 
     @pytest.fixture
@@ -293,3 +311,54 @@ class TestGetOutputKey:
         # Assert
         assert result is None
         mock_get_state.assert_called_once_with("test-state-id")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["missing_workflow", "wrong_workflow", "wrong_state", "non_interrupted", "missing_execution", "missing_state"],
+)
+def test_edit_rejects_wrong_associations_or_status_before_writes(reason):
+    from codemie.core.exceptions import ExtendedHTTPException
+    from codemie.core.workflow_models import WorkflowExecutionStatusEnum
+
+    execution = MagicMock(
+        workflow_id="workflow-id", execution_id="execution-id", overall_status=WorkflowExecutionStatusEnum.INTERRUPTED
+    )
+    state = MagicMock(execution_id="execution-id", output="old", truncated=True)
+    thought = MagicMock(content="old")
+    if reason == "wrong_workflow":
+        execution.workflow_id = "other-workflow"
+    elif reason == "wrong_state":
+        state.execution_id = "other-execution"
+    elif reason == "non_interrupted":
+        execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
+    with (
+        patch(
+            "codemie.service.workflow_execution.workflow_update_output_service.WorkflowService.get_workflow",
+            return_value=None if reason == "missing_workflow" else MagicMock(),
+        ),
+        patch(
+            "codemie.service.workflow_execution.workflow_update_output_service.WorkflowService.find_workflow_execution_by_id",
+            return_value=None if reason == "missing_execution" else execution,
+        ) as find_execution,
+        patch(
+            "codemie.core.workflow_models.WorkflowExecutionState.get_by_id",
+            return_value=None if reason == "missing_state" else state,
+        ),
+        patch(
+            "codemie.core.workflow_models.WorkflowExecutionStateThought.get_by_fields", return_value=thought
+        ) as get_thought,
+        patch("codemie.workflows.checkpoint_saver.CheckpointSaver.update_last_checkpoint") as update_checkpoint,
+    ):
+        with pytest.raises(ExtendedHTTPException):
+            WorkflowUpdateOutputService.run(
+                workflow_id="workflow-id", execution_id="execution-id", state_id="state-id", new_output="new"
+            )
+    state.save.assert_not_called()
+    if reason == "missing_workflow":
+        find_execution.assert_not_called()
+    get_thought.assert_not_called()
+    thought.save.assert_not_called()
+    update_checkpoint.assert_not_called()
+    assert state.output == "old"
+    assert state.truncated is True

@@ -13,20 +13,26 @@
 # limitations under the License.
 
 import json
+import threading
 from base64 import b64encode, b64decode
-from typing import Optional, Iterable
+from datetime import datetime
+from typing import Any, Optional, Iterable
 
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
     CheckpointTuple,
     Checkpoint,
     CheckpointMetadata,
+    WRITES_IDX_MAP,
 )
 from langchain_core.runnables import RunnableConfig
 from codemie.configs import logger
 
 from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionCheckpoint
+from codemie.workflows.ownership import Ownership
 from codemie.workflows.constants import CONTEXT_STORE_VARIABLE
+
+WORKFLOW_DEFINITION_UPDATE_DATE = "workflow_definition_update_date"
 
 
 class CheckpointSaver(BaseCheckpointSaver):
@@ -35,6 +41,16 @@ class CheckpointSaver(BaseCheckpointSaver):
     Stores only last state
     Relies on WorkflowExecution > WorkflowExecutionCheckpoint data model for storing the checkpoints.
     """
+
+    def __init__(self, definition_update_date: datetime | None = None, ownership: Ownership | None = None):
+        super().__init__()
+        self.definition_update_date = definition_update_date
+        self._ownership = ownership if ownership is not None else Ownership.none()
+        # Parallel branches report their writes from different threads; each write is a read-modify-write of the row.
+        self._writes_lock = threading.Lock()
+
+    def bind_ownership(self, ownership: Ownership) -> None:
+        self._ownership = ownership
 
     def _serialize(self, obj) -> str:
         """Serialize object using serde.dumps_typed and encode for string storage."""
@@ -47,6 +63,22 @@ class CheckpointSaver(BaseCheckpointSaver):
         type_str = data_dict["type"]
         data_bytes = b64decode(data_dict["data"])
         return self.serde.loads_typed((type_str, data_bytes))
+
+    @staticmethod
+    def _with_namespace(config: RunnableConfig, checkpoint_id: str | None = None) -> RunnableConfig:
+        """Add the keys langgraph reads from a stored checkpoint's config when its metadata has `parents`.
+
+        A child run stores its checkpoint under the parent's sub-workflow namespace. langgraph then reads
+        `checkpoint_ns` and `checkpoint_id` from the config to patch the checkpoint map. Each execution owns its
+        thread, so the namespace is root and the id is the checkpoint it stores.
+        """
+        configurable = dict(config["configurable"])
+        configurable.setdefault("checkpoint_ns", "")
+        if checkpoint_id is not None:
+            configurable["checkpoint_id"] = checkpoint_id
+        else:
+            configurable.setdefault("checkpoint_id", "")
+        return {**config, "configurable": configurable}
 
     def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple] | None:
         """Returns the CheckpointTuple for the given config."""
@@ -63,12 +95,18 @@ class CheckpointSaver(BaseCheckpointSaver):
         if len(checkpoints):
             checkpoint = checkpoints[-1]
             return CheckpointTuple(
-                config=config,
+                config=self._with_namespace(config, checkpoint.timestamp),
                 checkpoint=self._deserialize(checkpoint.data),
                 metadata=self._deserialize(checkpoint.metadata),
+                pending_writes=self._pending_writes(checkpoint),
             )
 
         return None
+
+    def _pending_writes(self, checkpoint: WorkflowExecutionCheckpoint) -> list[tuple[str, str, Any]]:
+        """Writes of the tasks that finished in the step this checkpoint starts, in task and write order."""
+        writes = sorted(checkpoint.writes or [], key=lambda w: (w["task_id"], w["idx"]))
+        return [(w["task_id"], w["channel"], self._deserialize(w["value"])) for w in writes]
 
     def list(self, config: RunnableConfig) -> Iterable[CheckpointTuple]:
         execution_id = config["configurable"]["thread_id"]
@@ -83,7 +121,7 @@ class CheckpointSaver(BaseCheckpointSaver):
 
         for checkpoint in checkpoints:
             yield CheckpointTuple(
-                config=config,
+                config=self._with_namespace(config, checkpoint.timestamp),
                 checkpoint=self._deserialize(checkpoint.data),
                 metadata=self._deserialize(checkpoint.metadata),
             )
@@ -93,20 +131,52 @@ class CheckpointSaver(BaseCheckpointSaver):
         Updates checkpoints of workflow record. Overwrites all stored checkpoints with most recent one
         """
         execution_config = self._find_workflow_execution(config["configurable"]["thread_id"])
+        serialized_metadata = dict(metadata)
+        serialized_metadata[WORKFLOW_DEFINITION_UPDATE_DATE] = (
+            self.definition_update_date.isoformat() if self.definition_update_date is not None else None
+        )
         execution_config.checkpoints = [
             WorkflowExecutionCheckpoint(
                 timestamp=checkpoint['ts'],
                 data=self._serialize(checkpoint),
-                metadata=self._serialize(metadata),
+                metadata=self._serialize(serialized_metadata),
+                checkpoint_id=checkpoint.get("id"),
             )
         ]
-        execution_config.update(refresh=True)
+        self._ownership.write_checkpoints(execution_config)
 
-        return {"configurable": {"thread_id": config["configurable"]["thread_id"], "thread_ts": checkpoint['ts']}}
+        return self._with_namespace(
+            {"configurable": {"thread_id": config["configurable"]["thread_id"], "thread_ts": checkpoint['ts']}},
+            checkpoint.get("id", checkpoint["ts"]),
+        )
 
-    def put_writes(self, *args):
-        """Placeholder, required for the interface."""
-        pass
+    def put_writes(self, config: RunnableConfig, writes: Iterable[tuple[str, Any]], task_id: str, task_path: str = ""):  # noqa: ARG002 - langgraph interface
+        """Keep the writes of a finished task with the checkpoint it ran from, so a resume does not run it again.
+
+        Keyed by task and write index as in ConversationCheckpointSaver: the special channels (error, interrupt) take
+        a fixed negative index and replace the earlier one. A put of the next checkpoint drops these writes.
+        """
+        checkpoint_id = config["configurable"].get("checkpoint_id")
+        if not checkpoint_id:
+            return
+        with self._writes_lock:
+            execution = self._find_workflow_execution(config["configurable"]["thread_id"])
+            if not execution or not execution.checkpoints:
+                return
+            stored = execution.checkpoints[-1]
+            if stored.checkpoint_id != checkpoint_id:
+                return  # a write for a checkpoint that a newer one already replaced
+            kept = {(w["task_id"], w["idx"]): w for w in stored.writes or []}
+            for position, (channel, value) in enumerate(writes):
+                idx = WRITES_IDX_MAP.get(channel, position)
+                kept[(task_id, idx)] = {
+                    "task_id": task_id,
+                    "idx": idx,
+                    "channel": channel,
+                    "value": self._serialize(value),
+                }
+            stored.writes = list(kept.values())
+            self._ownership.write_checkpoints(execution)
 
     def update_last_checkpoint(self, execution_id: str, output: str, output_key: str | None = None):
         """Custom method, allows to update last checkpoint output.
@@ -158,7 +228,7 @@ class CheckpointSaver(BaseCheckpointSaver):
         checkpoint.data = self._serialize(data)
 
         workflow_execution.checkpoints.append(checkpoint)
-        workflow_execution.update(refresh=True)
+        self._ownership.write_checkpoints(workflow_execution)
 
     def _find_workflow_execution(self, execution_id: str) -> Optional[WorkflowExecution]:
         result = WorkflowExecution.get_by_execution_id(execution_id)

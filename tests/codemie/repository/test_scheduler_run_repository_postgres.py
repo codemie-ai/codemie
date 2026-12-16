@@ -16,10 +16,11 @@
 
 Skipped unless RUN_NOW_PG_TEST_URL is set to an admin connection URL (a role allowed to CREATE DATABASE),
 e.g. postgresql://user:password@localhost:5432/postgres. Each test run creates a uniquely named scratch
-database, creates only the scheduler_runs table in it, and always drops the database afterwards; the
+database, creates only the scheduler_runs and workflow_executions tables in it, and always drops the database afterwards; the
 database named in the URL is only used to issue CREATE/DROP DATABASE and is never otherwise touched.
 """
 
+import asyncio
 import os
 import threading
 import time
@@ -27,11 +28,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine, insert, text
 from sqlalchemy.engine import make_url
 
+from codemie.core.workflow_models.workflow_execution import WorkflowExecution, WorkflowExecutionStatusEnum
 from codemie.repository.scheduler_run_repository import SchedulerRunRepository
 from codemie.rest_api.models.scheduler_run import SchedulerRun
+from codemie.triggers.bindings import manual_runs
 
 ADMIN_URL = os.getenv("RUN_NOW_PG_TEST_URL")
 
@@ -52,6 +56,7 @@ def pg_engine(monkeypatch):
         with scratch.begin() as conn:
             conn.execute(text("CREATE SCHEMA codemie"))
         SchedulerRun.__table__.create(scratch)
+        WorkflowExecution.__table__.create(scratch)
         monkeypatch.setattr(SchedulerRunRepository, "_get_engine", staticmethod(lambda: scratch))
         yield scratch
     finally:
@@ -326,3 +331,104 @@ def test_manual_run_is_listed_in_history_and_readable_with_its_logs(pg_engine):
     assert run.started_at == started.replace(tzinfo=None)
     assert run.finished_at == (started + timedelta(seconds=7)).replace(tzinfo=None)
     assert (page, log_total) == (logs, 2)
+
+
+# ── interrupted runs whose workflow execution is still active ────────────────
+
+
+def _insert_execution(engine, status: WorkflowExecutionStatusEnum, **columns) -> str:
+    """A recovery-managed root execution by default (non-null generation, no parent); `columns` override."""
+    execution_id = uuid.uuid4().hex
+    values = {"recovery_generation": 1, **columns}
+    with engine.begin() as conn:
+        conn.execute(
+            insert(WorkflowExecution.__table__).values(
+                id=uuid.uuid4().hex, workflow_id="wf-1", execution_id=execution_id, overall_status=status, **values
+            )
+        )
+    return execution_id
+
+
+def _linked_run(
+    engine, execution_status: WorkflowExecutionStatusEnum | None, execution_columns: dict | None = None, **overrides
+) -> str:
+    """A running scheduled run left by the previous leader, linked to an execution in `execution_status` (None: no link)."""
+    execution_id = (
+        _insert_execution(engine, execution_status, **(execution_columns or {})) if execution_status else None
+    )
+    fields = {"trigger": "scheduled", "started_at": _now() - timedelta(hours=1), **overrides}
+    return _insert(engine, resource_execution_id=execution_id, **fields)
+
+
+ACTIVE = [
+    WorkflowExecutionStatusEnum.IN_PROGRESS,
+    WorkflowExecutionStatusEnum.RECOVERING,
+    WorkflowExecutionStatusEnum.NOT_STARTED,
+]
+NOT_ACTIVE = [
+    WorkflowExecutionStatusEnum.SUCCEEDED,
+    WorkflowExecutionStatusEnum.FAILED,
+    WorkflowExecutionStatusEnum.NEEDS_TRIAGE,
+]
+
+
+def test_list_interrupted_runs_of_active_workflows_returns_only_runs_with_an_active_execution(pg_engine):
+    active = {status: _linked_run(pg_engine, status) for status in ACTIVE}
+    for status in NOT_ACTIVE:
+        _linked_run(pg_engine, status)
+    _linked_run(pg_engine, None)  # no linked execution
+    _linked_run(pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS, status="completed")  # not running
+    claimed = _linked_run(
+        pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS, trigger="manual", input_data={"claimedAt": "x"}
+    )
+    _linked_run(
+        pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS, trigger="manual"
+    )  # unclaimed manual: not interrupted
+
+    runs = SchedulerRunRepository().list_interrupted_runs_of_active_workflows()
+
+    assert sorted(r.id for r in runs) == sorted([*active.values(), claimed])
+    assert all(r.resource_execution_id for r in runs)
+
+
+def test_list_interrupted_runs_of_active_workflows_ignores_executions_recovery_does_not_manage(pg_engine):
+    managed = _linked_run(pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS)
+    _linked_run(pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS, {"recovery_generation": None})  # no recovery record
+    _linked_run(
+        pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS, {"parent_execution_id": "some-parent"}
+    )  # not a root
+
+    runs = SchedulerRunRepository().list_interrupted_runs_of_active_workflows()
+
+    assert [r.id for r in runs] == [managed]
+
+
+def test_list_interrupted_runs_of_active_workflows_skips_runs_in_flight_here(pg_engine):
+    alive = _linked_run(pg_engine, WorkflowExecutionStatusEnum.IN_PROGRESS)
+    other = _linked_run(pg_engine, WorkflowExecutionStatusEnum.RECOVERING)
+
+    runs = SchedulerRunRepository().list_interrupted_runs_of_active_workflows({alive})
+
+    assert [r.id for r in runs] == [other]
+
+
+def test_leadership_sweep_keeps_active_linked_runs_and_fails_the_rest(pg_engine):
+    kept = [_linked_run(pg_engine, status) for status in ACTIVE]
+    failed = [_linked_run(pg_engine, status) for status in NOT_ACTIVE] + [_linked_run(pg_engine, None)]
+    unclaimed = _linked_run(pg_engine, None, trigger="manual")
+    reattached: list[str] = []
+
+    async def fake_reattach(repo, run):
+        reattached.append(run.id)
+
+    with (
+        patch.object(manual_runs, "reattach_run", AsyncMock(side_effect=fake_reattach)),
+        patch.object(manual_runs, "is_workflow_recovery_enabled", return_value=True),
+    ):
+        asyncio.run(manual_runs.fail_interrupted_runs())
+
+    assert sorted(reattached) == sorted(kept)
+    for run_id in kept + [unclaimed]:
+        _assert_untouched(pg_engine, run_id)
+    for run_id in failed:
+        _assert_failed_stale(pg_engine, run_id, "Interrupted by trigger engine restart")

@@ -21,7 +21,8 @@ import uuid
 from codemie.core.constants import MermaidContentType
 from codemie.service.file_service.mermaid_service import MermaidService
 from codemie.service.mcp.access_control import UnavailableLink
-from typing import List, Callable, Any
+from dataclasses import dataclass
+from typing import List, Callable, Any, TypedDict, Unpack
 
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -42,9 +43,13 @@ from codemie.chains.base import (
 from codemie.core.dependecies import scoped_llm_context
 from codemie.configs import logger, config
 from codemie.configs.customer_config import customer_config
+from codemie.enterprise import workflow_recovery
 from codemie.enterprise.langfuse.dependencies import with_langfuse_cost_callback
 from codemie.enterprise.observability import get_observability_provider
-from codemie.core.exceptions import InterruptedException
+from codemie.enterprise.workflow_recovery_service import hooks as workflow_recovery_hooks
+from codemie.service.request_summary_manager import request_summary_manager
+from codemie.core.exceptions import RUN_STOP_EXCEPTIONS, InterruptedException, OwnershipLostError
+from codemie.rest_api.security.user_context import reset_recovered_run, set_recovered_run, is_recovered_run
 from codemie.workflows.exceptions import CONTRACT_FAILURE_TYPES, FeatureDisabledError, IteratorInputNotFoundError
 from codemie.workflows.iteration_routing import (
     hide_empty_iteration_hops,
@@ -97,6 +102,8 @@ from codemie.workflows.constants import (
     WorkflowErrorType,
 )
 from codemie.workflows.checkpoint_saver import CheckpointSaver
+from codemie.workflows.execution_registry import execution_registry
+from codemie.workflows.ownership import Ownership, find_refusal
 from codemie.workflows.context_rules import StateNodeType, iteration_branch_context, state_node_type
 from codemie.workflows.models import AgentMessages
 from codemie.workflows.nodes import BaseNode, AgentNode, ToolNode, ResultFinalizerNode, SummarizeConversationCommandNode
@@ -146,15 +153,42 @@ _SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
 )
 
 
+class RecoveryOptions(TypedDict, total=False):
+    """Keyword options of the recovery feature, passed through `create_executor` to the executor."""
+
+    manage_recovery: bool  # create a Redis recovery record at the start of a root execution (normal start only)
+    automatic_resume: bool  # the run continues an execution taken over after a pod loss, with no user input
+    held_ownership: Ownership | None  # the claim of a resume, or the parent's ownership for a sub-workflow child
+
+
+@dataclass
+class _StreamOutcome:
+    """What one pass of `_execute_workflow_stream` learned, read by its cleanup."""
+
+    consumer_future: Any = None
+    workflow_succeeded: bool = False
+    record_exists: bool = False
+
+
+class RecoveryRecordExistsError(Exception):
+    """A recovery record already exists for a new execution: another pod owns it, so this run must not start."""
+
+
 class WorkflowExecutor:
     INTERRUPT_CONFIRMATION_MSG = "**Workflow is stopped, waiting for confirmation to continue** <br>"
     workflow_execution_config: WorkflowExecution | None = None
+    # True when the resume service already wrote IN_PROGRESS under the claimed generation.
+    progress_written: bool = False
+    # True when the run continues an execution taken over after a pod loss (no user input).
+    automatic_resume: bool = False
+    # What the caller holds (a resume claim, or the parent of a sub-workflow); used instead of re-reading the row.
+    held_ownership: Ownership | None = None
     # True when the run failed a runtime contract check; a parent sub-workflow node reads it to skip its retries.
     contract_failure: bool = False
 
     @classmethod
-    def create_executor(
-        cls,
+    def create_executor(  # noqa: PLR0913  # executor factory takes the full run context
+        cls,  # NOSONAR - the 13 run parameters plus the recovery options of EPMCDME-16767
         workflow_config: WorkflowConfig,
         user_input: str | None,
         user: User,
@@ -168,6 +202,7 @@ class WorkflowExecutor:
         tags: list[str] | None = None,
         delete_on_completion: bool = False,
         compiled_graph: CompiledStateGraph | None = None,
+        **recovery: Unpack[RecoveryOptions],
     ):
         """
         Create a workflow executor with the specified configuration.
@@ -185,9 +220,15 @@ class WorkflowExecutor:
                           a new ThoughtQueue will be created for background mode.
             session_id: Optional session ID for Langfuse tracing. If not provided, execution_id will be used
             disable_cache: Disable Prompt Caching
+            manage_recovery: Create a Redis recovery record at the start of a root execution (normal start only)
+            automatic_resume: The run continues an execution taken over after a pod loss, with no user input
+            held_ownership: What the caller holds: the claim of a resume, or the parent's ownership for a sub-workflow
+                child. The run keeps that generation, so a run whose execution another pod took over is refused on its
+                first guarded write
         """
         workflow_config.parse_execution_config()
         file_names = file_names or []
+        recovery.setdefault("manage_recovery", False)
 
         # Use provided queue or create new one for background execution
         if thought_queue is None:
@@ -226,6 +267,7 @@ class WorkflowExecutor:
                 tags=tags,
                 delete_on_completion=delete_on_completion,
                 compiled_graph=compiled_graph,
+                **recovery,
             )
 
     @staticmethod
@@ -420,8 +462,8 @@ class WorkflowExecutor:
 
         return content
 
-    def __init__(
-        self,
+    def __init__(  # noqa: PLR0913  # workflow takes the full run context
+        self,  # NOSONAR - the 13 run parameters plus the recovery options of EPMCDME-16767
         workflow_config: WorkflowConfig,
         user_input: str | None,
         user: User,
@@ -435,23 +477,30 @@ class WorkflowExecutor:
         tags: list[str] | None = None,
         delete_on_completion: bool = False,
         compiled_graph: CompiledStateGraph | None = None,
+        **recovery: Unpack[RecoveryOptions],
     ):
+        self.manage_recovery = recovery.get("manage_recovery", False)
+        self.automatic_resume = recovery.get("automatic_resume", False)
+        self.held_ownership = recovery.get("held_ownership")
         self.workflow_config = workflow_config
         self.user_input = user_input
         self.file_names = file_names or []
         self.user = user
         self.resume_execution = resume_execution
+        self.progress_written = False
         self.execution_id = execution_id
         self.session_id = session_id
         self.tags = tags
         self.request_headers = request_headers
         self.thought_queue = thought_queue
         self.delete_on_completion = delete_on_completion
+        self._ownership = Ownership.none()
         self.workflow_execution_service = WorkflowExecutionService(
             workflow_config=workflow_config,
             workflow_execution_id=execution_id,
             user=user,
             thought_queue=thought_queue,
+            ownership=self._ownership,
         )
         self.workflow_execution_service.runtime_contract_checker = RuntimeContractChecker(workflow_config, execution_id)
         self.graph_callback = LanggraphNodeCallback(
@@ -465,9 +514,10 @@ class WorkflowExecutor:
         # can attach it and make workflow.execute a child of the HTTP request span.
         self._otel_context = get_otel_context_for_thread()
         self._compiled_graph = compiled_graph
+        self._sync_checkpoint_durability = False
 
-    def _init_workflow(self) -> CompiledStateGraph:
-        compiled = self._compile_graph(self.workflow_config)
+    def _init_workflow(self, checkpoint_enabled: bool = False) -> CompiledStateGraph:
+        compiled = self._compile_graph(self.workflow_config, checkpoint_enabled=checkpoint_enabled)
         self._inject_user_context(compiled)
         return compiled
 
@@ -493,7 +543,8 @@ class WorkflowExecutor:
 
         return slots
 
-    def _compile_graph(self, workflow_config: WorkflowConfig) -> CompiledStateGraph:
+    def _compile_graph(self, workflow_config: WorkflowConfig, checkpoint_enabled: bool = False) -> CompiledStateGraph:
+        definition_update_date = getattr(workflow_config, "update_date", None)
         workflow = self.init_state_graph()
         entry_point = workflow_config.states[0].id
         workflow.set_entry_point(entry_point)
@@ -505,7 +556,10 @@ class WorkflowExecutor:
         interrupt_states = [s.id for s in workflow_config.states if s.interrupt_before]
         if interrupt_states:
             compile_args["interrupt_before"] = interrupt_states
-            compile_args["checkpointer"] = CheckpointSaver()
+        if interrupt_states or checkpoint_enabled:
+            compile_args["checkpointer"] = CheckpointSaver(
+                definition_update_date=definition_update_date, ownership=self._ownership
+            )
 
         compiled = workflow.compile(**compile_args)
         compiled._node_slots = slots
@@ -1101,86 +1155,165 @@ class WorkflowExecutor:
             "project": self.workflow_config.project or "",
         }
     )
-    def _execute_workflow_stream(self, enable_verbose_consumer: bool = False):
+    def _stop_was_recorded(self) -> bool:
+        """Tell whether a node wrote AUTHENTICATION_REQUIRED for the stop that reached the executor.
+
+        The executor remembers what its own nodes wrote: the stored status can already belong to a resumed run.
+        When none did, the stop is logged and the run takes the normal error path: it must not end as a success.
+        """
+        recorded = self.workflow_execution_service.stop_recorded
+        if not recorded:
+            logger.warning(
+                f"Run stop reached the executor of {self.execution_id} but the stored status is not "
+                "AUTHENTICATION_REQUIRED: treating it as an error"
+            )
+        return recorded
+
+    def _execute_workflow_stream(self, enable_verbose_consumer: bool = False):  # noqa: PLR0912, PLR0915  # one pass over the stream events
         """
         Shared workflow execution logic for both background and streaming modes.
 
         Args:
             enable_verbose_consumer: Whether to start ThoughtConsumer for database persistence
         """
-        # Set user context for LLM budget tracking in this workflow execution thread
-        # This must be set here since background tasks don't inherit context from the request handler
-        from codemie.rest_api.security.user_context import set_current_user
+        # Count this root run for the whole method, so every way out (set-up error included)
+        # removes it. A nested run (sub-workflow child) is not counted.
+        with execution_registry.run(self.execution_id):
+            # Set user context for LLM budget tracking in this workflow execution thread
+            # This must be set here since background tasks don't inherit context from the request handler
+            from codemie.rest_api.security.user_context import set_current_user
 
-        # Bind the executing user into the request-scoped ContextVar for this background thread, so
-        # per-user, membership-scoped credential resolution (per-user MCP mapping access checks) can
-        # run. Set UNCONDITIONALLY (even to None) to overwrite any stale user left on a reused pool
-        # thread; the matching reset in the finally below clears it after this execution. Fail closed:
-        # None means get_current_user() is None and resolution surfaces nothing.
-        set_current_user(self.user)
+            # Bind the executing user into the request-scoped ContextVar for this background thread, so
+            # per-user, membership-scoped credential resolution (per-user MCP mapping access checks) can
+            # run. Set UNCONDITIONALLY (even to None) to overwrite any stale user left on a reused pool
+            # thread; the matching reset in the finally below clears it after this execution. Fail closed:
+            # None means get_current_user() is None and resolution surfaces nothing.
+            set_current_user(self.user)
 
-        # Same reasoning for the workflow being executed: the settings-handler chain resolves
-        # integrations far from this plumbing, and reads the scope from here. Set unconditionally
-        # so a reused pool thread cannot carry a previous execution's workflow into this one.
-        from codemie.rest_api.security.workflow_context import set_current_workflow_id
+            # Same reasoning for the workflow being executed: the settings-handler chain resolves
+            # integrations far from this plumbing, and reads the scope from here. Set unconditionally
+            # so a reused pool thread cannot carry a previous execution's workflow into this one.
+            from codemie.rest_api.security.workflow_context import set_current_workflow_id
 
-        set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
+            set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
 
-        # Every model this run builds is created on this thread, so the origin belongs here too.
-        # Unlike set_current_workflow_id above, which overwrites and is cleared to None, the origin
-        # is restored from a token: a sub-workflow re-enters this method on the parent's thread, and
-        # clearing on the way out would leave the rest of the parent's run with no origin at all.
-        origin_token = publish_origin(TrafficOrigin.WORKFLOW)
+            # Every model this run builds is created on this thread, so the origin belongs here too.
+            # Unlike set_current_workflow_id above, which overwrites and is cleared to None, the origin
+            # is restored from a token: a sub-workflow re-enters this method on the parent's thread, and
+            # clearing on the way out would leave the rest of the parent's run with no origin at all.
+            origin_token = publish_origin(TrafficOrigin.WORKFLOW)
 
-        # propagated_span() attaches the OTel context captured in __init__ (HTTP handler thread)
-        # so that workflow.execute and the ThoughtConsumer thread (which does DB writes) both
-        # become children of the HTTP request span even though this method runs in a background
-        # thread that does not inherit contextvars.
-        # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
-        # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
+            # The recovered flag belongs to the ROOT run only. A sub-workflow child enters this method on the
+            # parent's thread and context: it neither sets nor resets the flag, so it keeps the root's value.
+            recovered_token = set_recovered_run(self.automatic_resume)
+
+            # propagated_span() attaches the OTel context captured in __init__ (HTTP handler thread)
+            # so that workflow.execute and the ThoughtConsumer thread (which does DB writes) both
+            # become children of the HTTP request span even though this method runs in a background
+            # thread that does not inherit contextvars.
+            # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
+            # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
+            try:
+                with propagated_span(self._otel_context, "workflow.execute", self._execute_span_attributes()):
+                    chunks_collector = []
+                    outcome = _StreamOutcome()
+                    stopped = False
+                    try:
+                        self._run_stream_body(enable_verbose_consumer, chunks_collector, outcome)
+                    except Exception as e:
+                        refusal = find_refusal(e)
+                        if refusal is None and not self._ownership.stopped:
+                            raise
+                        stopped = True
+                        self._stop_after_refusal(refusal or e)
+                    finally:
+                        self._finalize_stream(outcome, stopped)
+            finally:
+                # Reset the ContextVars so a reused pool thread never carries this execution's user
+                # or workflow into the next run (which may run for a different or no user, and
+                # outside a workflow entirely).
+                set_current_user(None)
+                set_current_workflow_id(None)
+                reset_origin(origin_token)
+                reset_recovered_run(recovered_token)
+
+    def _execute_span_attributes(self) -> dict[str, str]:
+        return {
+            "codemie.workflow_name": self.workflow_config.name or "",
+            "codemie.workflow_id": str(self.workflow_config.id) if self.workflow_config.id else "",
+            "codemie.execution_id": self.execution_id or "",
+            "codemie.user_id": str(self.user.id) if self.user else "",
+        }
+
+    def _run_stream_body(
+        self, enable_verbose_consumer: bool, chunks_collector: list, outcome: "_StreamOutcome"
+    ) -> None:
         try:
-            with propagated_span(
-                self._otel_context,
-                "workflow.execute",
-                {
-                    "codemie.workflow_name": self.workflow_config.name or "",
-                    "codemie.workflow_id": str(self.workflow_config.id) if self.workflow_config.id else "",
-                    "codemie.execution_id": self.execution_id or "",
-                    "codemie.user_id": str(self.user.id) if self.user else "",
-                },
-            ):
-                consumer_future = None
-                chunks_collector = []
-                workflow_succeeded = False
-                try:
-                    # Inside the try so a setup failure ends the run FAILED instead of leaving it IN_PROGRESS.
-                    self._set_user_run_context()
-                    consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
-                    graph_config = self._build_graph_config()
-                    self._run_workflow_execution(graph_config, chunks_collector)
-                    workflow_succeeded = True
-                except InterruptedException as e:
-                    self._handle_interrupt(str(e.message), e.interrupted_state, chunks_collector, e.checkpoint_state)
-                except Exception as e:
-                    record_exception_on_span(e)
-                    self._handle_task_exception(e, chunks_collector)
-                finally:
-                    self.thought_queue.close()
-                    self._drain_thought_consumer(consumer_future)
-                    if workflow_succeeded:
-                        self.workflow_execution_service.finish()
-                    if self.delete_on_completion:
-                        self._auto_delete_execution()
-                    # Clear trace context to prevent memory leaks
-                    get_observability_provider().clear_workflow_trace_context(self.execution_id)
-                    VirtualAssistantService.delete_by_execution_id(self.execution_id)
-        finally:
-            # Reset the ContextVars so a reused pool thread never carries this execution's user
-            # or workflow into the next run (which may run for a different or no user, and
-            # outside a workflow entirely).
-            set_current_user(None)
-            set_current_workflow_id(None)
-            reset_origin(origin_token)
+            # Inside the try so a setup failure ends the run FAILED instead of leaving it IN_PROGRESS.
+            self._set_user_run_context()
+            outcome.consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
+            graph_config = self._build_graph_config()
+            self._run_workflow_execution(graph_config, chunks_collector)
+            outcome.workflow_succeeded = True
+        except RecoveryRecordExistsError:
+            # Another pod owns this execution: run nothing and touch no status or data,
+            # only the summary.
+            outcome.record_exists = True
+            request_summary_manager.clear_summary(self.execution_id)
+            logger.error(f"Recovery record already exists for execution {self.execution_id}; not starting")
+        except InterruptedException as e:
+            self._handle_interrupt(str(e.message), e.interrupted_state, chunks_collector, e.checkpoint_state)
+        except RUN_STOP_EXCEPTIONS as stop:
+            # The node already wrote AUTHENTICATION_REQUIRED. The run is stopped, not failed:
+            # finish() keeps the status and releases the recovery record as an interruption.
+            if self._stop_was_recorded():
+                outcome.workflow_succeeded = True
+            else:
+                record_exception_on_span(stop)
+                self._handle_task_exception(stop, chunks_collector)
+        except Exception as e:
+            # A parallel branch may have stopped the run: then this error belongs to no owner either.
+            if find_refusal(e) is not None or self._ownership.stopped:
+                raise
+            record_exception_on_span(e)
+            self._handle_task_exception(e, chunks_collector)
+
+    def _finalize_stream(self, outcome: "_StreamOutcome", stopped: bool) -> None:
+        self.thought_queue.close()
+        self._drain_thought_consumer(outcome.consumer_future)
+        stopped = stopped or self._ownership.stopped
+        if outcome.workflow_succeeded and not stopped:
+            stopped = self._finish_unless_refused()
+        if stopped:
+            return
+        if self.delete_on_completion and not outcome.record_exists:
+            self._auto_delete_execution()
+        # Clear trace context to prevent memory leaks
+        get_observability_provider().clear_workflow_trace_context(self.execution_id)
+        VirtualAssistantService.delete_by_execution_id(self.execution_id)
+
+    def raise_if_ownership_lost(self) -> None:
+        """Raise ``OwnershipLostError`` when this run stopped after a refused write.
+
+        ``stream()`` consumes the refusal and returns, so a parent that runs this executor as a child calls this
+        to stop as well instead of handling the child's outcome.
+        """
+        self._ownership.ensure_active()
+
+    def _stop_after_refusal(self, refusal: Exception) -> None:
+        """A write was refused: another owner runs this execution. Write nothing more, only drop local state."""
+        self._ownership.mark_stopped()
+        request_summary_manager.clear_summary(self.execution_id)
+        logger.warning(f"Execution {self.execution_id} stopped, ownership lost: {refusal}")
+
+    def _finish_unless_refused(self) -> bool:
+        """Write the final status. True when the write was refused and the run stopped."""
+        try:
+            self.workflow_execution_service.finish()
+        except OwnershipLostError as refusal:
+            self._stop_after_refusal(refusal)
+            return True
+        return False
 
     def _set_user_run_context(self) -> None:
         """Bind the user's logging and LiteLLM context (budget attribution may hit the DB) to this thread."""
@@ -1281,19 +1414,62 @@ class WorkflowExecutor:
         inputs = self.on_workflow_start()
         if inputs is _SKIP_RUN:
             return
-        if self._compiled_graph is not None:
+        graph_config["configurable"]["thread_id"] = self.execution_id
+        self._sync_checkpoint_durability = bool(
+            workflow_recovery.is_workflow_recovery_enabled()
+            or (self.resume_execution and self.workflow_execution_config and self.workflow_execution_config.checkpoints)
+        )
+        checkpoint_enabled = bool(self._interrupt_before_states or self._sync_checkpoint_durability)
+        if (service := getattr(self, "workflow_execution_service", None)) is not None:
+            service.stop_is_resumable = self._stop_can_be_resumed(
+                recovery_enabled=bool(workflow_recovery.is_workflow_recovery_enabled()),
+                checkpoint_enabled=checkpoint_enabled,
+            )
+        if self._compiled_graph is not None and bool(self._compiled_graph.checkpointer) == checkpoint_enabled:
             self._inject_user_context(self._compiled_graph)
+            if isinstance(self._compiled_graph.checkpointer, CheckpointSaver):
+                # A pooled graph is held by one executor at a time: its saver writes under this run's ownership.
+                self._compiled_graph.checkpointer.bind_ownership(self._ownership)
             workflow = self._compiled_graph
         else:
-            workflow = self._init_workflow()
+            # Never change a shared graph's checkpointer: an incompatible pooled
+            # graph remains available for another execution with matching policy.
+            workflow = self._init_workflow(checkpoint_enabled=checkpoint_enabled)
         self._inject_resume_input(workflow, graph_config)
+        # The recovered flag is the root's: a sub-workflow child of a recovered run is gated too.
+        if self.automatic_resume or is_recovered_run():
+            self._stop_before_unconfirmed_step(workflow, graph_config)
         self._process_workflow_chunks(workflow, inputs, graph_config, chunks_collector)
         self._check_for_interruption(workflow, graph_config)
+
+    @staticmethod
+    def _stop_can_be_resumed(*, recovery_enabled: bool, checkpoint_enabled: bool) -> bool:
+        """Tell whether a sign-in stop of this run is held for a resume.
+
+        Both are needed: recovery manages the run (flag off: the stop acts as on main, even with `interrupt_before`),
+        and the run has a checkpointer (without one there is no step to resume from, and the resume gives a 409).
+        """
+        return recovery_enabled and checkpoint_enabled
+
+    def _stop_before_unconfirmed_step(self, workflow, graph_config: RunnableConfig) -> None:
+        """Do not let an automatic resume run a step that waits for the user's confirmation.
+
+        The graph saves the checkpoint before a gated step, and only then the run writes INTERRUPTED. When the pod
+        stops between the two, a stream with no input would continue into the gated step. The run ends as
+        interrupted instead, as at the first stop.
+        """
+        gated = set(self._interrupt_before_states)
+        if not gated:
+            return
+        state = workflow.get_state(config=graph_config)
+        if state.next and gated.intersection(state.next):
+            self._check_for_interruption(workflow, graph_config)
 
     def _process_workflow_chunks(self, workflow, inputs, graph_config: RunnableConfig, chunks_collector: list):
         """Stream workflow chunks and collect final summaries."""
 
-        for chunk in workflow.stream(inputs, config=graph_config):
+        stream_options = {"durability": "sync"} if self._sync_checkpoint_durability else {}
+        for chunk in workflow.stream(inputs, config=graph_config, **stream_options):
             if not chunk:
                 continue
 
@@ -1346,6 +1522,45 @@ class WorkflowExecutor:
         """
         self._execute_workflow_stream(enable_verbose_consumer=True)
 
+    def _create_recovery_record_if_managed(self) -> None:
+        """Create the Redis recovery record of a root execution and mark its row managed. Runs on the worker thread."""
+        if getattr(self, "manage_recovery", False) is not True or not workflow_recovery_hooks.is_active():
+            return
+        row = self.workflow_execution_config
+        # No row (deleted before the start), a child, or a row already aborted: nothing to manage.
+        if (
+            row is None
+            or row.parent_execution_id is not None
+            or row.overall_status == WorkflowExecutionStatusEnum.ABORTED
+        ):
+            return
+        result = workflow_recovery_hooks.create_record(self.execution_id)
+        if result == workflow_recovery_hooks.EXISTS:
+            raise RecoveryRecordExistsError(self.execution_id)
+        if result == workflow_recovery_hooks.CREATED:
+            # D19: generation 1 marks the root row as managed. The caller re-reads the row after this write,
+            # so the run holds generation 1. Any other answer leaves the row null and the run unmanaged.
+            WorkflowExecution.set_recovery_generation(row.id, None, 1)
+
+    def _acquire_ownership(self, inherited: Ownership | None = None) -> None:
+        """Hold the recovery generation of the row just read; a child holds the generation of its root row.
+
+        A resumed root holds the generation it claimed, and a child holds the generation of its parent, not the one the
+        row has now: when another pod took the execution over meanwhile, the row is newer and the run must be refused.
+        """
+        row = self.workflow_execution_config
+        if row is None:
+            return
+        # A root whose caller holds no generation (unmanaged) still reads its row; a child always follows its parent.
+        if inherited is not None and inherited.managed and (row.parent_execution_id or inherited.held is not None):
+            self._ownership.acquire(inherited.held, inherited.root_execution_id or self.execution_id)
+            return
+        root_id, root_row = self.execution_id, row
+        if row.parent_execution_id:
+            root_id = workflow_recovery_hooks.find_root_id(self.execution_id, row)
+            root_row = WorkflowService.find_workflow_execution_by_id(root_id) if root_id != self.execution_id else row
+        self._ownership.acquire(getattr(root_row, "recovery_generation", None), root_id)
+
     def on_workflow_start(self):
         if self.user_input:
             input_message = HumanMessage(content=self.user_input)
@@ -1370,12 +1585,15 @@ class WorkflowExecutor:
                 initial_context[PROPAGATED_HEADERS_CONTEXT_KEY] = safe_headers
         if self.resume_execution and self.execution_id:
             inputs = None  # None means langchain will use the last checkpoint
-            # Idempotent and ABORTED-preserving: the resume endpoint may have already set IN_PROGRESS.
+            self.workflow_execution_config = WorkflowService.find_workflow_execution_by_id(self.execution_id)
+            self._acquire_ownership(self.held_ownership)
+            # Idempotent and ABORTED-preserving: the resume service may have already set IN_PROGRESS.
             if self.workflow_execution_service.start_progress() is None:
                 # ABORTED or missing: running the graph would spend tokens with no terminal status recorded.
                 logger.warning(f"Execution {self.execution_id} is aborted or missing; resume does not run the graph")
                 return _SKIP_RUN
-            self.workflow_execution_config = WorkflowService.find_workflow_execution_by_id(self.execution_id)
+            # The payload of the earlier stop is not this run's output: it must not show at INTERRUPTED either.
+            self.workflow_execution_service.clear_stop_output()
             self.workflow_execution_service.resume_states()
         elif self.execution_id:
             # If the execution already present (normal flow from the frontend)
@@ -1383,6 +1601,10 @@ class WorkflowExecutor:
             inputs = {MESSAGES_VARIABLE: messages, CONTEXT_STORE_VARIABLE: initial_context, USER_INPUT: self.user_input}
             logger.debug(f"Streaming workflow. Name={self.workflow_config.name}. UserInput={messages}")
             self.workflow_execution_config = WorkflowService.find_workflow_execution_by_id(self.execution_id)
+            self._create_recovery_record_if_managed()
+            # Re-read after the record is created: the generation held for the run must be the current one.
+            self.workflow_execution_config = WorkflowService.find_workflow_execution_by_id(self.execution_id)
+            self._acquire_ownership(self.held_ownership)
         else:
             # Store user_input as string directly
             inputs = {MESSAGES_VARIABLE: messages, CONTEXT_STORE_VARIABLE: initial_context, USER_INPUT: self.user_input}

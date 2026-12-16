@@ -21,14 +21,23 @@ to WorkflowExecutor for MCP header propagation.
 
 from unittest.mock import Mock, patch
 
+import pytest
+
 from fastapi import BackgroundTasks, Request
 
-from codemie.core.workflow_models import CreateWorkflowExecutionRequest
+from codemie.core.workflow_models import CreateWorkflowExecutionRequest, WorkflowExecution
 from codemie.rest_api.routers.workflow_executions import (
     create_workflow_execution,
     resume_workflow_execution,
 )
 from codemie.rest_api.security.user import User
+
+
+@pytest.fixture(autouse=True)
+def _core_row_store():
+    """The resume service reads and writes the row itself: keep it off the database."""
+    with patch('codemie.service.workflow_recovery.resume_locally.WorkflowService') as core_service_cls:
+        yield core_service_cls
 
 
 class TestWorkflowExecutionsRouterWithHeaders:
@@ -69,9 +78,9 @@ class TestWorkflowExecutionsRouterWithHeaders:
 
         mock_workflow_service_instance = Mock()
         mock_workflow_service_instance.get_workflow.return_value = mock_workflow_config
-        mock_execution = Mock()
-        mock_execution.execution_id = 'exec-123'
-        mock_workflow_service_instance.create_workflow_execution.return_value = mock_execution
+        # A real execution: the route JSON-encodes the created execution for the response body.
+        execution = WorkflowExecution(workflow_id='wf-123', execution_id='exec-123')
+        mock_workflow_service_instance.create_workflow_execution.return_value = execution
         mock_workflow_service.return_value = mock_workflow_service_instance
 
         mock_ability_instance = Mock()
@@ -148,9 +157,9 @@ class TestWorkflowExecutionsRouterWithHeaders:
 
         mock_workflow_service_instance = Mock()
         mock_workflow_service_instance.get_workflow.return_value = mock_workflow_config
-        mock_execution = Mock()
-        mock_execution.execution_id = 'exec-123'
-        mock_workflow_service_instance.create_workflow_execution.return_value = mock_execution
+        # A real execution: the route JSON-encodes the created execution for the response body.
+        execution = WorkflowExecution(workflow_id='wf-123', execution_id='exec-123')
+        mock_workflow_service_instance.create_workflow_execution.return_value = execution
         mock_workflow_service.return_value = mock_workflow_service_instance
 
         mock_ability_instance = Mock()
@@ -225,9 +234,9 @@ class TestWorkflowExecutionsRouterWithHeaders:
 
         mock_workflow_service_instance = Mock()
         mock_workflow_service_instance.get_workflow.return_value = mock_workflow_config
-        mock_execution = Mock()
-        mock_execution.execution_id = 'exec-123'
-        mock_workflow_service_instance.create_workflow_execution.return_value = mock_execution
+        # A real execution: the route JSON-encodes the created execution for the response body.
+        execution = WorkflowExecution(workflow_id='wf-123', execution_id='exec-123')
+        mock_workflow_service_instance.create_workflow_execution.return_value = execution
         mock_workflow_service.return_value = mock_workflow_service_instance
 
         mock_ability_instance = Mock()
@@ -307,6 +316,7 @@ class TestWorkflowExecutionsRouterWithHeaders:
         mock_workflow_service_instance.get_workflow.return_value = mock_workflow_config
         mock_execution = Mock()
         mock_execution.execution_id = 'exec-123'
+        mock_execution.workflow_id = 'wf-123'
         mock_workflow_service_instance.find_workflow_execution_by_id.return_value = mock_execution
         mock_workflow_service.return_value = mock_workflow_service_instance
 
@@ -378,6 +388,7 @@ class TestWorkflowExecutionsRouterWithHeaders:
         mock_workflow_service_instance.get_workflow.return_value = mock_workflow_config
         mock_execution = Mock()
         mock_execution.execution_id = 'exec-123'
+        mock_execution.workflow_id = 'wf-123'
         mock_workflow_service_instance.find_workflow_execution_by_id.return_value = mock_execution
         mock_workflow_service.return_value = mock_workflow_service_instance
 

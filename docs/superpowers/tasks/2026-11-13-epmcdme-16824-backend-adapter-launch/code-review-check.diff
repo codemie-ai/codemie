@@ -1,0 +1,107 @@
+diff --git a/src/codemie/enterprise/workflow_recovery_service/port.py b/src/codemie/enterprise/workflow_recovery_service/port.py
+index f892a30fc4..592489ac62 100644
+--- a/src/codemie/enterprise/workflow_recovery_service/port.py
++++ b/src/codemie/enterprise/workflow_recovery_service/port.py
+@@ -15,6 +15,16 @@
+ """Backend port of the workflow recovery service.
+ 
+ Every member is real except mark_execution_triage, which belongs to a later recovery story and raises.
++
++Contract with the package launcher (codemie-enterprise RecoveryBackendPort):
++- reserve_slot / release_slot hold one run slot per execution id in the execution registry, under
++  WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD. The launcher reserves the slot before its claim; the run takes the
++  slot over when it starts, and the start thread releases it when the run ends. There is no second semaphore.
++- resume_locally starts an execution that the launcher already claimed: it does not claim again. It answers
++  StartResult.STARTED or StartResult.NOT_APPLIED (the conditional IN_PROGRESS write changed no row) and raises
++  on an error, after it releases the slot.
++- is_execution_live reads the execution registry (a run active in this process), not the held claims.
++- is_draining is False until planned drain exists.
+ """
+ 
+ from __future__ import annotations
+diff --git a/src/codemie/service/workflow_recovery/automatic_resume.py b/src/codemie/service/workflow_recovery/automatic_resume.py
+index 24d6f5d7e5..9ead7bca1b 100644
+--- a/src/codemie/service/workflow_recovery/automatic_resume.py
++++ b/src/codemie/service/workflow_recovery/automatic_resume.py
+@@ -21,6 +21,7 @@ IN_PROGRESS under the claimed generation, then `start`. Both callbacks raise pla
+ 
+ from __future__ import annotations
+ 
++import contextvars
+ import threading
+ from typing import Callable
+ 
+@@ -87,6 +88,9 @@ def build_callbacks(
+             finally:
+                 execution_registry.release_slot(execution_id)
+ 
+-        threading.Thread(target=run, name=f"auto-resume-{execution_id}", daemon=True).start()
++        # The run sees the context that prepare set (prompt-cache flag, request summary), as a background task of
++        # the manual endpoint does.
++        context = contextvars.copy_context()
++        threading.Thread(target=context.run, args=(run,), name=f"auto-resume-{execution_id}", daemon=True).start()
+ 
+     return prepare, start
+diff --git a/tests/codemie/service/workflow_recovery/test_automatic_resume.py b/tests/codemie/service/workflow_recovery/test_automatic_resume.py
+index 6c7e66a004..508bcd873f 100644
+--- a/tests/codemie/service/workflow_recovery/test_automatic_resume.py
++++ b/tests/codemie/service/workflow_recovery/test_automatic_resume.py
+@@ -14,6 +14,8 @@
+ 
+ """Request-free prepare/start callbacks for the automatic resume."""
+ 
++import contextvars
++import threading
+ from types import SimpleNamespace
+ from unittest.mock import MagicMock, patch
+ 
+@@ -107,8 +109,29 @@ def test_start_frees_pending_slot_when_stream_raises():
+ 
+     with patch.object(module, "execution_registry", registry), patch.object(module.threading, "Thread") as thread_cls:
+         # Run the thread target inline to keep the test deterministic.
+-        thread_cls.side_effect = lambda target, **kw: SimpleNamespace(start=target, daemon=kw.get("daemon"))
++        thread_cls.side_effect = lambda target, args=(), **kw: SimpleNamespace(
++            start=lambda: target(*args), daemon=kw.get("daemon")
++        )
+         start(executor)
+ 
+     assert registry.count() == 0
+     assert thread_cls.call_args.kwargs.get("daemon") is True
++
++
++def test_run_thread_sees_the_prompt_cache_flag_set_before_start():
++    from codemie.core.dependecies import get_disable_prompt_cache, set_disable_prompt_cache
++
++    seen = {}
++    executor = MagicMock()
++    executor.stream.side_effect = lambda: seen.setdefault("disable_cache", get_disable_prompt_cache())
++    _, start = module.build_callbacks(EXEC_ID)
++
++    def run_in_fresh_context():
++        set_disable_prompt_cache(True)
++        start(executor)
++
++    contextvars.Context().run(run_in_fresh_context)
++    for thread in [t for t in threading.enumerate() if t.name == f"auto-resume-{EXEC_ID}"]:
++        thread.join(timeout=5)
++
++    assert seen == {"disable_cache": True}
+diff --git a/tests/enterprise/workflow_recovery_service/test_port.py b/tests/enterprise/workflow_recovery_service/test_port.py
+index c0c474dce1..32d2d35485 100644
+--- a/tests/enterprise/workflow_recovery_service/test_port.py
++++ b/tests/enterprise/workflow_recovery_service/test_port.py
+@@ -91,6 +91,14 @@ def test_pending_slot_is_not_live_but_a_running_id_is(monkeypatch, registry) ->
+         assert port.is_execution_live("e1") is True
+ 
+ 
++def test_an_id_held_by_recovery_but_not_running_is_not_live(monkeypatch, registry) -> None:
++    from codemie.enterprise.workflow_recovery_service import hooks as recovery_hooks
++
++    # The recovery service holds a claim on the id (HeldExecutions), but no run of it is active in this process.
++    monkeypatch.setattr(recovery_hooks, "held_generation", lambda execution_id: 3)
++    assert BackendRecoveryPort().is_execution_live("e1") is False
++
++
+ @pytest.mark.asyncio
+ async def test_mark_execution_triage_raises_when_awaited() -> None:
+     with pytest.raises(WorkflowRecoveryNotImplementedError):

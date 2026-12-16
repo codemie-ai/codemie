@@ -171,3 +171,21 @@ def test_enterprise_package_reexports_enterprise_tms_migrations_symbols() -> Non
 
     assert "enterprise_mcp_auth_alembic_locations" in enterprise.__all__
     assert hasattr(enterprise, "enterprise_mcp_auth_alembic_locations")
+
+
+def test_has_workflow_recovery_false_on_import_error(monkeypatch):
+    """HAS_WORKFLOW_RECOVERY is False when the package has no workflow_recovery module"""
+    import importlib
+    import sys
+
+    from codemie.enterprise import loader
+
+    monkeypatch.setitem(sys.modules, "codemie_enterprise.workflow_recovery", None)
+    try:
+        reloaded = importlib.reload(loader)
+        assert reloaded.HAS_WORKFLOW_RECOVERY is False
+        assert reloaded.has_workflow_recovery() is False
+        assert reloaded.WorkflowRecoveryService is None
+    finally:
+        monkeypatch.undo()
+        importlib.reload(loader)

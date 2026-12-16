@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 13,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 4,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The closest pattern is the existing docker-compose.yml (postgres and codemie services, which the new file extends). That pattern has no build-secret handling. The new enterprise image layer passes the gitbud token as a BuildKit secret, only through GIT_CONFIG_* env vars of one RUN, and it needs Poetry's system git client. That is a security-sensitive gap, so the score goes from S to M. The work is dev-only tooling and rollback is trivial, so the score stays at M. The review round found 3 major issues, which agrees with M." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 4 files: Makefile modified (+13), and 3 new files: docker-compose.multipod.yml, docker/multipod/Dockerfile and docker/multipod/README.md. They are in 2 directories. The actual-mode mapping gives 4-6 files = M." },
+    { "dimension": "component_scope", "reason": "One component: a local dev stack, made of the compose file and its image layer, plus make targets. There is no application code change in src/." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from S to M: secret handling (gitbud token as a BuildKit secret) is not covered by the existing compose and Dockerfile pattern"
+  ],
+  "split_recommendation": null
+}

@@ -14,11 +14,11 @@
 
 import logging
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
-from pydantic import AwareDatetime, BaseModel, Field, computed_field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, computed_field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict, BaseSettings
 
 
@@ -40,6 +40,31 @@ class PredefinedBudgetConfig(BaseModel):
 
 ENV_LOCAL = "local"
 _CRON_DAILY_MIDNIGHT = "0 0 * * *"
+
+
+def _lenient_int(value):
+    """Return an int for a numeric string; keep any other value so that Config still loads."""
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return value
+    return value
+
+
+def _lenient_float(value):
+    """Return a float for a numeric string; keep any other value so that Config still loads."""
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return value
+    return value
+
+
+# Recovery numbers may hold a non-number: the recovery bridge names the bad setting and keeps recovery off.
+LenientInt = Annotated[int | str, BeforeValidator(_lenient_int)]
+LenientFloat = Annotated[float | str, BeforeValidator(_lenient_float)]
 
 
 class Config(BaseSettings):
@@ -740,6 +765,32 @@ class Config(BaseSettings):
     REDIS_SSL_CERT_REQS: str = "none"
     REDIS_CONNECT_TIMEOUT_SECONDS: float = 5.0
     REDIS_TIMEOUT_SECONDS: float = 5.0
+
+    # Workflow recovery (flag: customer config `features:workflowRecovery`). Validated by the recovery bridge.
+    PLATFORM_HEARTBEAT_INTERVAL_SECONDS: LenientInt = 10
+    PLATFORM_HEARTBEAT_POD_DEAD_AFTER_SECONDS: LenientInt = 60
+    PLATFORM_HEARTBEAT_RETENTION_SECONDS: LenientInt = 3600
+    WORKFLOW_RECOVERY_DETECTOR_INTERVAL_SECONDS: LenientInt = 30
+    WORKFLOW_RECOVERY_LAUNCHER_INTERVAL_SECONDS: LenientInt = 10
+    WORKFLOW_RECOVERY_LEASE_RENEW_INTERVAL_SECONDS: LenientInt = 10
+    WORKFLOW_RECOVERY_LEASE_STALE_AFTER_SECONDS: LenientInt = 90
+    WORKFLOW_RECOVERY_PROGRESS_WRITE_INTERVAL_SECONDS: LenientInt = 10
+    WORKFLOW_RECOVERY_MAX_LAUNCHES_PER_PASS: LenientInt = 5
+    # Counts every root workflow run of the process: user runs and each evaluation item. A pod at or above
+    # the limit claims no recovery work; recovery waits until some pod drops below it.
+    WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD: LenientInt = 5
+    WORKFLOW_RECOVERY_JITTER: LenientFloat = 0.25
+    WORKFLOW_RECOVERY_MASS_ORPHAN_THRESHOLD: LenientFloat = 0.5
+    WORKFLOW_RECOVERY_INLINE_MAX_WAIT_SECONDS: LenientInt = 10
+    WORKFLOW_RECOVERY_DEFAULT_MAX_ATTEMPTS: LenientInt = 3
+    WORKFLOW_RECOVERY_LEADER_LOCK_TTL_SECONDS: LenientInt = 30
+    WORKFLOW_RECOVERY_LEADER_LOCK_RENEW_INTERVAL_SECONDS: LenientInt = 10
+    WORKFLOW_RECOVERY_DRAIN_WINDOW_SECONDS: LenientInt = 20
+    WORKFLOW_RECOVERY_RETENTION_SECONDS: LenientInt = 604800
+    WORKFLOW_RECOVERY_MISSING_RECORD_ACTION: str = "needs_triage"
+    WORKFLOW_RECOVERY_REDIS_OPERATION_TIMEOUT_SECONDS: LenientInt = 5
+    # Own Redis URL for recovery; unset: the bridge builds one from REDIS_*. Dropped from to_safe_dict.
+    WORKFLOW_RECOVERY_REDIS_URL: str | None = None
 
     # Webhook rate limiting (Redis-backed fixed window counter)
     WEBHOOK_RATE_LIMIT_ENABLED: bool = True
@@ -1557,12 +1608,16 @@ class Config(BaseSettings):
             "LITELLM_SPEND_UPLOADER_LITELLM_DB_URL",
             "ELASTIC_URL",
         ]
+        # Left out entirely: the URL can embed a password and callers must not see the key at all
+        omitted_keys = {"WORKFLOW_RECOVERY_REDIS_URL"}
         config_dict = self.model_dump()
         safe_dict = {}
 
         for k, v in config_dict.items():
             if isinstance(v, Path):
                 v = str(v)
+            if k in omitted_keys:
+                continue
             if not any(k.lower().endswith(keyword) for keyword in sensitive_keywords) and k not in sensitive_keys:
                 safe_dict[k] = v
             else:

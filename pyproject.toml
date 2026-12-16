@@ -56,7 +56,7 @@ protobuf = ">=5.29.6,<6.0"
 grpcio = ">=1.80.0,<2.0"  # Substrate gRPC client (EPMCDME-17375); same version already locked transitively
 pathspec = "^0.12.1"
 openhands_aci = "0.1.2"
-codemie-enterprise = {version = "2.3.50", source = "codemie-artifact-registry-gcp", optional = true}
+codemie-enterprise = {version = "2.3.54", source = "codemie-artifact-registry-gcp", optional = true}
 #codemie-enterprise = {path = "../codemie-enterprise", develop = true, optional = true}
 # Security (EPMCDME-17213): pin >=4.0.0 to fix CVE-2026-126190 (HIGH, transitive dependency of beautifulsoup4)
 soupsieve = ">=4.0.0"

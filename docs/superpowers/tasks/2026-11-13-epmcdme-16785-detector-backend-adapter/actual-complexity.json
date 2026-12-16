@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 4, "label": "L" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 24,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "WorkflowExecution model (list_managed_roots, latest_in_progress_step_names, mark_recovering, shared ACTIVE_STATUSES/TERMINAL_STATUSES), BackendRecoveryPort, workflow_executions router (abort/manual resume), history materializer, history formatter, startup recovery, workflow execution service and workflow_service cost settle: 8 components across API, service and persistence. Base L, bumped to XL because the shared status sets are a core utility that several workflows use." },
+    { "dimension": "technical_risk", "reason": "Generation-guarded conditional UPDATE (compare-and-set to RECOVERING) is concurrency-sensitive. The precedent is set_recovery_generation / _execute_write, so the pattern is partly established. The migration uses CREATE INDEX CONCURRENTLY in an autocommit block and has its own migration test. The column-scoped cost settle changes write semantics on a hot path." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 24 files (893+/68-): 10 source files including 1 new Alembic migration, 13 test files (about 4 new) and 2 dependency manifests. 16 or more files maps to XXL, although more than half are tests." },
+    { "dimension": "dependencies", "reason": "pyproject.toml and poetry.lock re-pin codemie-enterprise to a git branch (EPMCDME-16784). The port now imports RecoveryCandidate from that package, so a compatibility check of the package contract is necessary." },
+    { "dimension": "affected_layers", "reason": "API (router), Service (startup recovery, history, execution service), DB-Persistence with a schema migration (partial index), and External (enterprise package port contract)." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (ACTIVE/TERMINAL status sets used by startup recovery, history, abort and manual resume)"
+  ],
+  "split_recommendation": null
+}

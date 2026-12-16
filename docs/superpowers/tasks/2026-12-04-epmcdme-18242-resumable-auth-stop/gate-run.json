@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16767_workflow-recovery-pod-loss",
+  "head": "74d73110ce69a77a6835a780f51909870b0a9954",
+  "runner": "poetry",
+  "started_at": "2026-12-04T11:50:00Z",
+  "completed_at": "2026-12-04T12:05:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "FAIL",
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "1 finding (generic-api-key) in docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff:85, a file outside this change"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "PASS",
+      "command": "poetry run pytest -n 2 tests/codemie/workflows tests/enterprise/mcp_auth",
+      "exit_code": 0,
+      "notes": "Scope used: affected tests only (tests/codemie/workflows, tests/enterprise/mcp_auth), -n 2, by user constraint; full tests/ not run. 3578 passed, 50 skipped, 1 xfailed."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "not requested"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "not requested; needs credentials"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "needs the running app",
+      "deferred_to": "feature-verification"
+    }
+  ],
+  "failures": {
+    "secrets": "docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 \\\n\t    dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace\nFinding:     +PASSWORD = \"\u001b[1;3;mREDACTED\u001b[0m\"\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.584963\nFile:        /workspace/docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff\nLine:        85\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff:generic-api-key:85\n\n\u001b[90m12:01PM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mscanned ~99727860 bytes (99.73 MB) in 45.7s\u001b[0m\n\u001b[90m12:01PM\u001b[0m \u001b[33mWRN\u001b[0m \u001b[1mleaks found: 1\u001b[0m\nmake: *** [gitleaks] Error 1"
+  }
+}

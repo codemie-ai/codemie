@@ -1,0 +1,57 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-18242_recovered-run-token-backend",
+ "head": "ddacc5063f4945cedf4710d0f111f8a7dba5e891",
+ "runner": "poetry",
+ "started_at": "2026-12-02T18:17:17.892768+00:00",
+ "completed_at": "2026-12-02T18:17:17.892768+00:00",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "ruff",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 6000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-check",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 30000,
+   "command": "make gitleaks",
+   "exit_code": 2,
+   "notes": "make gitleaks (dir mode, whole working tree) found 1 leak, in docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff:85 (generic-api-key), a git-ignored file of ANOTHER task, not ours. Extra runs with same image: git mode over 73d0bb79eb..HEAD (12 commits): no leaks; dir mode over our task dir: no leaks."
+  },
+  {
+   "id": "test",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 430000,
+   "command": "poetry run pytest tests/ -n 2",
+   "exit_code": 0,
+   "notes": "42753 passed, 1228 skipped, 8 xfailed"
+  }
+ ],
+ "failures": {
+  "gitleaks": "Finding: +PASSWORD = REDACTED; RuleID: generic-api-key; File: /workspace/docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff; Line: 85; leaks found: 1. Not in git, not from this task."
+ }
+}

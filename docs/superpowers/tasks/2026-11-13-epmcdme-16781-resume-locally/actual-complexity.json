@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 17,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New shared resume_locally service in service/workflow_recovery, wired into the resume router, workflow executor (workflows/workflow.py) and the enterprise recovery port and hooks bridge." },
+    { "dimension": "technical_risk", "reason": "Concurrency-sensitive claim, generation and release handling across Redis and PostgreSQL, with error-path claim release. The service never raises. Recovery correctness is hard to roll back." },
+    { "dimension": "file_change_estimate", "reason": "17 files changed (6 source, 11 test; 3 new: resume_locally.py, service package __init__, test package). 1062 insertions, 112 deletions. Most of the volume is tests." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

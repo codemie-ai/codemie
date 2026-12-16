@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16720-execution-statuses",
+  "head": "9fe1c22d3ce53ea89b6cdbfe36f0dae6716de569",
+  "runner": "custom",
+  "started_at": "2026-11-06T16:07:50Z",
+  "completed_at": "2026-11-06T16:39:25Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1706,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "Pre-checked with ruff format --check / ruff check (both clean) so the mutating target changed no files; working tree unchanged after run."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5612,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1470,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 3089 files, 0 missing license headers."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 27991,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "scanned ~92.66 MB, no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 1792453,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "Run as PYTEST_ADDOPTS='-n 2' make test (caller memory constraint; pytest.ini default is -n 3). '38 failed, 30593 passed, 473 skipped, 5 xfailed'. No failing file is in the branch diff. 32 match the accepted pre-existing list in qa-gates-preexisting-failures.md. 6 are new vs that list: test_live_session_duration_fallback.py (3) and test_live_session_subagent_cost.py (2) fail with KeyError on test session ids (live tests against local docker-compose Postgres); test_gitlab_budget_attribution.py::test_gitlab_toolkit_extracts_model_name_from_string = 'worker gw0 crashed' (no assertion); that file passes alone: '8 passed in 3.25s'."
+    },
+    {
+      "id": "cli-analytics-live",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-cli-analytics-live",
+      "exit_code": null,
+      "notes": "Skip if: change does not touch src/codemie/repository/cli_analytics/postgres/ - diff does not touch it."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage."
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 91,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable: set SONAR_TOKEN in env or .env.local. Sonar quality gate on gitbud still owed."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Aggregate of ruff, license, gitleaks, test; each component ran as its own gate."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 506250,
+      "command": "make test-harness",
+      "exit_code": 0,
+      "notes": "Not rerun per caller. Run earlier on this HEAD (test-harness.local.head = 9fe1c22d3); test-harness.local.log summary: '196 passed, 4 skipped, 2 rerun in 506.25s (0:08:26)'."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1166,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: 'scanned ~0 bytes (0)' - nothing staged. Committed tree is covered by make gitleaks (PASS)."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file> (per commit in origin/main..HEAD)",
+      "exit_code": 0,
+      "notes": "All 6 branch commits carry the EPMCDME-16720: prefix."
+    },
+    {
+      "id": "pre-push",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "Opt-in hook (CODEMIE_PREPUSH_ENABLED not set). Its steps are pytest tests/ --ignore=tests/enterprise/ (covered by unit gate) and make sonar-local (own gate)."
+    },
+    {
+      "id": "ci-wait-ci-init",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".wait-ci-init-template (epm-cdme/codemie-gitlab-templates@0.1.2 pre-ci-guard.yml)",
+      "exit_code": null,
+      "notes": "CI only waits for external contexts ci-pipeline and compliance-report on gitbud; cannot run locally. Guide says no pipeline exists, but .gitlab-ci.yml exists (pre-ci-guard only) - guide mismatch."
+    }
+  ],
+  "failures": {
+    "unit": "tests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:679: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:388: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_codemie_claude_service_name_has_its_label_override\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_claude_code_service_name_has_its_label_override\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_hooks_only_session_takes_its_harness_from_the_hook_platform\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_hooks_only_session_of_copilot_cli_has_its_label_override\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_hooks_only_session_platform_is_trimmed_before_the_label_lookup\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_hooks_only_session_with_a_blank_platform_has_no_harness\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_otel_session_whose_resource_row_is_gone_falls_back_to_the_session_platform\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_otel_service_name_wins_over_a_different_hook_platform\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_falls_back_to_the_hook_platform[absent]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_falls_back_to_the_hook_platform[empty]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_falls_back_to_the_hook_platform[blank]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_and_no_platform_has_no_harness[absent]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_and_no_platform_has_no_harness[empty]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_resource_without_a_usable_service_name_and_no_platform_has_no_harness[blank]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_earliest_resource_with_a_usable_service_name_wins_over_an_earlier_blank_one\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_harness_label.py::test_a_later_blank_platform_does_not_replace_the_valid_one\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_session_duration_fallback.py::test_live_a_cancelled_sessionend_with_a_non_final_summary_takes_the_later_of_summary_and_raw_activity\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_session_duration_fallback.py::test_live_an_ended_at_before_the_started_at_gives_a_null_duration_not_a_negative_one\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_session_duration_fallback.py::test_live_repeated_cancelled_sessionends_each_session_gets_its_own_duration\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_session_subagent_cost.py::test_totals_only_session_lists_tokens_and_cost_available_end_to_end\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_session_subagent_cost.py::test_totals_are_counted_once_for_a_session_with_cost_rows_for_two_models_on_two_days\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_commands_classify_stlc[stlc-factory:exploratory]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_commands_classify_stlc[stlc-feature]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_commands_classify_stlc[stlc-factory:stlc-foundation]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_commands_classify_stlc[stlc-factory:suite-health]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_commands_example_from_ticket\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_malformed_commands_elements_dropped\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_summary_session_unions_dispatch_and_session_skills\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_dispatch_long_after_the_last_dimension_hook_is_still_classified\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_list_names_equal_classifier_input\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_dispatch_far_before_the_session_start_is_outside_the_lower_bound\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_a_session_without_started_at_keeps_its_dispatch_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_summary_skill_names.py::test_a_slash_command_row_alone_classifies_a_session_without_summary_or_dispatch\nFAILED tests/codemie/rest_api/routers/test_marketplace_management_smoke.py::test_overview_is_served_on_the_entities_path\nFAILED tests/codemie/rest_api/routers/test_marketplace_management_smoke.py::test_audit_run_takes_the_claim_with_202_and_refuses_a_second_with_409\nFAILED tests/codemie/rest_api/routers/test_marketplace_management_smoke.py::test_unauthenticated_request_is_rejected\nFAILED tests/codemie/service/marketplace_management/test_indexing_reliability.py::test_published_assistants_are_all_indexed\nFAILED tests/codemie_tools/git/test_gitlab_budget_attribution.py::test_gitlab_toolkit_extracts_model_name_from_string\n= 38 failed, 30593 passed, 473 skipped, 5 xfailed, 487 warnings in 1787.27s (0:29:47) =\nmake: *** [test] Error 1"
+  }
+}

@@ -24,6 +24,12 @@ from codemie.workflows.exceptions import (
     SubWorkflowExecutionError,
     WorkflowNestingDepthExceededError,
 )
+from codemie.core.exceptions import (
+    USER_TOKEN_REQUIRED_CAUSE,
+    MCPAuthenticationRequiredException,
+    UserTokenRequiredException,
+    parse_stop_cause,
+)
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.core.workflow_models import WorkflowConfig, WorkflowExecutionStatusEnum, WorkflowState
 from codemie.service.workflow_execution import WorkflowExecutionService
@@ -96,8 +102,11 @@ class SubWorkflowNode(BaseNode):
             execution_id=child_execution.execution_id,
             thought_queue=ThoughtQueue(),
             resume_execution=True,
+            held_ownership=self.workflow_execution_service.ownership,
         )
         child_executor.stream()
+        # A child that lost ownership returns normally: stop the parent before it touches its own row.
+        child_executor.raise_if_ownership_lost()
         return child_execution, child_executor
 
     def _create_child(self, parent_exec, state_schema, user):
@@ -130,11 +139,14 @@ class SubWorkflowNode(BaseNode):
                 execution_id=child_execution.execution_id,
                 thought_queue=ThoughtQueue(),
                 compiled_graph=graph,
+                held_ownership=self.workflow_execution_service.ownership,
             )
             if parent_exec:
                 parent_exec.active_sub_execution_id = child_execution.execution_id
                 parent_exec.save()
             child_executor.stream()
+            # A child that lost ownership returns normally: stop the parent before it touches its own row.
+            child_executor.raise_if_ownership_lost()
         finally:
             workflow_pool.release(self.sub_workflow_id, child_config, graph)
 
@@ -154,6 +166,11 @@ class SubWorkflowNode(BaseNode):
                 interrupted_state=self.node_name,
             )
 
+        if finished_child.overall_status == WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED and not (
+            self._child_stop_is_ignored(finished_child)
+        ):
+            self._raise_child_authentication_stop(finished_child)
+
         # Terminal: clear the reference on the parent row.
         parent_exec = WorkflowService.find_workflow_execution_by_id(self.execution_id)
         if parent_exec:
@@ -172,6 +189,29 @@ class SubWorkflowNode(BaseNode):
             raise SubWorkflowExecutionError(child_execution.execution_id)
 
         return WorkflowService.find_last_execution_state_output(child_execution.execution_id) or ""
+
+    @staticmethod
+    def _raise_child_authentication_stop(finished_child) -> None:
+        """The child stopped for sign-in: the parent stops too. Do NOT clear active_sub_execution_id."""
+        try:
+            payload = json.loads(finished_child.output or "")
+        except ValueError:
+            payload = None
+        payload = payload if isinstance(payload, dict) else {"error": "authentication_required"}
+        if parse_stop_cause(finished_child.output) == USER_TOKEN_REQUIRED_CAUSE:
+            raise UserTokenRequiredException(payload)
+        raise MCPAuthenticationRequiredException(payload)
+
+    def _child_stop_is_ignored(self, finished_child) -> bool:
+        """Tell whether a child's sign-in stop acts as on main: the parent takes the child's output and goes on.
+
+        That is the case for the MCP sign-in stop of a run that cannot be resumed. A parent stopped there would offer a
+        resume into a child that has no checkpoint.
+        """
+        return (
+            getattr(self.workflow_execution_service, "stop_is_resumable", True) is False
+            and parse_stop_cause(finished_child.output) != USER_TOKEN_REQUIRED_CAUSE
+        )
 
     def post_process_output(self, state_schema, task, output) -> str:
         return str(output)

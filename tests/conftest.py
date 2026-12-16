@@ -20,6 +20,7 @@ This file is automatically loaded by pytest before running any tests.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -71,6 +72,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if Path(item.fspath).is_relative_to(_ENTERPRISE_TESTS_DIR):
             item.add_marker(pytest.mark.enterprise)
+
+    if os.environ.get("REQUIRE_REAL_REDIS") != "1":
+        skip_real_redis = pytest.mark.skip(reason="needs a real Redis: set REQUIRE_REAL_REDIS=1 to run")
+        for item in items:
+            if "real_redis" in item.keywords:
+                item.add_marker(skip_real_redis)
 
     if not config.getoption("--skip-enterprise"):
         return

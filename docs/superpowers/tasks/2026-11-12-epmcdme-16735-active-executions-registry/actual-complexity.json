@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components touched: new ExecutionRegistry (workflows), the workflow engine run method (root-run counting hook), BackendRecoveryPort (has_local_capacity / is_execution_live now real), and the recovery bridge lifecycle (enable_execution_registry), plus the per-pod limit setting in config." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 12 files (780+/102-): 7 modified source/manifest files and 5 test files, of which the registry module and most test files are new; spread over src/codemie/workflows, src/codemie/enterprise, src/codemie/configs and tests. 11-15 files maps to XL." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for a thread-locked, ContextVar-scoped process registry, and the hook sits in the hot path of every root workflow run; risk is contained by memory-only design, nested-run exclusion, identity-compared handles and fail-safe finally blocks, with standard pytest coverage. No security-sensitive surface. Kept at M." },
+    { "dimension": "dependencies", "reason": "No new package, but the codemie-enterprise pin in pyproject.toml/poetry.lock moves to a feature branch so the backend port matches the package protocol; this needs a compatibility check and a later re-pin after the enterprise release. Scored between S and L." },
+    { "dimension": "total", "reason": "Total 20 sits on the 20/21 M-L boundary. Technical Risk is M and established bridge/port/config patterns cover most of the change, so the rule leans lower: M. Calibration anchor m/epmcdme-10203 (15, M) agrees on band; this change is larger in file count but similar in layer spread." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

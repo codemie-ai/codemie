@@ -29,6 +29,7 @@ from codemie.core.workflow_models import (
     WorkflowExecutionState,
     WorkflowExecutionStatusEnum,
 )
+from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
 from codemie.rest_api.models.conversation import Conversation, GeneratedMessage
 
 
@@ -90,8 +91,8 @@ def _get_completed_executions(execution_ids: List[str], workflow_id: str) -> Lis
     completed_executions = [
         execution
         for execution in conversation_executions
-        if execution.overall_status
-        not in (WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.NOT_STARTED)
+        if execution.overall_status not in ACTIVE_STATUSES
+        and execution.overall_status != WorkflowExecutionStatusEnum.NOT_STARTED
     ]
 
     if not completed_executions:

@@ -13,10 +13,13 @@
 # limitations under the License.
 
 from codemie.clients.provider import client as provider_client
+from codemie.core.exceptions import STEP_KIND_PROVIDER_TOOL, UserTokenRequiredException, user_token_required_payload
 from codemie.rest_api.security.user import User
+from codemie.rest_api.security.user_context import is_recovered_run
 from codemie.rest_api.models.provider import ProviderConfiguration
 from codemie.service.security.principal_token_resolver import (
     PrincipalType,
+    has_user_token,
     resolve_current_bearer_token,
 )
 from codemie.configs import logger, config
@@ -61,6 +64,15 @@ class ProviderAPIClient:
                 api_client.set_default_header(PRINCIPAL_TYPE_HEADER, principal_type.value)
             return provider_client.ToolInvocationManagementApi(api_client)
 
+    def _stop_if_recovered_without_user_token(self) -> None:
+        """Stop a run that automatic recovery restarted: it has no user token for this call.
+
+        A normal request keeps its own behaviour.
+        """
+        if is_recovered_run() and not has_user_token(self.user):
+            logger.warning(f"{self.log_prefix} Recovered run has no user token: stopping the run")
+            raise UserTokenRequiredException(user_token_required_payload(STEP_KIND_PROVIDER_TOOL))
+
     def _get_auth_credentials(self) -> tuple[dict, PrincipalType | None]:
         """Retrieve authentication credentials and the principal type they represent.
 
@@ -76,8 +88,12 @@ class ProviderAPIClient:
             token, principal_type = resolve_current_bearer_token(self.user)
 
             if not token:
+                self._stop_if_recovered_without_user_token()
                 logger.error(f"{self.log_prefix} No bearer credential available (neither user nor client principal)")
                 raise ValueError(self.NO_AUTH_TOKEN_MSG)
+
+            if principal_type != PrincipalType.USER:
+                self._stop_if_recovered_without_user_token()
 
             logger.info(f"{self.log_prefix} Using {principal_type.value}-principal bearer token")
             return {"access_token": token}, principal_type

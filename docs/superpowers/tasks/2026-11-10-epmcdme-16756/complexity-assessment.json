@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Attach the workflow checkpoint saver to every workflow when features:workflowRecovery is on, keep it on resume, add a definition-may-have-changed function based on update time, and measure write cost and checkpoint size.",
+  "generated": "2026-11-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is the interrupt_before wiring in Workflow._compile_graph with CheckpointSaver. It does not cover the new load: a full-row JSONB rewrite (2 SELECT + 1 UPDATE) after every step for every workflow, with no size cap (check_state_size not applied in put). Further risks: lost-update on the shared execution row, update_last_checkpoint assuming an interrupt-shaped last message, unverified behavior of resume without a checkpoint, no retention. No measured data exists, so the measurement itself is discovery work. The 'changed since checkpoint' check has no precedent: update_date moves on any save, so it is a conservative signal only."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk set to L: performance concern (write cost on every step of every workflow) and a shared persistence path with a lost-update hazard"
+  ],
+  "split_recommendation": null
+}

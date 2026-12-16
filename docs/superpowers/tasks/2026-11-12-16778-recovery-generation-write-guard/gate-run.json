@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16778",
+  "head": "1896d4c2b03f7dc59da7f9391f94cd2a3bd53ebc",
+  "runner": "custom",
+  "started_at": "2026-11-12T21:29:14Z",
+  "completed_at": "2026-11-12T21:33:49Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1925,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5890,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1521,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 29688,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker available; full working tree scanned, 'no leaks found'"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 201809,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "3 failed / 33764 passed / 420 skipped. All 3 in tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py: live local Postgres lacks column d.contract_version (UndefinedColumnError, stale local DB schema). None of the failing tests is in this branch diff. The 6 earlier branch-related failures (RecursionError in workflow_executions headers tests, bridge_heartbeat redis asserts) no longer fail."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage (not requested in dispatch)"
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 86,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable by setting SONAR_TOKEN (env or .env.local). Also run by pre-push hook; still owed."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "notes": "Composite of ruff + license + gitleaks + test; each component ran as its own gate above"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "notes": "Out of scope for this run: needs live docker stack, superadmin fixtures and ~/.codemie/test-harness.json; required before MR (compliance bot 3.1/3.2)"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 675,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "pre-push hook command; both alembic trees report OK"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 555,
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file> (per commit in origin/EPMCDME-16767_workflow-recovery-pod-loss..HEAD)",
+      "exit_code": 0,
+      "notes": "6 commits checked"
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1081,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: 'scanned ~0 bytes (0)' - nothing staged; branch commits already exist. Full-tree scan is the gitleaks gate."
+    },
+    {
+      "id": "ci-check-alembic-heads",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "notes": "CI job runs only when MR target is main; target is EPMCDME-16767_workflow-recovery-pod-loss (CI runs no-op). Same check ran locally as alembic-heads."
+    }
+  ],
+  "failures": {
+    "unit": "  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:217: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._select_candidates(\"source\", {SettingType.PROJECT}, [\"user-cred\"])\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestSelectCandidatesFiltering::test_subsystem_managed_alias_in_list_raises_reserved_error\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:229: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._select_candidates(\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestSelectCandidatesFiltering::test_alias_genuinely_absent_from_project_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:241: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._select_candidates(\"source\", {SettingType.PROJECT}, [\"ghost-alias\"])\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestSelectCandidatesFiltering::test_empty_list_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:249: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._select_candidates(\"source\", {SettingType.PROJECT}, [])\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestTransferNonTransferableInList::test_copy_blocked_alias_in_list_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:282: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService.transfer(\"source\", \"target\", TransferMode.COPY, _ALL_TYPES, [\"gitlab-hook\"])\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestTransferBothFlagsFalse::test_both_flags_false_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:308: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService.transfer(\"source\", \"target\", TransferMode.MOVE, set(), None)\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestValidateProjects::test_rejects_same_source_and_target\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:347: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._validate_projects(\"same\", \"same\")\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestValidateAliasesPresent::test_rejects_row_with_empty_alias\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/settings/test_settings_transfer_service.py:391: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    SettingsTransferService._validate_aliases_present([row])\n\ntests/codemie/service/settings/test_settings_transfer_service.py::TestTransfer::test_null_alias_trigger_row_is_rejected_before_response_construction\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/settings/settings_transfer_service.py:426: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    cls._validate_aliases_present(candidates)\n\ntests/codemie/rest_api/test_main_validation_handler.py::test_lone_surrogate_attribute_value_answers_422_json\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/rest_api/test_main_validation_handler.py:49: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    response = await validation_exception_handler(_request(), RequestValidationError(errors))\n\ntests/enterprise/workflow_recovery_service/test_bridge.py::test_redis_endpoint_placeholder_on_bad_url\n  tests/enterprise/workflow_recovery_service/test_bridge.py:192: PytestWarning: The test <Function test_redis_endpoint_placeholder_on_bad_url> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.\n    def test_redis_endpoint_placeholder_on_bad_url() -> None:\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[stop_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[end_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_call_start_in_a_later_batch_than_its_stop_still_queues_the_day_the_stop_already_named\n= 3 failed, 33764 passed, 420 skipped, 5 xfailed, 641 warnings in 196.34s (0:03:16) =\nmake: *** [test] Error 1\n"
+  }
+}

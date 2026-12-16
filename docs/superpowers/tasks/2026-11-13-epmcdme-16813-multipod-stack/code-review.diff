@@ -1,0 +1,285 @@
+diff --git a/Makefile b/Makefile
+index e07a43db1d..4060e9ca8a 100755
+--- a/Makefile
++++ b/Makefile
+@@ -83,5 +83,17 @@ sonar-local:
+ run:
+ 	poetry run uvicorn codemie.rest_api.main:app --host=0.0.0.0 --port=8080 --reload --reload-dir src
+ 
++# Local two-pod stack with workflow recovery (project codemie-mp). Guide: docker/multipod/README.md
++multipod-up:
++	@if [ -z "$$GITBUD_TOKEN" ]; then \
++	    echo "GITBUD_TOKEN is not set (try: export GITBUD_TOKEN=\$$(glab config get token --host gitbud.epam.com))" >&2; \
++	    exit 1; \
++	fi
++	docker build --build-arg INSTALL_ENTERPRISE=false -t codemie-mp-base:local .
++	docker compose -f docker-compose.multipod.yml -p codemie-mp up -d --build
++
++multipod-down:
++	docker compose -f docker-compose.multipod.yml -p codemie-mp down
++
+ test-harness:
+ 	uvx codemie-test-harness --sanity-api
+diff --git a/docker-compose.multipod.yml b/docker-compose.multipod.yml
+new file mode 100644
+index 0000000000..43c98e606d
+--- /dev/null
++++ b/docker-compose.multipod.yml
+@@ -0,0 +1,120 @@
++# Local multi-pod stack: two backend pods, shared Postgres and an AOF Redis, workflow recovery on.
++# Standalone file (do not merge with docker-compose.yml through -f): ES, k3s and mermaid do not start.
++# Start: make multipod-up (needs GITBUD_TOKEN). Guide: docker/multipod/README.md
++name: codemie-mp
++
++x-pod-environment: &pod-environment
++  # Connections. These override PG_URL / REDIS_* / ELASTIC_URL from the developer's .env.
++  PG_URL: postgresql://postgres:password@postgres:5432/postgres
++  REDIS_HOST: redis
++  REDIS_PORT: "6379"
++  REDIS_PASSWORD: ""
++  REDIS_SSL: "false"
++  ELASTIC_URL: http://127.0.0.1:1
++  RETRIEVAL_BACKEND: none
++  KEYCLOAK_LOGOUT_URL: http://localhost:5010/docs
++  GOOGLE_APPLICATION_CREDENTIALS: /app/credentials.json
++  CUSTOMER_CONFIG_DIR: /app/mp-customer
++  POD_NAME: pod-a
++  # Short timings (ratio rules: dead_after >= 3 x interval, stale_after >= 3 x renew, ttl > renew).
++  PLATFORM_HEARTBEAT_INTERVAL_SECONDS: "2"
++  PLATFORM_HEARTBEAT_POD_DEAD_AFTER_SECONDS: "6"
++  PLATFORM_HEARTBEAT_RETENTION_SECONDS: "60"
++  WORKFLOW_RECOVERY_DETECTOR_INTERVAL_SECONDS: "3"
++  WORKFLOW_RECOVERY_LAUNCHER_INTERVAL_SECONDS: "2"
++  WORKFLOW_RECOVERY_LEASE_RENEW_INTERVAL_SECONDS: "2"
++  WORKFLOW_RECOVERY_LEASE_STALE_AFTER_SECONDS: "6"
++  WORKFLOW_RECOVERY_PROGRESS_WRITE_INTERVAL_SECONDS: "2"
++  WORKFLOW_RECOVERY_LEADER_LOCK_TTL_SECONDS: "6"
++  WORKFLOW_RECOVERY_LEADER_LOCK_RENEW_INTERVAL_SECONDS: "2"
++
++services:
++  postgres:
++    extends:
++      file: docker-compose.yml
++      service: postgres
++    container_name: !reset null
++    ports: !override
++      - "${MP_PG_PORT:-15432}:5432"
++    volumes: !override
++      - postgres_data:/var/lib/postgresql/data
++
++  redis:
++    image: redis:7
++    command: ["redis-server", "--appendonly", "yes"]
++    volumes:
++      - redis_data:/data
++    ports:
++      - "${MP_REDIS_PORT:-16379}:6379"
++    healthcheck:
++      test: ["CMD", "redis-cli", "ping"]
++      interval: 5s
++      timeout: 3s
++      retries: 20
++
++  pod-a:
++    extends:
++      file: docker-compose.yml
++      service: codemie
++    container_name: !reset null
++    profiles: !reset []
++    restart: !reset null
++    hostname: pod-a
++    image: codemie-mp-backend:local
++    build: !override
++      context: .
++      dockerfile: docker/multipod/Dockerfile
++      args:
++        BASE_IMAGE: codemie-mp-base:local
++      secrets:
++        - gitbud_token
++    volumes: !override
++      - ./src:/app/src
++      - ./.env:/app/.env
++      - ./docker/multipod/customer:/app/mp-customer:ro
++    ports: !override
++      - "${MP_POD_A_PORT:-18080}:8080"
++    depends_on: !override
++      postgres:
++        condition: service_healthy
++      redis:
++        condition: service_healthy
++    # exec: uvicorn is PID 1, so `docker kill` stops the pod at once. No --reload, no restart policy.
++    command: !override
++      - sh
++      - -c
++      - exec /venv/bin/uvicorn codemie.rest_api.main:app --app-dir /app/src --host=0.0.0.0 --port=8080
++    healthcheck:
++      test:
++        - CMD
++        - /venv/bin/python
++        - -c
++        - import urllib.request; urllib.request.urlopen('http://localhost:8080/v1/healthcheck')
++      interval: 5s
++      timeout: 5s
++      retries: 60
++      start_period: 60s
++    environment: !override
++      <<: *pod-environment
++
++  pod-b:
++    extends:
++      service: pod-a
++    hostname: pod-b
++    ports: !override
++      - "${MP_POD_B_PORT:-18081}:8080"
++    # Pod A runs the Alembic migrations first; pod B waits for it to be healthy.
++    depends_on: !override
++      pod-a:
++        condition: service_healthy
++    environment: !override
++      <<: *pod-environment
++      POD_NAME: pod-b
++
++volumes:
++  postgres_data: {}
++  redis_data: {}
++
++secrets:
++  gitbud_token:
++    environment: GITBUD_TOKEN
+diff --git a/docker/multipod/Dockerfile b/docker/multipod/Dockerfile
+new file mode 100644
+index 0000000000..3e0a2e505f
+--- /dev/null
++++ b/docker/multipod/Dockerfile
+@@ -0,0 +1,40 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++# Local multi-pod stack only (docker-compose.multipod.yml).
++# Adds codemie-enterprise from the gitbud pin in poetry.lock on top of the OSS image
++# (repo Dockerfile built with INSTALL_ENTERPRISE=false, tagged codemie-mp-base:local).
++# The gitbud token comes in as a BuildKit secret. It reaches git only through
++# GIT_CONFIG_* env vars of this one RUN, so it is not stored in a layer or in git config.
++
++ARG BASE_IMAGE=codemie-mp-base:local
++FROM ${BASE_IMAGE}
++
++WORKDIR /app
++
++# Poetry clones git dependencies with dulwich by default, which ignores GIT_CONFIG_*.
++# POETRY_EXPERIMENTAL_SYSTEM_GIT_CLIENT=true makes it use the git binary, which reads them.
++RUN --mount=type=secret,id=gitbud_token,required=true,uid=1001 \
++    TOKEN="$(cat /run/secrets/gitbud_token)"; \
++    if [ -z "$TOKEN" ]; then echo "gitbud_token secret is empty" >&2; exit 1; fi; \
++    GIT_CONFIG_COUNT=1 \
++    GIT_CONFIG_KEY_0="url.https://oauth2:${TOKEN}@gitbud.epam.com/.insteadOf" \
++    GIT_CONFIG_VALUE_0="https://gitbud.epam.com/" \
++    GIT_TERMINAL_PROMPT=0 \
++    POETRY_EXPERIMENTAL_SYSTEM_GIT_CLIENT=true \
++    POETRY_CACHE_DIR=/tmp/pc \
++    poetry install --only main -E enterprise --no-root; \
++    status=$?; \
++    rm -rf /tmp/pc; \
++    exit $status
+diff --git a/docker/multipod/README.md b/docker/multipod/README.md
+new file mode 100644
+index 0000000000..408b8a671c
+--- /dev/null
++++ b/docker/multipod/README.md
+@@ -0,0 +1,70 @@
++# Local multi-pod stack (workflow recovery)
++
++Two backend pods (`pod-a`, `pod-b`) share one Postgres and one Redis (AOF on).
++Workflow recovery is on, enterprise is installed, and the recovery timings are short.
++The stack runs next to the normal developer stack: compose project `codemie-mp`, own ports, own volumes.
++It does not start Elasticsearch, k3s or mermaid.
++
++## Prerequisites
++
++- `.env` in the repo root with an LLM configuration (the pods mount it; the compose file overrides
++  `PG_URL`, `REDIS_*` and `ELASTIC_URL` from it).
++- `GITBUD_TOKEN` with read access to `codemie-enterprise`:
++  `export GITBUD_TOKEN=$(glab config get token --host gitbud.epam.com)`.
++  The token goes into the build only as a BuildKit secret. It is not stored in an image layer.
++
++## Start and stop
++
++```bash
++make multipod-up      # builds codemie-mp-base:local, then the enterprise layer, then starts the stack
++make multipod-down    # stops the stack, keeps the data
++docker compose -f docker-compose.multipod.yml -p codemie-mp down -v   # also deletes the DB and Redis data
++```
++
++Pod B starts only after pod A is healthy (pod A runs the migrations).
++
++| Service | Host port | Override |
++|---|---|---|
++| pod-a | 18080 | `MP_POD_A_PORT` |
++| pod-b | 18081 | `MP_POD_B_PORT` |
++| postgres | 15432 | `MP_PG_PORT` |
++| redis | 16379 | `MP_REDIS_PORT` |
++
++Check: `curl -s localhost:18080/v1/healthcheck` and `curl -s localhost:18081/v1/healthcheck`.
++Both pods log `Workflow recovery service started (redis redis:6379)`:
++`docker compose -p codemie-mp logs pod-a pod-b | grep 'Workflow recovery'`.
++
++## Heartbeats
++
++```bash
++docker compose -p codemie-mp exec redis redis-cli --scan --pattern 'codemie:platform:heartbeat:pod:*'
++docker compose -p codemie-mp exec redis redis-cli GET codemie:platform:heartbeat:pod:pod-a
++```
++
++## Kill a pod
++
++```bash
++docker kill codemie-mp-pod-a-1
++```
++
++The pod stays dead: no restart policy, no `--reload`, and uvicorn runs as PID 1.
++After about 6 seconds its heartbeat is stale and the other pod sees it as dead.
++
++## Recovery record
++
++```bash
++docker compose -p codemie-mp exec redis redis-cli GET codemie:workflow:recovery:<execution_id>
++```
++
++The pinned enterprise build (2.3.49) does not write this record yet.
++
++## Demo scenario (cannot run yet)
++
++> **Blocked** until EPMCDME-16785, EPMCDME-16816 and EPMCDME-16824 are merged.
++
++1. Log in to pod A (local IDP, `/v1/local-auth`).
++2. Start a 5-step workflow with `POST /v1/workflows/{id}/executions` on port 18080.
++3. Kill pod A after step 2.
++4. The execution goes `RECOVERING`.
++5. Pod B claims it and continues from step 3. Steps 1-2 are not rerun.
++6. The execution ends `SUCCEEDED`.
+diff --git a/docker/multipod/customer/customer-config.yaml b/docker/multipod/customer/customer-config.yaml
+new file mode 100644
+index 0000000000..7f719578ca
+--- /dev/null
++++ b/docker/multipod/customer/customer-config.yaml
+@@ -0,0 +1,9 @@
++# Customer config for the local multi-pod stack only (docker-compose.multipod.yml).
++# Mounted read-only at /app/mp-customer (CUSTOMER_CONFIG_DIR). Turns workflow recovery on.
++---
++components:
++  - id: "features:workflowRecovery"
++    settings:
++      enabled: true
++      name: "Workflow Recovery"
++      description: "Recover workflow executions after a pod is lost"

@@ -45,6 +45,7 @@ _WORKFLOW_STOPPED_MESSAGES: dict[WorkflowExecutionStatusEnum, str] = {
     WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED: (
         "Workflow requires authentication: renew the integration credentials and run again"
     ),
+    WorkflowExecutionStatusEnum.NEEDS_TRIAGE: "Workflow needs manual triage after recovery",
 }
 
 
@@ -75,7 +76,7 @@ def in_flight(run_id: str) -> Iterator[None]:
 
 
 async def wait_for_workflow(execution_id: str) -> WorkflowExecutionStatusEnum | None:
-    """Block until the workflow execution leaves In Progress / Not Started; None if its row is missing.
+    """Block until the workflow execution leaves Not Started / In Progress / Recovering; None if its row is missing.
 
     The workflow endpoint answers before the workflow runs, so the scheduler run must stay 'running'
     until then, or the single-active-run guard would let a second run start on top of it.

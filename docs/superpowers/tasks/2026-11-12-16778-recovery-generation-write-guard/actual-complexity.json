@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "WorkflowExecution model write path (save/update/write_checkpoints now route through one _execute_write), new guarded writers and set_recovery_generation compare-and-set, OwnershipLostError in core exceptions, router response excludes recovery_generation, plus an Alembic migration. The model write path is shared by every execution writer, so this counts as a shared utility." },
+    { "dimension": "technical_risk", "reason": "Optimistic-concurrency fencing on a recovery generation column has no exact precedent in the repo. Correctness depends on the null-row semantics, the enterprise is_workflow_recovery_enabled flag gate, and telling a refused write apart from a deleted row. The migration is low risk: nullable column with no default, lock_timeout set, reversible downgrade." },
+    { "dimension": "file_change_estimate", "reason": "diffstat reports 8 files (781+/28-): 3 modified source files, 1 new migration, 2 new test files, 2 modified router test files, across src/codemie, src/external/alembic and tests/. 8 files maps to L (7-10)." },
+    { "dimension": "affected_layers", "reason": "API (router response shape), Service/model (guarded write logic) and DB-Persistence with a schema migration. A migration puts this in the L band for the layers dimension." },
+    { "dimension": "calibration", "reason": "Nearest bundled anchor is epmcdme-10203 (M, 15): the same three-layer API+Service+Repository shape. This change scores higher on risk and files because of the concurrency guard and the migration, but it stays inside the M band." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

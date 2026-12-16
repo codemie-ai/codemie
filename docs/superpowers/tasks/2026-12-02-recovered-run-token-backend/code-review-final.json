@@ -1,0 +1,479 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approve, high confidence, CR-001..004 and 5 advisory ids resolved, no new findings. User pre-authorised continuing without questions after a clean check."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User disposed 11 findings: fix-now 9 (CR-001,002,003,004,006,007,008,010,011), wont-fix CR-009 (decision 2), fix-later CR-005 (comment only)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approve, high confidence, CR-001..004 and 5 advisory ids resolved, no new findings. User pre-authorised continuing without questions after a clean check."
+    }
+  ],
+  "reviewed_head": "fb5e2735049dafed8233fd0f4732b9e824be51e4",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 4 blocking fix-set findings (CR-001..004) are resolved on current source; 5 advisory fix-set ids resolved. CR-005 and CR-009 were waived by the user and not graded. Recovery record AC6 check uses the mocked release hook; real-Redis test is separate.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "auth"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/mcp/toolkit_service.py",
+      "line": 1917,
+      "title": "User-token stop logic appended to oversized module",
+      "problem": "code-quality.md Module Cohesion: _stop_if_recovered_run and its call sites are added to a very large MCP toolkit service module although the user-token stop is a separate concern.",
+      "impact": "The guide forbids appending a new concern to a file of about 500 lines or more that is not its core responsibility; it blocks the workflow.",
+      "recommendation": "Move the user-token stop logic into its own module next to the stop exceptions and import it from the toolkit service.",
+      "status": "resolved",
+      "check_notes": "Stop logic moved to service/security/recovered_run_stop.py; toolkit_service imports stop_if_recovered_run.",
+      "fix": {
+        "change": "Moved the user-token stop into service/security/recovered_run_stop.py; toolkit_service imports it",
+        "test": "tests/codemie/service/mcp/test_user_token_placeholder_recovered.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/provider/provider_api_client.py",
+      "line": 118,
+      "title": "Scheduler fallback bypasses recovered-run stop",
+      "problem": "In _get_auth_credentials the scheduler-fallback branch returns a CLIENT token before _stop_if_recovered_without_user_token() runs. A recovered run on a client with allow_scheduler_fallback and a configured SchedulerTokenProvider continues as the application.",
+      "impact": "Violates the decision that no user token (no token with principal type USER) stops a recovered run. Trigger is narrow (only clients built with allow_scheduler_fallback), but it is an auth identity downgrade.",
+      "recommendation": "Call self._stop_if_recovered_without_user_token() before taking the scheduler fallback, or skip the fallback when is_recovered_run() is true.",
+      "status": "resolved",
+      "check_notes": "provider_api_client.py:118 skips scheduler fallback when is_recovered_run(); stop follows.",
+      "fix": {
+        "change": "Recovered run skips the scheduler fallback so it stops without a user token",
+        "test": "test_provider_api_client_recovered.py::test_recovered_run_does_not_take_the_scheduler_fallback"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/provider/provider_tool_factory.py",
+      "line": 118,
+      "title": "Provider tool swallows the user-token stop",
+      "problem": "ProviderToolBase runs through CodeMieTool._run (src/codemie_tools/base/codemie_tool.py:151-168), which catches every Exception and raises ToolException. invoke() (line 202) also catches Exception. Unlike MCPTool (toolkit.py:186) there is no RUN_STOP_EXCEPTIONS re-raise. The test test_flag_visible_in_provider_tool_thread confirms the tool turns the error into an error message.",
+      "impact": "In a recovered run without a user token the provider tool step reports a tool error and the run continues instead of stopping in AUTHENTICATION_REQUIRED. The provider detection point is ineffective in production.",
+      "recommendation": "Re-raise RUN_STOP_EXCEPTIONS in invoke() and in the provider tool execute/_run path (as MCPTool does), and add a real-executor test for a provider step.",
+      "status": "resolved",
+      "check_notes": "ProviderToolBase._run re-raises run stop found in cause chain; invoke() re-raises RUN_STOP_EXCEPTIONS; tests added.",
+      "fix": {
+        "change": "ProviderToolBase._run re-raises a run stop found in the ToolException cause chain; invoke() re-raises stops",
+        "test": "test_recovered_flag_tool_threads.py::test_provider_tool_lets_a_run_stop_leave_the_tool"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 501,
+      "title": "Stop-output cleanup appended to oversized service",
+      "problem": "code-quality.md Module Cohesion: _clear_output_of_resolved_stop is added to a service file of about 1000 lines.",
+      "impact": "The guide asks to extract a nameable new piece before wiring it into a file over about 500 lines; it blocks the workflow.",
+      "recommendation": "Extract the stop-output cleanup into a small module and call it from finish().",
+      "status": "resolved",
+      "check_notes": "Cleanup extracted to stop_output.py and called from finish() and abort path.",
+      "fix": {
+        "change": "Moved the stop-output cleanup into service/workflow_execution/stop_output.py",
+        "test": "tests/codemie/service/workflow_execution/test_stop_output.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/mcp/toolkit.py",
+      "title": "Recovered flag copied at only four thread hops",
+      "problem": "copy_context is added at four thread-hop sites. Another executor or thread started by a tool sees is_recovered_run() as False and takes the old behaviour. No guard or test covers new sites.",
+      "impact": "Trigger needs a new thread hop added later; none known today. Reachability unconfirmed.",
+      "recommendation": "Document the rule near set_recovered_run and add a test that scans thread offload sites, or accept the limit.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "user: only add a comment at set_recovered_run about the copy_context rule for new hops into a thread; no separate test",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/mcp/toolkit_service.py",
+      "line": 704,
+      "title": "Discovery heal path ignores token stop",
+      "problem": "ensure_discovered_snapshot_for_server catches MCP and Broker stops but not UserTokenRequiredException.",
+      "impact": "Best-effort path; it uses user_id=None and skip_auth_resolution, so the stop is unlikely; reachability unconfirmed.",
+      "recommendation": "Add UserTokenRequiredException to the except tuple that returns None.",
+      "status": "resolved",
+      "check_notes": "UserTokenRequiredException added to except tuple at toolkit_service.py:704; test added.",
+      "fix": {
+        "change": "ensure_discovered_snapshot_for_server returns None on UserTokenRequiredException",
+        "test": "test_toolkit_service_auth_resolver.py::test_ensure_discovered_snapshot_returns_none_when_the_user_token_stop_is_raised"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 639,
+      "title": "Stop output cleared only on SUCCEEDED, by string compare",
+      "problem": "_clear_output_of_resolved_stop runs only when the status becomes SUCCEEDED, loads all state rows, and compares output strings for equality. A resumed run that ends FAILED or ABORTED keeps the stop payload; a re-serialised payload would not match. Spec says parse_stop_cause should be used here.",
+      "impact": "Stale stop payload shown as output in rare end states; reachability unconfirmed.",
+      "recommendation": "Compare via parse_stop_cause(output) and a stop-status state row; consider clearing on FAILED and ABORTED.",
+      "status": "resolved",
+      "check_notes": "stop_output uses parse_stop_cause plus state-row JSON match; cleared on SUCCEEDED and ABORTED; FAILED overwritten by error text; tests added.",
+      "fix": {
+        "change": "stop_output clears the stop payload by parse_stop_cause (JSON match of the stop state row for the cause-less MCP payload); called on SUCCEEDED and ABORTED, FAILED overwrites output with the error; a run that stops again keeps it",
+        "test": "test_user_token_stop_real_executor.py::test_resume_that_{succeeds,fails,is_aborted,stops_again}_*"
+      },
+      "disposition": {
+        "rationale": "user: compare through parse_stop_cause, not by string; clear the stop payload after resume for ANY final status (SUCCEEDED, FAILED, ABORTED) except when the run stops again",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/nodes/agent_node.py",
+      "line": 358,
+      "title": "AgentNode stop re-raise has no test",
+      "problem": "A failed TaskResult whose original_exc is a run stop is re-raised, but no test feeds the AgentNode output handler such a result.",
+      "impact": "Regression gap only: BaseNode unwrap still catches a wrapped stop, so the user-visible effect today is none.",
+      "recommendation": "Add a test next to test_agent_node_context.py asserting the same stop exception is raised and is not a TaskException.",
+      "status": "resolved",
+      "check_notes": "test_failed_result_that_carries_a_run_stop_re_raises_the_same_stop added.",
+      "fix": {
+        "change": "Added test for AgentNode re-raising a stop in a failed TaskResult",
+        "test": "test_agent_node_context.py::test_failed_result_that_carries_a_run_stop_re_raises_the_same_stop"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/nodes/base_node.py",
+      "line": 318,
+      "title": "MCP stop now raises instead of returning END",
+      "problem": "BaseNode re-raises the MCP stop instead of returning {NEXT_KEY:[END_NODE]}. Other invokers of node callables (parallel, iterator) are not shown to propagate the raise.",
+      "impact": "Non-sequential node callers might turn the stop into a failure or retry; reachability unconfirmed. Real-executor tests cover sequential, first-step and iteration.",
+      "recommendation": "Verify each BaseNode.__call__ caller propagates RUN_STOP_EXCEPTIONS to the executor.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Decision 2 (AC9): the MCP stop now raises on purpose; the behaviour change is intended",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1160,
+      "title": "Any stop counted as success without state check",
+      "problem": "except RUN_STOP_EXCEPTIONS sets workflow_succeeded=True and assumes the node already wrote AUTHENTICATION_REQUIRED. A stop raised outside a node body would be counted as success.",
+      "impact": "No such raise site is known; reachability unconfirmed.",
+      "recommendation": "Check the stored status in the handler, or log when no stop state was written.",
+      "status": "resolved",
+      "check_notes": "Executor checks stored AUTHENTICATION_REQUIRED via is_authentication_required; otherwise error path with warning.",
+      "fix": {
+        "change": "Executor checks the stored status on a run stop; if not AUTHENTICATION_REQUIRED it logs a warning and takes the error path (FAILED)",
+        "test": "test_user_token_stop_real_executor.py::test_stop_without_a_recorded_stop_state_logs_a_warning_and_takes_the_error_path"
+      },
+      "disposition": {
+        "rationale": "user: in the handler check that the stop state is written; if not, log a warning and take the normal error path (not success)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/workflows/test_user_token_stop_real_executor.py",
+      "title": "Spec test-plan items not covered",
+      "problem": "Missing: second recovery of the same run sets the flag again; node_name asserted for the token stop payload; real-executor run for a recovered MCP server without placeholder ending SUCCEEDED (AC5); real serialized recovery record checked for the token (AC6).",
+      "impact": "Spec test-plan coverage gap; no behaviour defect shown.",
+      "recommendation": "Add the four tests listed in the problem.",
+      "status": "resolved",
+      "check_notes": "Tests added for node_name, second recovery, MCP no-placeholder SUCCEEDED, token absent from records (recovery record via mocked release hook).",
+      "fix": {
+        "change": "Added second-recovery, node_name, AC5 (plain and MCP without placeholder) and AC6 (stop, second stop, success) tests",
+        "test": "test_user_token_stop_real_executor.py::test_second_recovery_of_the_same_run_sets_the_flag_again, test_token_stop_payload_carries_the_node_name_and_no_secret, test_recovered_run_with_*_ends_succeeded, test_token_stays_out_of_every_record_*"
+      },
+      "disposition": {
+        "rationale": "user: all four missing tests; they are the proof of AC5 and AC6",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "S1 Cause contract: key cause, USER_TOKEN_REQUIRED_CAUSE, MCP payload has no cause",
+      "status": "pass",
+      "notes": "constants and payload builder present"
+    },
+    {
+      "kind": "spec",
+      "item": "S1 One helper parse_stop_cause used by workflow_execution_service and sub_workflow_node",
+      "status": "partial",
+      "notes": "workflow_execution_service compares strings, does not call it"
+    },
+    {
+      "kind": "spec",
+      "item": "S1 Payload carries error, cause, step_kind, node_name; no secrets (AC6)",
+      "status": "partial",
+      "notes": "node_name for token stop not asserted in tests"
+    },
+    {
+      "kind": "spec",
+      "item": "S2 UserTokenRequiredException not an MCP subclass; RETRYABLE=False; RUN_STOP_EXCEPTIONS",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S2 BaseNode._call_node single except RUN_STOP_EXCEPTIONS, re-raise",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S2 WorkflowExecutor treats stop as non-failure, delete-on-completion keeps run",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S2 SubWorkflowNode child stop stops parent, typed by cause",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Pass-through sites in agent layers, agent_node, toolkit",
+      "status": "pass",
+      "notes": "provider tool path not covered, see findings"
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Existing tests updated for re-raise",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Recovered flag ContextVar set by root only from automatic_resume",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Flag tests incl. second recovery sets flag again",
+      "status": "partial",
+      "notes": "no second-recovery test"
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Tool-thread flag tests once per kind",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S4 has_user_token; only principal type USER counts",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Provider tool detection point (step_kind provider_tool)",
+      "status": "partial",
+      "notes": "raised, but swallowed by CodeMieTool._run; scheduler fallback bypass"
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Broker exchange detection point",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S4 MCP forward detection at placeholder fill",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S4 No-placeholder recovered run ends SUCCEEDED (AC5)",
+      "status": "partial",
+      "notes": "unit test only, no real-executor run"
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Flag off keeps today's behaviour",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S5 Owner-only resume of AUTHENTICATION_REQUIRED, fail closed",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S5 Real Redis claim and concurrent resume",
+      "status": "pending-stage-7",
+      "notes": "opt-in REQUIRE_REAL_REDIS test"
+    },
+    {
+      "kind": "spec",
+      "item": "S5 Real executor sequential, first-step, iteration, MCP same",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S5 Sub-workflow MCP stop reaches parent; resume strict xfail EPMCDME-16781",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S5 AC8 detector skips ownerless record",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S5 AC6 token absent from checkpoint, state, execution, recovery record",
+      "status": "partial",
+      "notes": "recovery record checked via repr of mock calls only"
+    },
+    {
+      "kind": "spec",
+      "item": "S6 Output after resume cleared; history empty",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "S7 AC2 payload test for cause, step_kind, node_name",
+      "status": "partial",
+      "notes": "node_name not asserted"
+    },
+    {
+      "kind": "spec",
+      "item": "S13 Non-goals respected",
+      "status": "pass",
+      "notes": ""
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "10 subjects in the review range all match the documented EPMCDME-####: Description format (EPMCDME-18242)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion rule: new concerns were appended to files far over 500 lines that they are not the core of: _clear_output_of_resolved_stop in workflow_execution_service.py (996 lines), _stop_if_recovered_run and the user-token stop logic in mcp/toolkit_service.py (about 2000 lines). Type hints, license headers and Ruff were not contradicted in the changed hunks I read."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No concrete security issue found in the changed src files. The resume endpoint fails closed on a missing owner. The new log lines carry no token values. Guide Authentication, Secret Handling and Untrusted Input rules are met. The sub-workflow payload parse rejects bad JSON into a fixed error payload."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case lens spent its budget (truncated), so its scope is partly covered. A provider tool stop is swallowed by CodeMieTool._run into a ToolException, so a recovered provider run does not stop. A scheduler-fallback CLIENT token bypasses the stop. Two standards Module Cohesion findings block. 7 advisory (inside 11 findings), 0 deferred, 9 dismissed; sidecars written.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "auth"
+    ]
+  }
+}

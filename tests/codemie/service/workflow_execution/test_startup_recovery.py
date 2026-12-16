@@ -331,3 +331,26 @@ def test_changed_parent_status_skips_child_update(mock_session):
     )
     session.execute.assert_not_called()
     session.commit.assert_not_called()
+
+
+@patch("codemie.service.workflow_execution.startup_recovery.WorkflowExecution.get_by_execution_id")
+@patch("codemie.service.workflow_execution.startup_recovery.WorkflowExecutionState.get_all_by_fields")
+def test_startup_recovery_leaves_recovering_rows_and_steps(mock_state_query, mock_get_parent):
+    """A RECOVERING parent and its stuck steps are not written by startup recovery."""
+    mock_get_parent.return_value = [_make_execution("exec-a", WorkflowExecutionStatusEnum.RECOVERING)]
+    step_ip = _make_state(WorkflowExecutionStatusEnum.IN_PROGRESS)
+    step_int = _make_state(WorkflowExecutionStatusEnum.INTERRUPTED)
+    mock_state_query.side_effect = _states_by_status(
+        {
+            WorkflowExecutionStatusEnum.IN_PROGRESS: [step_ip],
+            WorkflowExecutionStatusEnum.INTERRUPTED: [step_int],
+        }
+    )
+
+    recover_orphaned_workflow_states()
+
+    step_ip.save.assert_not_called()
+    step_int.save.assert_not_called()
+    assert step_ip.status == WorkflowExecutionStatusEnum.IN_PROGRESS
+    assert step_int.status == WorkflowExecutionStatusEnum.INTERRUPTED
+    mock_get_parent.return_value[0].save.assert_not_called()

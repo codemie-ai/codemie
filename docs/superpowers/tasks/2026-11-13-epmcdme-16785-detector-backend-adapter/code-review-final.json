@@ -1,0 +1,257 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001 resolved, confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "1 finding CR-001: missing return type on get_active_by_conversation_id; 2 deferred known limits (DF-001 enterprise ignores False, DF-002 abort vs resume race -> 16824)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001 resolved, confidence high"
+    }
+  ],
+  "reviewed_head": "415c08b6b829ffc66206486a661c373f2879861f",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 1 prior blocking finding: CR-001 is resolved; get_active_by_conversation_id at HEAD a99d98f now declares -> list[\"WorkflowExecution\"], which matches both return paths. business_review and standards_review are carried forward from the final round; DF-001 and DF-002 stay deferred and are not re-checked.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 444,
+      "title": "Missing return type on get_active_by_conversation_id",
+      "problem": "code-quality.md (Types And Imports) requires explicit parameter and return types on public functions in new code. The new public classmethod get_active_by_conversation_id(cls, conversation_id: str), which replaces get_in_progress_by_conversation_id, declares no return type.",
+      "impact": "code-quality.md is a documented blocking standard, and this public query method is new in the change. Its caller abort_by_conversation_id (workflow_execution_service.py:303) gets no type information.",
+      "recommendation": "Annotate the return type, e.g. `def get_active_by_conversation_id(cls, conversation_id: str) -> list[\"WorkflowExecution\"]:` (the method returns a list on both paths).",
+      "status": "resolved",
+      "check_notes": "workflow_execution.py:444 at HEAD has return annotation list[\"WorkflowExecution\"]; both paths return lists"
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/enterprise/workflow_recovery_service/port.py",
+      "line": 114,
+      "title": "Detector ignores mark_execution_recovering False result",
+      "problem": "The backend returns False when the row moved on, but the enterprise RecoveryPort declares -> None and the detector discards the result, so a refused takeover is still treated as done.",
+      "preexisting": "Enterprise protocol/detector behaviour; the task forbids enterprise changes, so it is recorded as a known limit."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 265,
+      "title": "Abort of RECOVERING row may race detector resume",
+      "problem": "abort() writes ABORTED with an unguarded update and keeps recovery_generation, so a resume still holding generation G could pass its guarded write and revive the run.",
+      "preexisting": "Abort-by-id already wrote ABORTED unguarded on any status; the resume-after-claim guard is EPMCDME-16781/16824 per task."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: list_recovery_candidates(\"IN_PROGRESS\") returns all managed root IN_PROGRESS rows, no limit, no children",
+      "status": "pass",
+      "notes": "list_managed_roots filters parent IS NULL, generation NOT NULL, status; PG tests incl. 150-row no-limit"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: list_recovery_candidates(\"RECOVERING\") returns only managed root RECOVERING rows",
+      "status": "pass",
+      "notes": "PG test covers RECOVERING-only selection"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: IN_PROGRESS root with null recovery_generation is never returned",
+      "status": "pass",
+      "notes": "recovery_generation IS NOT NULL filter; unmanaged row excluded in PG test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: candidate carries execution_id, status, running_step (or null), generation",
+      "status": "pass",
+      "notes": "port builds RecoveryCandidate; latest_in_progress_step_names uses DISTINCT ON + started_at desc nulls_last"
+    },
+    {
+      "kind": "spec",
+      "item": "Candidates read via two narrow queries; execution_id = public execution_id column",
+      "status": "pass",
+      "notes": "narrow column selects on executions and states"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: mark gen 2 on IN_PROGRESS/gen 1 sets RECOVERING+gen 2 in one statement; old owner refused",
+      "status": "pass",
+      "notes": "single conditional UPDATE; PG test with flag on"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: repeat mark on RECOVERING/gen 2 with gen 2 changes nothing, returns True",
+      "status": "pass",
+      "notes": "RECOVERING AND generation <= :g branch; PG test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: mark on ABORTED/other status or lower target generation changes nothing, returns False",
+      "status": "pass",
+      "notes": "parametrized PG test plus missing-id test"
+    },
+    {
+      "kind": "spec",
+      "item": "Mark writer is column-scoped, flag-independent, reason not stored",
+      "status": "pass",
+      "notes": "values(overall_status, recovery_generation) only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: startup recovery leaves RECOVERING rows and their steps unchanged",
+      "status": "pass",
+      "notes": "_TERMINAL_STATUSES = TERMINAL_STATUSES; dedicated test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: history does not list RECOVERING as finished; shows it as waiting",
+      "status": "pass",
+      "notes": "formatter excludes ACTIVE_STATUSES; materializer tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: abort by execution id and by conversation id set ABORTED on RECOVERING",
+      "status": "pass",
+      "notes": "get_active_by_conversation_id selects ACTIVE_STATUSES; tests for both paths"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: criteria 8-10 hold with the flag off",
+      "status": "pass",
+      "notes": "status-set consumers have no flag branch; abort tests with flag off"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: open-source edition with flag on starts, detector does not run",
+      "status": "pending-stage-7",
+      "notes": "no bridge change; proof is the existing suite result"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: port member parameter names match installed 2.3.51 Protocol",
+      "status": "pending-stage-7",
+      "notes": "parity test exists; green status needs suite run against installed package"
+    },
+    {
+      "kind": "spec",
+      "item": "Port tests: test_port.py:75 changes to the 3-argument form",
+      "status": "pass",
+      "notes": "new 3-arg delegation test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: new migration is the single head relative to the integration branch",
+      "status": "pass",
+      "notes": "5b8e3a7c9d14 down_revision c7d2e9a4b1f6, only child"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: mark gen 2 on IN_PROGRESS/gen 2 changes nothing, returns False",
+      "status": "pass",
+      "notes": "IN_PROGRESS AND generation < :g; parametrized case"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: manual resume of RECOVERING run does not proceed without a granted claim",
+      "status": "pass",
+      "notes": "proceed_if_refused returns False for RECOVERING; test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: cost settle after a mark leaves the row RECOVERING at the marked generation",
+      "status": "pass",
+      "notes": "write_tokens_usage writes tokens_usage only; PG test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: ACTIVE and TERMINAL defined once next to the enum; five consumers read them",
+      "status": "pass",
+      "notes": "test_status_sets pins membership"
+    },
+    {
+      "kind": "spec",
+      "item": "AC19: index migration CONCURRENTLY outside a transaction; repeated upgrade/downgrade no-op",
+      "status": "pass",
+      "notes": "autocommit_block + concurrently + if_not_exists/if_exists; idempotency tests"
+    },
+    {
+      "kind": "spec",
+      "item": "get_in_progress_by_conversation_id renamed to get_active_by_conversation_id; caller and tests moved",
+      "status": "pass",
+      "notes": "rename and caller updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: changes to the enterprise package or its pin",
+      "status": "pass",
+      "notes": "Lens: fail (pin 16758->16784, 2.3.50->2.3.51). Original task says this branch pins 2.3.51 temporarily and AC13 needs it; spec line is stale"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no D6 write, launcher/claim wiring, NEEDS_TRIAGE writes, UI/SDK/harness",
+      "status": "pass",
+      "notes": "no such changes; mark_execution_triage still raises"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 subjects in df2cf88..HEAD follow the documented EPMCDME-####: Description format (git-workflow.md Commit Message Format)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new module and test files carry the Apache header; new methods latest_in_progress_step_names, write_tokens_usage, mark_recovering, list_managed_roots, list_recovery_candidates, mark_execution_recovering are fully typed; but the new public classmethod WorkflowExecution.get_active_by_conversation_id (replaces get_in_progress_by_conversation_id) in src/codemie/core/workflow_models/workflow_execution.py has no return annotation, against code-quality.md Types And Imports (explicit parameter and return types for public functions in new code)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no endpoint auth changes (resume router only adds a status gate); new SQL is SQLAlchemy-expression built and parameterized; the migration predicate is a static string; the new warning log carries only execution_id and rowcount, no credentials; no external input parsing added"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; one blocking standards finding remains: the new public get_active_by_conversation_id has no return type, against code-quality.md. The acceptance lens marked the enterprise pin bump as a non-goal failure, but the original task makes this branch the temporary pin, so that row is accepted; 2 deferred (abort-vs-resume race owned by EPMCDME-16781/16824; enterprise detector ignores the False mark result, a known limit) in code-review-deferred.local.md. 20 candidates were dismissed as by-design, spec-mandated or unreachable; not every step-row claim was traced to its full call path, so confidence is medium.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

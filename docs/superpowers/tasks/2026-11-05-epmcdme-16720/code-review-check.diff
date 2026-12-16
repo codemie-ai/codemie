@@ -1,0 +1,65 @@
+diff --git a/tests/codemie/core/workflow_models/test_workflow_execution.py b/tests/codemie/core/workflow_models/test_workflow_execution.py
+index 3d80ac6e7..7bd3ded9e 100644
+--- a/tests/codemie/core/workflow_models/test_workflow_execution.py
++++ b/tests/codemie/core/workflow_models/test_workflow_execution.py
+@@ -15,6 +15,7 @@
+ import pytest
+ from datetime import datetime
+ from pydantic import ValidationError
++from sqlalchemy.dialects import postgresql
+ from unittest.mock import patch, MagicMock
+ 
+ from codemie.core.ability import Action
+@@ -58,6 +59,28 @@ def test_unknown_status_is_rejected():
+         WorkflowExecutionState(execution_id="e", name="state", status="NOT_A_STATUS")
+ 
+ 
++@pytest.mark.parametrize(
++    ("model", "column"), [(WorkflowExecution, "overall_status"), (WorkflowExecutionState, "status")]
++)
++def test_status_column_is_the_native_enum_so_postgres_rejects_unknown_labels_on_save(model, column):
++    status_type = model.__table__.c[column].type
++
++    assert status_type.name == "workflowexecutionstatusenum"
++    assert status_type.native_enum
++    assert set(status_type.enums) == {member.name for member in WorkflowExecutionStatusEnum}
++
++
++@pytest.mark.parametrize(
++    ("model", "column"), [(WorkflowExecution, "overall_status"), (WorkflowExecutionState, "status")]
++)
++def test_status_read_from_database_rejects_unknown_label(model, column):
++    to_python = model.__table__.c[column].type.result_processor(postgresql.dialect(), None)
++
++    assert to_python("NEEDS_TRIAGE") is WorkflowExecutionStatusEnum.NEEDS_TRIAGE
++    with pytest.raises(LookupError):
++        to_python("NOT_A_STATUS")
++
++
+ class TestWorkflowExecutionStateThought:
+     @pytest.fixture
+     def mock_thought(self):
+diff --git a/tests/codemie/migrations/test_workflow_recovery_statuses.py b/tests/codemie/migrations/test_workflow_recovery_statuses.py
+index 450f46f8d..7e8a97a37 100644
+--- a/tests/codemie/migrations/test_workflow_recovery_statuses.py
++++ b/tests/codemie/migrations/test_workflow_recovery_statuses.py
+@@ -18,7 +18,10 @@ SQLAlchemy stores enum member *names*, so every ``WorkflowExecutionStatusEnum``
+ label of the database type. A member added to the model without a migration fails on the first write.
+ """
+ 
++from __future__ import annotations
++
+ import re
++from types import ModuleType
+ from pathlib import Path
+ from unittest import mock
+ 
+@@ -34,7 +37,7 @@ _CREATE_ENUM = re.compile(r"sa\.Enum\((?P<labels>[^)]*?)name=['\"]" + ENUM_NAME
+ _ADD_VALUE = re.compile(r"ALTER TYPE " + ENUM_NAME + r" ADD VALUE IF NOT EXISTS '(?P<label>\w+)'")
+ 
+ 
+-def _revision_module():
++def _revision_module() -> ModuleType:
+     return ScriptDirectory(str(ALEMBIC_DIR)).get_revision(REVISION_ID).module
+ 
+ 

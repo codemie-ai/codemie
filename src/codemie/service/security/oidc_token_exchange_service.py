@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -251,8 +252,10 @@ class OIDCTokenExchangeService:
             in_running_loop = False
 
         if in_running_loop:
+            # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
+            caller_context = contextvars.copy_context()
             with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(lambda: asyncio.run(coro))
+                future = executor.submit(caller_context.run, lambda: asyncio.run(coro))
                 return future.result()
         else:
             return asyncio.run(coro)

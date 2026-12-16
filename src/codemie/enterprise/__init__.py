@@ -24,7 +24,11 @@ from .loader import (
     HAS_MCP_AUTH,
     HAS_PLUGIN,
     HAS_SPEND_UPLOADER,
+    HAS_WORKFLOW_RECOVERY,
     LangFuseConfig,
+    RecoveryRedisSettings,
+    WorkflowRecoveryService,
+    WorkflowRecoverySettings,
     LangFuseService,
     LangfuseContextManager,
     LiteLLMAPIClient,
@@ -53,6 +57,7 @@ from .loader import (
     has_mcp_auth,
     has_plugin,
     has_spend_uploader,
+    has_workflow_recovery,
 )
 
 # LangFuse integration
@@ -156,6 +161,12 @@ __all__ = [
     "SpendUploaderConfig",
     "SpendUploaderService",
     "has_spend_uploader",
+    # Workflow recovery
+    "HAS_WORKFLOW_RECOVERY",
+    "RecoveryRedisSettings",
+    "WorkflowRecoveryService",
+    "WorkflowRecoverySettings",
+    "has_workflow_recovery",
     "has_llm_observability",
     "has_plugin",
     # LangFuse functions

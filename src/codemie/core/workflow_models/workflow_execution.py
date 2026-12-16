@@ -13,22 +13,32 @@
 # limitations under the License.
 
 from datetime import datetime
+from uuid import uuid4
 from enum import Enum
 from typing import Any, ClassVar, List, Optional
 
 from codemie.core.ability import Ability, Action, Owned
+from codemie.configs.logger import logger
+from codemie.core.exceptions import OwnershipLostError
 from codemie.core.models import FileNamesCountValidatorMixin, RunAttributesValidatorMixin, TokensUsage, UserEntity
 from codemie.core.run_attributes import RUN_ATTRIBUTES_RESPONSE_DESC, WORKFLOW_RUN_ATTRIBUTES_REQUEST_DESC
 from codemie.core.unicode_utils import replace_lone_surrogates
 from codemie.rest_api.models.base import BaseModelWithSQLSupport, CommonBaseModel, PydanticListType, PydanticType
 from codemie.rest_api.models.conversation import GeneratedMessage
+from codemie.rest_api.models.standard import PostResponse
 from codemie.rest_api.security.user import User
+from codemie.clients.postgres import get_session
 from pydantic import BaseModel, Field, field_validator, model_serializer
-from sqlalchemy import Integer
+from sqlalchemy import Integer, and_, inspect, or_, update as sql_update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Column
 from sqlmodel import Field as SQLField
 from sqlmodel import Index, Session, select, text
+
+# Columns that ordinary full-row writes never touch: each has its own dedicated writer.
+_DEDICATED_COLUMNS = frozenset({"checkpoints", "recovery_generation"})
 
 
 class WorkflowExecutionStatusEnum(str, Enum):
@@ -39,12 +49,32 @@ class WorkflowExecutionStatusEnum(str, Enum):
     SUCCEEDED = "Succeeded"
     ABORTED = "Aborted"
     AUTHENTICATION_REQUIRED = "AUTHENTICATION_REQUIRED"
+    RECOVERING = "RECOVERING"
+    NEEDS_TRIAGE = "NEEDS_TRIAGE"
+
+
+ACTIVE_STATUSES: frozenset[WorkflowExecutionStatusEnum] = frozenset(
+    {WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.RECOVERING}
+)
+TERMINAL_STATUSES: frozenset[WorkflowExecutionStatusEnum] = frozenset(
+    {
+        WorkflowExecutionStatusEnum.SUCCEEDED,
+        WorkflowExecutionStatusEnum.FAILED,
+        WorkflowExecutionStatusEnum.ABORTED,
+        WorkflowExecutionStatusEnum.INTERRUPTED,
+    }
+)
 
 
 class WorkflowExecutionCheckpoint(BaseModel):
     timestamp: str
     data: str
     metadata: str
+    # Writes of the graph tasks that finished in the step this checkpoint starts: a resume does not re-run them.
+    # Each item: {"task_id", "idx", "channel", "value"} with `value` serialized like `data`. Rows saved before
+    # this field existed have neither, and read as no writes.
+    checkpoint_id: str | None = None
+    writes: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class WorkflowExecutionStateThought(BaseModelWithSQLSupport, table=True):
@@ -124,6 +154,57 @@ class WorkflowExecutionState(BaseModelWithSQLSupport, BaseWorkflowExecutionState
     __tablename__ = "workflow_execution_states"
     output: Optional[str] = None
 
+    @classmethod
+    def latest_in_progress_step_names(cls, execution_ids: list[str]) -> dict[str, str]:
+        """Return, per execution id, the name of its IN_PROGRESS step with the latest ``started_at``.
+
+        One query. Steps with a null ``started_at`` rank last. Executions without an IN_PROGRESS step are absent.
+        """
+        if not execution_ids:
+            return {}
+        query = (
+            select(cls.execution_id, cls.name)
+            .where(cls.execution_id.in_(execution_ids), cls.status == WorkflowExecutionStatusEnum.IN_PROGRESS)
+            .distinct(cls.execution_id)
+            .order_by(cls.execution_id, cls.started_at.desc().nulls_last())
+        )
+        with get_session(cls.get_engine()) as session:
+            return {row[0]: row[1] for row in session.exec(query).all()}
+
+    def save_guarded(
+        self,
+        *,
+        root_execution_id: str | None,
+        expected_generation: int | None,
+        refresh: bool = False,
+        validate: bool = True,
+    ) -> PostResponse:
+        """Like ``save``, refused with ``OwnershipLostError`` when the root execution holds another generation.
+
+        The root row is read and share-locked in the same transaction as the state write, so a takeover
+        cannot change the generation between the check and the write. The check applies only while
+        workflow recovery is enabled and the caller knows its root row.
+        """
+        from codemie.enterprise.workflow_recovery import is_workflow_recovery_enabled
+
+        if root_execution_id is None or not is_workflow_recovery_enabled():
+            return self.save(refresh=refresh, validate=validate)
+        if not self.id:
+            self.id = str(uuid4())
+        if not self.date:
+            self.date = datetime.now()
+            self.update_date = self.date
+        if validate:
+            validation_message = self.validate_fields()
+            if validation_message:
+                raise ValueError(validation_message)
+        with get_session(self.get_engine()) as session:
+            WorkflowExecution.lock_generation_for_step(session, root_execution_id, expected_generation)
+            session.add(self)
+            session.commit()
+            session.refresh(self)
+        return PostResponse(id=str(self.id))
+
 
 class WorkflowExecutionTransition(BaseModelWithSQLSupport, table=True):
     """Captures intermediate workflow state transitions between nodes.
@@ -179,12 +260,245 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
     conversation_id: Optional[str] = SQLField(default=None, index=True)
     parent_execution_id: Optional[str] = SQLField(default=None, index=True)
     active_sub_execution_id: Optional[str] = SQLField(default=None, index=True)
+    recovery_generation: int | None = SQLField(default=None, nullable=True)
     config_hash: str | None = SQLField(default=None)
     # Raised only by SQL expression in WorkflowExecutionStateFinding.add_finding; update() must not rewrite it
     findings_total: int = SQLField(default=0, sa_column=Column(Integer, nullable=False, server_default=text("0")))
     _MERGE_EXCLUDED_COLUMNS: ClassVar[tuple[str, ...]] = ("findings_total",)
     # Custom PostgreSQL indexes
     __table_args__ = (Index('ix_workflow_executions_created_by_user_id', text("(created_by->>'user_id')")),)
+
+    def save(self, refresh: bool = False, validate: bool = True) -> PostResponse:
+        # Inserts retain their dedicated column values; ordinary writes of existing
+        # executions must never include a stale or deliberately reassigned one.
+        if not inspect(self).transient:
+            for column in _DEDICATED_COLUMNS:
+                set_committed_value(self, column, getattr(self, column))
+        return super().save(refresh=refresh, validate=validate)
+
+    def update(self, refresh: bool = False, validate: bool = True, touch_timestamp: bool = True) -> PostResponse:  # noqa: ARG002 - same signature as update_guarded
+        self._execute_write(self._update_values(validate, touch_timestamp), guarded=False)
+        return PostResponse(id=self.id)
+
+    def write_checkpoints(self) -> None:
+        """Persist only checkpoints, without changing unrelated execution fields."""
+        self._execute_write({"checkpoints": self.checkpoints}, guarded=False)
+
+    def write_tokens_usage(self) -> None:
+        """Persist only tokens_usage: no update_date, and no status or generation a recovery writer owns."""
+        self._execute_write({"tokens_usage": self.tokens_usage}, guarded=False)
+
+    def update_guarded(  # noqa: PLR0913 - keyword-only guard arguments of the shared writer
+        self,
+        *,
+        expected_generation: int | None,
+        root_execution_id: str | None = None,
+        clear_generation: bool = False,
+        refresh: bool = False,  # noqa: ARG002 - same signature as update
+        validate: bool = True,
+        touch_timestamp: bool = True,
+    ) -> PostResponse:
+        """Like ``update``, refused with ``OwnershipLostError`` when the row holds another recovery generation.
+
+        ``expected_generation`` comes from the caller, never from ``self.recovery_generation``.
+        ``root_execution_id`` names the root row a child execution is owned through; see ``_execute_write``.
+        ``clear_generation`` also sets the column to null, which leaves the row unmanaged.
+        """
+        values = self._update_values(validate, touch_timestamp)
+        if clear_generation:
+            values["recovery_generation"] = None
+        self._execute_write(
+            values, guarded=True, expected_generation=expected_generation, root_execution_id=root_execution_id
+        )
+        return PostResponse(id=self.id)
+
+    def write_checkpoints_guarded(
+        self, *, expected_generation: int | None, root_execution_id: str | None = None
+    ) -> None:
+        """Like ``write_checkpoints``, refused with ``OwnershipLostError`` for a stale recovery generation."""
+        self._execute_write(
+            {"checkpoints": self.checkpoints},
+            guarded=True,
+            expected_generation=expected_generation,
+            root_execution_id=root_execution_id,
+        )
+
+    def _update_values(self, validate: bool, touch_timestamp: bool) -> dict[str, Any]:
+        if touch_timestamp:
+            self.update_date = datetime.now()
+        if validate:
+            validation_message = self.validate_fields()
+            if validation_message:
+                raise ValueError(validation_message)
+        # _MERGE_EXCLUDED_COLUMNS (main): columns raised by a targeted UPDATE elsewhere (findings_total); the
+        # full write must keep the persisted value, as the base update() merge does.
+        excluded = {"id"} | _DEDICATED_COLUMNS | set(self._MERGE_EXCLUDED_COLUMNS)
+        return {
+            column.key: getattr(self, column.key) for column in self.__table__.columns if column.key not in excluded
+        }
+
+    def _execute_write(
+        self,
+        values: dict[str, Any],
+        *,
+        guarded: bool,
+        expected_generation: int | None = None,
+        root_execution_id: str | None = None,
+    ) -> None:
+        """Run the single UPDATE behind every execution write.
+
+        A guarded write adds the generation condition only when workflow recovery is enabled. A null
+        row stays writable for every writer, so rows written before recovery keep today's behaviour.
+        A child row keeps a null generation, so when ``root_execution_id`` names another row, that root row is
+        share-locked and compared first, in the same transaction: root before child, as in ``save_guarded``.
+        """
+        model = type(self)
+        statement = sql_update(model).where(model.id == self.id).values(**values)
+        check_root = False
+        if guarded:
+            from codemie.enterprise.workflow_recovery import is_workflow_recovery_enabled
+
+            if is_workflow_recovery_enabled():
+                column = model.recovery_generation
+                statement = statement.where(or_(column.is_(None), column == expected_generation))
+                check_root = root_execution_id is not None and root_execution_id != self.execution_id
+        with get_session(self.get_engine()) as session:
+            if check_root:
+                model.lock_generation_for_step(session, root_execution_id, expected_generation)
+            result = session.execute(statement)
+            if result.rowcount == 0:
+                if guarded:
+                    self._raise_refused_or_deleted(session, self.id, expected_generation)
+                raise StaleDataError(f"Record {self.id} has been deleted")
+            session.commit()
+
+    @classmethod
+    def set_recovery_generation(cls, id: str, expected_previous: int | None, generation: int | None) -> None:
+        """Compare-and-set the recovery generation; both values come from the caller.
+
+        The recovery flag does not apply. Only the generation column is written, and only
+        when the row still holds ``expected_previous`` (null matches null only).
+        """
+        column = cls.recovery_generation
+        statement = (
+            sql_update(cls)
+            .where(cls.id == id, column.is_not_distinct_from(expected_previous))
+            .values(recovery_generation=generation)
+        )
+        with get_session(cls.get_engine()) as session:
+            result = session.execute(statement)
+            if result.rowcount == 0:
+                cls._raise_refused_or_deleted(session, id, expected_previous)
+            session.commit()
+
+    @classmethod
+    def mark_recovering(cls, execution_id: str, generation: int) -> bool:
+        """Mark a lost execution RECOVERING and bump its generation, in one conditional UPDATE.
+
+        Matches by ``execution_id`` (not the primary key). Only managed rows (non-null generation) qualify:
+        IN_PROGRESS below ``generation``, or RECOVERING at or below it (a repeat of the same mark).
+        Writes the status and generation columns only. The recovery flag does not apply.
+        Returns True when at least one row changed.
+        """
+        column = cls.recovery_generation
+        status = cls.overall_status
+        statement = (
+            sql_update(cls)
+            .where(
+                cls.execution_id == execution_id,
+                column.is_not(None),
+                or_(
+                    and_(status == WorkflowExecutionStatusEnum.IN_PROGRESS, column < generation),
+                    and_(status == WorkflowExecutionStatusEnum.RECOVERING, column <= generation),
+                ),
+            )
+            .values(overall_status=WorkflowExecutionStatusEnum.RECOVERING, recovery_generation=generation)
+        )
+        with get_session(cls.get_engine()) as session:
+            result = session.execute(statement)
+            session.commit()
+        if result.rowcount > 1:
+            logger.warning(f"mark_recovering matched {result.rowcount} rows for execution_id={execution_id}")
+        return result.rowcount >= 1
+
+    @classmethod
+    def mark_in_progress_from_recovering(cls, execution_id: str, generation: int) -> bool:
+        """Move a RECOVERING execution to IN_PROGRESS when it still holds ``generation``, in one conditional UPDATE."""
+        return cls._switch_status_at_generation(
+            execution_id,
+            generation,
+            expected=WorkflowExecutionStatusEnum.RECOVERING,
+            target=WorkflowExecutionStatusEnum.IN_PROGRESS,
+        )
+
+    @classmethod
+    def revert_in_progress_to_recovering(cls, execution_id: str, generation: int) -> bool:
+        """Mirror of ``mark_in_progress_from_recovering``: IN_PROGRESS at ``generation`` back to RECOVERING."""
+        return cls._switch_status_at_generation(
+            execution_id,
+            generation,
+            expected=WorkflowExecutionStatusEnum.IN_PROGRESS,
+            target=WorkflowExecutionStatusEnum.RECOVERING,
+        )
+
+    @classmethod
+    def _switch_status_at_generation(
+        cls,
+        execution_id: str,
+        generation: int,
+        expected: WorkflowExecutionStatusEnum,
+        target: WorkflowExecutionStatusEnum,
+    ) -> bool:
+        """Write only status and update date, only when the row holds ``expected`` at ``generation``.
+
+        Matches by ``execution_id`` (not the primary key). Never writes the generation.
+        The recovery flag does not apply. Returns True when at least one row changed.
+        """
+        statement = (
+            sql_update(cls)
+            .where(
+                cls.execution_id == execution_id,
+                cls.overall_status == expected,
+                cls.recovery_generation == generation,
+            )
+            .values(overall_status=target, update_date=datetime.now())
+        )
+        with get_session(cls.get_engine()) as session:
+            result = session.execute(statement)
+            session.commit()
+        if result.rowcount > 1:
+            logger.warning(
+                f"status switch {expected.name}->{target.name} matched {result.rowcount} rows "
+                f"for execution_id={execution_id}"
+            )
+        return result.rowcount >= 1
+
+    @classmethod
+    def lock_generation_for_step(
+        cls, session: Session, root_execution_id: str, expected_generation: int | None
+    ) -> None:
+        """Share-lock the root row and refuse with ``OwnershipLostError`` unless it still holds ``expected_generation``.
+
+        FOR SHARE, not FOR UPDATE: parallel nodes of one run do not queue behind each other, while a
+        takeover's UPDATE of the generation still waits for them. A null row is writable for every writer.
+        The lock lasts until the caller's transaction ends, so the caller writes in the same session.
+        """
+        statement = (
+            select(cls.recovery_generation).where(cls.execution_id == root_execution_id).with_for_update(read=True)
+        )
+        row = session.execute(statement).first()
+        if row is None:
+            return  # the root row is gone: the write itself reports a deletion where it matters
+        current = row[0]
+        if current is not None and current != expected_generation:
+            raise OwnershipLostError(root_execution_id, expected_generation)
+
+    @classmethod
+    def _raise_refused_or_deleted(cls, session: Session, execution_id: str, expected: int | None) -> None:
+        """After a refused UPDATE: a present row lost ownership, a missing row was deleted."""
+        if session.execute(select(cls.id).where(cls.id == execution_id)).first() is not None:
+            raise OwnershipLostError(execution_id, expected)
+        raise StaleDataError(f"Record {execution_id} has been deleted")
 
     @classmethod
     def get_by_workflow_id(cls, workflow_id: str, user: Optional[User] = None):
@@ -199,12 +513,32 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
         return cls.get_all_by_fields({"execution_id": execution_id})
 
     @classmethod
-    def get_in_progress_by_conversation_id(cls, conversation_id: str):
+    def list_managed_roots(
+        cls, status: WorkflowExecutionStatusEnum
+    ) -> list[tuple[str, WorkflowExecutionStatusEnum, int]]:
+        """Return ``(execution_id, overall_status, recovery_generation)`` of recovery-managed root executions.
+
+        A managed root has no parent and a non-null recovery generation. Selects only these columns; no limit.
+        """
+        query = select(cls.execution_id, cls.overall_status, cls.recovery_generation).where(
+            cls.parent_execution_id.is_(None),
+            cls.recovery_generation.is_not(None),
+            cls.overall_status == status,
+        )
+        with get_session(cls.get_engine()) as session:
+            return [(row[0], row[1], row[2]) for row in session.exec(query).all()]
+
+    @classmethod
+    def get_active_by_conversation_id(cls, conversation_id: str) -> list["WorkflowExecution"]:
+        """Return the executions of a conversation that are IN_PROGRESS or RECOVERING."""
         if not conversation_id:
             return []
-        return cls.get_all_by_fields(
-            {"conversation_id": conversation_id, "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
+        query = select(cls).where(
+            cls.conversation_id == conversation_id,
+            cls.overall_status.in_(ACTIVE_STATUSES),
         )
+        with get_session(cls.get_engine()) as session:
+            return list(session.exec(query).all())
 
     @classmethod
     def _delete_executions_cascade(cls, session: Session, execution_ids: list[str]) -> None:
@@ -296,8 +630,8 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
         session.exec(sql_delete(cls).where(cls.execution_id.in_(execution_ids)))
 
     def is_active(self) -> bool:
-        """True while the execution has not started yet or is still running."""
-        return self.overall_status in (WorkflowExecutionStatusEnum.IN_PROGRESS, WorkflowExecutionStatusEnum.NOT_STARTED)
+        """True while the execution has not started yet, is running, or is being recovered after a pod loss."""
+        return self.overall_status in ACTIVE_STATUSES or self.overall_status == WorkflowExecutionStatusEnum.NOT_STARTED
 
     def is_owned_by(self, user: User):
         return self.created_by.user_id == user.id
@@ -346,6 +680,7 @@ class WorkflowExecutionResponse(BaseModel):
     execution_id: str
     conversation_id: Optional[str] = None
     overall_status: WorkflowExecutionStatusEnum = WorkflowExecutionStatusEnum.NOT_STARTED
+    output: Optional[str] = None
     tokens_usage: Optional[TokensUsage] = None
     created_by: Optional[UserEntity] = None
     updated_by: Optional[UserEntity] = None
@@ -469,7 +804,7 @@ class WorkflowConversationListItem(BaseModel):
     workflow_name: str
     execution_count: int  # Number of executions in this conversation
     last_user_input: Optional[str] = None
-    last_execution_id: Optional[str] = None
+    last_execution_id: str | None = None
     last_execution_status: WorkflowExecutionStatusEnum | None = None
     date: datetime  # Date of first execution
     update_date: datetime | None = None  # Date of last execution

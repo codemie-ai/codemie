@@ -281,6 +281,7 @@ def update_conversation_message_output(
         )
 
     WorkflowUpdateOutputService.run(
+        workflow_id=execution.workflow_id,
         execution_id=message.execution_id,
         state_id=body.state_id,
         new_output=body.output,

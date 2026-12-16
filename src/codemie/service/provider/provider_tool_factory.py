@@ -16,6 +16,7 @@ from pydantic import create_model, BaseModel, Field, WithJsonSchema
 from typing import Annotated, Type, Optional
 from urllib3.exceptions import MaxRetryError
 
+from langchain_core.tools import ToolException
 from codemie_tools.base.codemie_tool import CodeMieTool
 from codemie.agents.utils import sanitize_datasource_name
 from codemie.clients.provider import client as provider_client
@@ -31,7 +32,10 @@ from codemie.clients.provider.client.models.tool_invocation_response import Tool
 from codemie.clients.provider.client.models.toolkit_configuration import ToolkitConfiguration
 from .util import to_class_name
 from .provider_api_client import ProviderAPIClient
+from codemie.core.exceptions import RUN_STOP_EXCEPTIONS
 from codemie.core.otel_tracing import get_traceparent_headers
+
+_MAX_CAUSE_DEPTH = 10  # cause-chain links to inspect before giving up
 
 
 class ProviderConnectionError(Exception):
@@ -40,10 +44,31 @@ class ProviderConnectionError(Exception):
     pass
 
 
+def _find_run_stop(exc: BaseException) -> BaseException | None:
+    """Return the run stop in the cause chain of an error, or None."""
+    seen = 0
+    while exc is not None and seen < _MAX_CAUSE_DEPTH:
+        if isinstance(exc, RUN_STOP_EXCEPTIONS):
+            return exc
+        exc = exc.__cause__
+        seen += 1
+    return None
+
+
 class ProviderToolBase(CodeMieTool):
     """'Implement' ABC for provider tools."""
 
     def execute(self, *args, **kwargs): ...
+
+    def _run(self, *args, **kwargs):
+        """Let a run stop pass: the base class turns every error into a ToolException that the agent reports."""
+        try:
+            return super()._run(*args, **kwargs)
+        except ToolException as exc:
+            stop = _find_run_stop(exc)
+            if stop is not None:
+                raise stop from exc
+            raise
 
     def get_tools_ui_info(self): ...
 
@@ -195,6 +220,8 @@ class ProviderToolFactory:
             )
             logger.info(f"{log_prefix} Invoked tool successfully")
             return response
+        except RUN_STOP_EXCEPTIONS:
+            raise
         except MaxRetryError:
             msg = self.CONNECTION_ERROR_MSG.format(host=host)
             logger.warning(f"{log_prefix} {msg}")

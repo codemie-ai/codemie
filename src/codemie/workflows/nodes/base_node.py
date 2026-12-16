@@ -31,7 +31,10 @@ from codemie.core.exceptions import (
     MCPAuthenticationRequiredException,
     ModelAvailabilityException,
     NotFoundException,
+    OwnershipLostError,
     TaskException,
+    RUN_STOP_EXCEPTIONS,
+    UserTokenRequiredException,
 )
 from codemie.core.workflow_models import (
     WorkflowExecutionStatusEnum,
@@ -48,6 +51,7 @@ from codemie.service.llm.model_availability_service import ModelAvailabilityServ
 from codemie.service.workflow_execution import WorkflowExecutionService
 from codemie.service.workflow_service import WorkflowService
 from codemie.workflows.callbacks.base_callback import BaseCallback
+from codemie.workflows.ownership import find_refusal
 from codemie.workflows.constants import (
     CONTEXT_STORE_VARIABLE,
     END_NODE,
@@ -263,7 +267,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         with scoped_llm_context():
             return self._call_node(state_schema)
 
-    def _call_node(self, state_schema: Type[StateSchemaType]):
+    def _call_node(self, state_schema: Type[StateSchemaType]):  # noqa: PLR0911 - one return per lifecycle exit
         """Execute the node with full lifecycle management.
 
         This method orchestrates the complete node execution lifecycle including:
@@ -284,7 +288,11 @@ class BaseNode(ABC, Generic[StateSchemaType]):
             ExecutionAbortedException: If execution is aborted during processing
             Exception: Any exception from the execute method is re-raised after cleanup
         """
-        execution_context = self.generate_execution_context(state_schema)
+        try:
+            execution_context = self.generate_execution_context(state_schema)
+        except RUN_STOP_EXCEPTIONS as stop:
+            # An agent step builds its assistant and loads its MCP tools here, before the lifecycle below starts.
+            return self._stop_during_setup(stop, state_schema)
 
         if command := self.before_execution(state_schema, execution_context, self.args, self.kwargs):
             logger.info(f"Redirecting to: {command}, from: {self.get_node_name(state_schema)}")
@@ -311,13 +319,49 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         except ExecutionAbortedException:
             self.workflow_execution_service.abort_state(execution_state_id)
             return {MESSAGES_VARIABLE: [ABORTED_MSG], NEXT_KEY: [END_NODE]}
-        except MCPAuthenticationRequiredException as e:
+        except RUN_STOP_EXCEPTIONS as e:
+            # The stop leaves the node: the graph stops and the checkpoint keeps this step as next.
             self._handle_mcp_auth_required(e, execution_state_id, current_node_name)
-            return {NEXT_KEY: [END_NODE]}
+            if self._stop_only_ends_node(e):
+                return {NEXT_KEY: [END_NODE]}
+            raise
         except Exception as e:
+            if isinstance(e, TaskException) and isinstance(e.original_exc, RUN_STOP_EXCEPTIONS):
+                # A stop wrapped by a lower layer is still a stop: unwrap it and stop the run.
+                self._handle_mcp_auth_required(e.original_exc, execution_state_id, current_node_name)
+                if self._stop_only_ends_node(e.original_exc):
+                    return {NEXT_KEY: [END_NODE]}
+                raise e.original_exc from e
             return self._handle_execution_exception(e, execution_state_id)
         finally:
             self.after_execution(result=raw_output, state_schema=state_schema, args=self.args, kwargs=self.kwargs)
+
+    def _stop_only_ends_node(self, stop: Exception) -> bool:
+        """Tell whether the stop must act as before this feature: the node ends and the graph goes on.
+
+        A run with no checkpointer (workflow recovery off, no `interrupt_before`) cannot hold a stopped step: the
+        checkpoint a resume needs does not exist. Only the MCP sign-in stop can reach such a run, and it keeps its
+        old behaviour there. A run that has a checkpointer re-raises, so the checkpoint keeps the stopped step.
+        """
+        resumable = getattr(self.workflow_execution_service, "stop_is_resumable", True)
+        return isinstance(stop, MCPAuthenticationRequiredException) and resumable is False
+
+    def _stop_during_setup(self, stop: Exception, state_schema: Type[StateSchemaType]):
+        """Record a stop that left `generate_execution_context`: the node has no state row yet, so it starts one."""
+        task = self.get_task(state_schema, self.args, self.kwargs)
+        current_node_name = self.get_node_name(state_schema)
+        execution_state_id = self.workflow_execution_service.start_state(
+            workflow_state_id=current_node_name,
+            task=task,
+            preceding_state_ids=state_schema.get(PREVIOUS_EXECUTION_STATE_NAMES),
+            state_id=self.node_name,
+            iteration_number=state_schema.get(ITERATION_NODE_NUMBER_KEY),
+        )
+        self._record_incoming_transition(state_schema, execution_state_id)
+        self._handle_mcp_auth_required(stop, execution_state_id, current_node_name)
+        if self._stop_only_ends_node(stop):
+            return {NEXT_KEY: [END_NODE]}
+        raise stop
 
     def _record_incoming_transition(
         self,
@@ -359,6 +403,8 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 execution_context=execution_context,
             )
 
+        # A parallel branch may have lost ownership while this node waited: start no new LLM or tool call.
+        self.workflow_execution_service.ownership.ensure_active()
         checks_enabled = runtime_checks_enabled()
         if checks_enabled:
             self._check_runtime_input(state_schema, execution_state_id)
@@ -469,7 +515,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 state.status = WorkflowExecutionStatusEnum.FAILED
                 completed_at = datetime.now()
                 state.completed_at = completed_at
-                state.save()
+                self.workflow_execution_service.ownership.save_state(state)
                 if self.thought_queue:
                     state_event = WorkflowStateEvent(
                         id=state.id,
@@ -481,6 +527,8 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                         completed_at=completed_at.isoformat(),
                     )
                     self.thought_queue.send(StreamedGenerationResult(workflow_state=state_event).model_dump_json())
+        except OwnershipLostError:
+            raise
         except Exception as direct_exc:
             logger.error(
                 f"Direct state update also failed for {execution_state_id}: {direct_exc}. "
@@ -491,6 +539,13 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         """Handle generic execution failure, including LiteLLM BadRequestError."""
         from litellm.exceptions import BadRequestError as LiteLLMBadRequestError
 
+        # A refused write means another owner runs this execution: stop before any failure bookkeeping.
+        if refusal := find_refusal(e):
+            self.workflow_execution_service.ownership.mark_stopped()
+            raise refusal
+        # A parallel branch already lost ownership: this independent error is not reported as a failure.
+        self.workflow_execution_service.ownership.ensure_active()
+
         self.handle_execution_failure(e)
         try:
             self.workflow_execution_service.finish_state(
@@ -498,6 +553,8 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 output=str(e),
                 status=WorkflowExecutionStatusEnum.FAILED,
             )
+        except OwnershipLostError:
+            raise
         except Exception as finish_exc:
             logger.error(
                 f"finish_state failed for state {execution_state_id}: {finish_exc}. "
@@ -519,11 +576,13 @@ class BaseNode(ABC, Generic[StateSchemaType]):
 
     def _handle_mcp_auth_required(
         self,
-        exc: MCPAuthenticationRequiredException,
+        exc: MCPAuthenticationRequiredException | UserTokenRequiredException,
         execution_state_id: str,
         current_node_name: str,
     ) -> None:
         enriched_payload = {**exc.payload, "node_name": current_node_name}
+        # The key is always set here: a stop that can be resumed says so, the others say they cannot.
+        enriched_payload["resumable"] = getattr(self.workflow_execution_service, "stop_is_resumable", True) is not False
         enriched_payload_json = json.dumps(enriched_payload)
         self.workflow_execution_service.finish_state(
             execution_state_id,
@@ -895,7 +954,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         """
         logger.error(f"Exception occurred in node: {e}, {traceback.format_exc()}")
 
-    def get_node_name(self, state_schema: Type[StateSchemaType]):
+    def get_node_name(self, state_schema: type[StateSchemaType]):
         """Get the display name for this node.
 
         Returns the configured node name if available, otherwise falls back

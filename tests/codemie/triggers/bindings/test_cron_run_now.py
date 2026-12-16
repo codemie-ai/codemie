@@ -18,7 +18,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from codemie.triggers.bindings.cron import Cron, Job, _tracked_run, _tracked_run_sync
-from codemie.triggers.bindings.manual_runs import execute_manual_run, fail_stale_runs, pickup_manual_runs
+from codemie.triggers.bindings.manual_runs import (
+    execute_manual_run,
+    fail_interrupted_runs,
+    fail_stale_runs,
+    pickup_manual_runs,
+)
 from codemie.triggers.bindings.run_tracking import ActorInvocationError, in_flight, in_flight_run_ids
 
 MANUAL_RUNS = "codemie.triggers.bindings.manual_runs"
@@ -593,12 +598,27 @@ async def test_tracked_run_workflow_stays_running_while_execution_is_not_started
     assert updates[1][0][1]["status"] == "completed"
 
 
-@pytest.mark.parametrize("status", ["In Progress", "Not Started"])
+@pytest.mark.asyncio
+@patch(RUN_PATH)
+@patch(REPO_PATH)
+async def test_tracked_run_workflow_stays_running_while_execution_is_recovering(mock_repo_cls, _run_cls):
+    updates, lookup = await _run_workflow(
+        mock_repo_cls, [_execution("RECOVERING"), _execution("RECOVERING"), _execution("Succeeded")]
+    )
+
+    assert lookup.call_count == 3
+    assert len(updates) == 2  # the terminal write comes only after the recovery ended
+    assert updates[1][0][1]["status"] == "completed"
+
+
+@pytest.mark.parametrize("status", ["In Progress", "Not Started", "RECOVERING"])
 def test_workflow_execution_is_active_while_waiting_or_running(status):
     assert _execution(status)[0].is_active()
 
 
-@pytest.mark.parametrize("status", ["Interrupted", "Failed", "Succeeded", "Aborted", "AUTHENTICATION_REQUIRED"])
+@pytest.mark.parametrize(
+    "status", ["Interrupted", "Failed", "Succeeded", "Aborted", "AUTHENTICATION_REQUIRED", "NEEDS_TRIAGE"]
+)
 def test_workflow_execution_is_not_active_once_it_stopped(status):
     assert not _execution(status)[0].is_active()
 
@@ -650,6 +670,7 @@ async def test_tracked_run_workflow_failed_execution_fails_the_run(mock_repo_cls
             "AUTHENTICATION_REQUIRED",
             "Workflow requires authentication: renew the integration credentials and run again",
         ),
+        ("NEEDS_TRIAGE", "Workflow needs manual triage after recovery"),
     ],
 )
 @patch(RUN_PATH)
@@ -797,3 +818,74 @@ async def test_tracked_run_rejected_invocation_fails_the_run_with_the_reason(moc
     assert fields["status"] == "failed"
     assert fields["error_data"] == {"message": "Failed to invoke assistant: HTTP 401", "type": "ActorInvocationError"}
     assert _messages(fields["logs"]) == [("INFO", "Run started"), ("ERROR", "Run failed")]
+
+
+# ── a run of the previous leader whose workflow is still active (pod loss) ───
+
+
+RECOVERY_ENABLED = "codemie.triggers.bindings.manual_runs.is_workflow_recovery_enabled"
+
+
+def _orphan(run_id="run-orphan"):
+    from datetime import datetime, UTC
+
+    return MagicMock(
+        id=run_id,
+        started_at=datetime.now(UTC),
+        resource_execution_id="exec-1",
+        input_data={"workflowId": "w1"},
+    )
+
+
+@pytest.mark.asyncio
+@patch(REPO_PATH)
+async def test_leadership_start_fails_every_interrupted_run_when_workflow_recovery_is_off(mock_repo_cls):
+    repo = mock_repo_cls.return_value
+    repo.list_interrupted_runs_of_active_workflows.return_value = [_orphan()]
+    tasks: set = set()
+    with patch(RECOVERY_ENABLED, return_value=False):
+        await fail_interrupted_runs(lambda: frozenset({"run-alive"}), tasks)
+
+    repo.list_interrupted_runs_of_active_workflows.assert_not_called()
+    repo.fail_interrupted_runs.assert_called_once_with(frozenset({"run-alive"}))
+    assert not tasks
+
+
+@pytest.mark.asyncio
+@patch(REPO_PATH)
+async def test_leadership_start_does_not_fail_a_run_whose_workflow_is_still_active(mock_repo_cls):
+    repo = mock_repo_cls.return_value
+    repo.list_interrupted_runs_of_active_workflows.return_value = [_orphan()]
+    tasks: set = set()
+    with (
+        patch(RECOVERY_ENABLED, return_value=True),
+        patch(f"{WORKFLOW_EXECUTION}.get_by_execution_id", return_value=_execution("Succeeded")),
+        patch("codemie.triggers.bindings.run_tracking.WORKFLOW_POLL_INTERVAL_SECONDS", 0),
+    ):
+        await fail_interrupted_runs(frozenset, tasks)
+        await asyncio.gather(*tasks)
+
+    repo.fail_interrupted_runs.assert_called_once_with(frozenset({"run-orphan"}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("final", "status"), [("Succeeded", "completed"), ("Failed", "failed")])
+@patch(REPO_PATH)
+async def test_reattached_run_closes_with_the_real_outcome_of_its_workflow(mock_repo_cls, final, status):
+    repo = mock_repo_cls.return_value
+    repo.list_interrupted_runs_of_active_workflows.return_value = [_orphan()]
+    tasks: set = set()
+    polls = [_execution("RECOVERING"), _execution("In Progress"), _execution(final)]
+    with (
+        patch(RECOVERY_ENABLED, return_value=True),
+        patch(f"{WORKFLOW_EXECUTION}.get_by_execution_id", side_effect=polls),
+        patch("codemie.triggers.bindings.run_tracking.WORKFLOW_POLL_INTERVAL_SECONDS", 0),
+    ):
+        await fail_interrupted_runs(frozenset, tasks)
+        # Still tracked as in flight while the workflow runs.
+        await asyncio.gather(*tasks)
+
+    closing = repo.update.call_args_list[-1][0]
+    assert closing[0] == "run-orphan"
+    assert closing[1]["status"] == status
+    assert in_flight_run_ids() == frozenset()

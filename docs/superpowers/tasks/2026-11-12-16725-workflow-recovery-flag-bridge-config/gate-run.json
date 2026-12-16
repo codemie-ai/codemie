@@ -1,0 +1,92 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-16725",
+ "head": "c3f261ae4f035720b6d3787264aba0d9417afd9f",
+ "runner": "poetry",
+ "started_at": "2026-11-12T12:15:00Z",
+ "completed_at": "2026-11-12T12:30:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 6000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-check",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 24000,
+   "command": "make gitleaks",
+   "exit_code": 0
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 201000,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "5 failed, 33718 passed. Known customer_config marketplace test did not fail in this run. 2 failures in test_resume_workflow_execution.py (400 != 200), 3 in cli_analytics test_live_foreground_agent_attribution.py (column d.contract_version does not exist: local DB schema behind migrations). None of these files are in the branch diff."
+  },
+  {
+   "id": "check-alembic",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "poetry run python scripts/check_alembic_heads.py --merge-with origin/main",
+   "exit_code": 0,
+   "notes": "make check-alembic fails with 'python: No such file' (no python on PATH); ran via poetry run. CI job only targets main."
+  },
+  {
+   "id": "check-deps",
+   "source": "hook",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "poetry run python scripts/check_poetry_lock.py",
+   "exit_code": 0,
+   "notes": "make check-deps fails with 'python: No such file'; ran via poetry run."
+  },
+  {
+   "id": "sonar-local",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make sonar-local",
+   "exit_code": null,
+   "notes": "pre-push hook gate; needs Sonar credentials/network, not run locally."
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "N/A",
+   "duration_ms": 0,
+   "command": "make test-harness",
+   "exit_code": null,
+   "notes": "Only for MR opening; needs docker stack."
+  }
+ ],
+ "failures": {
+  "unit": "FAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[stop_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[end_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_call_start_in_a_later_batch_than_its_stop_still_queues_the_day_the_stop_already_named\nFAILED tests/codemie/rest_api/routers/test_resume_workflow_execution.py::test_resume_router_passes_file_names_to_executor\nFAILED tests/codemie/rest_api/routers/test_resume_workflow_execution.py::test_resume_router_passes_empty_file_names_when_none\nFAILED tests/codemie/rest_api/routers/test_resume_workflow_execution.py::test_resume_router_passes_empty_file_names_when_none\n= 5 failed, 33718 passed, 398 skipped, 5 xfailed, 641 warnings in 201.20s (0:03:21) =\nmake: *** [test] Error 1"
+ }
+}

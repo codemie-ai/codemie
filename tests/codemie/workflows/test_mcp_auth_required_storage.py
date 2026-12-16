@@ -14,12 +14,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from unittest.mock import MagicMock
 
-from codemie.core.exceptions import MCPAuthenticationRequiredException
+import pytest
+
+from codemie.core.exceptions import MCPAuthenticationRequiredException, TaskException, UserTokenRequiredException
 from codemie.core.workflow_models import WorkflowExecutionStatusEnum
-from codemie.workflows.constants import END_NODE, NEXT_KEY
 from codemie.workflows.nodes.base_node import BaseNode
 
 
@@ -95,7 +97,8 @@ def test_workflow_auth_required_storage_preserves_story_7_1_recovery_payload() -
         node_name="MCP Tool Node",
     )
 
-    result = node({})
+    with pytest.raises(MCPAuthenticationRequiredException):
+        node({})
 
     workflow_execution_service.finish_state.assert_called_once()
     workflow_execution_service.mark_authentication_required.assert_called_once()
@@ -115,7 +118,6 @@ def test_workflow_auth_required_storage_preserves_story_7_1_recovery_payload() -
     assert server["requested_scopes"] == ["profile", "read", "write", "admin"]
     assert "initiate_url" not in server
     callback.on_node_fail.assert_called_once()
-    assert result == {NEXT_KEY: [END_NODE]}
 
 
 def test_workflow_auth_required_storage_preserves_story_7_2_post_auth_401_payload() -> None:
@@ -129,7 +131,8 @@ def test_workflow_auth_required_storage_preserves_story_7_2_post_auth_401_payloa
         node_name="MCP Tool Node",
     )
 
-    result = node({})
+    with pytest.raises(MCPAuthenticationRequiredException):
+        node({})
 
     workflow_execution_service.mark_authentication_required.assert_called_once()
     stored_payload = json.loads(workflow_execution_service.mark_authentication_required.call_args.kwargs["output"])
@@ -140,4 +143,66 @@ def test_workflow_auth_required_storage_preserves_story_7_2_post_auth_401_payloa
     assert server["reason"] == "unsupported_bearer_error"
     assert server["action"] == "reauthenticate"
     assert server["error_context"] == {"bearer_error": "invalid_request"}
-    assert result == {NEXT_KEY: [END_NODE]}
+
+
+class _WrappedStopNode(BaseNode[dict[str, object]]):
+    """A lower layer wrapped the stop into a TaskException."""
+
+    def execute(self, state_schema: type[dict[str, object]], execution_context: dict) -> object:
+        raise TaskException("node failed", original_exc=UserTokenRequiredException({"error": "x", "cause": "c"}))
+
+    def get_task(self, state_schema: type[dict[str, object]], *arg, **kwargs) -> str:
+        return "wrapped stop"
+
+
+def test_wrapped_user_token_stop_is_unwrapped_and_stops_the_run() -> None:
+    service = MagicMock()
+    service.start_state.return_value = "state-1"
+    node = _WrappedStopNode(
+        callbacks=[], workflow_execution_service=service, thought_queue=MagicMock(), node_name="Wrapped"
+    )
+
+    with pytest.raises(UserTokenRequiredException):
+        node({})
+
+    service.mark_authentication_required.assert_called_once()
+    service.fail.assert_not_called()
+
+
+class _UserTokenStopNode(BaseNode[dict[str, object]]):
+    def execute(self, state_schema: type[dict[str, object]], execution_context: dict) -> object:
+        raise UserTokenRequiredException({"error": "x", "cause": "c"})
+
+    def get_task(self, state_schema: type[dict[str, object]], *arg, **kwargs) -> str:
+        return "user token stop"
+
+
+def _run_stop(node_cls, resumable_flag) -> MagicMock:
+    service = MagicMock()
+    service.start_state.return_value = "state-1"
+    if resumable_flag is not None:
+        service.stop_is_resumable = resumable_flag
+    node = node_cls(callbacks=[], workflow_execution_service=service, thought_queue=MagicMock(), node_name="N")
+    # a resumable stop re-raises; a non-resumable one only ends the node
+    with contextlib.suppress(MCPAuthenticationRequiredException, UserTokenRequiredException):
+        node({})
+    return service
+
+
+@pytest.mark.parametrize("node_cls", [_InsufficientScopeWorkflowNode, _UserTokenStopNode])
+def test_stop_payload_marks_resumable_false_when_run_cannot_resume(node_cls) -> None:
+    service = _run_stop(node_cls, False)
+
+    finish_output = service.finish_state.call_args.kwargs["output"]
+    mark_output = service.mark_authentication_required.call_args.kwargs["output"]
+    assert finish_output == mark_output
+    assert json.loads(mark_output)["resumable"] is False
+
+
+@pytest.mark.parametrize("node_cls", [_InsufficientScopeWorkflowNode, _UserTokenStopNode])
+@pytest.mark.parametrize("flag", [True, None])
+def test_stop_payload_marks_resumable_true_when_resumable_or_unset(node_cls, flag) -> None:
+    service = _run_stop(node_cls, flag)
+
+    assert json.loads(service.mark_authentication_required.call_args.kwargs["output"])["resumable"] is True
+    assert json.loads(service.finish_state.call_args.kwargs["output"])["resumable"] is True

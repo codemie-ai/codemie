@@ -1,0 +1,117 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the fix-up 74d73110ce; CR-001 and CR-002 closed"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix all: CR-001 and CR-002 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fix-up 74d73110ce; CR-001 and CR-002 closed"
+    }
+  ],
+  "reviewed_head": "74d73110ce69a77a6835a780f51909870b0a9954",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "No blocking findings; 2 advisory (test coverage of the real producer, stale payload key) and 2 dismissed as noise. Acceptance did not run (no spec), so confidence is low; no defers.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "auth",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/nodes/base_node.py",
+      "line": 584,
+      "title": "Stale resumable key in exception payload survives",
+      "problem": "The payload is copied from exc.payload; when the stop is resumable the code does not remove a pre-existing resumable key, so a foreign value would pass through.",
+      "impact": "No producer of such a key was found; trigger is narrow and reachability unconfirmed. Low likelihood.",
+      "recommendation": "Optionally pop any incoming resumable key when the stop is resumable, so absence always means can continue.",
+      "status": "fixed",
+      "fix": {
+        "change": "base_node._handle_mcp_auth_required pops any incoming resumable key when the stop is resumable",
+        "test": "test_foreign_resumable_key_in_a_resumable_stop_payload_is_dropped"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/workflows/test_mcp_auth_required_storage.py",
+      "title": "Real producer not tied to payload by a test",
+      "problem": "Tests set stop_is_resumable on a MagicMock and suppress both exception types, so nothing checks that workflow.py:1353 drives the payload or that the re-raise behaviour is right. Regression gap.",
+      "impact": "If the producer is removed or inverted the real default (True) drops the key and the UI could offer resume for a stop that cannot resume; these tests would still pass. Existing logic at base_node.py:346 shares the same producer.",
+      "recommendation": "In tests/codemie/workflows/test_user_token_stop_real_executor.py run the real executor with recovery off and assert resumable == False, and with recovery on assert the key is absent.",
+      "status": "fixed",
+      "fix": {
+        "change": "real-executor tests assert resumable is False with recovery off and absent with recovery on, for token and mcp stops",
+        "test": "test_stop_payload_marks_resumable_false_when_recovery_is_off, test_stop_payload_has_no_resumable_key_when_recovery_is_on"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 commit in range; subject uses the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2-line change in base_node.py plus tests; no guide rule broken (no new untyped public function, no new concern appended to a large module; test file already has its header and future annotations)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "change adds a boolean resumable=false key to a stop payload; no credential logging, untrusted input parsing, auth or secret handling touched"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "No blocking findings; 2 advisory (test coverage of the real producer, stale payload key) and 2 dismissed as noise. Acceptance did not run (no spec), so confidence is low; no defers.",
+    "confidence": "low",
+    "risk_flags": [
+      "auth",
+      "data-contract"
+    ]
+  }
+}

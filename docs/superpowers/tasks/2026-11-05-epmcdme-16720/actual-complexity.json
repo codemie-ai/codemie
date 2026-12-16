@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-11-06T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 14,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 18,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Adds RECOVERING and NEEDS_TRIAGE to WorkflowExecutionStatusEnum plus an Alembic migration that runs ALTER TYPE ... ADD VALUE on the Postgres enum. The pattern is established (AUTHENTICATION_REQUIRED was added the same way), but PostgreSQL cannot drop enum values, so downgrade() is a no-op and the change is irreversible once deployed. This sets the score to M, not S." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 18 files, but 12 are SDLC artifacts under docs/superpowers/tasks/. The score uses the 6 code files: 1 modified model, 1 new migration, 1 updated OpenAPI baseline, 2 modified test files and 1 new migration test, in 3 directories (src/codemie/core, src/external/alembic, tests/). With 4-6 files the score is M. The raw 18 would map to XXL, which is not representative." },
+    { "dimension": "affected_layers", "reason": "The change touches the persistence layer (Postgres enum migration), the model/service layer (status enum used by the workflow execution service) and the API contract (the OpenAPI baseline changed because the enum appears in response schemas). The migration is additive (enum values only, no table or column change), so the score is M, not L." },
+    { "dimension": "component_scope", "reason": "Score S. One enum is extended in one model module, with its migration. No new abstractions and no new service logic in the diff. Calibration: total 14 is 1 below the bundled M example epmcdme-10203 (15). That example has more code but no migration, and this change is narrower, so S is kept." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

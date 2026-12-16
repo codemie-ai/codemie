@@ -14,11 +14,14 @@
 
 import pytest
 from datetime import datetime
+from pydantic import ValidationError
+from sqlalchemy.dialects import postgresql
 from unittest.mock import patch, MagicMock
 
 from codemie.core.ability import Action
 from codemie.core.workflow_models import (
     WorkflowExecution,
+    WorkflowExecutionState,
     WorkflowExecutionStatusEnum,
     WorkflowExecutionStateThoughtWithChildren,
     WorkflowExecutionStateThought,
@@ -26,6 +29,56 @@ from codemie.core.workflow_models import (
 )
 from codemie.rest_api.security.user import User
 from codemie.core.models import UserEntity
+
+
+@pytest.mark.parametrize("value", ["RECOVERING", "NEEDS_TRIAGE"])
+def test_execution_and_state_accept_recovery_statuses(value):
+    execution = WorkflowExecution(workflow_id="w", execution_id="e", overall_status=value)
+    state = WorkflowExecutionState(execution_id="e", name="state", status=value)
+
+    assert execution.overall_status is WorkflowExecutionStatusEnum(value)
+    assert state.status is WorkflowExecutionStatusEnum(value)
+
+
+def test_existing_status_values_are_unchanged():
+    assert {member.name: member.value for member in WorkflowExecutionStatusEnum}.items() >= {
+        "IN_PROGRESS": "In Progress",
+        "NOT_STARTED": "Not Started",
+        "INTERRUPTED": "Interrupted",
+        "FAILED": "Failed",
+        "SUCCEEDED": "Succeeded",
+        "ABORTED": "Aborted",
+        "AUTHENTICATION_REQUIRED": "AUTHENTICATION_REQUIRED",
+    }.items()
+
+
+def test_unknown_status_is_rejected():
+    with pytest.raises(ValidationError):
+        WorkflowExecution(workflow_id="w", execution_id="e", overall_status="NOT_A_STATUS")
+    with pytest.raises(ValidationError):
+        WorkflowExecutionState(execution_id="e", name="state", status="NOT_A_STATUS")
+
+
+@pytest.mark.parametrize(
+    ("model", "column"), [(WorkflowExecution, "overall_status"), (WorkflowExecutionState, "status")]
+)
+def test_status_column_is_the_native_enum_so_postgres_rejects_unknown_labels_on_save(model, column):
+    status_type = model.__table__.c[column].type
+
+    assert status_type.name == "workflowexecutionstatusenum"
+    assert status_type.native_enum
+    assert set(status_type.enums) == {member.name for member in WorkflowExecutionStatusEnum}
+
+
+@pytest.mark.parametrize(
+    ("model", "column"), [(WorkflowExecution, "overall_status"), (WorkflowExecutionState, "status")]
+)
+def test_status_read_from_database_rejects_unknown_label(model, column):
+    to_python = model.__table__.c[column].type.result_processor(postgresql.dialect(), None)
+
+    assert to_python("NEEDS_TRIAGE") is WorkflowExecutionStatusEnum.NEEDS_TRIAGE
+    with pytest.raises(LookupError):
+        to_python("NOT_A_STATUS")
 
 
 class TestWorkflowExecutionStateThought:
@@ -111,25 +164,30 @@ class TestWorkflowExecution:
             assert result[0].id == mock_workflow_execution.id
             mock_get_all.assert_called_once_with({"execution_id": "exec_123"})
 
-    def test_get_in_progress_by_conversation_id_filters_in_query(self):
+    def test_get_active_by_conversation_id_filters_active_statuses_in_query(self):
         row = WorkflowExecution(
             workflow_id='w',
             execution_id='e0',
-            overall_status=WorkflowExecutionStatusEnum.IN_PROGRESS,
+            overall_status=WorkflowExecutionStatusEnum.RECOVERING,
             conversation_id='conv_1',
         )
-        with patch.object(WorkflowExecution, 'get_all_by_fields', return_value=[row]) as mock_get_all:
-            result = WorkflowExecution.get_in_progress_by_conversation_id('conv_1')
+        with (
+            patch('codemie.core.workflow_models.workflow_execution.get_session') as mock_get_session,
+            patch.object(WorkflowExecution, 'get_engine'),
+        ):
+            session = mock_get_session.return_value.__enter__.return_value
+            session.exec.return_value.all.return_value = [row]
+            result = WorkflowExecution.get_active_by_conversation_id('conv_1')
 
         assert result == [row]
-        mock_get_all.assert_called_once_with(
-            {"conversation_id": "conv_1", "overall_status": WorkflowExecutionStatusEnum.IN_PROGRESS}
-        )
+        sql = str(session.exec.call_args.args[0].compile(dialect=postgresql.dialect()))
+        assert 'conversation_id' in sql
+        assert 'overall_status IN' in sql
 
-    def test_get_in_progress_by_conversation_id_empty_id(self):
-        with patch.object(WorkflowExecution, 'get_all_by_fields') as mock_get_all:
-            assert WorkflowExecution.get_in_progress_by_conversation_id('') == []
-        mock_get_all.assert_not_called()
+    def test_get_active_by_conversation_id_empty_id(self):
+        with patch('codemie.core.workflow_models.workflow_execution.get_session') as mock_get_session:
+            assert WorkflowExecution.get_active_by_conversation_id('') == []
+        mock_get_session.assert_not_called()
 
     @patch('codemie.core.workflow_models.workflow_execution.Session')
     def test_delete(self, mock_session_class):

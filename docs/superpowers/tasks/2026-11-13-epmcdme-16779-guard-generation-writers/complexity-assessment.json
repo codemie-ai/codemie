@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Route every workflow-execution writer through the 16778 guarded write, read recovery_generation at executor start/resume, and stop the stale executor when a guarded write fails (backend only).",
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches WorkflowExecutionService (six update sites), CheckpointSaver, WorkflowExecutor start/resume and exception arms, WorkflowService, the resume route and the enterprise hooks. It needs a new generation carrier and a new stale-executor stop path, and three shared constructors are involved." },
+    { "dimension": "requirements_clarity", "reason": "Open decisions: how the held generation reaches the service and CheckpointSaver, where its value comes from (held_generation lives in the external package, unverified), whether step rows, transitions, start_progress and child inserts get new guarded helpers, and how aborts without a generation behave. Overlap with open 16759 review threads." },
+    { "dimension": "technical_risk", "reason": "No exact precedent. OwnershipLostError would currently flow into the generic handler that itself writes (start_state, fail), and record_transition swallows exceptions. Concurrency and ownership correctness on READ COMMITTED, with a fail-open recovery convention. Race tests run only locally on PG. The closest pattern, the RecoveryRecordExistsError arm, does not cover guarded-write failures." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 production files (workflow_execution.py, workflow_execution_service.py, checkpoint_saver.py, workflow.py, supervisor_workflow.py, workflow_service.py, workflow_executions router, hooks/bridge) plus several tests that stub write_checkpoints/update and new tests for stop and guard behaviour. Total is in the 11-15 range." },
+    { "dimension": "affected_layers", "reason": "DB/persistence (guarded state, transition and child writes), service, workflow runtime, REST route, and the enterprise bridge as external integration. No UI. No migration is expected." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: ownership/authorization-like check (OwnershipLostError) and exception routing with no existing covering pattern",
+    "Component Scope bumped: touches shared constructors and multiple workflow execution paths (executor, abort, resume, checkpoint)"
+  ],
+  "split_recommendation": null
+}

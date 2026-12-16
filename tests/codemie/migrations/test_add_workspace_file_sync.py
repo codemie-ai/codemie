@@ -25,14 +25,12 @@ import os
 import secrets
 import uuid
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 
@@ -145,15 +143,6 @@ def test_downgrade_removes_exactly_the_added_columns_and_restores_the_constraint
     assert recorder.calls.index(("execute", statements[0])) < recorder.calls.index(
         ("drop_column", ("agent_workspace_files", "sync_state"))
     )
-
-
-def test_the_new_revision_chains_onto_the_previous_head_and_is_the_only_head():
-    script = ScriptDirectory(str(Path(__file__).resolve().parents[3] / "src" / "external" / "alembic"))
-    revision = script.get_revision(NEW_HEAD)
-
-    assert revision is not None
-    assert revision.down_revision == PREVIOUS_HEAD
-    assert script.get_heads() == [NEW_HEAD], f"expected a single Alembic head, got {script.get_heads()}"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,328 @@
+{
+  "decision": "approve",
+  "rationale": "Check round on ac4d66f44c: CR-001, CR-003, CR-004 and CR-005 are resolved. The automated check round returned request-changes only because CR-002 has no waiver state in its status schema. Requester decision (2026-11-11): CR-002 is pre-existing behaviour, not a regression - the previous merge-based update also copied stale non-checkpoint fields from the caller's snapshot; this change only removes checkpoints from that write. A dirty-fields-only update would silently drop in-place mutations of untracked JSON columns, so it is not done here. CR-002 is deferred to the ownership guard EPMCDME-16778/16779 and documented in the MR as a known limitation. Original automated verdict: code-review-check.local.json (request-changes).",
+  "confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: Store state after first completed step",
+      "status": "partial",
+      "notes": "Production stream uses asynchronous checkpoint durability; a crash can precede the first completed-step commit."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: Replace checkpoint after each completed step",
+      "status": "partial",
+      "notes": "Production can advance before a preceding completed-step checkpoint has committed."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Five steps retain one latest checkpoint",
+      "status": "pass",
+      "notes": "Saver replaces the checkpoint list; the five-step scenario checks the final singleton."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Step-three failure retains step-two state",
+      "status": "pass",
+      "notes": "The failure scenario checks stored messages and context after step two."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Completed parallel super-step includes all branches",
+      "status": "pass",
+      "notes": "The successful parallel scenario checks both branch results."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Failed parallel super-step excludes partial sibling writes",
+      "status": "pass",
+      "notes": "Partial writes are discarded and the parallel failure scenario checks the prior checkpoint."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Sub-workflows use their own execution ID",
+      "status": "pass",
+      "notes": "The graph binds the execution ID and the child checkpoint scenario checks parent isolation."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: State above 1 MB round-trips whole",
+      "status": "pass",
+      "notes": "The saver serializes complete state and the large-payload scenario checks round-trip."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: Each put updates only checkpoints",
+      "status": "pass",
+      "notes": "The dedicated checkpoint writer updates only the checkpoint column."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: Abort and put preserve status and checkpoint",
+      "status": "pass",
+      "notes": "Recorded PostgreSQL tests exercise both commit orders and ordinary save/update."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: Pooled graph follows execution-specific saver policy",
+      "status": "pass",
+      "notes": "Policy mismatch recompiles rather than mutating the shared graph."
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: Resume after step two continues at step three",
+      "status": "pass",
+      "notes": "Resume scenarios assert step call counts from a committed checkpoint."
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: Resume after step-three failure uses step-two checkpoint",
+      "status": "pass",
+      "notes": "The failure and continuation scenario checks the committed checkpoint."
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: Flag-on interrupt_before retains pause behavior",
+      "status": "pass",
+      "notes": "The interrupt configuration is preserved and a PostgreSQL HTTP scenario covers the flag."
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: Interrupted execution's last output is editable and resumable",
+      "status": "pass",
+      "notes": "Valid last-output editing and resume are covered; the pre-existing earlier-state issue is deferred."
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: Non-interrupted output edit rejected before writes",
+      "status": "pass",
+      "notes": "The execution status guard precedes state, thought and checkpoint writes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: Flag-off pause edit and resume",
+      "status": "pass",
+      "notes": "Pause-based saver attachment and the flag-off edit/resume scenario remain."
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: Restart with flag off resumes at step three",
+      "status": "pass",
+      "notes": "A fresh-process scenario exercises the checkpoint made before restart."
+    },
+    {
+      "kind": "spec",
+      "item": "AC19: Resumed checkpointed execution keeps saving with flag off",
+      "status": "pass",
+      "notes": "Existing checkpoints retain saver attachment on resume."
+    },
+    {
+      "kind": "spec",
+      "item": "AC20: Flag-off checkpointless resume saver policy",
+      "status": "pass",
+      "notes": "The saver policy distinguishes checkpointless non-pause and pause-enabled workflows."
+    },
+    {
+      "kind": "spec",
+      "item": "AC21: Later workflow update_date reports may have changed",
+      "status": "pass",
+      "notes": "The definition signal compares the current and captured timestamps."
+    },
+    {
+      "kind": "spec",
+      "item": "AC22: Equal timestamps report not changed",
+      "status": "pass",
+      "notes": "Timestamp equality produces the approved result."
+    },
+    {
+      "kind": "spec",
+      "item": "AC23: Server-side graph timestamp; invalid metadata unknown",
+      "status": "pass",
+      "notes": "The saver overwrites metadata with the graph-loaded timestamp; invalid or missing values are unknown."
+    },
+    {
+      "kind": "spec",
+      "item": "AC24: Missing workflow or checkpoint is an error",
+      "status": "pass",
+      "notes": "Missing objects raise an error separate from the signal values."
+    },
+    {
+      "kind": "spec",
+      "item": "AC25: Definition signal does not block resume",
+      "status": "pass",
+      "notes": "The resume route does not consult the definition signal."
+    },
+    {
+      "kind": "spec",
+      "item": "AC26: Compare small and large recovery measurements",
+      "status": "pass",
+      "notes": "Local measurements exist; the later user instruction explicitly restricts measurement to local and forbids Jira writes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC27: One measured state exceeds 1 MB",
+      "status": "pass",
+      "notes": "The local report records a state exceeding 1 MB."
+    },
+    {
+      "kind": "spec",
+      "item": "AC28: Identify workflows, sizes and repeatable steps",
+      "status": "pass",
+      "notes": "The local report includes measurements and reproduction steps without a threshold."
+    },
+    {
+      "kind": "spec",
+      "item": "AC29: New flag-off non-pause run adds no checkpoint",
+      "status": "pass",
+      "notes": "The policy avoids the saver for this case."
+    },
+    {
+      "kind": "spec",
+      "item": "AC30: Missing feature component defaults off",
+      "status": "pass",
+      "notes": "The edition and feature seam defaults missing enablement to off."
+    },
+    {
+      "kind": "spec",
+      "item": "AC31: Open-source edition behaves as flag off",
+      "status": "pass",
+      "notes": "The policy gates new per-step persistence on enterprise edition."
+    },
+    {
+      "kind": "spec",
+      "item": "AC32: No partial writes, fencing, history, cleanup or pause changes",
+      "status": "pass",
+      "notes": "Partial writes remain a no-op; fencing is deferred by explicit decision."
+    },
+    {
+      "kind": "spec",
+      "item": "AC33: Other row writers preserve checkpoints",
+      "status": "pass",
+      "notes": "Ordinary execution writes exclude checkpoints; the dedicated writer persists them."
+    },
+    {
+      "kind": "spec",
+      "item": "AC34: Resume verifies execution and workflow association",
+      "status": "pass",
+      "notes": "The association guard runs before summary, history and scheduling."
+    },
+    {
+      "kind": "spec",
+      "item": "AC35: Edit validates workflow, execution, state and interrupted status",
+      "status": "pass",
+      "notes": "Association and execution-status checks precede edit writes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC36: Production flag off until single-owner guard",
+      "status": "pass",
+      "notes": "The stated deployment constraint and accepted IN_PROGRESS resume behavior are preserved."
+    },
+    {
+      "kind": "spec",
+      "item": "AC37: Signal reflects the definition loaded by the writing graph",
+      "status": "pass",
+      "notes": "The saver captures the compiled graph definition timestamp; equal timestamps are an accepted risk."
+    },
+    {
+      "kind": "spec",
+      "item": "Keep checkpoint payloads out of list and detail responses",
+      "status": "pass",
+      "notes": "Response-contract scenarios check omission of checkpoint data and metadata."
+    },
+    {
+      "kind": "spec",
+      "item": "Use existing latest-only store and full state without migrations",
+      "status": "pass",
+      "notes": "The existing checkpoint column is used without a new schema."
+    },
+    {
+      "kind": "spec",
+      "item": "Report missing checkpoint sizes and write times as not applicable",
+      "status": "pass",
+      "notes": "The local report uses N/A for absent observations."
+    },
+    {
+      "kind": "spec",
+      "item": "No definition-change resume block, lineage data or hash",
+      "status": "pass",
+      "notes": "The signal is informational and uses only the approved timestamp."
+    },
+    {
+      "kind": "spec",
+      "item": "Do not change checkpoint-write failure behavior or add size cap",
+      "status": "pass",
+      "notes": "Saver writes remain unbounded and propagate write failures."
+    },
+    {
+      "kind": "spec",
+      "item": "Never commit the pre-existing CLI config",
+      "status": "pass",
+      "notes": "The reviewed diff does not include the local CLI config."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All seven commit subjects follow the documented ticket-prefixed format."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "The documented requirement for explicit parameter and return types is unmet by new public workflow functions and multiple public measurement-script functions; other new public functions are typed."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Reviewed the changed workflow guards, checkpoint persistence, endpoint authorization, and disposable-database measurement safeguards against the documented security patterns; no new concrete violation was identified."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 199,
+      "title": "Avoid unconditional stale row updates",
+      "problem": "[blind, edge] WorkflowExecution.update constructs an UPDATE for every non-checkpoint column from its snapshot, including columns the caller did not modify. The prior merge-based implementation emitted dirty fields, whereas this UPDATE unconditionally writes them.",
+      "impact": "An independent status, history, output or active-child change committed before this UPDATE can be overwritten; for example, cost hydration can restore a stale status after an abort, causing the next abort check to miss it.",
+      "recommendation": "The requester explicitly waived this finding as a known limitation; document the accepted stale-update risk in MR notes and defer the status race to EPMCDME-16778/16779."
+    }
+  ],
+  "deferred": [],
+  "finding_status": [
+    {
+      "id": "CR-001",
+      "status": "resolved",
+      "notes": "Current measurement public interfaces and methods have explicit parameter and return annotations."
+    },
+    {
+      "id": "CR-002",
+      "status": "deferred",
+      "notes": "Pre-existing (merge-based update wrote the same stale fields). Deferred by requester to EPMCDME-16778/16779; known limitation in MR !4789."
+    },
+    {
+      "id": "CR-003",
+      "status": "resolved",
+      "notes": "Current guard and new WorkflowExecution persistence interfaces have the requested annotations."
+    },
+    {
+      "id": "CR-004",
+      "status": "resolved",
+      "notes": "Waived by requester: pause checkpoints already store these headers; header filtering is a precondition before enabling the flag in production (MR !4789 notes, run-order)."
+    },
+    {
+      "id": "CR-005",
+      "status": "resolved",
+      "notes": "Current production stream uses sync durability when recovery is enabled or a resume has checkpoints, including pause-only resume; new flag-off pause-only execution retains the default. Existing evidence logs report 105 passed with PostgreSQL and 90 passed, 15 skipped without PostgreSQL; no tests were rerun."
+    }
+  ]
+}

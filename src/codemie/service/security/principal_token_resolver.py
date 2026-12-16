@@ -66,6 +66,15 @@ def resolve_current_bearer_token(user: User | None = None) -> tuple[str | None, 
     return None, None
 
 
+def has_user_token(user: User | None = None) -> bool:
+    """Tell whether a token with principal type USER is available.
+
+    A client access token does not count: a run started by a user must not go on as the application.
+    """
+    _token, principal_type = resolve_current_bearer_token(user)
+    return principal_type == PrincipalType.USER
+
+
 def resolve_current_bearer_token_value(user: User | None = None) -> str | None:
     """Compatibility helper for callers that only need the token value."""
     token, _principal_type = resolve_current_bearer_token(user)

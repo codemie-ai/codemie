@@ -1,0 +1,84 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-16779",
+ "head": "4ebb58668410cbad3e3ba56461e30ff6f65a5ad9",
+ "runner": "poetry",
+ "started_at": "2026-11-13T11:10:00Z",
+ "completed_at": "2026-11-13T11:30:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "FAIL",
+   "command": "make gitleaks",
+   "exit_code": 2,
+   "notes": "1 leak, in gitignored local file docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff:85 (not in branch diff; dir scan reads ignored files)"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "FAIL",
+   "command": "TEST_LOCAL_PG_URL=... make test",
+   "exit_code": 2,
+   "duration_ms": 201000,
+   "notes": "62 failed, 33902 passed. 7 conversation_pagination [pdf] fail on origin/main too (re.error). 46 cli_analytics postgres + 9 checkpoint tests fail only in full parallel run (hook_events missing / shared PG); isolated with -n0 they pass on branch and base."
+  },
+  {
+   "id": "check-alembic",
+   "source": "hook",
+   "status": "FAIL",
+   "command": "poetry run python scripts/check_alembic_heads.py --merge-with origin/main",
+   "exit_code": 1,
+   "notes": "make check-alembic needs poetry run python (no bare python). Branch alone: 1 head OK. Merged with origin/main: 2 heads c7d2e9a4b1f6 (this stack, add_workflow_execution_recovery_generation) and c8d2f6a1b9e3 (main). CI runs it only for MRs targeting main."
+  },
+  {
+   "id": "coverage",
+   "source": "guide",
+   "status": "N/A",
+   "command": "make coverage",
+   "notes": "not requested"
+  },
+  {
+   "id": "sonar",
+   "source": "guide",
+   "status": "N/A",
+   "command": "make sonar-local",
+   "notes": "needs Sonar creds/network"
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "N/A",
+   "command": "make test-harness",
+   "notes": "not opening MR now"
+  }
+ ],
+ "failures": {
+  "gitleaks": "Finding: generic-api-key File: docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff Line 85 (leaks found: 1)",
+  "unit": "62 failed; see notes. Groups: test_conversation_pagination[pdf] x7 (also on main), cli_analytics/postgres x46 (UndefinedTableError hook_events, pass isolated), workflows/test_checkpoint_* x9 (pass isolated with -n0 on branch and base)",
+  "check-alembic": "expected exactly one head, found 2: c7d2e9a4b1f6; c8d2f6a1b9e3"
+ }
+}

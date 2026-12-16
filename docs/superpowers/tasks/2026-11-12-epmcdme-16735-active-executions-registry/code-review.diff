@@ -1,0 +1,1078 @@
+diff --git a/poetry.lock b/poetry.lock
+index 2d0c8cb791..a8a997031f 100644
+--- a/poetry.lock
++++ b/poetry.lock
+@@ -1700,7 +1700,7 @@ files = [
+ 
+ [[package]]
+ name = "codemie-enterprise"
+-version = "2.3.49"
++version = "2.3.50"
+ description = "CodeMie Enterprise Package - Closed-source enterprise features"
+ optional = true
+ python-versions = "^3.12"
+@@ -1729,8 +1729,8 @@ sqlalchemy = "^2.0.35"
+ [package.source]
+ type = "git"
+ url = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git"
+-reference = "EPMCDME-16729"
+-resolved_reference = "b381359fd0bd9acc6b63d3c3a52f66d3046e61cc"
++reference = "EPMCDME-16758"
++resolved_reference = "b8b714715a4a4cfd63d07202c4da81679d316df3"
+ 
+ [[package]]
+ name = "codemie-sdk-python"
+@@ -13122,4 +13122,4 @@ pdf-svg = ["cairosvg"]
+ [metadata]
+ lock-version = "2.1"
+ python-versions = ">=3.12,<3.14"
+-content-hash = "b08b7e7cf29c157a73d36a618da058caaf174da96147001312b867dffd6baa2c"
++content-hash = "0b149e329a8d0372d4eaa922255f5d0aa78381ed26e1c0f1aa04b781cf04be6b"
+diff --git a/pyproject.toml b/pyproject.toml
+index f43da88190..61c8daea33 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -54,7 +54,7 @@ nats-py = "2.10.0"
+ protobuf = ">=5.29.6,<6.0"
+ pathspec = "^0.12.1"
+ openhands_aci = "0.1.2"
+-codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16729", optional = true}
++codemie-enterprise = {git = "https://gitbud.epam.com/epm-cdme/codemie-enterprise.git", branch = "EPMCDME-16758", optional = true}
+ #codemie-enterprise = {path = "../codemie-enterprise", develop = true, optional = true}
+ # Security (EPMCDME-13446): pin >=2.8.4 to fix CVE-2026-49476, CVE-2026-49477 (HIGH, transitive via beautifulsoup4)
+ soupsieve = ">=2.8.4"
+diff --git a/src/codemie/configs/config.py b/src/codemie/configs/config.py
+index 393bba236c..006fd9b555 100644
+--- a/src/codemie/configs/config.py
++++ b/src/codemie/configs/config.py
+@@ -611,6 +611,8 @@ class Config(BaseSettings):
+     WORKFLOW_RECOVERY_LEASE_STALE_AFTER_SECONDS: LenientInt = 90
+     WORKFLOW_RECOVERY_PROGRESS_WRITE_INTERVAL_SECONDS: LenientInt = 10
+     WORKFLOW_RECOVERY_MAX_LAUNCHES_PER_PASS: LenientInt = 5
++    # Counts every root workflow run of the process: user runs and each evaluation item. A pod at or above
++    # the limit claims no recovery work; recovery waits until some pod drops below it.
+     WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD: LenientInt = 5
+     WORKFLOW_RECOVERY_JITTER: LenientFloat = 0.25
+     WORKFLOW_RECOVERY_MASS_ORPHAN_THRESHOLD: LenientFloat = 0.5
+diff --git a/src/codemie/enterprise/workflow_recovery_service/bridge.py b/src/codemie/enterprise/workflow_recovery_service/bridge.py
+index a3d18cfbe4..463ba2ea7e 100644
+--- a/src/codemie/enterprise/workflow_recovery_service/bridge.py
++++ b/src/codemie/enterprise/workflow_recovery_service/bridge.py
+@@ -29,6 +29,7 @@ from codemie.enterprise import workflow_recovery as workflow_recovery_flag
+ from codemie.enterprise.workflow_recovery_service.port import BackendRecoveryPort
+ from codemie.enterprise.workflow_recovery_service.redis_url import build_redis_url
+ from codemie.enterprise.workflow_recovery_service.validation import validate_settings
++from codemie.workflows.execution_registry import execution_registry
+ 
+ if TYPE_CHECKING:
+     from fastapi import FastAPI
+@@ -138,11 +139,22 @@ async def stop_workflow_recovery(service: WorkflowRecoveryService | None) -> Non
+         logger.error(f"Error stopping workflow recovery service ({type(e).__name__})")
+ 
+ 
++def enable_execution_registry(enabled: bool) -> None:
++    """Turn run counting on or off for this process; warn when the per-pod limit is counted per worker process."""
++    execution_registry.set_enabled(enabled)
++    if enabled and config.WORKERS > 1:
++        logger.warning(
++            "Workflow recovery: WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD is counted per process, "
++            "and WORKERS runs more than one process in this pod"
++        )
++
++
+ async def attach_workflow_recovery(app: FastAPI) -> None:
+     """Read the recovery flag once and start the service. A flag change needs a restart."""
+-    app.state.workflow_recovery_service = await start_workflow_recovery(
+-        workflow_recovery_flag.is_workflow_recovery_enabled()
+-    )
++    flag_enabled = workflow_recovery_flag.is_workflow_recovery_enabled()
++    # Before the start: a failed start must leave run counting on.
++    enable_execution_registry(flag_enabled)
++    app.state.workflow_recovery_service = await start_workflow_recovery(flag_enabled)
+ 
+ 
+ async def detach_workflow_recovery(app: FastAPI) -> None:
+diff --git a/src/codemie/enterprise/workflow_recovery_service/port.py b/src/codemie/enterprise/workflow_recovery_service/port.py
+index d681bb3073..3cc424e7e4 100644
+--- a/src/codemie/enterprise/workflow_recovery_service/port.py
++++ b/src/codemie/enterprise/workflow_recovery_service/port.py
+@@ -12,13 +12,19 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-"""Minimal backend port of the workflow recovery service. Only pod_id is real in this ticket."""
++"""Minimal backend port of the workflow recovery service.
++
++pod_id, has_local_capacity and is_execution_live are real; the other members raise until later stories.
++"""
+ 
+ from __future__ import annotations
+ 
+ import os
+ import socket
+ 
++from codemie.configs import config
++from codemie.workflows.execution_registry import execution_registry
++
+ 
+ class WorkflowRecoveryNotImplementedError(NotImplementedError):
+     """A port member that a later recovery story implements."""
+@@ -35,7 +41,12 @@ class BackendRecoveryPort:
+         return os.environ.get("POD_NAME") or socket.gethostname()
+ 
+     def has_local_capacity(self) -> bool:
+-        raise self._not_implemented("has_local_capacity")
++        """True while this process runs fewer root workflow runs than the per-pod limit (read per call)."""
++        return execution_registry.has_capacity(config.WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD)
++
++    def is_execution_live(self, execution_id: str) -> bool:
++        """True while a run of the execution is active in this process. Memory only; never raises."""
++        return bool(execution_registry.is_live(execution_id))
+ 
+     def is_draining(self) -> bool:
+         raise self._not_implemented("is_draining")
+diff --git a/src/codemie/workflows/execution_registry.py b/src/codemie/workflows/execution_registry.py
+new file mode 100644
+index 0000000000..b79ff883e4
+--- /dev/null
++++ b/src/codemie/workflows/execution_registry.py
+@@ -0,0 +1,126 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""In-memory, per-process registry of the root workflow runs of this process.
++
++The workflow engine counts each root run; the workflow recovery port reads the count and the live ids.
++Memory only: no I/O, no expiry. Nested runs (sub-workflow children) are not counted.
++"""
++
++from __future__ import annotations
++
++import threading
++from contextlib import contextmanager
++from contextvars import ContextVar
++from dataclasses import dataclass
++from typing import Iterator
++
++
++@dataclass(eq=False)
++class RunHandle:
++    """One counted root run. Compared by identity, so two runs of one id are two entries."""
++
++    execution_id: str
++
++
++@dataclass(eq=False)
++class Reservation:
++    """A capacity slot held for an execution id before its run starts. Compared by identity."""
++
++    execution_id: str
++
++
++# Set while a root run is active in this context; a nested run sees it and is not counted.
++_current_run: ContextVar[RunHandle | None] = ContextVar("codemie_current_workflow_run", default=None)
++
++
++class ExecutionRegistry:
++    """Counts root workflow runs and pending reservations of this process."""
++
++    def __init__(self) -> None:
++        self._lock = threading.Lock()
++        self._enabled = False
++        self._runs: dict[RunHandle, str] = {}
++        self._pending: dict[str, Reservation] = {}
++
++    def set_enabled(self, enabled: bool) -> None:
++        self._enabled = enabled
++
++    @property
++    def enabled(self) -> bool:
++        return self._enabled
++
++    @contextmanager
++    def run(self, execution_id: str) -> Iterator[None]:
++        """Count one root run for its whole body. No-op when disabled or nested in another run."""
++        if not self._enabled or _current_run.get() is not None:
++            yield
++            return
++
++        handle = RunHandle(execution_id)
++        with self._lock:
++            # A pending reservation for this id becomes the run's entry: the count does not change.
++            self._pending.pop(execution_id, None)
++            self._runs[handle] = execution_id
++        token = _current_run.set(handle)
++        try:
++            yield
++        finally:
++            # Two separate steps, so that one failure cannot skip the other.
++            try:
++                with self._lock:
++                    self._runs.pop(handle, None)
++            finally:
++                _current_run.reset(token)
++
++    def _has_room(self, limit: int) -> bool:
++        """Caller holds the lock."""
++        return len(self._runs) + len(self._pending) < limit
++
++    def reserve(self, execution_id: str, limit: int) -> Reservation | None:
++        """Hold one slot for a run that starts later. Return None when the count is at the limit
++        or the id already has a pending reservation.
++
++        The caller must call ``release`` in a ``finally``: a reservation never expires.
++        Works whether or not run counting is enabled.
++        """
++        with self._lock:
++            if execution_id in self._pending or not self._has_room(limit):
++                return None
++            reservation = Reservation(execution_id)
++            self._pending[execution_id] = reservation
++            return reservation
++
++    def release(self, reservation: Reservation) -> None:
++        """Drop a reservation. Idempotent; a no-op once a run converted it or for another object."""
++        with self._lock:
++            if self._pending.get(reservation.execution_id) is reservation:
++                del self._pending[reservation.execution_id]
++
++    def count(self) -> int:
++        with self._lock:
++            return len(self._runs) + len(self._pending)
++
++    def is_live(self, execution_id: str) -> bool:
++        """True while at least one run of the id is active. A reservation alone is not live."""
++        with self._lock:
++            return execution_id in self._runs.values()
++
++    def has_capacity(self, limit: int) -> bool:
++        """True when the count is strictly below the limit."""
++        with self._lock:
++            return self._has_room(limit)
++
++
++execution_registry = ExecutionRegistry()
+diff --git a/src/codemie/workflows/workflow.py b/src/codemie/workflows/workflow.py
+index a9051da411..efcb2eccb0 100644
+--- a/src/codemie/workflows/workflow.py
++++ b/src/codemie/workflows/workflow.py
+@@ -86,6 +86,7 @@ from codemie.workflows.constants import (
+     WorkflowErrorType,
+ )
+ from codemie.workflows.checkpoint_saver import CheckpointSaver
++from codemie.workflows.execution_registry import execution_registry
+ from codemie.workflows.models import AgentMessages
+ from codemie.workflows.nodes import BaseNode, AgentNode, ToolNode, ResultFinalizerNode, SummarizeConversationCommandNode
+ from codemie.workflows.nodes.node_slot import NodeSlot
+@@ -971,95 +972,100 @@ class WorkflowExecutor:
+         Args:
+             enable_verbose_consumer: Whether to start ThoughtConsumer for database persistence
+         """
+-        # Set user context for LLM budget tracking in this workflow execution thread
+-        # This must be set here since background tasks don't inherit context from the request handler
+-        from codemie.rest_api.security.user_context import set_current_user
+-
+-        # Bind the executing user into the request-scoped ContextVar for this background thread, so
+-        # per-user, membership-scoped credential resolution (per-user MCP mapping access checks) can
+-        # run. Set UNCONDITIONALLY (even to None) to overwrite any stale user left on a reused pool
+-        # thread; the matching reset in the finally below clears it after this execution. Fail closed:
+-        # None means get_current_user() is None and resolution surfaces nothing.
+-        set_current_user(self.user)
+-
+-        # Same reasoning for the workflow being executed: the settings-handler chain resolves
+-        # integrations far from this plumbing, and reads the scope from here. Set unconditionally
+-        # so a reused pool thread cannot carry a previous execution's workflow into this one.
+-        from codemie.rest_api.security.workflow_context import set_current_workflow_id
+-
+-        set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
+-
+-        if self.user:
+-            from codemie.configs.logger import set_logging_info
+-
+-            username = self.user.username or self.user.id
+-            set_logging_info(
+-                uuid=self.execution_id, user_id=self.user.id, conversation_id=self.execution_id, username=username
+-            )
++        # Count this root run for the whole method, so every way out (set-up error included)
++        # removes it. A nested run (sub-workflow child) is not counted.
++        with execution_registry.run(self.execution_id):
++            # Set user context for LLM budget tracking in this workflow execution thread
++            # This must be set here since background tasks don't inherit context from the request handler
++            from codemie.rest_api.security.user_context import set_current_user
++
++            # Bind the executing user into the request-scoped ContextVar for this background thread, so
++            # per-user, membership-scoped credential resolution (per-user MCP mapping access checks) can
++            # run. Set UNCONDITIONALLY (even to None) to overwrite any stale user left on a reused pool
++            # thread; the matching reset in the finally below clears it after this execution. Fail closed:
++            # None means get_current_user() is None and resolution surfaces nothing.
++            set_current_user(self.user)
++
++            # Same reasoning for the workflow being executed: the settings-handler chain resolves
++            # integrations far from this plumbing, and reads the scope from here. Set unconditionally
++            # so a reused pool thread cannot carry a previous execution's workflow into this one.
++            from codemie.rest_api.security.workflow_context import set_current_workflow_id
++
++            set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
++
++            if self.user:
++                from codemie.configs.logger import set_logging_info
++
++                username = self.user.username or self.user.id
++                set_logging_info(
++                    uuid=self.execution_id, user_id=self.user.id, conversation_id=self.execution_id, username=username
++                )
+ 
+-            # # Set LiteLLM context with user's credentials for workflow execution
+-            # # This ensures all LLM invocations in workflow nodes use the user's LiteLLM key
+-            from codemie.service.llm_service.utils import set_llm_context
++                # # Set LiteLLM context with user's credentials for workflow execution
++                # # This ensures all LLM invocations in workflow nodes use the user's LiteLLM key
++                from codemie.service.llm_service.utils import set_llm_context
+ 
+-            set_llm_context(self.workflow_config, None, self.user)
++                set_llm_context(self.workflow_config, None, self.user)
+ 
+-            logger.debug(
+-                f"Set user context for workflow execution: username={username}, "
+-                f"execution_id={self.execution_id}, project={self.workflow_config.project}"
+-            )
++                logger.debug(
++                    f"Set user context for workflow execution: username={username}, "
++                    f"execution_id={self.execution_id}, project={self.workflow_config.project}"
++                )
+ 
+-        # Every model this run builds is created on this thread, so the origin belongs here too.
+-        # Unlike set_current_workflow_id above, which overwrites and is cleared to None, the origin
+-        # is restored from a token: a sub-workflow re-enters this method on the parent's thread, and
+-        # clearing on the way out would leave the rest of the parent's run with no origin at all.
+-        origin_token = publish_origin(TrafficOrigin.WORKFLOW)
+-
+-        # propagated_span() attaches the OTel context captured in __init__ (HTTP handler thread)
+-        # so that workflow.execute and the ThoughtConsumer thread (which does DB writes) both
+-        # become children of the HTTP request span even though this method runs in a background
+-        # thread that does not inherit contextvars.
+-        # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
+-        # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
+-        try:
+-            with propagated_span(
+-                self._otel_context,
+-                "workflow.execute",
+-                {
+-                    "codemie.workflow_name": self.workflow_config.name or "",
+-                    "codemie.workflow_id": str(self.workflow_config.id) if self.workflow_config.id else "",
+-                    "codemie.execution_id": self.execution_id or "",
+-                    "codemie.user_id": str(self.user.id) if self.user else "",
+-                },
+-            ):
+-                consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
+-                graph_config = self._build_graph_config()
+-                chunks_collector = []
+-                workflow_succeeded = False
+-                try:
+-                    self._run_workflow_execution(graph_config, chunks_collector)
+-                    workflow_succeeded = True
+-                except InterruptedException as e:
+-                    self._handle_interrupt(str(e.message), e.interrupted_state, chunks_collector, e.checkpoint_state)
+-                except Exception as e:
+-                    record_exception_on_span(e)
+-                    self._handle_task_exception(e, chunks_collector)
+-                finally:
+-                    self.thought_queue.close()
+-                    self._drain_thought_consumer(consumer_future)
+-                    if workflow_succeeded:
+-                        self.workflow_execution_service.finish()
+-                    if self.delete_on_completion:
+-                        self._auto_delete_execution()
+-                    # Clear trace context to prevent memory leaks
+-                    get_observability_provider().clear_workflow_trace_context(self.execution_id)
+-                    VirtualAssistantService.delete_by_execution_id(self.execution_id)
+-        finally:
+-            # Reset the ContextVars so a reused pool thread never carries this execution's user
+-            # or workflow into the next run (which may run for a different or no user, and
+-            # outside a workflow entirely).
+-            set_current_user(None)
+-            set_current_workflow_id(None)
+-            reset_origin(origin_token)
++            # Every model this run builds is created on this thread, so the origin belongs here too.
++            # Unlike set_current_workflow_id above, which overwrites and is cleared to None, the origin
++            # is restored from a token: a sub-workflow re-enters this method on the parent's thread, and
++            # clearing on the way out would leave the rest of the parent's run with no origin at all.
++            origin_token = publish_origin(TrafficOrigin.WORKFLOW)
++
++            # propagated_span() attaches the OTel context captured in __init__ (HTTP handler thread)
++            # so that workflow.execute and the ThoughtConsumer thread (which does DB writes) both
++            # become children of the HTTP request span even though this method runs in a background
++            # thread that does not inherit contextvars.
++            # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
++            # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
++            try:
++                with propagated_span(
++                    self._otel_context,
++                    "workflow.execute",
++                    {
++                        "codemie.workflow_name": self.workflow_config.name or "",
++                        "codemie.workflow_id": str(self.workflow_config.id) if self.workflow_config.id else "",
++                        "codemie.execution_id": self.execution_id or "",
++                        "codemie.user_id": str(self.user.id) if self.user else "",
++                    },
++                ):
++                    consumer_future = self._start_thought_consumer_if_enabled(enable_verbose_consumer)
++                    graph_config = self._build_graph_config()
++                    chunks_collector = []
++                    workflow_succeeded = False
++                    try:
++                        self._run_workflow_execution(graph_config, chunks_collector)
++                        workflow_succeeded = True
++                    except InterruptedException as e:
++                        self._handle_interrupt(
++                            str(e.message), e.interrupted_state, chunks_collector, e.checkpoint_state
++                        )
++                    except Exception as e:
++                        record_exception_on_span(e)
++                        self._handle_task_exception(e, chunks_collector)
++                    finally:
++                        self.thought_queue.close()
++                        self._drain_thought_consumer(consumer_future)
++                        if workflow_succeeded:
++                            self.workflow_execution_service.finish()
++                        if self.delete_on_completion:
++                            self._auto_delete_execution()
++                        # Clear trace context to prevent memory leaks
++                        get_observability_provider().clear_workflow_trace_context(self.execution_id)
++                        VirtualAssistantService.delete_by_execution_id(self.execution_id)
++            finally:
++                # Reset the ContextVars so a reused pool thread never carries this execution's user
++                # or workflow into the next run (which may run for a different or no user, and
++                # outside a workflow entirely).
++                set_current_user(None)
++                set_current_workflow_id(None)
++                reset_origin(origin_token)
+ 
+     def _start_thought_consumer_if_enabled(self, enable_verbose_consumer: bool):
+         """Start ThoughtConsumer for database persistence if enabled."""
+diff --git a/tests/codemie/workflows/test_execution_registry.py b/tests/codemie/workflows/test_execution_registry.py
+new file mode 100644
+index 0000000000..2b94f7668f
+--- /dev/null
++++ b/tests/codemie/workflows/test_execution_registry.py
+@@ -0,0 +1,241 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import threading
++
++import pytest
++
++from codemie.workflows.execution_registry import ExecutionRegistry, Reservation, execution_registry
++
++
++@pytest.fixture
++def registry():
++    reg = ExecutionRegistry()
++    reg.set_enabled(True)
++    return reg
++
++
++def _hold_runs(registry, ids):
++    """Start one thread per id that stays inside run() until released."""
++    entered = threading.Barrier(len(ids) + 1)
++    leave = threading.Event()
++
++    def worker(execution_id):
++        with registry.run(execution_id):
++            entered.wait()
++            leave.wait(5)
++
++    threads = [threading.Thread(target=worker, args=(i,)) for i in ids]
++    for t in threads:
++        t.start()
++    entered.wait(5)
++    return leave, threads
++
++
++def _stop(leave, threads):
++    leave.set()
++    for t in threads:
++        t.join(5)
++
++
++def test_module_singleton_disabled_by_default():
++    assert isinstance(execution_registry, ExecutionRegistry)
++    assert ExecutionRegistry().enabled is False
++
++
++def test_run_counts_and_is_live(registry):
++    with registry.run("e1"):
++        assert registry.count() == 1
++        assert registry.is_live("e1")
++    assert registry.count() == 0
++    assert not registry.is_live("e1")
++    assert not registry.is_live("unknown")
++
++
++def test_disabled_run_is_noop():
++    reg = ExecutionRegistry()
++    with reg.run("e1"):
++        assert reg.count() == 0
++        assert not reg.is_live("e1")
++
++
++def test_nested_run_not_counted(registry):
++    with registry.run("p"):
++        with registry.run("c"):
++            assert registry.count() == 1
++            assert not registry.is_live("c")
++            assert registry.is_live("p")
++        assert registry.is_live("p")
++    assert registry.count() == 0
++
++
++def test_duplicate_id_counts_twice(registry):
++    entered = threading.Barrier(3)
++    first_leave = threading.Event()
++    second_leave = threading.Event()
++    first_done = threading.Event()
++
++    def worker(leave, done=None):
++        with registry.run("e1"):
++            entered.wait()
++            leave.wait(5)
++        if done:
++            done.set()
++
++    t1 = threading.Thread(target=worker, args=(first_leave, first_done))
++    t2 = threading.Thread(target=worker, args=(second_leave,))
++    t1.start()
++    t2.start()
++    entered.wait(5)
++    assert registry.count() == 2
++
++    first_leave.set()
++    first_done.wait(5)
++    assert registry.count() == 1
++    assert registry.is_live("e1")
++
++    second_leave.set()
++    t1.join(5)
++    t2.join(5)
++    assert registry.count() == 0
++    assert not registry.is_live("e1")
++
++
++def test_exit_on_exception_removes_entry_and_marker(registry):
++    with pytest.raises(RuntimeError):
++        with registry.run("e1"):
++            raise RuntimeError("boom")
++    assert registry.count() == 0
++    with registry.run("e2"):
++        assert registry.count() == 1
++        assert registry.is_live("e2")
++
++
++def test_concurrent_50_runs(registry):
++    start = threading.Barrier(51)
++    stop_sampling = threading.Event()
++    samples = []
++
++    def worker(i):
++        start.wait()
++        with registry.run(f"e{i}"):
++            pass
++
++    def sampler():
++        while not stop_sampling.is_set():
++            samples.append(registry.count())
++
++    sampling = threading.Thread(target=sampler)
++    sampling.start()
++    workers = [threading.Thread(target=worker, args=(i,)) for i in range(50)]
++    for t in workers:
++        t.start()
++    start.wait(5)
++    for t in workers:
++        t.join(5)
++    stop_sampling.set()
++    sampling.join(5)
++
++    assert samples
++    assert all(0 <= s <= 50 for s in samples)
++    assert registry.count() == 0
++
++
++def test_has_capacity_strict(registry):
++    leave, threads = _hold_runs(registry, [f"e{i}" for i in range(4)])
++    try:
++        assert registry.count() == 4
++        assert registry.has_capacity(5)
++    finally:
++        _stop(leave, threads)
++
++    leave, threads = _hold_runs(registry, [f"e{i}" for i in range(5)])
++    try:
++        assert registry.count() == 5
++        assert not registry.has_capacity(5)
++    finally:
++        _stop(leave, threads)
++
++
++def test_reserve_counts_converts_releases(registry):
++    r = registry.reserve("x", 5)
++    assert r is not None
++    assert registry.count() == 1
++    assert not registry.is_live("x")
++
++    with registry.run("x"):
++        assert registry.count() == 1
++        assert registry.is_live("x")
++        registry.release(r)
++        assert registry.count() == 1
++        assert registry.is_live("x")
++    assert registry.count() == 0
++
++    r2 = registry.reserve("y", 5)
++    assert registry.count() == 1
++    registry.release(r2)
++    assert registry.count() == 0
++    registry.release(r2)
++    assert registry.count() == 0
++
++
++def test_reserve_works_when_disabled():
++    reg = ExecutionRegistry()
++    r = reg.reserve("x", 5)
++    assert r is not None
++    assert reg.count() == 1
++    reg.release(r)
++    assert reg.count() == 0
++
++
++def test_reserve_refused_at_limit_and_duplicate(registry):
++    leave, threads = _hold_runs(registry, [f"e{i}" for i in range(5)])
++    try:
++        assert registry.reserve("x", 5) is None
++    finally:
++        _stop(leave, threads)
++
++    first = registry.reserve("x", 5)
++    assert first is not None
++    assert registry.reserve("x", 5) is None
++
++    registry.release(Reservation("x"))
++    assert registry.count() == 1
++    registry.release(first)
++    assert registry.count() == 0
++
++
++def test_reserve_race_one_winner(registry):
++    leave, threads = _hold_runs(registry, [f"e{i}" for i in range(4)])
++    try:
++        barrier = threading.Barrier(2)
++        results = {}
++
++        def reserver(execution_id):
++            barrier.wait()
++            results[execution_id] = registry.reserve(execution_id, 5)
++
++        racers = [threading.Thread(target=reserver, args=(i,)) for i in ("a", "b")]
++        for t in racers:
++            t.start()
++        for t in racers:
++            t.join(5)
++
++        winners = [r for r in results.values() if r is not None]
++        assert len(winners) == 1
++        assert registry.count() == 5
++        registry.release(winners[0])
++    finally:
++        _stop(leave, threads)
++    assert registry.count() == 0
+diff --git a/tests/codemie/workflows/test_execution_registry_run_method.py b/tests/codemie/workflows/test_execution_registry_run_method.py
+new file mode 100644
+index 0000000000..869fd9172c
+--- /dev/null
++++ b/tests/codemie/workflows/test_execution_registry_run_method.py
+@@ -0,0 +1,189 @@
++# Copyright 2026 EPAM Systems, Inc. (“EPAM”)
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""WorkflowExecutor._execute_workflow_stream counts each root run in the execution registry."""
++
++from contextlib import ExitStack
++from unittest.mock import Mock, patch
++
++import pytest
++
++from codemie.core.exceptions import InterruptedException
++from codemie.core.workflow_models import WorkflowConfig
++from codemie.rest_api.routers.utils import _serve_workflow_stream
++from codemie.workflows.execution_registry import execution_registry
++from codemie.workflows.workflow import WorkflowExecutor
++
++EXECUTION_ID = "exec_registry_1"
++CHILD_EXECUTION_ID = "exec_registry_child"
++
++
++@pytest.fixture(autouse=True)
++def enabled_registry():
++    previous = execution_registry.enabled
++    execution_registry.set_enabled(True)
++    yield execution_registry
++    execution_registry.set_enabled(previous)
++
++
++@pytest.fixture
++def mock_user():
++    user = Mock()
++    user.id = "user_123"
++    user.username = "test_user"
++    return user
++
++
++def _config():
++    config = Mock(spec=WorkflowConfig)
++    config.id = "wf_registry_001"
++    config.name = "Registry Workflow"
++    config.project = "test_project"
++    config.states = []
++    config.assistants = []
++    config.tools = []
++    config.enable_summarization_node = False
++    config.is_global = False
++    return config
++
++
++def _make_executor(user, execution_id=EXECUTION_ID):
++    queue = Mock()
++    queue.set_context = Mock()
++    with patch('codemie.workflows.workflow.WorkflowExecutionService'):
++        return WorkflowExecutor(
++            workflow_config=_config(),
++            user_input="test",
++            user=user,
++            thought_queue=queue,
++            execution_id=execution_id,
++        )
++
++
++@pytest.fixture
++def run_patches():
++    """Patch everything around the graph run; yield the mock of _run_workflow_execution (autospec: gets self)."""
++    with ExitStack() as stack:
++        stack.enter_context(patch('codemie.workflows.workflow.get_observability_provider'))
++        stack.enter_context(patch('codemie.workflows.workflow.VirtualAssistantService'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_auto_delete_execution'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_build_graph_config'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_start_thought_consumer_if_enabled'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_drain_thought_consumer'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_handle_interrupt'))
++        stack.enter_context(patch.object(WorkflowExecutor, '_handle_task_exception'))
++        yield stack.enter_context(patch.object(WorkflowExecutor, '_run_workflow_execution', autospec=True))
++
++
++def _record_mid_run(run_mock):
++    seen = {}
++
++    def record(self, *args, **kwargs):
++        seen["count"] = execution_registry.count()
++        seen["live"] = execution_registry.is_live(self.execution_id)
++
++    run_mock.side_effect = record
++    return seen
++
++
++def test_stream_counts_run(run_patches, mock_user):
++    seen = _record_mid_run(run_patches)
++
++    _make_executor(mock_user).stream()
++
++    assert seen == {"count": 1, "live": True}
++    assert execution_registry.count() == 0
++    assert not execution_registry.is_live(EXECUTION_ID)
++
++
++def test_stream_to_client_counts_run(run_patches, mock_user):
++    seen = _record_mid_run(run_patches)
++
++    _make_executor(mock_user).stream_to_client()
++
++    assert seen == {"count": 1, "live": True}
++    assert execution_registry.count() == 0
++
++
++@pytest.mark.parametrize(
++    "error",
++    [Exception("boom"), InterruptedException("stop", "state", None)],
++    ids=["exception", "interrupt"],
++)
++def test_entry_removed_on_error_and_interrupt(run_patches, mock_user, error):
++    seen = {}
++
++    def fail(self, *args, **kwargs):
++        seen["count"] = execution_registry.count()
++        raise error
++
++    run_patches.side_effect = fail
++
++    _make_executor(mock_user).stream()
++
++    assert seen["count"] == 1
++    assert execution_registry.count() == 0
++
++
++def test_setup_failure_releases_and_thread_reusable(run_patches, mock_user):
++    executor = _make_executor(mock_user)
++    with patch('codemie.rest_api.security.user_context.set_current_user', side_effect=RuntimeError("setup")):
++        with pytest.raises(RuntimeError):
++            executor.stream()
++    assert execution_registry.count() == 0
++
++    seen = _record_mid_run(run_patches)
++    _make_executor(mock_user).stream()
++
++    assert seen == {"count": 1, "live": True}
++    assert execution_registry.count() == 0
++
++
++def test_sub_workflow_child_not_counted(run_patches, mock_user):
++    child = _make_executor(mock_user, execution_id=CHILD_EXECUTION_ID)
++    seen = {}
++
++    def run(self, *args, **kwargs):
++        if self.execution_id == EXECUTION_ID:
++            child.stream()
++        else:
++            seen["count"] = execution_registry.count()
++            seen["child_live"] = execution_registry.is_live(CHILD_EXECUTION_ID)
++            seen["parent_live"] = execution_registry.is_live(EXECUTION_ID)
++
++    run_patches.side_effect = run
++
++    _make_executor(mock_user).stream()
++
++    assert seen == {"count": 1, "child_live": False, "parent_live": True}
++    assert execution_registry.count() == 0
++
++
++def test_flag_off_no_entry(run_patches, mock_user):
++    execution_registry.set_enabled(False)
++    seen = _record_mid_run(run_patches)
++
++    _make_executor(mock_user).stream()
++
++    assert seen == {"count": 0, "live": False}
++
++
++def test_unread_streaming_response_no_entry(mock_user):
++    workflow = Mock()
++
++    body = _serve_workflow_stream(workflow, Mock(), EXECUTION_ID)
++
++    assert body is not None
++    assert execution_registry.count() == 0
++    workflow.stream_to_client.assert_not_called()
+diff --git a/tests/enterprise/workflow_recovery_service/test_bridge.py b/tests/enterprise/workflow_recovery_service/test_bridge.py
+index c464e43f05..b1e068818b 100644
+--- a/tests/enterprise/workflow_recovery_service/test_bridge.py
++++ b/tests/enterprise/workflow_recovery_service/test_bridge.py
+@@ -20,6 +20,7 @@ import pytest
+ from codemie.configs.config import Config
+ from codemie.enterprise import loader
+ from codemie.enterprise.workflow_recovery_service import bridge
++from codemie.workflows.execution_registry import execution_registry
+ from codemie.enterprise.workflow_recovery_service.port import BackendRecoveryPort
+ 
+ pytestmark = pytest.mark.asyncio
+@@ -45,6 +46,10 @@ class _FakeService:
+ @pytest.fixture(autouse=True)
+ def _reset():
+     _FakeService.instances = []
++    previous = execution_registry.enabled
++    execution_registry.set_enabled(False)
++    yield
++    execution_registry.set_enabled(previous)
+ 
+ 
+ class _Logs:
+@@ -232,3 +237,52 @@ async def test_detach_stops_stored_service(monkeypatch) -> None:
+     monkeypatch.setattr(bridge, "stop_workflow_recovery", stop)
+     await bridge.detach_workflow_recovery(app)
+     stop.assert_awaited_once_with(app.state.workflow_recovery_service)
++
++
++def _workers_warnings(logs) -> list:
++    return [c for c in logs._mock.warning.call_args_list if "WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD" in str(c)]
++
++
++async def test_attach_enables_registry_even_if_start_fails(monkeypatch, logs) -> None:
++    _install(monkeypatch)
++    app = MagicMock()
++
++    async def failing_start(flag_enabled):
++        bridge._off("start failed (RuntimeError)")
++        return None
++
++    monkeypatch.setattr(bridge.workflow_recovery_flag, "is_workflow_recovery_enabled", MagicMock(return_value=True))
++    monkeypatch.setattr(bridge, "start_workflow_recovery", failing_start)
++    await bridge.attach_workflow_recovery(app)
++    assert app.state.workflow_recovery_service is None
++    assert execution_registry.enabled is True
++
++
++async def test_attach_flag_off_leaves_registry_disabled(monkeypatch, logs) -> None:
++    _install(monkeypatch, WORKERS=2)
++    app = MagicMock()
++    start = AsyncMock(return_value=None)
++    monkeypatch.setattr(bridge.workflow_recovery_flag, "is_workflow_recovery_enabled", MagicMock(return_value=False))
++    monkeypatch.setattr(bridge, "start_workflow_recovery", start)
++    await bridge.attach_workflow_recovery(app)
++    start.assert_awaited_once_with(False)
++    assert execution_registry.enabled is False
++    assert logs._mock.method_calls == []
++
++
++async def test_workers_warning_once(monkeypatch, logs) -> None:
++    _install(monkeypatch, WORKERS=2)
++    bridge.enable_execution_registry(True)
++    assert execution_registry.enabled is True
++    warnings = _workers_warnings(logs)
++    assert len(warnings) == 1
++    assert "per process" in str(warnings[0])
++    assert "2" not in str(warnings[0])
++
++
++@pytest.mark.parametrize(("workers", "enabled"), [(1, True), (2, False)])
++async def test_no_warning_single_worker_or_flag_off(monkeypatch, logs, workers, enabled) -> None:
++    _install(monkeypatch, WORKERS=workers)
++    bridge.enable_execution_registry(enabled)
++    assert execution_registry.enabled is enabled
++    assert logs._mock.method_calls == []
+diff --git a/tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py b/tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py
+index 196be562fc..9524b46936 100644
+--- a/tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py
++++ b/tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py
+@@ -224,7 +224,9 @@ async def test_pod_id_falls_back_to_hostname(monkeypatch, fake_redis, services)
+ async def test_redis_url_override_used(monkeypatch, fake_redis, services) -> None:
+     make_config(monkeypatch, WORKFLOW_RECOVERY_REDIS_URL="redis://override.local:6380/3", REDIS_HOST="other.local")
+     assert await start(True, services) is not None
+-    assert fake_redis.urls == ["redis://override.local:6380/3"]
++    # Heartbeat writer and lease record store each open a client; both use the bridge's URL.
++    assert fake_redis.urls
++    assert set(fake_redis.urls) == {"redis://override.local:6380/3"}
+ 
+ 
+ async def test_redis_fallback_settings_used(monkeypatch, fake_redis, services) -> None:
+@@ -232,7 +234,8 @@ async def test_redis_fallback_settings_used(monkeypatch, fake_redis, services) -
+ 
+     cfg = make_config(monkeypatch, REDIS_HOST="fallback.local", REDIS_PORT="6390", REDIS_PASSWORD="pw")
+     assert await start(True, services) is not None
+-    assert fake_redis.urls == [build_redis_url(cfg)]
++    assert fake_redis.urls
++    assert set(fake_redis.urls) == {build_redis_url(cfg)}
+     assert fake_redis.urls[0].startswith("redis://:pw@fallback.local:6390")
+ 
+ 
+@@ -283,7 +286,7 @@ async def test_package_present_twin_writes(monkeypatch, fake_redis, services) ->
+     make_config(monkeypatch)
+     assert loader.HAS_WORKFLOW_RECOVERY is True
+     assert await start(True, services) is not None
+-    assert len(fake_redis.urls) == 1
++    assert fake_redis.urls
+     assert len(fake_redis.keys) == 1
+ 
+ 
+diff --git a/tests/enterprise/workflow_recovery_service/test_port.py b/tests/enterprise/workflow_recovery_service/test_port.py
+index 4d0032c491..6ac8492b49 100644
+--- a/tests/enterprise/workflow_recovery_service/test_port.py
++++ b/tests/enterprise/workflow_recovery_service/test_port.py
+@@ -16,7 +16,9 @@ import socket
+ 
+ import pytest
+ 
++from codemie.configs import config
+ from codemie.enterprise.workflow_recovery_service.port import BackendRecoveryPort, WorkflowRecoveryNotImplementedError
++from codemie.workflows.execution_registry import ExecutionRegistry, execution_registry
+ 
+ 
+ def test_pod_id_prefers_pod_name(monkeypatch) -> None:
+@@ -29,12 +31,44 @@ def test_pod_id_falls_back_to_hostname(monkeypatch) -> None:
+     assert BackendRecoveryPort().pod_id() == socket.gethostname()
+ 
+ 
+-def test_sync_members_raise() -> None:
++@pytest.fixture
++def registry() -> ExecutionRegistry:
++    previous = execution_registry.enabled
++    execution_registry.set_enabled(True)
++    yield execution_registry
++    execution_registry.set_enabled(previous)
++
++
++def _set_limit(monkeypatch, limit: int) -> None:
++    monkeypatch.setattr(config, "WORKFLOW_MAX_CONCURRENT_EXECUTIONS_PER_POD", limit)
++
++
++def test_has_local_capacity_count_below_limit(monkeypatch, registry) -> None:
+     port = BackendRecoveryPort()
++    _set_limit(monkeypatch, 2)
++    with registry.run("e1"):
++        assert port.has_local_capacity() is True
++        held = registry.reserve("e2", 2)
++        assert held is not None
++        assert port.has_local_capacity() is False
++        # The setting is read per call: a new limit applies without a restart.
++        _set_limit(monkeypatch, 3)
++        assert port.has_local_capacity() is True
++        registry.release(held)
++
++
++def test_is_execution_live(registry) -> None:
++    port = BackendRecoveryPort()
++    with registry.run("e1"):
++        assert port.is_execution_live("e1") is True
++        assert port.is_execution_live("unknown") is False
++        assert port.is_execution_live("") is False
++    assert port.is_execution_live("e1") is False
++
++
++def test_is_draining_still_raises() -> None:
+     with pytest.raises(WorkflowRecoveryNotImplementedError):
+-        port.has_local_capacity()
+-    with pytest.raises(WorkflowRecoveryNotImplementedError):
+-        port.is_draining()
++        BackendRecoveryPort().is_draining()
+ 
+ 
+ @pytest.mark.asyncio

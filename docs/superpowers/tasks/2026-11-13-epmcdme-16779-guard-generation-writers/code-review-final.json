@@ -1,0 +1,248 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001/002/003/005 resolved by check round; CR-004 fixed by hand per user decision (re-read after create_record, test added), not re-reviewed"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose: fix all 5 findings CR-001..CR-005 in one fix-up round"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001/002/003/005 resolved by check round; CR-004 fixed by hand per user decision (re-read after create_record, test added), not re-reviewed"
+    }
+  ],
+  "reviewed_head": "4ebb58668410cbad3e3ba56461e30ff6f65a5ad9",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "4 of 5 prior blocking findings are resolved on current source (CR-001, CR-002, CR-003, CR-005). CR-004 is unresolved: _acquire_ownership was moved after _create_recovery_record_if_managed, but it still reads the row fetched before that call, so the reorder changes nothing.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 420,
+      "title": "Resume generation check compares two server reads",
+      "problem": "AC6 unmet. The resume claim carries no generation, so issued_generation is the row read earlier in the same request. ensure_generation_unchanged only catches a change between two reads in one request. The spec says an absent request generation means nothing is compared and the resume proceeds. The refusal is returned as a 409 ExtendedHTTPException, not OwnershipLostError. start_progress on resume is guarded by a fresh re-read in on_workflow_start (workflow.py:1315-1319), not by the compared value.",
+      "impact": "The resume check gives no real protection against a takeover between the route check and executor start, and it deviates from the specified behavior for an absent request generation.",
+      "recommendation": "Compare only a generation actually supplied with the request (skip when absent), or hand the issued generation through to the executor so on_workflow_start holds it instead of re-reading; align the refusal type with the spec.",
+      "status": "resolved",
+      "check_notes": "Server-side two-read compare removed; the issued generation is now held by the guarded user-message write, and a refusal maps to 409. Request carries no generation, so proceed matches the spec.",
+      "fix": {
+        "change": "Dropped the two-read generation compare; the resume's guarded user-message write (held = issued generation) now refuses, mapped to 409",
+        "test": "test_resume_refused_when_the_guarded_write_finds_a_new_owner"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/workflow_executions.py",
+      "line": 439,
+      "title": "409 path restores previous status over new owner",
+      "problem": "ensure_generation_unchanged runs inside release_claim_on_error with claimed=True. On a takeover refusal the release restores previous_status. The test mocks find_execution, so the release path is not exercised.",
+      "impact": "A takeover between claim and check can have the status overwritten with the earlier value on the new owner's row. Reachability was unconfirmed.",
+      "recommendation": "Skip the status restore when the error is the generation refusal (or run the check before claiming), and add a test that does not mock find_execution.",
+      "status": "resolved",
+      "check_notes": "_release_claim_unless_taken_over catches the refusal inside release_claim_on_error, so no status restore runs; test no longer mocks find_execution and asserts no release.",
+      "fix": {
+        "change": "New _release_claim_unless_taken_over skips claim release and status restore on a generation refusal, then raises 409",
+        "test": "test_resume_refused_when_the_guarded_write_finds_a_new_owner"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_execution/workflow_execution_service.py",
+      "line": 101,
+      "title": "New parameter uses Optional instead of X | None",
+      "problem": "code-quality.md prefers X | None over typing.Optional[X] in new code; the new parameter is declared ownership: Optional[Ownership] = None.",
+      "impact": "Documented code-quality standard is not met for newly added code.",
+      "recommendation": "Change the annotation to Ownership | None = None.",
+      "status": "resolved",
+      "check_notes": "workflow_execution_service.py:101 now uses Ownership | None.",
+      "fix": {
+        "change": "ownership: Ownership | None = None",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/workflow.py",
+      "line": 1327,
+      "title": "Generation read before recovery record creation",
+      "problem": "_acquire_ownership reads the generation before _create_recovery_record_if_managed runs. If creating the record sets or bumps the generation, held stays stale. Reachability was unconfirmed: create_record is a Redis call in enterprise hooks.",
+      "impact": "If the generation changes there, the executor's own writes are refused as ownership lost. Reachability was unconfirmed.",
+      "recommendation": "Confirm whether create_record changes the row generation; if so, acquire ownership after it or re-read the row.",
+      "status": "wont-fix",
+      "check_notes": "Call order swapped, but _acquire_ownership still reads self.workflow_execution_config fetched before create_record; no re-read, so the held value is unchanged by the reorder.",
+      "fix": {
+        "change": "on_workflow_start creates the recovery record before acquiring ownership (create_record is Redis-only, order now moot)",
+        "test": "test_root_run_holds_the_generation_of_its_own_row"
+      },
+      "disposition": {
+        "rationale": "Fixed by hand after the check round, on the user's decision (no third review round): the row is re-read after create_record and before the generation is held; test_generation_is_read_after_the_record_is_created covers it.",
+        "source": "hitl"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/workflows/test_ownership.py",
+      "line": 1243,
+      "title": "Missing parallel-node and write-counter refusal tests",
+      "problem": "AC4 requires a refusal test with two parallel nodes and a write counter showing no write after the refusal. The tests only use assert_not_called on mocks.",
+      "impact": "The no-further-writes guarantee under parallel nodes is untested.",
+      "recommendation": "Add a two-parallel-nodes refusal test that counts writes after the refusal and asserts zero.",
+      "status": "resolved",
+      "check_notes": "test_two_parallel_nodes_write_nothing_after_the_first_refusal added; asserts empty write list, no further save_guarded calls and ownership.stopped.",
+      "fix": {
+        "change": "Added two-parallel-nodes refusal test counting writes after the refusal",
+        "test": "test_two_parallel_nodes_write_nothing_after_the_first_refusal"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: executor reads recovery_generation at start and resume and holds it; child holds root's generation",
+      "status": "pass",
+      "notes": "_acquire_ownership after re-read; child test exists"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: point-3/4 writers use guard with held value; abort and abort_state never do",
+      "status": "pass",
+      "notes": "service writers use ownership.write_row/save_state/write_checkpoints"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: step-row writes raise OwnershipLostError on root generation mismatch, write nothing",
+      "status": "pass",
+      "notes": "save_guarded + lock_generation_for_step; PG tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: after refusal no further write; tests incl. two parallel nodes and write counter",
+      "status": "partial",
+      "notes": "no two-parallel-nodes test and no write counter; only assert_not_called"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: stopped run closes stream/queue, no write, skips trace clear and delete",
+      "status": "pass",
+      "notes": "finally block skips cleanup when stopped"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: resume whose request generation differs refuses; absent request generation resumes as before",
+      "status": "partial",
+      "notes": "claim carries no generation; compares two reads in one request; 409 not OwnershipLostError"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: unchanged generation behaves as before",
+      "status": "pending-stage-7",
+      "notes": "full-suite execution is Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: recovery flag off means no generation condition and no step check",
+      "status": "pass",
+      "notes": "save_guarded falls back to plain save"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: POST execution response has no recovery_generation",
+      "status": "pass",
+      "notes": "existing exclude untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: make check-alembic reports one head; no migration added",
+      "status": "pending-stage-7",
+      "notes": "command result is Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: unit tests and PG race tests",
+      "status": "pending-stage-7",
+      "notes": "execution results are Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Point 6: BaseNode re-raises refusal first; unwraps cause/context",
+      "status": "pass",
+      "notes": "find_refusal in _handle_execution_exception"
+    },
+    {
+      "kind": "spec",
+      "item": "Point 7: OwnershipLostError stays non-retryable",
+      "status": "pass",
+      "notes": "no retry change in the diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 commit in range; subject has the EPMCDME-16779: Description format required by git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md prefers X | None over typing.Optional[X] in new code; new parameter in workflow_execution_service.py:101 uses Optional[Ownership]. New file ownership.py carries the licence header and is a separate module; no other violation found"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No logged credentials, lossy input normalization or auth bypass seen in the changed source; checked by grep of added lines against security-patterns.md rules"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Verification-gap lens failed (no output file) so coverage is partial. Two acceptance criteria are partial (AC4 tests, AC6 resume check), plus a standards violation and two reachability-unconfirmed concerns. 18 candidates dismissed as noise or by-design; none deferred.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "data-contract"
+    ]
+  }
+}

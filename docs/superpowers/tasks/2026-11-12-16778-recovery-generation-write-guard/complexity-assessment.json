@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add a nullable recovery_generation column to workflow_executions (Alembic migration), a guarded single-UPDATE write primitive with a distinct ownership-lost error and set/clear operations, exclude the column from the normal full-row update and from API responses, and add a two-session real-PostgreSQL race test; executor stop path and writer conversion are out of scope (EPMCDME-16779).",
+  "generated": "2026-11-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "WorkflowExecution model (new column, guarded-write primitive, set/clear operations, update() must exclude the column), new ownership-lost exception in core exceptions, new Alembic version after head f0a1b2c3d4e5, and the POST /v1/workflows/{id}/executions route that returns the raw model. These are 3-4 components across model, persistence and API. The executor stop path is out of scope, so there is no executor or service-writer change." },
+    { "dimension": "technical_risk", "reason": "No generation or ownership concept exists in src/. The nearest precedent is the conditional UPDATE + rowcount check in startup_recovery._mark_state_failed_if_still_stuck. That precedent does not separate 'row deleted' from 'condition refused': both give rowcount 0, so the primitive needs a new way (for example RETURNING or a follow-up existence check) to raise ownership-lost and not StaleDataError. Compare-and-set concurrency semantics also need a two-session race test. The pg_engine real-PostgreSQL harness exists, so that test has a template. Risk stays at L: the column is additive and nullable, and with the flag off the statement is today's." },
+    { "dimension": "affected_layers", "reason": "DB-Persistence (schema migration, add/drop column), the data-model/service write path (WorkflowExecution.update and the new guarded write) and API (POST response must not expose the column; the OpenAPI baseline and the WorkflowExecutionResponse contract must stay unchanged). This is 3 layers including a schema change." },
+    { "dimension": "file_change_estimate", "reason": "About 4-5 modified files (workflow_execution.py, core/exceptions.py, routers/workflow_executions.py, plus possibly existing concurrency/contract tests) and 2-3 new files (Alembic version, race test, unit tests for the primitive) across core, external/alembic, rest_api and tests. This sits at the M/L boundary; scored M because the change stays localized to one model." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

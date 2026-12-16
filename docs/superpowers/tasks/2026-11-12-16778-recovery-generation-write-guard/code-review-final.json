@@ -1,0 +1,290 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Delegated by user (routine gates). Check round: CR-001..CR-003 resolved, no new findings, confidence high. CR-003 per user decision: PG tests unchanged, branch logic covered without PG."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Delegated by user (routine gates). 3 major, all fixable in one round: CR-001 int | None typing, CR-002 migration upgrade/downgrade test per repo convention, CR-003 guard/CAS tests skip without TEST_LOCAL_PG_URL so make test does not cover them."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Delegated by user (routine gates). Check round: CR-001..CR-003 resolved, no new findings, confidence high. CR-003 per user decision: PG tests unchanged, branch logic covered without PG."
+    }
+  ],
+  "reviewed_head": "acf165682cc32781037b7a03059323e005d3e598",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check at HEAD 2ed2ca5: all 3 prior blocking findings resolved on current-source inspection. CR-001 field is now int | None; CR-002 new migration unit test covers revision link, lock_timeout then nullable Integer add_column, and downgrade drop; CR-003 adds 14 mock-session tests (no PG) for guarded WHERE flag on/off, refused-vs-deleted split, set_recovery_generation IS NOT DISTINCT FROM and save() pinning, PG tests kept as the user decided. 0 deferred, no new findings by design.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/core/workflow_models/workflow_execution.py",
+      "line": 191,
+      "title": "New field uses Optional instead of union",
+      "problem": "code-quality.md Types And Imports (line 19) says to use X | None instead of typing.Optional[X]. The newly added column is declared recovery_generation: Optional[int]. The older fields around it use Optional, but that does not exempt new code.",
+      "impact": "Newly added code breaks a documented blocking code-quality standard; the code-quality standards row is partial and blocks the workflow.",
+      "recommendation": "Declare the field as `recovery_generation: int | None = SQLField(default=None, nullable=True)` to conform to code-quality.md Types And Imports. Do not restyle the older fields in this change.",
+      "status": "resolved",
+      "check_notes": "workflow_execution.py:191 now declares recovery_generation: int | None; older fields untouched",
+      "fix": {
+        "change": "recovery_generation field declared as int | None instead of Optional[int]; older fields untouched",
+        "test": "n/a (annotation only; tests/codemie/core/workflow_models stays green)"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py",
+      "title": "No unit test for the new migration",
+      "problem": "Regression gap: no test runs revision c7d2e9a4b1f6 upgrade/downgrade. The PostgreSQL tests build the table from the SQLModel model, not from migrations. The repo convention exists: tests/codemie/migrations/test_workflow_recovery_statuses.py tests the parent revision f0a1b2c3d4e5, but the new revision has no such test. check-alembic verifies only head topology, not the column the revision creates.",
+      "impact": "A wrong column name, type, nullability, table, or a downgrade that drops the wrong column ships green. Because the model now declares recovery_generation, every ORM SELECT of WorkflowExecution on a migrated database (for example WorkflowService.get_workflow_execution_list) would fail if the column were missing or misnamed.",
+      "recommendation": "Add a migration unit test in the style of tests/codemie/migrations/test_workflow_recovery_statuses.py: load revision c7d2e9a4b1f6 with a mocked `op`, assert upgrade() issues the SET LOCAL lock_timeout statement and then add_column('workflow_executions', Column('recovery_generation', Integer, nullable=True)), assert downgrade() drops the same column, and assert down_revision == 'f0a1b2c3d4e5'.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/migrations/test_c7d2e9a4b1f6_... asserts down_revision, SET LOCAL lock_timeout then add_column nullable Integer, downgrade drop_column; migration itself unchanged and matches",
+      "fix": {
+        "change": "Added mocked-op unit test for revision c7d2e9a4b1f6: down_revision f0a1b2c3d4e5, lock_timeout then nullable Integer add_column, downgrade drops the column",
+        "test": "tests/codemie/migrations/test_c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/core/workflow_models/test_recovery_generation_guard.py",
+      "title": "Guard tests skip in the default suite",
+      "problem": "Broken verification gap: every test that executes the guarded WHERE (_execute_write), the refused-vs-deleted split (_raise_refused_or_deleted), the set_recovery_generation compare-and-set, the flag-off path and the save() exclusion takes the pg_engine fixture, which calls pytest.skip when TEST_LOCAL_PG_URL is unset (tests/codemie/workflows/test_checkpoint_postgres_concurrency.py:39). `make test` does not set it, and the repo has no pipeline config. Only three guard-file tests run without PostgreSQL, and none of them executes update_guarded, write_checkpoints_guarded, set_recovery_generation or save().",
+      "impact": "Regressions such as dropping the IS NULL arm, inverting the equality, removing the guard condition, swapping the OwnershipLostError/StaleDataError branches (a stale owner retries instead of stopping), replacing is_not_distinct_from with == (null-to-1 claim always refused), or removing the set_committed_value loop in save() all pass the default suite. Consumers: the write-guard primitive that 16779 builds on, and WorkflowExecution.save() used for every existing-execution save.",
+      "recommendation": "Add tests that run without PostgreSQL (for example on the existing mock-based `captured_statements()` helper): compile the guarded statement and assert the WHERE holds `recovery_generation IS NULL OR recovery_generation = :expected` with the flag on and no generation condition with the flag off; a rowcount=0 case that raises OwnershipLostError when the follow-up select finds the row and StaleDataError when it does not; set_recovery_generation compiles `IS NOT DISTINCT FROM` and SETs only recovery_generation; save() of an existing row leaves recovery_generation out of the UPDATE. Keep the PostgreSQL tests (AC9 race) as they are.",
+      "status": "resolved",
+      "check_notes": "*_without_pg tests use captured_statements mock session and patched flag, no pg_engine; cover WHERE, OwnershipLost/StaleData branches, CAS, save() pin",
+      "fix": {
+        "change": "Added PostgreSQL-free guard tests on captured_statements (now with rowcount/row_exists): flag on/off WHERE, OwnershipLostError vs StaleDataError split, CAS IS NOT DISTINCT FROM and SET-only-generation, save() pinning on existing vs new rows",
+        "test": "tests/codemie/core/workflow_models/test_recovery_generation_guard.py::*_without_pg"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Nullable integer column recovery_generation on workflow_executions; new revision on head f0a1b2c3d4e5; downgrade drops it",
+      "status": "pass",
+      "notes": "migration c7d2e9a4b1f6 add_column nullable Integer; downgrade drop_column"
+    },
+    {
+      "kind": "spec",
+      "item": "update() leaves recovery_generation out of SET; save() on existing row pins it; insert writes null",
+      "status": "pass",
+      "notes": "_DEDICATED_COLUMNS excluded in _update_values and pinned in save()"
+    },
+    {
+      "kind": "spec",
+      "item": "Guarded full-row and checkpoint-only writes, required keyword expected_generation, never reads self.recovery_generation",
+      "status": "pass",
+      "notes": "update_guarded / write_checkpoints_guarded take caller value only"
+    },
+    {
+      "kind": "spec",
+      "item": "Flag on: single UPDATE WHERE id AND (IS NULL OR = expected); flag off/no component: same as update; flag read per call",
+      "status": "pass",
+      "notes": "_execute_write adds or_ condition only when is_workflow_recovery_enabled()"
+    },
+    {
+      "kind": "spec",
+      "item": "rowcount 0: present row raises OwnershipLostError (RETRYABLE=False, not StaleDataError); absent raises StaleDataError",
+      "status": "pass",
+      "notes": "_raise_refused_or_deleted follow-up SELECT"
+    },
+    {
+      "kind": "spec",
+      "item": "Guarded write can clear recovery_generation in the same statement as the status change",
+      "status": "pass",
+      "notes": "clear_generation=True adds recovery_generation=None to values"
+    },
+    {
+      "kind": "spec",
+      "item": "set_recovery_generation CAS writes only that column, IS NOT DISTINCT FROM expected_previous; refused/deleted errors; no N+1",
+      "status": "pass",
+      "notes": "classmethod uses is_not_distinct_from"
+    },
+    {
+      "kind": "spec",
+      "item": "POST /v1/workflows/{id}/executions body must not carry recovery_generation; other keys stay",
+      "status": "pass",
+      "notes": "jsonable_encoder(execution, exclude={'recovery_generation'})"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: migration applied, column nullable integer, existing rows null; downgrade removes it",
+      "status": "pass",
+      "notes": "nullable column without default"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: recovery_generation in no API response model and not in OpenAPI baseline",
+      "status": "pass",
+      "notes": "WorkflowExecutionResponse has no such field; list/GET build it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: POST body has no recovery_generation key, keeps other keys; a test asserts it",
+      "status": "pass",
+      "notes": "test_create_execution_body_hides_recovery_generation"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: managed row, writer holds current generation -> accepted",
+      "status": "pass",
+      "notes": "test_current_generation_accepted"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: managed row, stale writer -> row unchanged, OwnershipLostError not StaleDataError",
+      "status": "pass",
+      "notes": "test_stale_generation_rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: deleted row -> guarded write raises StaleDataError",
+      "status": "pass",
+      "notes": "test_deleted_row_raises_stale_data_error"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: after setting N+1, writer N+1 accepted, writer N rejected",
+      "status": "pass",
+      "notes": "test_set_then_new_accepted_old_rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: clear with status change leaves row unmanaged, flag on and off",
+      "status": "pass",
+      "notes": "test_clear_with_status_unmanages parametrized"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: race on real PostgreSQL, A blocks on B, B commits, A rejected with OwnershipLostError",
+      "status": "pass",
+      "notes": "test_race_two_sessions; runs only with TEST_LOCAL_PG_URL"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: flag off/no component -> no generation condition in WHERE; SET as update plus NULL on clear",
+      "status": "pass",
+      "notes": "test_flag_off_where_has_no_generation_condition"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: flag on, row with null generation -> guarded write accepted",
+      "status": "pass",
+      "notes": "test_null_row_accepted_flag_on"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: update() and save() from a stale copy do not change recovery_generation",
+      "status": "pass",
+      "notes": "test_update_/test_save_existing_does_not_write_recovery_generation"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: Alembic has one head; make check-alembic passes",
+      "status": "pending-stage-7",
+      "notes": "only c7d2e9a4b1f6 revises f0a1b2c3d4e5; command run is execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: no generation increase, no Redis write, no recovery table, no takeover change",
+      "status": "pass",
+      "notes": "diff limited to 6 files"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: copy with generation N called with expected N-1 raises OwnershipLostError, row unchanged",
+      "status": "pass",
+      "notes": "test_copy_equal_to_row_with_n_minus_1_rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: WorkflowRetryPolicy.custom_retry_on(OwnershipLostError) is False",
+      "status": "pass",
+      "notes": "custom_retry_on reads RETRYABLE"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: set_recovery_generation with stale expected_previous leaves row unchanged, raises OwnershipLostError",
+      "status": "pass",
+      "notes": "test_set_stale_previous_rejected, test_set_on_cleared_row_rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no executor stop, no writer conversion, no generation 1 at start, no !4834 edits, no enterprise pin change",
+      "status": "pass",
+      "notes": "services, CheckpointSaver, pyproject.toml, poetry.lock unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Constraint: flag read uses a lazy import inside the function",
+      "status": "pass",
+      "notes": "import inside _execute_write guarded branch"
+    },
+    {
+      "kind": "spec",
+      "item": "Constraint: migration sets SET LOCAL lock_timeout before op.add_column",
+      "status": "pass",
+      "notes": "SET LOCAL lock_timeout = '10s' before add_column"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 4 subjects in 8a4f169..HEAD match the git-workflow.md 'EPMCDME-####: Description' format (EPMCDME-16778: <Capitalised description>)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new methods are fully typed with X | None unions and dict[str, Any]; both new files carry the Apache 2.0 header. But code-quality.md 'Types And Imports' says to avoid typing.Optional[X], and the new field recovery_generation in src/codemie/core/workflow_models/workflow_execution.py (field block near line 191) is Optional[int]. Module Cohesion (borderline): the recovery-generation ownership guard (_DEDICATED_COLUMNS, update_guarded, write_checkpoints_guarded, set_recovery_generation, _raise_refused_or_deleted) went into workflow_execution.py, which grows from about 446 to 530 lines and so passes the guide's 500-line threshold"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security-patterns.md checked: no endpoint auth changes, no secrets or credential logging, and no lossy input normalization were added. The new UPDATE statements use the SQLAlchemy expression API with bound parameters, not raw SQL. The POST response now leaves out recovery_generation through jsonable_encoder(exclude=...). No concrete security defect found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 3 major patch findings block: the new field uses Optional[int] against code-quality.md, the new migration has no unit test, and every guard/CAS/save() test needs TEST_LOCAL_PG_URL and skips in the default suite. Acceptance audited spec.md only (story.md not supplied, no story-ac rows), so confidence is medium; AC13 one-head check stays pending-stage-7. 0 deferred; 18 candidates dismissed after reading source (e.g. no guard callers and stale-executor stop are 16779 scope by the task, null-after-clear is spec D12/AC8, enterprise bridge handles a missing package, other execution endpoints use WorkflowExecutionResponse, SET LOCAL lock_timeout follows repo convention, module-cohesion growth judged core model persistence).",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

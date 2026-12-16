@@ -1,0 +1,13 @@
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 86828718c2..71a9a97aa0 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -441,7 +441,7 @@ class WorkflowExecution(BaseModelWithSQLSupport, Owned, table=True):
+             return [(row[0], row[1], row[2]) for row in session.exec(query).all()]
+ 
+     @classmethod
+-    def get_active_by_conversation_id(cls, conversation_id: str):
++    def get_active_by_conversation_id(cls, conversation_id: str) -> list["WorkflowExecution"]:
+         """Return the executions of a conversation that are IN_PROGRESS or RECOVERING."""
+         if not conversation_id:
+             return []

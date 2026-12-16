@@ -102,16 +102,27 @@ def test_put(mock_get_execution_by_id, instance, mock_config, mock_workflow_exec
     assert mock_workflow_execution.checkpoints[0].timestamp == '123'
     # Verify data is serialized correctly by deserializing and checking value
     assert instance._deserialize(mock_workflow_execution.checkpoints[0].data) == {'ts': '123'}
-    assert instance._deserialize(mock_workflow_execution.checkpoints[0].metadata) == {'metadata': 'test_metadata'}
+    assert instance._deserialize(mock_workflow_execution.checkpoints[0].metadata) == {
+        'metadata': 'test_metadata',
+        'workflow_definition_update_date': None,
+    }
 
-    assert mock_workflow_execution.update.called
+    assert mock_workflow_execution.write_checkpoints.called
 
 
-def test_put_writes(instance):
-    try:
-        instance.put_writes()
-    except Exception as e:
-        pytest.fail(f"put_writes raised an exception {e} when it should not")
+def test_put_writes_without_stored_checkpoint_is_ignored(instance):
+    config = {"configurable": {"thread_id": "t", "checkpoint_id": "c1"}}
+    with patch.object(CheckpointSaver, "_find_workflow_execution", return_value=None):
+        instance.put_writes(config, [("messages", "x")], "task-1")
+
+
+def test_put_writes_for_a_replaced_checkpoint_is_ignored(instance):
+    execution = _FakeExecution()
+    execution.checkpoints = [MagicMock(checkpoint_id="c2", writes=[])]
+    config = {"configurable": {"thread_id": "t", "checkpoint_id": "c1"}}
+    with patch.object(CheckpointSaver, "_find_workflow_execution", return_value=execution):
+        instance.put_writes(config, [("messages", "x")], "task-1")
+    assert execution.checkpoints[0].writes == []
 
 
 def test_find_checkpoints_no_timestamp(instance):
@@ -128,7 +139,7 @@ def test_update_last_checkpoint(mock_get_execution_by_id, mock_workflow_executio
 
     instance.update_last_checkpoint(execution_id="execution_id", output="new output", output_key=None)
 
-    mock_workflow_execution.update.assert_called_once()
+    mock_workflow_execution.write_checkpoints.assert_called_once()
 
 
 @patch('codemie.core.workflow_models.WorkflowExecution.get_by_execution_id')
@@ -150,7 +161,7 @@ def test_update_last_checkpoint_replaces_list(mock_get_execution_by_id, instance
     # Note: In the actual implementation, workflow_execution.checkpoints is assigned a new list
     # The mock will capture this assignment
     assert mock_execution.checkpoints is not None
-    mock_execution.update.assert_called_once()
+    mock_execution.write_checkpoints.assert_called_once()
 
 
 @patch('codemie.core.workflow_models.WorkflowExecution.get_by_execution_id')
@@ -174,7 +185,7 @@ def test_update_last_checkpoint_with_output_key(mock_get_execution_by_id, instan
     instance.update_last_checkpoint(execution_id="execution_id", output="new output", output_key="prfaq")
 
     # Verify update was called
-    mock_execution.update.assert_called_once()
+    mock_execution.write_checkpoints.assert_called_once()
 
     # Verify the checkpoint data was modified correctly
     # The checkpoint data should now contain the updated output in both places
@@ -267,3 +278,89 @@ def test_child_put_does_not_overwrite_parent_checkpoint(mock_get_by_id, instance
     # Parent row must be untouched after the child write
     assert parent_exec.checkpoints[0].timestamp == parent_ts_after_write
     assert parent_exec.checkpoints[0].timestamp == "p1"
+
+
+def test_put_stores_only_graph_timestamp_and_keeps_caller_metadata_unchanged(mock_config, mock_workflow_execution):
+    from datetime import datetime
+
+    timestamp = datetime(2026, 1, 2, 3, 4, 5)
+    saver = CheckpointSaver(definition_update_date=timestamp)
+    metadata = {"source": "loop", "workflow_definition_update_date": "forged"}
+    with patch(
+        'codemie.core.workflow_models.WorkflowExecution.get_by_execution_id', return_value=[mock_workflow_execution]
+    ):
+        saver.put(mock_config, {'ts': '123'}, metadata)
+        loaded = saver.get_tuple(mock_config)
+    assert loaded.metadata["workflow_definition_update_date"] == timestamp.isoformat()
+    assert loaded.metadata["source"] == "loop"
+    assert metadata["workflow_definition_update_date"] == "forged"
+
+
+def test_put_with_unknown_graph_timestamp_cannot_be_forged(mock_config, mock_workflow_execution):
+    saver = CheckpointSaver(definition_update_date=None)
+    with patch(
+        'codemie.core.workflow_models.WorkflowExecution.get_by_execution_id', return_value=[mock_workflow_execution]
+    ):
+        saver.put(mock_config, {'ts': '123'}, {"workflow_definition_update_date": "forged"})
+        loaded = saver.get_tuple(mock_config)
+    assert loaded.metadata.get("workflow_definition_update_date") is None
+
+
+class _FakeExecution:
+    """In-memory stand-in for the execution row: keeps what the saver writes."""
+
+    def __init__(self):
+        self.checkpoints = []
+
+    def write_checkpoints(self):
+        pass
+
+
+def test_parallel_branch_that_finished_does_not_rerun_after_resume():
+    """One branch is done and its sibling is cut off (pod loss): a resume runs only the sibling."""
+    import threading
+    import time
+    from typing import Annotated, TypedDict
+    from operator import add
+
+    from langgraph.graph import END, START, StateGraph
+
+    class State(TypedDict):
+        log: Annotated[list, add]
+
+    calls = {"a": 0, "b": 0}
+    pod_alive = threading.Event()
+
+    def node_a(_state):
+        calls["a"] += 1
+        return {"log": ["a"]}
+
+    def node_b(_state):
+        calls["b"] += 1
+        if not pod_alive.is_set():
+            time.sleep(0.3)  # the sibling finishes first
+            raise KeyboardInterrupt("pod lost")
+        return {"log": ["b"]}
+
+    def build(saver):
+        graph = StateGraph(State)
+        graph.add_node("a", node_a)
+        graph.add_node("b", node_b)
+        graph.add_edge(START, "a")
+        graph.add_edge(START, "b")
+        graph.add_edge("a", END)
+        graph.add_edge("b", END)
+        return graph.compile(checkpointer=saver)
+
+    execution = _FakeExecution()
+    config = {"configurable": {"thread_id": "exec-1"}}
+    with patch.object(CheckpointSaver, "_find_workflow_execution", return_value=execution):
+        with pytest.raises(KeyboardInterrupt):
+            build(CheckpointSaver()).invoke({"log": []}, config, durability="sync")
+        assert calls == {"a": 1, "b": 1}
+
+        pod_alive.set()
+        result = build(CheckpointSaver()).invoke(None, config, durability="sync")
+
+    assert calls == {"a": 1, "b": 2}
+    assert sorted(result["log"]) == ["a", "b"]

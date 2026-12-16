@@ -2706,6 +2706,25 @@ def test_ensure_discovered_snapshot_returns_flow_id_on_challenge(monkeypatch) ->
     assert result == "flow-healed-1"
 
 
+def test_ensure_discovered_snapshot_returns_none_when_the_user_token_stop_is_raised(monkeypatch) -> None:
+    from codemie.core.exceptions import UserTokenRequiredException
+    from codemie.service.mcp.toolkit_service import MCPToolkitService
+
+    mcp_config = _make_mcp_config_for_c(config_id="cfg-stop", name="stop", url="https://mcp.example.com/")
+
+    def stop(cls, **kwargs):
+        raise UserTokenRequiredException({"error": "authentication_required"})
+
+    monkeypatch.setattr(MCPToolkitService, "_process_single_mcp_server", classmethod(stop))
+
+    assert (
+        MCPToolkitService.ensure_discovered_snapshot_for_server(
+            mcp_config=mcp_config, user_id="user-1", session_binding_hash="binding-hash-1"
+        )
+        is None
+    )
+
+
 def test_ensure_discovered_snapshot_returns_none_when_no_401(monkeypatch) -> None:
     from codemie.service.mcp.toolkit_service import MCPToolkitService
 

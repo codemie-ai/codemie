@@ -40433,6 +40433,17 @@
             ],
             "title": "Id"
           },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
           "overall_status": {
             "$ref": "#/components/schemas/WorkflowExecutionStatusEnum",
             "default": "Not Started"
@@ -40795,7 +40806,9 @@
           "Failed",
           "Succeeded",
           "Aborted",
-          "AUTHENTICATION_REQUIRED"
+          "AUTHENTICATION_REQUIRED",
+          "RECOVERING",
+          "NEEDS_TRIAGE"
         ],
         "title": "WorkflowExecutionStatusEnum",
         "type": "string"

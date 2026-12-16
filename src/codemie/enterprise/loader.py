@@ -206,6 +206,29 @@ def has_migration() -> bool:
     return HAS_MIGRATION
 
 
+# Workflow recovery imports (importing opens no Redis connection)
+try:
+    from codemie_enterprise.workflow_recovery import (
+        PodHeartbeatReader,
+        RecoveryRedisSettings,
+        WorkflowRecoveryService,
+        WorkflowRecoverySettings,
+    )
+
+    HAS_WORKFLOW_RECOVERY = True
+except ImportError:
+    PodHeartbeatReader = None  # type: ignore
+    RecoveryRedisSettings = None  # type: ignore
+    WorkflowRecoveryService = None  # type: ignore
+    WorkflowRecoverySettings = None  # type: ignore
+    HAS_WORKFLOW_RECOVERY = False
+
+
+def has_workflow_recovery() -> bool:
+    """Check if the workflow recovery enterprise module is available."""
+    return HAS_WORKFLOW_RECOVERY
+
+
 # MCP Auth imports
 try:
     version("codemie-enterprise")

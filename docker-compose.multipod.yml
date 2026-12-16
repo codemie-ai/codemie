@@ -1,0 +1,122 @@
+# Local multi-pod stack: two backend pods, shared Postgres and an AOF Redis, workflow recovery on.
+# Standalone file (do not merge with docker-compose.yml through -f): ES, k3s and mermaid do not start.
+# Start: make multipod-up (needs GITBUD_TOKEN). Guide: docker/multipod/README.md
+name: codemie-mp
+
+x-pod-environment: &pod-environment
+  # Connections. These override PG_URL / REDIS_* / ELASTIC_URL from the developer's .env.
+  PG_URL: postgresql://postgres:password@postgres:5432/postgres
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ""
+  REDIS_SSL: "false"
+  ELASTIC_URL: http://127.0.0.1:1
+  RETRIEVAL_BACKEND: none
+  # Pin non-standalone mode, so a STANDALONE=true in .env cannot turn retrieval on against the dead ELASTIC_URL.
+  STANDALONE: "false"
+  KEYCLOAK_LOGOUT_URL: http://localhost:5010/docs
+  GOOGLE_APPLICATION_CREDENTIALS: /app/credentials.json
+  # Default customer config from the image, with only workflow recovery switched on.
+  FEATURE_WORKFLOW_RECOVERY: "true"
+  POD_NAME: pod-a
+  # Short timings (ratio rules: dead_after >= 3 x interval, stale_after >= 3 x renew, ttl > renew).
+  PLATFORM_HEARTBEAT_INTERVAL_SECONDS: "2"
+  PLATFORM_HEARTBEAT_POD_DEAD_AFTER_SECONDS: "6"
+  PLATFORM_HEARTBEAT_RETENTION_SECONDS: "60"
+  WORKFLOW_RECOVERY_DETECTOR_INTERVAL_SECONDS: "3"
+  WORKFLOW_RECOVERY_LAUNCHER_INTERVAL_SECONDS: "2"
+  WORKFLOW_RECOVERY_LEASE_RENEW_INTERVAL_SECONDS: "2"
+  WORKFLOW_RECOVERY_LEASE_STALE_AFTER_SECONDS: "6"
+  WORKFLOW_RECOVERY_PROGRESS_WRITE_INTERVAL_SECONDS: "2"
+  WORKFLOW_RECOVERY_LEADER_LOCK_TTL_SECONDS: "6"
+  WORKFLOW_RECOVERY_LEADER_LOCK_RENEW_INTERVAL_SECONDS: "2"
+
+services:
+  postgres:
+    extends:
+      file: docker-compose.yml
+      service: postgres
+    container_name: !reset null
+    ports: !override
+      - "${MP_PG_PORT:-15432}:5432"
+    volumes: !override
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "${MP_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  pod-a:
+    extends:
+      file: docker-compose.yml
+      service: codemie
+    container_name: !reset null
+    profiles: !reset []
+    restart: !reset null
+    hostname: pod-a
+    image: codemie-mp-backend:local
+    build: !override
+      context: .
+      dockerfile: docker/multipod/Dockerfile
+      args:
+        BASE_IMAGE: codemie-mp-base:local
+      secrets:
+        - gitbud_token
+    volumes: !override
+      - ./src:/app/src
+      - ./.env:/app/.env
+    ports: !override
+      - "${MP_POD_A_PORT:-18080}:8080"
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # exec: uvicorn is PID 1, so `docker kill` stops the pod at once. No --reload, no restart policy.
+    command: !override
+      - sh
+      - -c
+      - exec /venv/bin/uvicorn codemie.rest_api.main:app --app-dir /app/src --host=0.0.0.0 --port=8080
+    healthcheck:
+      test:
+        - CMD
+        - /venv/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8080/v1/healthcheck')
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    environment: !override
+      <<: *pod-environment
+
+  pod-b:
+    extends:
+      service: pod-a
+    hostname: pod-b
+    ports: !override
+      - "${MP_POD_B_PORT:-18081}:8080"
+    # Pod A runs the Alembic migrations first; pod B waits for it to be healthy.
+    depends_on: !override
+      pod-a:
+        condition: service_healthy
+    environment: !override
+      <<: *pod-environment
+      POD_NAME: pod-b
+
+volumes:
+  postgres_data: {}
+  redis_data: {}
+
+secrets:
+  gitbud_token:
+    environment: GITBUD_TOKEN

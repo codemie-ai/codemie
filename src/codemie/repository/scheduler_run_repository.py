@@ -320,6 +320,39 @@ class SchedulerRunRepository:
         with self._get_engine().begin() as conn:
             return conn.execute(stmt).rowcount
 
+    def list_interrupted_runs_of_active_workflows(self, in_flight_ids: Collection[str] = ()) -> list[SchedulerRun]:
+        """Runs the previous leader left running whose linked workflow execution is still active.
+
+        An active execution (not started, in progress or recovering) goes on in another pod after a pod loss, so the
+        run is not interrupted: the new leader reattaches tracking instead of failing it. Only recovery-managed root
+        executions qualify (no parent, non-null recovery generation, as in `WorkflowExecution.list_managed_roots`):
+        any other execution has no replacement runner, so its run stays interrupted.
+        """
+        from codemie.core.workflow_models.workflow_execution import (
+            ACTIVE_STATUSES,
+            WorkflowExecution,
+            WorkflowExecutionStatusEnum,
+        )
+
+        executions = WorkflowExecution.__table__
+        active = [*ACTIVE_STATUSES, WorkflowExecutionStatusEnum.NOT_STARTED]
+        stmt = (
+            select(_RUNS)
+            .join(executions, executions.c.execution_id == _RUNS.c.resource_execution_id)
+            .where(
+                _RUNS.c.status == "running",
+                or_(_RUNS.c.trigger == "scheduled", _CLAIMED),
+                executions.c.overall_status.in_(active),
+                executions.c.parent_execution_id.is_(None),
+                executions.c.recovery_generation.is_not(None),
+            )
+        )
+        if in_flight_ids:
+            stmt = stmt.where(_RUNS.c.id.notin_(in_flight_ids))
+        with self._get_engine().connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        return [SchedulerRun(**dict(row)) for row in rows]
+
     def fail_interrupted_runs(self, in_flight_ids: Collection[str] = ()) -> int:
         """On leadership start: fail scheduled and claimed runs the previous leader left running.
 

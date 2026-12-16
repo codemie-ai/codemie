@@ -26,13 +26,14 @@ from typing import TYPE_CHECKING
 
 from codemie.configs import logger
 from codemie.core.workflow_models import WorkflowExecution, WorkflowExecutionStatusEnum
+from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
 from codemie.rest_api.models.conversation import GeneratedMessage
 
 if TYPE_CHECKING:
     from codemie.rest_api.models.conversation import Conversation
 
 _VISIBLE_WITHOUT_OUTPUT = {
-    WorkflowExecutionStatusEnum.IN_PROGRESS,
+    *ACTIVE_STATUSES,
     WorkflowExecutionStatusEnum.ABORTED,
     WorkflowExecutionStatusEnum.FAILED,
     WorkflowExecutionStatusEnum.INTERRUPTED,
@@ -180,8 +181,7 @@ def _materialize_execution_reference(message: GeneratedMessage, workflow_id: str
 
 def _resolve_execution_output(execution: WorkflowExecution, thoughts: list[dict], execution_id: str) -> str:
     """Return hydrated assistant text, empty while the workflow run is still in progress."""
-    run_in_progress = execution.overall_status == WorkflowExecutionStatusEnum.IN_PROGRESS
-    if run_in_progress:
+    if execution.overall_status in ACTIVE_STATUSES:
         return ""
 
     final_output = execution.output or ""
@@ -232,6 +232,7 @@ def _get_execution_thoughts(
     from codemie.core.workflow_models import WorkflowExecutionState
 
     run_is_live = run_status == WorkflowExecutionStatusEnum.IN_PROGRESS
+    run_is_recovering = run_status == WorkflowExecutionStatusEnum.RECOVERING
 
     try:
         states = WorkflowExecutionState.get_all_by_fields(
@@ -252,7 +253,8 @@ def _get_execution_thoughts(
                 "input_text": state.task or None,
                 "children": [],
                 "in_progress": run_is_live and state.status == WorkflowExecutionStatusEnum.IN_PROGRESS,
-                "interrupted": state.status == WorkflowExecutionStatusEnum.INTERRUPTED,
+                "interrupted": state.status == WorkflowExecutionStatusEnum.INTERRUPTED
+                or (run_is_recovering and state.status == WorkflowExecutionStatusEnum.IN_PROGRESS),
                 "aborted": state.status == WorkflowExecutionStatusEnum.ABORTED,
                 "truncated": state.truncated,
             }

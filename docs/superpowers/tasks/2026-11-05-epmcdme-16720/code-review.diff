@@ -1,0 +1,249 @@
+diff --git a/src/codemie/core/workflow_models/workflow_execution.py b/src/codemie/core/workflow_models/workflow_execution.py
+index 73689b5d5..83456fc9d 100644
+--- a/src/codemie/core/workflow_models/workflow_execution.py
++++ b/src/codemie/core/workflow_models/workflow_execution.py
+@@ -36,6 +36,8 @@ class WorkflowExecutionStatusEnum(str, Enum):
+     SUCCEEDED = "Succeeded"
+     ABORTED = "Aborted"
+     AUTHENTICATION_REQUIRED = "AUTHENTICATION_REQUIRED"
++    RECOVERING = "RECOVERING"
++    NEEDS_TRIAGE = "NEEDS_TRIAGE"
+ 
+ 
+ class WorkflowExecutionCheckpoint(BaseModel):
+diff --git a/src/external/alembic/versions/f0a1b2c3d4e5_add_workflow_recovery_statuses.py b/src/external/alembic/versions/f0a1b2c3d4e5_add_workflow_recovery_statuses.py
+new file mode 100644
+index 000000000..7960dba66
+--- /dev/null
++++ b/src/external/alembic/versions/f0a1b2c3d4e5_add_workflow_recovery_statuses.py
+@@ -0,0 +1,37 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Add workflow recovery status labels.
++
++Revision ID: f0a1b2c3d4e5
++Revises: b7e2d4f6a8c1
++"""
++
++from typing import Sequence, Union
++
++from alembic import op
++
++revision: str = "f0a1b2c3d4e5"
++down_revision: Union[str, None] = "b7e2d4f6a8c1"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.execute("ALTER TYPE workflowexecutionstatusenum ADD VALUE IF NOT EXISTS 'RECOVERING'")
++    op.execute("ALTER TYPE workflowexecutionstatusenum ADD VALUE IF NOT EXISTS 'NEEDS_TRIAGE'")
++
++
++def downgrade() -> None:
++    pass
+diff --git a/tests/codemie/core/workflow_models/test_workflow_execution.py b/tests/codemie/core/workflow_models/test_workflow_execution.py
+index 07a8ffba3..3d80ac6e7 100644
+--- a/tests/codemie/core/workflow_models/test_workflow_execution.py
++++ b/tests/codemie/core/workflow_models/test_workflow_execution.py
+@@ -14,11 +14,13 @@
+ 
+ import pytest
+ from datetime import datetime
++from pydantic import ValidationError
+ from unittest.mock import patch, MagicMock
+ 
+ from codemie.core.ability import Action
+ from codemie.core.workflow_models import (
+     WorkflowExecution,
++    WorkflowExecutionState,
+     WorkflowExecutionStatusEnum,
+     WorkflowExecutionStateThoughtWithChildren,
+     WorkflowExecutionStateThought,
+@@ -28,6 +30,34 @@ from codemie.rest_api.security.user import User
+ from codemie.core.models import UserEntity
+ 
+ 
++@pytest.mark.parametrize("value", ["RECOVERING", "NEEDS_TRIAGE"])
++def test_execution_and_state_accept_recovery_statuses(value):
++    execution = WorkflowExecution(workflow_id="w", execution_id="e", overall_status=value)
++    state = WorkflowExecutionState(execution_id="e", name="state", status=value)
++
++    assert execution.overall_status is WorkflowExecutionStatusEnum(value)
++    assert state.status is WorkflowExecutionStatusEnum(value)
++
++
++def test_existing_status_values_are_unchanged():
++    assert {member.name: member.value for member in WorkflowExecutionStatusEnum}.items() >= {
++        "IN_PROGRESS": "In Progress",
++        "NOT_STARTED": "Not Started",
++        "INTERRUPTED": "Interrupted",
++        "FAILED": "Failed",
++        "SUCCEEDED": "Succeeded",
++        "ABORTED": "Aborted",
++        "AUTHENTICATION_REQUIRED": "AUTHENTICATION_REQUIRED",
++    }.items()
++
++
++def test_unknown_status_is_rejected():
++    with pytest.raises(ValidationError):
++        WorkflowExecution(workflow_id="w", execution_id="e", overall_status="NOT_A_STATUS")
++    with pytest.raises(ValidationError):
++        WorkflowExecutionState(execution_id="e", name="state", status="NOT_A_STATUS")
++
++
+ class TestWorkflowExecutionStateThought:
+     @pytest.fixture
+     def mock_thought(self):
+diff --git a/tests/codemie/migrations/test_workflow_recovery_statuses.py b/tests/codemie/migrations/test_workflow_recovery_statuses.py
+new file mode 100644
+index 000000000..450f46f8d
+--- /dev/null
++++ b/tests/codemie/migrations/test_workflow_recovery_statuses.py
+@@ -0,0 +1,78 @@
++# Copyright 2026 EPAM Systems, Inc. ("EPAM")
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Checks for the ``workflowexecutionstatusenum`` PostgreSQL type and the migrations that build it.
++
++SQLAlchemy stores enum member *names*, so every ``WorkflowExecutionStatusEnum`` member name must be a
++label of the database type. A member added to the model without a migration fails on the first write.
++"""
++
++import re
++from pathlib import Path
++from unittest import mock
++
++from alembic.script import ScriptDirectory
++
++from codemie.core.workflow_models.workflow_execution import WorkflowExecutionStatusEnum
++
++ENUM_NAME = "workflowexecutionstatusenum"
++ALEMBIC_DIR = Path(__file__).resolve().parents[3] / "src" / "external" / "alembic"
++REVISION_ID = "f0a1b2c3d4e5"
++
++_CREATE_ENUM = re.compile(r"sa\.Enum\((?P<labels>[^)]*?)name=['\"]" + ENUM_NAME + r"['\"]", re.DOTALL)
++_ADD_VALUE = re.compile(r"ALTER TYPE " + ENUM_NAME + r" ADD VALUE IF NOT EXISTS '(?P<label>\w+)'")
++
++
++def _revision_module():
++    return ScriptDirectory(str(ALEMBIC_DIR)).get_revision(REVISION_ID).module
++
++
++def _database_labels() -> set[str]:
++    """Collect the labels that the migrations create or add to the enum type."""
++    labels: set[str] = set()
++    for path in (ALEMBIC_DIR / "versions").glob("*.py"):
++        source = path.read_text()
++        if ENUM_NAME not in source:
++            continue
++        for match in _CREATE_ENUM.finditer(source):
++            labels.update(re.findall(r"'(\w+)'", match.group("labels")))
++        labels.update(_ADD_VALUE.findall(source))
++    return labels
++
++
++def test_upgrade_adds_both_recovery_labels_idempotently():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.upgrade()
++
++    assert [c.args[0] for c in op.execute.call_args_list] == [
++        f"ALTER TYPE {ENUM_NAME} ADD VALUE IF NOT EXISTS 'RECOVERING'",
++        f"ALTER TYPE {ENUM_NAME} ADD VALUE IF NOT EXISTS 'NEEDS_TRIAGE'",
++    ]
++
++
++def test_downgrade_keeps_labels_because_postgres_cannot_drop_enum_values():
++    op = mock.MagicMock()
++    module = _revision_module()
++    with mock.patch.object(module, "op", op):
++        module.downgrade()
++
++    assert op.mock_calls == []
++
++
++def test_every_status_member_is_a_database_label():
++    missing = {member.name for member in WorkflowExecutionStatusEnum} - _database_labels()
++
++    assert not missing, f"No migration adds these {ENUM_NAME} labels: {sorted(missing)}"
+diff --git a/tests/codemie/rest_api/router_guards/baselines/openapi.json b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+index f0fcb0f38..af1beba5b 100644
+--- a/tests/codemie/rest_api/router_guards/baselines/openapi.json
++++ b/tests/codemie/rest_api/router_guards/baselines/openapi.json
+@@ -35651,7 +35651,9 @@
+           "Failed",
+           "Succeeded",
+           "Aborted",
+-          "AUTHENTICATION_REQUIRED"
++          "AUTHENTICATION_REQUIRED",
++          "RECOVERING",
++          "NEEDS_TRIAGE"
+         ],
+         "title": "WorkflowExecutionStatusEnum",
+         "type": "string"
+diff --git a/tests/codemie/service/workflow_execution/test_workflow_execution_service.py b/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
+index 268e48a6f..5683a773a 100644
+--- a/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
++++ b/tests/codemie/service/workflow_execution/test_workflow_execution_service.py
+@@ -65,6 +65,36 @@ def _make_state(state_id, status):
+     return s
+ 
+ 
++@pytest.mark.parametrize(
++    ("method", "args", "expected"),
++    [
++        ("finish", (), WorkflowExecutionStatusEnum.SUCCEEDED),
++        ("fail", ("Error", "failed"), WorkflowExecutionStatusEnum.FAILED),
++        ("abort", (), WorkflowExecutionStatusEnum.ABORTED),
++        ("interrupt", ("",), WorkflowExecutionStatusEnum.INTERRUPTED),
++        ("mark_authentication_required", ("auth",), WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED),
++    ],
++)
++def test_existing_lifecycle_persists_existing_status(service, method, args, expected):
++    execution = MagicMock()
++    execution.overall_status = WorkflowExecutionStatusEnum.IN_PROGRESS
++    service.workflow_execution = execution
++    persisted = []
++    execution.update.side_effect = lambda **kwargs: persisted.append(execution.overall_status)
++    with (
++        patch.object(service, "_refresh_workflow_execution"),
++        patch.object(service, "_calculate_tokens_usage", return_value=None),
++        patch.object(service, "_update_assistant_response_in_history"),
++        patch.object(service, "_cleanup_inflight_states"),
++        patch.object(service, "_abort_active_sub_execution"),
++        patch.object(service, "_send_interrupted_event"),
++        patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowMonitoringService"),
++        patch("codemie.service.workflow_execution.workflow_execution_service.request_summary_manager"),
++    ):
++        getattr(service, method)(*args)
++    assert persisted == [expected]
++
++
+ class TestInterruptPredecessorState:
+     @patch("codemie.service.workflow_execution.workflow_execution_service.WorkflowExecutionState.get_all_by_fields")
+     def test_marks_succeeded_predecessor_as_interrupted(self, mock_get_states, service):

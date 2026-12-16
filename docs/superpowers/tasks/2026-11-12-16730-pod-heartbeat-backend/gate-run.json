@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16730",
+  "head": "14e770606d3b15bcf478bb4fe00cd6bc4a2e4651",
+  "runner": "poetry",
+  "started_at": "2026-11-12T13:40:00Z",
+  "completed_at": "2026-11-12T13:55:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "no leaks found (retry after 14e770606d)"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "BASELINE: 3 failed, 33741 passed. The 3 failures in test_live_foreground_agent_attribution.py (UndefinedColumnError d.contract_version, local DB schema) fail identically on origin/main (re-confirmed in a worktree: 3 failed, 42 passed). Baseline: origin/main. Not caused by the diff; stack base S1 not separately run."
+    },
+    {
+      "id": "real_redis",
+      "source": "guide",
+      "status": "PASS",
+      "command": "REDIS_PASSWORD=myredissecret REQUIRE_REAL_REDIS=1 poetry run pytest -m real_redis tests/enterprise/workflow_recovery_service/test_heartbeat_real_redis.py",
+      "exit_code": 0,
+      "notes": "1 passed against real Redis"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "ci",
+      "status": "PASS",
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "make check-alembic uses 'python' which is absent; ran with python3"
+    }
+  ],
+  "failures": {}
+}

@@ -1,0 +1,116 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up is exactly the user's option 3 (strict xfail, pre-existing on main per probe); CR-002/003 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now as strict xfail test (probe: first-pass failure pre-existing on origin/main 53e700286e, per user decision option 3); CR-002, CR-003 fix-later"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up is exactly the user's option 3 (strict xfail, pre-existing on main per probe); CR-002/003 fix-later"
+    }
+  ],
+  "reviewed_head": "cb79ff9357e4d96d5038a1c02be8ec744b5d0cce",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Resume fix and xfail removal look sound, but the required interrupt_before sub-workflow test is missing and its separate first-pass interrupt-handling defect is a known, unfixed gap. No spec ran (no-spec, compact profile), so confidence is low; 2 advisory findings (checkpoint id/namespace consistency), 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 1,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/workflows/test_user_token_stop_real_executor.py",
+      "title": "interrupt_before sub-workflow resume untested and broken",
+      "problem": "The task required the same kind of test for a child stopped by interrupt_before. The implementer dropped it because the child fails earlier, on the first pass, with a separate sub-workflow interrupt-handling defect. That defect is not fixed and not covered by a test or xfail.",
+      "impact": "A child stopped by interrupt_before inside a sub-workflow still cannot resume, so the stated blocker for S1 -> main is only half resolved. Reachability not re-verified by this review; taken from the implementer's report.",
+      "recommendation": "Add the interrupt_before test (strict xfail referencing a new ticket if the fix is out of scope) and fix or track the first-pass sub-workflow interrupt-handling defect.",
+      "status": "not-rechecked"
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/checkpoint_saver.py",
+      "line": 71,
+      "title": "Caller checkpoint_ns kept, checkpoint_id overwritten",
+      "problem": "_with_namespace uses setdefault for checkpoint_ns but overwrites checkpoint_id. A config already carrying a non-root namespace keeps it while its id becomes this thread's single stored checkpoint.",
+      "impact": "Reachability unconfirmed. Storage is one row per execution thread, so a mislabel needs a non-root-ns caller config reaching get_tuple; no trigger built.",
+      "recommendation": "Decide whether the namespace should be forced to root, as the docstring states, or document that the caller value is kept.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/checkpoint_saver.py",
+      "line": 94,
+      "title": "put and get_tuple return different checkpoint ids",
+      "problem": "put returns checkpoint['id'] (falling back to ts) as checkpoint_id, while get_tuple and list return the stored timestamp. If the two differ, the same checkpoint has two ids.",
+      "impact": "Reachability unconfirmed. langgraph parent-id matching on resume could mismatch; no trigger built, and only one checkpoint is stored per thread.",
+      "recommendation": "Return one consistent id from put and get_tuple/list, or confirm that id equals ts and add a test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Resume fix and xfail removal look sound, but the required interrupt_before sub-workflow test is missing and its separate first-pass interrupt-handling defect is a known, unfixed gap. No spec ran (no-spec, compact profile), so confidence is low; 2 advisory findings (checkpoint id/namespace consistency), 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

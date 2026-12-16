@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Add an extra Docker Compose file to codemie that runs two backend pods with shared Postgres and an AOF Redis, workflow recovery on, enterprise present and short timings, side by side with the developer stack, plus a short guide with fault commands and a manual demo scenario; no product code change.",
+  "generated": "2026-11-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 14,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Scope is well bounded by requirements.local.md, but some decisions stay open: how to neutralise fixed container_name and host ports of the base docker-compose.yml services (reset tags vs. not starting them), whether to skip ES/k3s, how to turn on features:workflowRecovery without editing the tracked customer-config.yaml (CUSTOMER_CONFIG_DIR copy), and how the guide treats the recovery record key that the pinned enterprise build never writes." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is standalone/docker-compose.standalone.yml (own project name, second compose file), but it does not cover overriding base container names/ports. Extra risks: enterprise install in the Docker build (gitbud git pin vs. GCP keyring setup), alembic migration race when two pods start on an empty DB (no advisory lock), random pod ids unless hostname/POD_NAME is set, and validation rules on short timings. All are local dev-stack concerns, trivially reversible, no product code and no security surface." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

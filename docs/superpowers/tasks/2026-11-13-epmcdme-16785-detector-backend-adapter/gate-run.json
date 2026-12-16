@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16785",
+  "head": "5bd626e0e5976811c48791a10fdeeba0d8ddeaf8",
+  "runner": "custom",
+  "started_at": "2026-11-13T14:49:26Z",
+  "completed_at": "2026-11-13T14:57:07Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2002,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "ruff format: 3669 files already formatted; ruff check clean; working tree not modified"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5516,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1886,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 3348 files, 0 missing"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 38000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker available; 'no leaks found' over full tree (75.61 MB)"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 313000,
+      "command": "TEST_LOCAL_PG_URL=postgresql://postgres:password@127.0.0.1:5432/codemie_checkpoint_disposable make test",
+      "exit_code": 0,
+      "notes": "34092 passed, 370 skipped, 5 xfailed (-n 3). Focused -n0 -rs run (caller-specified paths, TEST_LOCAL_PG_URL set): '2220 passed, 5 skipped, 4 warnings in 53.50s'; skips: 1 credentialtypes enum migration (first sync), 4 real-Redis tests (need REQUIRE_REAL_REDIS=1)"
+    },
+    {
+      "id": "unit-focused-n0",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 71000,
+      "command": "TEST_LOCAL_PG_URL=postgresql://postgres:password@127.0.0.1:5432/codemie_checkpoint_disposable poetry run pytest -n0 -rs tests/codemie/core/workflow_models tests/codemie/migrations tests/codemie/service/workflow_execution tests/codemie/service/conversation tests/codemie/service/test_history_materializer.py tests/codemie/service/test_workflow_service_cost_hydration.py tests/codemie/rest_api/routers/test_resume_workflow_execution.py tests/codemie/rest_api/routers/test_assistant_workflow_conversation_metrics.py tests/codemie/service/workflow_recovery tests/enterprise",
+      "exit_code": 0,
+      "notes": "Caller-requested. Summary line: '================= 2220 passed, 5 skipped, 4 warnings in 53.50s ================='"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip if: user did not request coverage"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 150,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable: SONAR_TOKEN in env or .env.local, plus sonar-scanner on PATH (not found). Also runs in pre-push hook only when CODEMIE_PREPUSH_ENABLED=true. Still owed; only Sonar server can settle."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Composite of ruff+license+gitleaks+test, each run individually above; full verification not requested"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Caller instruction: do not run the test-harness. Still owed for MR compliance bot."
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": null,
+      "notes": "Nothing staged; ruff format/check over full tree covered by lint gate"
+    },
+    {
+      "id": "codemie-gitleaks-staged",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": null,
+      "notes": "Nothing staged (scans staged diff only); full-tree scan covered by gitleaks gate"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1500,
+      "command": "bash scripts/git-hooks/commit_msg.sh on each of 11 commits in ec8a6896a1..HEAD",
+      "exit_code": 0,
+      "notes": "All subjects start with EPMCDME-16785:"
+    },
+    {
+      "id": "alembic-heads-s1",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 343,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/EPMCDME-16767_workflow-recovery-pod-loss",
+      "exit_code": 0,
+      "notes": "Single head 5b8e3a7c9d14 on merge with origin/EPMCDME-16767_workflow-recovery-pod-loss (ec8a6896a1); 214 version files OK"
+    },
+    {
+      "id": "alembic-heads-main",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 608,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 1,
+      "notes": "Literal pre-push command exits 1: 'expected exactly one head, found 2: 5b8e3a7c9d14; c6dee3b8b5f2'. N/A per caller ruling: main and S1 already have two heads, known, not introduced by this branch. The pre-push hook will block git push while the local origin/main ref is present."
+    },
+    {
+      "id": "pre-push-pytest-sonar",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/pre_push.sh (heavy part)",
+      "exit_code": null,
+      "notes": "Opt-in via CODEMIE_PREPUSH_ENABLED; its pytest covered by unit gate, sonar by sonar-local gate"
+    },
+    {
+      "id": "check-alembic-heads",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": null,
+      "notes": "CI rule runs only when MR target is main; this stacked MR targets a feature branch (no-op job)"
+    },
+    {
+      "id": "wait-ci-init",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".wait-ci-init-template",
+      "exit_code": null,
+      "notes": "CI infra job (target main only); cannot run locally"
+    }
+  ],
+  "failures": {},
+  "notes": "Rerun of Stage 7 after rebase onto origin/EPMCDME-16767_workflow-recovery-pod-loss (ec8a6896a1). HEAD 5bd626e0e5 unchanged from first gate to last gate. Gate plan reused (no manifest change after rebase-sync of venv)."
+}

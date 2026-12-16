@@ -1,0 +1,266 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001..005 resolved; lock diff verified manually by main session (2 hunks: codemie-enterprise block + content-hash)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "5 real findings (CR-001 AC10 violation, CR-002..CR-005); fixing all, user delegated routine gates"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001..005 resolved; lock diff verified manually by main session (2 hunks: codemie-enterprise block + content-hash)"
+    }
+  ],
+  "reviewed_head": "c3f261ae4f035720b6d3787264aba0d9417afd9f",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 prior blocking findings (CR-001..CR-005) are resolved in the fix-up diff: key dropped from to_safe_dict with an absence test, failed start now stops the service under a timeout, _redis_endpoint returns 'unparsed' on ValueError, stop is bounded and swallowed, and the lifecycle helpers moved into bridge.py. The requested poetry.lock check against origin/EPMCDME-16767_workflow-recovery-pod-loss was NOT run: git diff is outside this agent's allowed Bash commands, so the lock-only-codemie-enterprise claim is unverified; the fix-up diff shows lock changes against the pre-fix state, not that base.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/configs/config.py",
+      "line": 1355,
+      "title": "to_safe_dict keeps recovery Redis URL key masked",
+      "problem": "AC10 requires to_safe_dict to contain no WORKFLOW_RECOVERY_REDIS_URL. The key is added to sensitive_keys like PG_URL, so it is emitted with value '******'. The new test asserts the mask, not absence.",
+      "impact": "Required criterion only partly met. The secret value is not exposed, but the key presence differs from the specified contract.",
+      "recommendation": "Drop the key from to_safe_dict output instead of masking it, and change the test to assert absence.",
+      "status": "resolved",
+      "check_notes": "config.py skips WORKFLOW_RECOVERY_REDIS_URL via omitted_keys; test asserts key absent and password not in safe dict",
+      "fix": {
+        "change": "to_safe_dict omits WORKFLOW_RECOVERY_REDIS_URL entirely",
+        "test": "tests/codemie/configs/test_config_workflow_recovery.py::test_to_safe_dict_drops_recovery_redis_url"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/workflow_recovery_service/bridge.py",
+      "line": 102,
+      "title": "Failed or timed-out start leaves service unstopped",
+      "problem": "When service.start() times out in asyncio.wait_for or raises after partial start, the except branch returns None and never calls service.stop().",
+      "impact": "Heartbeat tasks or Redis connections started before the failure may leak while the bridge reports recovery off.",
+      "recommendation": "In the except branch, best-effort `await service.stop()` inside contextlib.suppress(Exception) when the service object exists, then return None.",
+      "status": "resolved",
+      "check_notes": "bridge.py: failed start calls service.stop() under wait_for inside contextlib.suppress; two tests cover it",
+      "fix": {
+        "change": "failed or timed-out start best-effort stops the service",
+        "test": "tests/enterprise/workflow_recovery_service/test_bridge.py::test_failed_start_stops_partially_started_service"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/workflow_recovery_service/bridge.py",
+      "line": 108,
+      "title": "Redis endpoint log can raise after start",
+      "problem": "_redis_endpoint calls urlparse(...).port outside any try, after the service has started. A custom WORKFLOW_RECOVERY_REDIS_URL with an invalid port raises ValueError; a unix URL logs None:None. Reachability depends on whether the package model rejects such a URL first (unconfirmed).",
+      "impact": "A started service loses its reference and the lifespan aborts, breaking the fail-open contract.",
+      "recommendation": "Make _redis_endpoint catch ValueError and return a placeholder such as 'unparsed'; a log line must never abort startup.",
+      "status": "resolved",
+      "check_notes": "_redis_endpoint catches ValueError and returns 'unparsed'; tests cover bad port",
+      "fix": {
+        "change": "_redis_endpoint returns 'unparsed' on ValueError",
+        "test": "tests/enterprise/workflow_recovery_service/test_bridge.py::test_bad_redis_url_port_does_not_abort_start"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/workflow_recovery_service/bridge.py",
+      "line": 115,
+      "title": "Recovery stop has no timeout",
+      "problem": "stop_workflow_recovery awaits service.stop() with no timeout, unlike start which is bounded at 30 s.",
+      "impact": "A hung stop (for example unreachable Redis) blocks _shutdown_services and delays every service stopped after it until the pod is killed.",
+      "recommendation": "Wrap service.stop() in asyncio.wait_for with a stop timeout constant; log and continue on timeout or error.",
+      "status": "resolved",
+      "check_notes": "stop_workflow_recovery wrapped in wait_for with STOP_TIMEOUT_SECONDS and errors logged; timeout and failure tests added",
+      "fix": {
+        "change": "stop bounded by STOP_TIMEOUT_SECONDS, failures logged",
+        "test": "tests/enterprise/workflow_recovery_service/test_bridge.py::test_stop_timeout_is_bounded_and_swallowed"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/main.py",
+      "line": 1177,
+      "title": "Recovery lifecycle helpers added to main.py",
+      "problem": "code-quality Module Cohesion: _start_workflow_recovery and _stop_workflow_recovery with their own error handling are appended to a ~2000-line main.py instead of the new bridge module.",
+      "impact": "Documented standard violated; main.py keeps growing with feature-specific lifecycle code.",
+      "recommendation": "Move the flag-read plus start wrapper and the fail-safe stop wrapper into workflow_recovery_service/bridge.py (or a sibling) and call one function each from lifespan and _shutdown_services.",
+      "status": "resolved",
+      "check_notes": "main.py helpers removed; attach/detach_workflow_recovery live in bridge.py and main.py calls one function each",
+      "fix": {
+        "change": "lifecycle helpers moved to bridge as attach/detach_workflow_recovery; main.py calls them",
+        "test": "tests/enterprise/workflow_recovery_service/test_bridge.py::test_attach_reads_flag_once_and_stores_service"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: shipped customer config reads the flag as off",
+      "status": "pass",
+      "notes": "customer-config.yaml enabled:false; test_shipped_yaml_flag_off"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: OSS with flag true starts without error, no recovery module loaded",
+      "status": "pass",
+      "notes": "loader ImportError path; bridge returns None"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: enterprise + flag false: not started, one off log line",
+      "status": "pass",
+      "notes": "bridge _off('flag off')"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: flag true + valid settings: started once, stopped on shutdown",
+      "status": "pass",
+      "notes": "bridge and main.py lifespan/_shutdown_services wiring"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: package without the module: not started, reason logged",
+      "status": "pass",
+      "notes": "loader.py ImportError block"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: relation rules keep recovery off with reason; boundaries pass",
+      "status": "pass",
+      "notes": "validation.py _RELATIONS"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: non-number, zero or negative setting keeps recovery off, log names setting",
+      "status": "pass",
+      "notes": "_COUNT_SETTINGS with _is_positive_int"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: defaults and set values reach the service unchanged",
+      "status": "pass",
+      "notes": "bridge._build_settings; test asserts a sample of fields"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: Redis URL built from REDIS_*; set URL passes alone",
+      "status": "pass",
+      "notes": "redis_url.py; test_redis_url.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: to_safe_dict has no WORKFLOW_RECOVERY_REDIS_URL",
+      "status": "partial",
+      "notes": "key kept with value '******' (config.py:1355); test asserts mask, not absence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: pod_id returns POD_NAME else hostname; other members raise named error",
+      "status": "pass",
+      "notes": "port.py; test_port.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: package ValidationError keeps recovery off, backend running",
+      "status": "pass",
+      "notes": "bridge catches ValidationError; parametrized test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: existing is_workflow_recovery_enabled tests pass unchanged",
+      "status": "pending-stage-7",
+      "notes": "needs a test-suite run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: pyproject.toml and poetry.lock pin the git ref; poetry check passes",
+      "status": "pending-stage-7",
+      "notes": "needs poetry check and CI fetch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: flag change after startup leaves service state unchanged until restart",
+      "status": "pass",
+      "notes": "flag read once in _start_workflow_recovery"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: start() raises or times out: recovery off, lifespan completes",
+      "status": "pass",
+      "notes": "bridge wait_for 30s; exception type logged"
+    },
+    {
+      "kind": "spec",
+      "item": "Read flag once in lifespan after _warm_customer_config, before refresh scheduled",
+      "status": "pass",
+      "notes": "main.py:1366-1369"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in the review range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Module Cohesion rule: src/codemie/rest_api/main.py is about 2011 lines and the change adds 24 lines with a new concern (_start_workflow_recovery and _stop_workflow_recovery helpers with their own error handling) instead of keeping them in the new bridge module. New modules have license headers, from __future__ annotations and typed signatures"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential logging found: redis URL is logged as host:port only, validation names settings never values, start failures log exception type only, Redis password is URL-quoted"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All lenses and standards ran; 5 blocking findings (AC10 key-absence partial, start/stop lifecycle gaps in the bridge, main.py cohesion); reachability checked for the bridge and lifespan, others kept at lens grading. About 16 candidates dismissed as noise or by-design (stubbed port, lock churn, float checks covered by package ValidationError); nothing deferred; AC13/AC14 await Stage 7.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

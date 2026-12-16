@@ -84,7 +84,11 @@ from codemie.core.error_constants import ErrorCode
 from codemie.core.errors import AgentErrorDetails
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
 from codemie.service.monitoring.run_ids import run_id_metadata
-from codemie.core.exceptions import MCPAuthenticationRequiredException
+from codemie.core.exceptions import (
+    RUN_STOP_EXCEPTIONS,
+    MCPAuthenticationRequiredException,
+    UserTokenRequiredException,
+)
 from codemie.core.models import ChatMessage, AssistantChatRequest
 from codemie.core.thread import HedgingCancellationReason, ThreadedGenerator
 from codemie.core.utils import extract_text_from_llm_output, calculate_tokens
@@ -514,7 +518,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 inputs = self._get_inputs(query)
                 response = self._invoke_agent(inputs).get('output', '')
             return {"is_task_complete": True, "require_user_input": False, "content": response}
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             logger.error(f"Invoking agent. Agent={self.agent_name}. Result=Failed", exc_info=True)
@@ -539,7 +543,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 request_file_names=self.request.file_names,
             )
             return response.get("output", "")
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             logger.error(f"AI Agent run failed. Agent={self.agent_name}", exc_info=True)
@@ -571,7 +575,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 request_file_names=self.request.file_names,
             )
             return TaskResult.from_agent_response(response)
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             error_message = f"Invoking workflow task. Agent={self.agent_name}. Result=Failed"
@@ -687,7 +691,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 success=True,
                 tool_errors=self._get_tool_errors(),
             )
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             logger.error(f"AI Agent run failed. Agent={self.agent_name}", exc_info=True)
@@ -724,7 +728,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
         execution_start = time()
         chunks_collector = []
 
-        auth_required_error: MCPAuthenticationRequiredException | None = None
+        auth_required_error: MCPAuthenticationRequiredException | UserTokenRequiredException | None = None
         try:
             logger.info(f"Starting {self.agent_name} agent. request_uuid={self.request_uuid}")
             self._agent_streaming(chunks_collector)
@@ -750,7 +754,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                     context=self.thread_context,
                 ).model_dump_json()
             )
-        except MCPAuthenticationRequiredException as exception:
+        except RUN_STOP_EXCEPTIONS as exception:
             auth_required_error = exception
             self.thread_generator.close(exception)
             raise

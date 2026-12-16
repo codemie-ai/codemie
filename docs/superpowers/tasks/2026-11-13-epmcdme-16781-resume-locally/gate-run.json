@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-16781",
+ "head": "1fdf3877f79d8bd086742a379198bd89435b00ca",
+ "runner": "poetry",
+ "started_at": "2026-11-13T12:50:37Z",
+ "completed_at": "2026-11-13T12:56:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "ruff",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 9000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-check",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 75000,
+   "command": "make gitleaks",
+   "exit_code": 2,
+   "notes": "Known/accepted: only hit is gitignored 2026-11-12-16730 code-review.local.diff"
+  },
+  {
+   "id": "test",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 283000,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "10 failed: 7 known [pdf] (re.error, also fail on origin/main); 3 NEW in tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py: asyncpg UndefinedColumnError column d.contract_version does not exist (local DB schema likely not migrated)"
+  },
+  {
+   "id": "check-alembic",
+   "source": "ci",
+   "status": "FAIL",
+   "duration_ms": 1000,
+   "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+   "exit_code": 1,
+   "notes": "Known/accepted: 2 heads vs origin/main (c7d2e9a4b1f6, ed3a7e5d3657)"
+  },
+  {
+   "id": "check-alembic-s1",
+   "source": "ci",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "python3 scripts/check_alembic_heads.py --merge-with origin/EPMCDME-16767_workflow-recovery-pod-loss",
+   "exit_code": 0,
+   "notes": "Single head when merged with S1 integration branch"
+  }
+ ],
+ "failures": {
+  "gitleaks": "docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 \\\n\t    dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace\nFinding:     +PASSWORD = \"\u001b[1;3;mREDACTED\u001b[0m\"\nSecret:      \u001b[1;3;mREDACTED\u001b[0m\nRuleID:      generic-api-key\nEntropy:     3.584963\nFile:        /workspace/docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff\nLine:        85\nFingerprint: /workspace/docs/superpowers/tasks/2026-11-12-16730-pod-heartbeat-backend/code-review.local.diff:generic-api-key:85\n\n\u001b[90m12:52PM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mscanned ~79872304 bytes (79.87 MB) in 1m13.7s\u001b[0m\n\u001b[90m12:52PM\u001b[0m \u001b[33mWRN\u001b[0m \u001b[1mleaks found: 1\u001b[0m\nmake: *** [gitleaks] Error 1",
+  "test": "tests/codemie/service/marketplace_management/test_gate_errors.py::test_body_carries_the_failing_rules_and_every_finding\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/marketplace_management/test_gate_errors.py:28: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    error = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1])\n\ntests/codemie/service/marketplace_management/test_gate_errors.py::test_only_the_help_text_may_differ_between_callers\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/marketplace_management/test_gate_errors.py:41: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    publish = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1])\n\ntests/codemie/service/marketplace_management/test_gate_errors.py::test_only_the_help_text_may_differ_between_callers\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/service/marketplace_management/test_gate_errors.py:42: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    approve = critical_gate_blocked_error(\"a-1\", _FINDINGS, _FINDINGS[:1], help=\"use force-publish\")\n\ntests/codemie/service/test_mcp_config_service_auth_crud.py::test_update_rejects_auth_config_id_change_when_credentials_exist\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:610: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    cls._apply_config_field_update(\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:294: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:679: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /Users/oleg_sotnichenko/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:388: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/rest_api/test_main_validation_handler.py::test_lone_surrogate_attribute_value_answers_422_json\n  /Users/oleg_sotnichenko/codemie-dev/codemie/tests/codemie/rest_api/test_main_validation_handler.py:49: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    response = await validation_exception_handler(_request(), RequestValidationError(errors))\n\ntests/enterprise/workflow_recovery_service/test_bridge.py::test_redis_endpoint_placeholder_on_bad_url\n  tests/enterprise/workflow_recovery_service/test_bridge.py:204: PytestWarning: The test <Function test_redis_endpoint_placeholder_on_bad_url> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.\n    def test_redis_endpoint_placeholder_on_bad_url() -> None:\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[stop_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_in_a_later_batch_or_the_reverse_queues_the_day_of_the_start_it_names[end_later]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_call_start_in_a_later_batch_than_its_stop_still_queues_the_day_the_stop_already_named\n= 10 failed, 33934 passed, 433 skipped, 5 xfailed, 641 warnings in 283.04s (0:04:43) =\nmake: *** [test] Error 1",
+  "check-alembic": "src/external/alembic/versions: 215 version file(s), 1 problem(s)\n  - expected exactly one head, found 2: c7d2e9a4b1f6 (c7d2e9a4b1f6_add_workflow_execution_recovery_generation.py); ed3a7e5d3657 (ed3a7e5d3657_repair_case_variant_personal_memberships.py). Set the down_revision of the newer migration(s) to the head of main and keep one head\nsrc/external/alembic_cli_analytics/versions: 13 version file(s), OK"
+ }
+}

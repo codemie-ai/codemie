@@ -16,6 +16,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from codemie.workflows.constants import CONTEXT_STORE_VARIABLE, PROPAGATED_HEADERS_CONTEXT_KEY
+from codemie.workflows.ownership import Ownership
 from codemie.workflows.workflow import WorkflowExecutor, _SENSITIVE_HEADER_NAMES, _SKIP_RUN
 
 
@@ -23,6 +24,7 @@ def _make_on_start_executor(
     request_headers: dict | None = None,
     resume_execution: bool = False,
     execution_id: str | None = None,
+    progress_written: bool = False,
 ) -> MagicMock:
     """Build a minimal MagicMock that stands in for WorkflowExecutor self."""
     executor = MagicMock(spec=WorkflowExecutor)
@@ -31,9 +33,11 @@ def _make_on_start_executor(
     executor.request_headers = request_headers
     executor.resume_execution = resume_execution
     executor.execution_id = execution_id
+    executor.progress_written = progress_written
     executor.workflow_config = MagicMock()
     executor.workflow_execution_service = MagicMock()
     executor.user = MagicMock()
+    executor._ownership = Ownership.none()
     return executor
 
 
@@ -96,6 +100,26 @@ def test_on_workflow_start_resume_returns_none_inputs(mock_ws):
     assert inputs is None
 
 
+@pytest.mark.parametrize("progress_written", [True, False])
+@patch("codemie.workflows.workflow.WorkflowService")
+def test_on_workflow_start_resume_holds_ownership_before_marking_progress(mock_ws, progress_written):
+    """start_progress is idempotent, so it runs even when the resume service already wrote IN_PROGRESS."""
+    executor = _make_on_start_executor(
+        resume_execution=True, execution_id="exec-123", progress_written=progress_written
+    )
+    order = []
+    executor._acquire_ownership.side_effect = lambda *_: order.append("acquire")
+    executor.workflow_execution_service.start_progress.side_effect = (
+        lambda: order.append("start_progress") or "Interrupted"
+    )
+
+    WorkflowExecutor.on_workflow_start(executor)
+
+    assert order == ["acquire", "start_progress"]
+    executor.workflow_execution_config.start_progress.assert_not_called()
+    executor.workflow_execution_service.resume_states.assert_called_once()
+
+
 @patch("codemie.workflows.workflow.WorkflowService")
 def test_on_workflow_start_resume_marks_in_progress_through_service(mock_ws):
     executor = _make_on_start_executor(resume_execution=True, execution_id="exec-123")
@@ -103,7 +127,7 @@ def test_on_workflow_start_resume_marks_in_progress_through_service(mock_ws):
 
     WorkflowExecutor.on_workflow_start(executor)
 
-    assert [c[0] for c in service.mock_calls] == ["start_progress", "resume_states"]
+    assert [c[0] for c in service.mock_calls] == ["start_progress", "clear_stop_output", "resume_states"]
     mock_ws.find_workflow_execution_by_id.return_value.start_progress.assert_not_called()
     assert executor.workflow_execution_config is mock_ws.find_workflow_execution_by_id.return_value
 

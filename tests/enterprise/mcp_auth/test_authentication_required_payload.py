@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
+import pytest
+
 from codemie.core.exceptions import MCPAuthenticationRequiredException
-from codemie.workflows.constants import END_NODE, NEXT_KEY
 from codemie.workflows.nodes.base_node import BaseNode
 
 
@@ -68,7 +69,8 @@ def test_base_node_preserves_status_payload_through_json_boundary() -> None:
         node_name="Auth Node",
     )
 
-    result = node({})
+    with pytest.raises(MCPAuthenticationRequiredException):
+        node({})
 
     workflow_execution_service.finish_state.assert_called_once()
     workflow_execution_service.mark_authentication_required.assert_called_once()
@@ -84,9 +86,9 @@ def test_base_node_preserves_status_payload_through_json_boundary() -> None:
         "auth_type": "oauth2",
         "error_context": None,
         "node_name": "Auth Node",
+        "resumable": True,
     }
     callback.on_node_fail.assert_called_once()
-    assert result == {NEXT_KEY: [END_NODE]}
 
 
 def test_base_node_preserves_saml_session_expired_payload_through_json_boundary() -> None:
@@ -100,7 +102,8 @@ def test_base_node_preserves_saml_session_expired_payload_through_json_boundary(
         node_name="Auth Node",
     )
 
-    result = node({})
+    with pytest.raises(MCPAuthenticationRequiredException):
+        node({})
 
     workflow_execution_service.finish_state.assert_called_once()
     workflow_execution_service.mark_authentication_required.assert_called_once()
@@ -116,6 +119,6 @@ def test_base_node_preserves_saml_session_expired_payload_through_json_boundary(
         "auth_type": "saml",
         "error_context": "SAML session expired",
         "node_name": "Auth Node",
+        "resumable": True,
     }
     callback.on_node_fail.assert_called_once()
-    assert result == {NEXT_KEY: [END_NODE]}

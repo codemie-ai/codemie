@@ -182,13 +182,12 @@ async def update_conversation_final_feedback(
 
 @router.get("/speech/config", dependencies=[Depends(admin_access_only)])
 def get_speech_token():
-    service_config = {
+    return {
         'token': config.AZURE_SPEECH_SERVICE_KEY,
         'region': config.AZURE_SPEECH_REGION,
         'stt_wss_url': f"wss://{config.AZURE_SPEECH_REGION}.stt.speech.microsoft.com/speech/universal/v2",
         'tts_url': f"https://{config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/avatar/relay/token/v1",
     }
-    return service_config
 
 
 @router.post(

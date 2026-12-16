@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import functools
 import json
 from collections.abc import Sequence
 from typing import Annotated, Dict, List, NoReturn, Optional
@@ -31,6 +32,7 @@ from codemie.core.models import BaseResponse
 from codemie.core.thread import ThreadedGenerator
 from codemie.core.dual_queue import DualQueue
 from codemie.core.thought_queue import ThoughtQueue
+from codemie.enterprise.workflow_recovery_service import hooks as recovery_hooks
 from codemie.core.workflow_models import (
     WorkflowExecution,
     WorkflowExecutionState,
@@ -43,9 +45,12 @@ from codemie.core.workflow_models import (
     WorkflowExecutionStateThoughtWithChildren,
     UpdateWorkflowExecutionOutputRequest,
     WorkflowExecutionOutputChangeRequest,
+    WorkflowExecutionStatusEnum,
 )
 from codemie.core.utils import generate_zip, format_json_content, format_markdown_content
 from codemie.core.workflow_models.workflow_config import WorkflowConfigBase, WorkflowMode
+from codemie.core.workflow_models.workflow_execution import ACTIVE_STATUSES
+from codemie.workflows.execution_registry import execution_registry
 from codemie.rest_api.models.base import PaginatedListResponse
 from codemie.rest_api.routers.utils import (
     raise_access_denied,
@@ -65,7 +70,10 @@ from codemie.service.workflow_execution import (
     WorkflowExecutionTransitionsIndexService,
 )
 from codemie.service.workflow_service import WorkflowService
+from codemie.service.workflow_recovery.resume_locally import ResumeResult, ResumeSource, resume_locally
+from codemie.workflows.ownership import Ownership
 from codemie.service.workflow_execution.workflow_update_output_service import WorkflowUpdateOutputService
+from codemie.service.workflow_execution.workflow_execution_guards import validate_execution_workflow
 from codemie.service.workflow_execution.workflow_output_change_request_service import WorkflowOutputChangeRequestService
 from codemie.workflows.workflow import WorkflowExecutor
 from codemie.workflows.utils.html_utils import generate_html_report
@@ -77,6 +85,34 @@ router = APIRouter(
 )
 
 WORKFLOW_STARTED_BG_MSG = "Workflow has been started"
+
+
+def _resume_refused(execution_id: str, reason: str | None) -> ExtendedHTTPException:
+    """The 409 for a resume that lost its claim, or its generation to a new owner on the way."""
+    if reason == "ownership_lost":
+        details = f"Workflow execution {execution_id} was taken over while the resume was issued."
+    else:
+        details = f"Workflow execution {execution_id} is running on another pod and cannot be resumed now."
+    return ExtendedHTTPException(
+        code=status.HTTP_409_CONFLICT,
+        message="execution is already owned by a running pod",
+        details=details,
+        help="Wait for the execution to finish or to be interrupted, then try again.",
+    )
+
+
+def _resume_failed(error: Exception | None) -> ExtendedHTTPException:
+    return ExtendedHTTPException(
+        code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        message="Workflow Error",
+        details=f"An unexpected error occurred during workflow execution: {str(error) if error else 'resume failed'}",
+        help="We apologize for the inconvenience. Here are some steps you can try:\n"
+        "1. Retry your request after a short delay.\n"
+        "2. Check if your input is within the expected parameters.\n"
+        "If you continue to experience issues, please contact our support team "
+        "with the timestamp of your request and any error messages you received.",
+    )
+
 
 _marketplace_service = WorkflowMarketplaceService()
 
@@ -113,26 +149,7 @@ def _validate_workflow_access(workflow_id: str, user: User):
 def _validate_execution_access(execution_id: str, user: User, expected_workflow_id: str | None = None):
     """Validate execution exists, belongs to workflow, and user has READ access via Ability framework."""
     execution = WorkflowService().find_workflow_execution_by_id(execution_id)
-    if not execution:
-        raise ExtendedHTTPException(
-            code=status.HTTP_404_NOT_FOUND,
-            message="Execution Not Found",
-            details="The specified execution was not found.",
-            help="",
-        )
-
-    # Verify execution belongs to expected workflow
-    if expected_workflow_id and execution.workflow_id != expected_workflow_id:
-        logger.warning(
-            f"Workflow-execution mismatch: execution {execution_id} "
-            f"belongs to workflow {execution.workflow_id}, not {expected_workflow_id}"
-        )
-        raise ExtendedHTTPException(
-            code=status.HTTP_400_BAD_REQUEST,
-            message="Invalid Request",
-            details=f"Execution {execution_id} does not belong to workflow {expected_workflow_id}.",
-            help="Please verify the workflow_id and execution_id match.",
-        )
+    validate_execution_workflow(execution, execution_id, expected_workflow_id)
 
     if not Ability(user).can(Action.READ, execution):
         raise_access_denied("view")
@@ -246,7 +263,8 @@ def _create_execution_body(execution: WorkflowExecution) -> dict:
     ``config_hash`` is never returned. ``findings_total`` and ``dropped_count`` come from the same builder as GET
     and list, so they appear only while runtime checks are enabled; a run that was just created has no saved rows.
     """
-    body = execution.model_dump(exclude={"config_hash", "findings_total"})
+    # recovery_generation is internal to workflow recovery (S1): never returned to a client.
+    body = execution.model_dump(exclude={"config_hash", "findings_total", "recovery_generation"})
     runtime_fields = WorkflowService.build_execution_response(execution, saved_count=0)
     body.update(runtime_fields.model_dump(include={"findings_total", "dropped_count"}))
     return body
@@ -352,6 +370,7 @@ def create_workflow_execution(
                 disable_cache=request.disable_cache,
                 tags=request.tags,
                 delete_on_completion=request.delete_on_completion,
+                manage_recovery=True,
             )
 
             return _handle_streaming_execution(workflow, raw_request, generator_queue, execution.execution_id)
@@ -369,6 +388,7 @@ def create_workflow_execution(
             disable_cache=request.disable_cache,
             tags=request.tags,
             delete_on_completion=request.delete_on_completion,
+            manage_recovery=True,
         )
 
         stream = getattr(workflow, "stream")
@@ -405,14 +425,96 @@ def abort_workflow_execution(workflow_id: str, execution_id: str, user: User = D
     return BaseResponse(message="Workflow execution has been aborted")
 
 
-def _revert_resume_progress(workflow, previous_status, execution_id: str) -> None:
-    """Best-effort restore of the status the resume endpoint replaced; never masks the original error."""
-    if workflow is None:
+def _require_operator_for_triage_resume(execution, user: User) -> None:
+    """Allow only the run owner, a project manager or an admin to resume a run that waits for triage.
+
+    Reading the workflow is not enough: the run goes on with the identity and tokens of the user who resumes it, and
+    its output streams to that user.
+    """
+    if execution.overall_status != WorkflowExecutionStatusEnum.NEEDS_TRIAGE:
         return
-    try:
-        workflow.workflow_execution_service.revert_progress(previous_status)
-    except Exception as revert_error:
-        logger.error(f"Failed to revert status of execution {execution_id}: {revert_error}")
+    if Ability(user).can(Action.WRITE, execution):
+        return
+    raise ExtendedHTTPException(
+        code=status.HTTP_403_FORBIDDEN,
+        message="Only the run owner, a project manager or an admin can resume this execution",
+        details=f"Execution {execution.execution_id} waits for triage.",
+        help="Ask the user who started the run or a manager of the project to resume it.",
+    )
+
+
+def _require_owner_for_sign_in_resume(execution, user: User) -> None:
+    """Allow only the run owner to resume a run that stopped for sign-in.
+
+    The resumed run goes on with the token of the user who resumes it. Another reader must not run it with his own
+    token. The check fails closed: a run with no owner on record cannot be resumed this way.
+    """
+    if execution.overall_status != WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED:
+        return
+    owner = execution.created_by
+    if owner is not None and owner.user_id == user.id:
+        return
+    raise ExtendedHTTPException(
+        code=status.HTTP_403_FORBIDDEN,
+        message="Only the run owner can resume this execution",
+        details=(
+            f"Execution {execution.execution_id} stopped for sign-in and "
+            f"{'has no owner on record' if owner is None else 'belongs to another user'}."
+        ),
+        help="Ask the user who started the run to sign in and resume it.",
+    )
+
+
+def _refuse_resume_of_unresumable_stop(execution) -> None:
+    """Keep a run in AUTHENTICATION_REQUIRED when a resume cannot work: nothing to resume from, or still ending.
+
+    A stop with no checkpoint (recovery off, no `interrupt_before`) leaves no step to resume: the resume would fail
+    the run. A run that still works on this pod would be started a second time and its first run would write over it.
+    """
+    if execution.overall_status != WorkflowExecutionStatusEnum.AUTHENTICATION_REQUIRED:
+        return
+    if not execution.checkpoints:
+        raise ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message="execution has no checkpoint to resume from",
+            details=f"Execution {execution.execution_id} stopped for sign-in without a saved checkpoint.",
+            help="Start the workflow again.",
+        )
+    if execution_registry.is_live(execution.execution_id):
+        raise ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message="execution is still ending its stop",
+            details=f"Execution {execution.execution_id} has not finished its stopped run yet.",
+            help="Wait a few seconds and try again.",
+        )
+
+
+def _require_sequential_workflow(workflow_config) -> None:
+    if workflow_config.mode == WorkflowMode.AUTONOMOUS:
+        raise ExtendedHTTPException(
+            code=status.HTTP_403_FORBIDDEN,
+            message="Autonomous workflows are disabled",
+            details="Autonomous workflows cannot be executed. Only sequential workflows are allowed.",
+            help="Please use a sequential workflow instead.",
+        )
+
+
+def _streaming_queues(execution_id: str, user: User) -> tuple[ThreadedGenerator, DualQueue]:
+    generator_queue = ThreadedGenerator(request_uuid=execution_id, user_id=user.id, conversation_id=execution_id)
+    thought_queue = ThoughtQueue()
+    thought_queue.set_context("user_id", user.id)
+    return generator_queue, DualQueue(streaming_queue=generator_queue, persistence_queue=thought_queue)
+
+
+def _may_resume_without_claim(row, execution_id: str) -> bool:
+    # A RECOVERING row is being recovered by the detector: without the claim it must not run unmanaged.
+    # Only an IN_PROGRESS row can be running: an owner on any other status is a leftover and must not block.
+    status = row.overall_status
+    if status not in ACTIVE_STATUSES:
+        return True
+    return status == WorkflowExecutionStatusEnum.IN_PROGRESS and not (
+        recovery_hooks.is_owned_by_running_pod(execution_id)
+    )
 
 
 @router.put(
@@ -437,47 +539,38 @@ def resume_workflow_execution(
     if not Ability(user).can(Action.READ, workflow_config):
         raise_access_denied("view")
 
-    if workflow_config.mode == WorkflowMode.AUTONOMOUS:
-        raise ExtendedHTTPException(
-            code=status.HTTP_403_FORBIDDEN,
-            message="Autonomous workflows are disabled",
-            details="Autonomous workflows cannot be executed. Only sequential workflows are allowed.",
-            help="Please use a sequential workflow instead.",
-        )
+    _require_sequential_workflow(workflow_config)
 
     execution = WorkflowService().find_workflow_execution_by_id(execution_id)
-    request_summary_manager_module.create_request_summary(
-        request_id=execution.execution_id,
-        project_name=workflow_config.project,
-        user=user.as_user_model(),
-    )
-
-    if body and body.user_input:
-        WorkflowService().append_user_message_on_resume(execution, body.user_input)
+    validate_execution_workflow(execution, execution_id, workflow_id)
+    _require_owner_for_sign_in_resume(execution, user)
+    _require_operator_for_triage_resume(execution, user)
+    _refuse_resume_of_unresumable_stop(execution)
+    # This handler is a sync def, so FastAPI runs it in the thread pool: the blocking Redis calls stay off the loop.
 
     file_names = body.file_names if body and body.file_names else []
-
     request_headers = extract_custom_headers(raw_request) if propagate_headers else None
+    generator_queue = None
 
-    # Set cache control flag for this request
-    set_disable_prompt_cache(disable_cache)
+    def prepare(ownership: Ownership):
+        nonlocal generator_queue
+        request_summary_manager_module.create_request_summary(
+            request_id=execution.execution_id,
+            project_name=workflow_config.project,
+            user=user.as_user_model(),
+        )
 
-    workflow = None
-    previous_status = None
-    try:
-        generator_queue = None
+        if body and body.user_input:
+            WorkflowService().append_user_message_on_resume(execution, body.user_input, ownership=ownership)
+
+        # Set cache control flag for this request
+        set_disable_prompt_cache(disable_cache)
+
         extra_kwargs = {}
         if stream:
-            generator_queue = ThreadedGenerator(
-                request_uuid=execution.execution_id,
-                user_id=user.id,
-                conversation_id=execution.execution_id,
-            )
-            thought_queue = ThoughtQueue()
-            thought_queue.set_context("user_id", user.id)
-            extra_kwargs["thought_queue"] = DualQueue(streaming_queue=generator_queue, persistence_queue=thought_queue)
+            generator_queue, extra_kwargs["thought_queue"] = _streaming_queues(execution.execution_id, user)
 
-        workflow = WorkflowExecutor.create_executor(
+        return WorkflowExecutor.create_executor(
             workflow_config=workflow_config,
             user_input=body.user_input if body else None,
             user=user,
@@ -486,28 +579,29 @@ def resume_workflow_execution(
             request_headers=request_headers,
             file_names=file_names,
             disable_cache=disable_cache,
+            held_ownership=ownership,
             **extra_kwargs,
         )
-        # Persist IN_PROGRESS before responding, so a client refetch never sees the stale status.
-        previous_status = workflow.workflow_execution_service.start_progress()
 
+    def start(workflow):
         if stream:
             return _handle_streaming_execution(workflow, raw_request, generator_queue, execution.execution_id)
-
         background_tasks.add_task(getattr(workflow, "stream"))
         return BaseResponse(message="Workflow execution has been resumed")
-    except Exception as e:
-        _revert_resume_progress(workflow, previous_status, execution.execution_id)
-        raise ExtendedHTTPException(
-            code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            message="Workflow Error",
-            details=f"An unexpected error occurred during workflow execution: {str(e)}",
-            help="We apologize for the inconvenience. Here are some steps you can try:\n"
-            "1. Retry your request after a short delay.\n"
-            "2. Check if your input is within the expected parameters.\n"
-            "If you continue to experience issues, please contact our support team "
-            "with the timestamp of your request and any error messages you received.",
-        ) from e
+
+    # The service reads the row once and decides from it: the triage (operator) path, the claim and the refusal.
+    outcome = resume_locally(
+        execution_id,
+        ResumeSource.MANUAL,
+        prepare,
+        start,
+        proceed_if_refused=functools.partial(_may_resume_without_claim, execution_id=execution_id),
+    )
+    if outcome.result is ResumeResult.NOT_APPLIED:
+        raise _resume_refused(execution_id, outcome.reason)
+    if outcome.result is ResumeResult.ERROR:
+        raise _resume_failed(outcome.error) from outcome.error
+    return outcome.value
 
 
 @router.put(
@@ -525,9 +619,13 @@ def update_workflow_execution_output(
         raise_access_denied("view")
 
     try:
-        WorkflowUpdateOutputService.run(execution_id=execution_id, state_id=body.state_id, new_output=body.output)
+        WorkflowUpdateOutputService.run(
+            workflow_id=workflow_id, execution_id=execution_id, state_id=body.state_id, new_output=body.output
+        )
 
         return BaseResponse(message="Workflow execution output has been edited successfully")
+    except ExtendedHTTPException:
+        raise
     except Exception as e:
         raise ExtendedHTTPException(
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,

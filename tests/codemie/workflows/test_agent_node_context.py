@@ -37,7 +37,13 @@ from langgraph.types import Command
 from codemie.rest_api.models.assistant import Assistant
 from codemie.workflows.nodes.agent_node import AgentNode
 from codemie.agents.assistant_agent import TaskResult
-from codemie.core.exceptions import ModelNotWhitelistedException, NotFoundException, TaskException
+from codemie.core.exceptions import (
+    MCPAuthenticationRequiredException,
+    ModelNotWhitelistedException,
+    NotFoundException,
+    TaskException,
+    UserTokenRequiredException,
+)
 from codemie.workflows.constants import (
     CONTEXT_STORE_VARIABLE,
     MESSAGES_VARIABLE,
@@ -585,6 +591,41 @@ def test_tc_anc_008_agent_task_result_processing_failure(
     # Act & Assert
     with pytest.raises(TaskException, match="Graph node execution failed"):
         node.post_process_output(state_schema, "Test task", task_result)
+
+
+@pytest.mark.parametrize("stop_class", [UserTokenRequiredException, MCPAuthenticationRequiredException])
+def test_failed_result_that_carries_a_run_stop_re_raises_the_same_stop(
+    stop_class,
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_assistant,
+    mock_workflow_config,
+    mock_user,
+):
+    """A stop inside a failed TaskResult stops the run; it is not wrapped as a TaskException."""
+    state_schema = {CONTEXT_STORE_VARIABLE: {}, MESSAGES_VARIABLE: []}
+    workflow_state = WorkflowState(
+        id="agent_node", task="Test task", next=WorkflowNextState(state_id="next"), assistant_id="assistant_1"
+    )
+    node = AgentNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=workflow_state,
+        workflow_config=mock_workflow_config,
+        assistant=mock_assistant,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+    stop = stop_class({"error": "authentication_required"})
+    task_result = TaskResult(success=False, result="stopped", original_exc=stop)
+
+    with pytest.raises(stop_class) as exc_info:
+        node.post_process_output(state_schema, "Test task", task_result)
+
+    assert exc_info.value is stop
+    assert not isinstance(exc_info.value, TaskException)
 
 
 def test_tc_anc_009_agent_cleanup_after_execution(

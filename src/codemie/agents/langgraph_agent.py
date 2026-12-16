@@ -139,7 +139,9 @@ from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.templates.agents.assistant_base import markdown_response_prompt, supervisor_result_synthesis_prompt
 from codemie.core.exceptions import (
+    RUN_STOP_EXCEPTIONS,
     MCPAuthenticationRequiredException,
+    UserTokenRequiredException,
     MaxConsecutiveToolErrorsExceededException,
     StreamAbortedException,
     TokenLimitExceededException,
@@ -822,7 +824,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
                 # false-positive ELK error alert for what is only a benign, expected stream abort.
                 return response.generated or "The response could not be completed because the run was aborted."
             return response.generated
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             return self._get_user_error_message(e)
@@ -859,7 +861,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             agent_response = self._invoke_agent(inputs)
 
             return TaskResult.from_agent_response(agent_response, truncated=self._last_truncated)
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             record_exception_on_span(e)
@@ -947,7 +949,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
                 time_elapsed=time_elapsed,
                 tokens_used=token_used,
             )
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except Exception as e:
             record_exception_on_span(e)
@@ -995,7 +997,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             execution_start = time()
             chunks_collector = []
 
-            auth_required_error: MCPAuthenticationRequiredException | None = None
+            auth_required_error: MCPAuthenticationRequiredException | UserTokenRequiredException | None = None
             try:
                 if self.tree_requires_confirmation and self.conversation_id:
                     from codemie.service.conversation_checkpoint_service import ConversationCheckpointService
@@ -1035,7 +1037,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
                         success=True,
                     ).model_dump_json()
                 )
-            except MCPAuthenticationRequiredException as e:
+            except RUN_STOP_EXCEPTIONS as e:
                 auth_required_error = e
                 self._supervisor_coordinator.reset()
                 self.thread_generator.close(e)
@@ -1520,7 +1522,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             )
 
             return response
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             self._supervisor_coordinator.reset()
             raise
         except StreamAbortedException as e:

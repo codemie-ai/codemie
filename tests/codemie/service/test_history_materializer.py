@@ -524,6 +524,45 @@ class TestGetExecutionThoughts:
         assert thoughts[0]["truncated"] is False
 
 
+class TestMaterializeRecoveringRun:
+    """A RECOVERING run is still waiting: empty output, visible, its running step shown interrupted."""
+
+    def test_recovering_run_is_waiting_with_interrupted_step(self, mock_workflow_service):
+        mock_workflow_service.find_workflow_execution_by_id.return_value = _mock_execution(
+            status=WorkflowExecutionStatusEnum.RECOVERING, output="stale output"
+        )
+        running = _mock_state(output=None, status=WorkflowExecutionStatusEnum.IN_PROGRESS)
+
+        with patch(
+            "codemie.core.workflow_models.WorkflowExecutionState.get_all_by_fields",
+            return_value=[running],
+        ):
+            result = materialize([_execution_ref()], _conversation())
+
+        msg = result[0]
+        assert msg.message == ""
+        assert msg.execution_status == WorkflowExecutionStatusEnum.RECOVERING
+        assert len(msg.thoughts) == 1
+        assert msg.thoughts[0].interrupted is True
+        assert msg.thoughts[0].in_progress is False
+
+    def test_in_progress_run_step_stays_live(self, mock_workflow_service):
+        mock_workflow_service.find_workflow_execution_by_id.return_value = _mock_execution(
+            status=WorkflowExecutionStatusEnum.IN_PROGRESS, output=""
+        )
+        running = _mock_state(output=None, status=WorkflowExecutionStatusEnum.IN_PROGRESS)
+
+        with patch(
+            "codemie.core.workflow_models.WorkflowExecutionState.get_all_by_fields",
+            return_value=[running],
+        ):
+            result = materialize([_execution_ref()], _conversation())
+
+        msg = result[0]
+        assert msg.thoughts[0].in_progress is True
+        assert msg.thoughts[0].interrupted is False
+
+
 _KIND = "codeminion"
 
 

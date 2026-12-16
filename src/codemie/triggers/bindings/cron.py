@@ -418,7 +418,7 @@ class Cron:
             EVENT_JOB_MISSED | EVENT_JOB_ERROR | EVENT_JOB_MAX_INSTANCES,
         )
         self.scheduler.start()
-        await manual_runs.fail_interrupted_runs(in_flight_run_ids)
+        await manual_runs.fail_interrupted_runs(in_flight_run_ids, self._manual_run_tasks)
         logger.info("Trigger Engine Cron binding started on %s", platform.uname().node)
         self.scheduler.add_job(self.__watch_settings, "interval", seconds=10, executor="asyncio")
         if config.STALE_INDEXING_WATCHDOG_ENABLED:

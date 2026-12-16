@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import Any, Optional
 
 NOT_FOUND_MESSAGE = "Not Found"
@@ -156,6 +157,22 @@ class InterruptedException(Exception):
         super().__init__(message)
 
 
+class OwnershipLostError(Exception):
+    """A guarded execution write was refused: another owner holds a newer recovery generation.
+
+    Deliberately not a ``StaleDataError``: the row still exists, and the writer must stop, not retry.
+    """
+
+    RETRYABLE = False
+
+    def __init__(self, execution_id: str, expected_generation: int | None) -> None:
+        self.execution_id = execution_id
+        self.expected_generation = expected_generation
+        super().__init__(
+            f"Workflow execution {execution_id} is no longer owned by recovery generation {expected_generation}"
+        )
+
+
 class MCPAuthenticationRequiredException(Exception):
     """Raised when an MCP server requires user authentication before tools can be used.
 
@@ -163,14 +180,69 @@ class MCPAuthenticationRequiredException(Exception):
     translates enterprise resolver exceptions into this type before raising
     into the core workflow path.
 
+    The stop leaves the node: the run stops and the step stays next in the checkpoint. RETRYABLE is False so
+    the node retry policy does not run the step again.
+
     Attributes:
         payload: Structured auth context. BaseNode enriches this with
             `node_name` and serializes it into workflow execution output.
     """
 
+    RETRYABLE = False
+
     def __init__(self, payload: dict) -> None:
         self.payload = payload
         super().__init__(str(payload))
+
+
+USER_TOKEN_REQUIRED_CAUSE = "user_token_required"  # noqa: S105  # cause code, not a password
+
+
+def parse_stop_cause(output: str | None) -> str | None:
+    """Return the top-level `cause` of a stop payload, or None.
+
+    None means: no output, output that is not a JSON object, or no `cause` key. An MCP stop has no `cause`.
+    """
+    if not output:
+        return None
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    cause = payload.get("cause")
+    return cause if isinstance(cause, str) else None
+
+
+STEP_KIND_PROVIDER_TOOL = "provider_tool"
+STEP_KIND_BROKER_EXCHANGE = "broker_exchange"
+STEP_KIND_MCP_FORWARD = "mcp_forward"
+
+
+def user_token_required_payload(step_kind: str) -> dict:
+    """Build the stop payload from constants only.
+
+    It never holds a token, a header, a URL or the text of a tool error.
+    """
+    return {"error": "authentication_required", "cause": USER_TOKEN_REQUIRED_CAUSE, "step_kind": step_kind}
+
+
+class UserTokenRequiredException(Exception):
+    """A recovered run reached a step that needs the user's sign-in token.
+
+    Not a subclass of MCPAuthenticationRequiredException. Both stops leave the node, so the graph stops and keeps
+    the step as next. RETRYABLE is False so the node retry policy does not run the step again.
+    """
+
+    RETRYABLE = False
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        super().__init__(str(payload))
+
+
+RUN_STOP_EXCEPTIONS = (MCPAuthenticationRequiredException, UserTokenRequiredException)
 
 
 class GitLabAuthRequiredException(MCPAuthenticationRequiredException):

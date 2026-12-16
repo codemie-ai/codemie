@@ -31,6 +31,7 @@ Key Components:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -43,17 +44,23 @@ import httpx
 
 from codemie.configs import config
 from codemie.configs.logger import logger
-from codemie.core.exceptions import MCPAuthenticationRequiredException
+from codemie.core.exceptions import (
+    RUN_STOP_EXCEPTIONS,
+    STEP_KIND_MCP_FORWARD,
+    MCPAuthenticationRequiredException,
+    UserTokenRequiredException,
+)
 from codemie.core.models import ToolConfig
 from codemie.rest_api.models.assistant import MCPServerDetails
 from codemie.rest_api.models.settings import SettingsBase
-from codemie.rest_api.security.user_context import get_current_auth_token, get_current_user
+from codemie.service.security.recovered_run_stop import stop_if_recovered_run
+from codemie.rest_api.security.user_context import get_current_auth_token, get_current_user, is_recovered_run
 from codemie.service.mcp.auth_warnings import clear_mcp_auth_warnings, record_mcp_auth_warnings
 from codemie.service.mcp.server_instructions import MCPServerInstructions, make_server_instructions
 from codemie.service.mcp.tools_result import MCPToolsResult
 from codemie.service.mcp.client import WWW_AUTHENTICATE_HEADER, MCPConnectClient, is_downstream_server_response
 from codemie.service.mcp.auth_protocol import AuthResolverProtocol
-from codemie.service.security.principal_token_resolver import resolve_current_bearer_token
+from codemie.service.security.principal_token_resolver import PrincipalType, resolve_current_bearer_token
 from codemie.service.security.token_exchange_service import token_exchange_service
 from codemie.service.security.token_providers.base_provider import BrokerAuthRequiredException
 from codemie.rest_api.security.user import UserContext
@@ -424,6 +431,9 @@ class MCPToolkitService:
                 allow_inline_credentials=allow_inline_credentials,
             )
             return server_tools, None, None
+        except UserTokenRequiredException:
+            # A user-token stop is not a server sign-in request: it stops the run.
+            raise
         except MCPAuthenticationRequiredException as exc:
             auth_payload = cls._build_auth_required_server_payload(
                 caught_payload=exc.payload,
@@ -735,7 +745,7 @@ class MCPToolkitService:
             candidate = cls._build_discovery_candidate_from_challenge(mcp_server, exc)
             if candidate is None:
                 return None
-        except MCPAuthenticationRequiredException:
+        except (MCPAuthenticationRequiredException, UserTokenRequiredException):
             return None
 
         auth_failures, _ = cls._run_discovery_probe_and_collect_failures(
@@ -940,7 +950,7 @@ class MCPToolkitService:
 
             return tools
 
-        except MCPAuthenticationRequiredException:
+        except RUN_STOP_EXCEPTIONS:
             raise
         except BrokerAuthRequiredException:
             raise
@@ -1379,8 +1389,11 @@ class MCPToolkitService:
         if in_running_loop:
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
+            # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
+            caller_context = contextvars.copy_context()
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
+                    caller_context.run,
                     lambda: asyncio.run(
                         self.get_toolkit_async(
                             server_config=server_config,
@@ -1390,7 +1403,7 @@ class MCPToolkitService:
                             use_cache=should_use_cache,
                             execution_context=execution_context,
                         )
-                    )
+                    ),
                 )
                 return future.result()
         else:
@@ -1974,23 +1987,37 @@ class MCPToolkitService:
 
         current_user = get_current_user()
         if not current_user:
+            stop_if_recovered_run("Token placeholder detected but no current user in context", STEP_KIND_MCP_FORWARD)
             logger.warning("Token placeholder detected but no current user in context")
             return
 
         try:
+            principal_type = None
             if audience and config.TOKEN_EXCHANGE_URL:
                 from codemie.service.security.oidc_token_exchange_service import oidc_token_exchange_service
 
                 token = oidc_token_exchange_service.get_exchanged_token(audience)
+                # The exchanged token (and its cache) does not carry the principal: read it from the context.
+                principal_type = resolve_current_bearer_token()[1]
+            elif is_recovered_run():
+                token, principal_type = token_exchange_service.get_token_with_principal_type_for_current_user()
             else:
                 token = token_exchange_service.get_token_for_current_user()
 
+            if token and is_recovered_run() and principal_type != PrincipalType.USER:
+                # A client token is not the user: a recovered run stops. Other runs keep today's behaviour.
+                stop_if_recovered_run(
+                    "Token placeholder detected but only a client token is available", STEP_KIND_MCP_FORWARD
+                )
             if token:
                 env_vars_with_user['user']['token'] = token
                 logger.debug("Added user token to placeholder environment for current user")
             else:
+                stop_if_recovered_run(
+                    "Token placeholder detected but no token available for current user", STEP_KIND_MCP_FORWARD
+                )
                 logger.warning("Token placeholder detected but no token available for current user")
-        except BrokerAuthRequiredException:
+        except (BrokerAuthRequiredException, UserTokenRequiredException):
             raise
         except Exception as e:
             # SECURITY: Never log the token or exception details that might expose it

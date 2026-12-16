@@ -229,3 +229,25 @@ def test_create_with_flag_off_has_no_runtime_fields():
     body = _create(False, _execution(findings_total=3))
 
     assert not RUNTIME_KEYS & body.keys()
+
+
+STOP_PAYLOAD = '{"error": "authentication_required", "cause": "user_token_required", "node_name": "step_2"}'
+
+
+def test_get_returns_the_output_so_the_ui_can_read_the_cause_of_a_sign_in_stop(flag):
+    flag.return_value = False
+    execution = _execution()
+    execution.output = STOP_PAYLOAD
+
+    body = _dump(_get(execution))
+
+    assert body["output"] == STOP_PAYLOAD
+
+
+def test_get_returns_a_null_output_for_a_run_with_no_output(flag):
+    flag.return_value = False
+
+    body = _dump(_get(_execution()))
+
+    assert "output" in body
+    assert body["output"] is None
