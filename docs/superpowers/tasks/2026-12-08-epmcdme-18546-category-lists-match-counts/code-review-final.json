@@ -1,0 +1,426 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after check round safe-fail: CR-002/CR-003 observed fixed by verifier; CR-004 verified by git log (all branch subjects carry EPMCDME- prefix, tree unchanged); no third automated round"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-002, CR-003, CR-004 fix-now; CR-001/CR-005 accepted; CR-006..011 fix-later"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after check round safe-fail: CR-002/CR-003 observed fixed by verifier; CR-004 verified by git log (all branch subjects carry EPMCDME- prefix, tree unchanged); no third automated round"
+    }
+  ],
+  "reviewed_head": "42b9134a8502df95fd5c31cdbc5cf0a500150977",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Safe-fail: CR-004 is kind evidence and fix_evidence maps no record for it (findings is empty); the orchestrator's history-reword note is not usable proof and git log cannot be run here. CR-002 and CR-003 read as addressed in the current source, but no finding_status is recorded. Map CR-004 in fix_evidence (artifact or exit_code 0 command record bound to HEAD) and re-run.",
+  "confidence": "low",
+  "check_confidence": "low",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 3,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/hosted_applications/catalog.py",
+      "line": 598,
+      "title": "Unknown category id status differs from spec",
+      "problem": "Spec B3/AC7 says an unknown or deleted category id on the hosted list 'stays 400', but INVALID_FILTER is raised without a status override and HostedApplicationError defaults to 422 (core/hosted_applications/errors.py:29). The test test_a_deleted_category_id_is_refused_as_an_invalid_filter pins 422. The workflow list returns an empty 200 for the same input, so the two lists behind one category page disagree.",
+      "impact": "Spec, MR notes (the UI note says 400 INVALID_FILTER) and code contradict each other on a public API; a UI relying on 400 or on a uniform list behaviour would mishandle it. Which behaviour is intended needs a human call.",
+      "recommendation": "Decide: keep hosted 422 and correct the spec, MR and UI notes, or return 400 as the spec says; then decide whether the workflow list should refuse unknown ids like the hosted one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: keep hosted 422 INVALID_FILTER (existing behaviour, no API change); correct spec B3/AC7, MR notes and UI note to say 422; MR states the workflow list returns an empty 200 for the same input",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_contract_baseline.py",
+      "line": 685,
+      "title": "Contract test omits new category response keys",
+      "problem": "CATEGORY_KEYS lists 7 keys and STATS 2 keys, while CategoryResponse (rest_api/models/category.py:90-98) always serializes five new defaulted fields. test_create_status_and_keys and test_update_status_and_keys assert set(response.json()) == CATEGORY_KEYS, so they fail or no longer pin the new shape. The file is not touched by the diff.",
+      "impact": "An existing contract test is stale against changed public behaviour: either the suite is red or the new response keys are not protected. Not executed in triage; follows from the model and the assertion text.",
+      "recommendation": "Add marketplaceWorkflowCount, projectWorkflowCount, marketplaceHostedAppCount, projectHostedAppCount and totalUsageCount to CATEGORY_KEYS and the matching new counts to STATS.",
+      "status": "unverified",
+      "fix": {
+        "change": "CATEGORY_KEYS and STATS in the contract baseline carry the five new count keys, so create/update pin the new response shape",
+        "test": "tests/codemie/rest_api/routers/test_contract_baseline.py::TestCategoryContract"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/hosted_applications/test_catalog.py",
+      "line": 1813,
+      "title": "Hosted equality tests bypass count_category_usage",
+      "problem": "The hosted_counts helper calls private category_usage._grouped_counts(..., live_only=True) with live_only hardcoded in the test, instead of the public count_category_usage the spec names. The hosted leg's wiring in count_category_usage (category_usage.py:101-105) is therefore not covered by the AC1/AC2/AC3 tests, and the Session built in run_sync is not closed.",
+      "impact": "If the production hosted leg changes (wrong live_only flag, wrong model), these list-equals-count tests keep passing and the guarantee they exist for silently breaks.",
+      "recommendation": "Have hosted_counts call count_category_usage and read the hosted marketplace/project numbers from it; close the Session.",
+      "status": "unverified",
+      "fix": {
+        "change": "hosted_counts calls the public count_category_usage (creating the empty assistants/workflows tables beside the hosted schema) and closes its Session",
+        "test": "tests/codemie/service/hosted_applications/test_catalog.py::test_marketplace_list_equals_marketplace_count, test_project_list_with_is_global_false_equals_project_count, test_deleted_apps_are_in_no_list_and_no_count"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted; hosted_counts must call count_category_usage and close the Session",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Commit subject lacks ticket prefix",
+      "problem": "git-workflow.md requires subjects in the form 'EPMCDME-####: Description'; the commit 'epmcdme-17254-category-usage-count: add planning artifacts' uses a lowercase branch/task-folder name with no ticket id and no 'EPMCDME-####:' prefix.",
+      "impact": "The documented commit-format standard is broken on a commit in the review range; the repo squash-merge convention keeps the ticket-prefixed format.",
+      "recommendation": "reword the subject to 'EPMCDME-17254: Add planning artifacts' (or fold the commit into a conforming one) before merge",
+      "status": "unverified",
+      "disposition": {
+        "rationale": "recommended action accepted; user: reword the commit to \"EPMCDME-17254: Add planning artifacts\" - done by the orchestrator via history reword, force-with-lease push only; fixer must not touch git history",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "unknown",
+      "title": "MR report with data-query result is missing",
+      "problem": "Spec B2/AC11 requires the MR report to state the result of the one-off data query for categorised non-sequential workflows, the three fix options, and a follow-up ticket if the result is above zero. No such artifact exists; only a test docstring (test_workflow_category_lists_postgres.py:1084-1087) lists the options, and the query result is left to the user.",
+      "impact": "A required criterion is unmet: the size of the known count/list gap for legacy autonomous workflows is unreported, so the delete guard and category page may show workflow counts the list cannot reach with nobody informed.",
+      "recommendation": "Run the data query, put its result, the three fix options and (if above zero) the follow-up ticket in the MR !5009 description.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: MR report written at Stage 10 with the three fix options; data query run by the user, if no result the MR says NOT RUN and gap size unknown",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/category_usage.py",
+      "line": 70,
+      "title": "Duplicate category ids double-counted",
+      "problem": "_grouped_counts unnests categories and counts elements, so an entity storing the same id twice is counted twice, while the entity lists (@>) show it once. Assistant and workflow requests only enforce max_length=3 and validate_category_ids does not reject duplicates (hosted requests do via category.py:62). The delete guard then mixes this count with an @> names query (category_service.py:286).",
+      "impact": "Trigger: a client submits the same category id twice for an assistant or workflow; count exceeds the list by one and the 409 message count disagrees with the named items. Uncommon input, cheap workaround.",
+      "recommendation": "Count distinct entity ids per category (or dedupe the unnested ids per entity), and use one predicate for the guard's count and names.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/category_usage.py",
+      "line": 70,
+      "title": "Full-table unnest on single-id calls",
+      "problem": "Each count unnests the whole assistants, workflows and hosted tables and filters on category_id afterwards. get_category_stats and delete_category ask about a single id, which the old @> containment on the GIN-indexed columns answered without a scan.",
+      "impact": "Three full scans per category get, create, update and delete request; admin-only pages, so low frequency, and impact grows with table size.",
+      "recommendation": "For a single id, filter with categories @> [id] before unnesting so the GIN index is used.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/category_usage.py",
+      "line": 71,
+      "title": "Non-array categories value raises",
+      "problem": "jsonb_array_elements_text(model.categories) raises on a JSON scalar or JSON null; the replaced @> code tolerated such rows. Assistant and workflow categories are nullable JSONB (SQL NULL is safe), and Assistant normalises a None value at assistant.py:1075, so a stored scalar looks unlikely but is not excluded.",
+      "impact": "Reachability unconfirmed: one malformed row would make category list, get, create, update and delete fail together.",
+      "recommendation": "Guard with jsonb_typeof(model.categories) = 'array' in the unnest query.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/category_usage.py",
+      "line": 81,
+      "title": "Marketplace and project SUM roles unpinned",
+      "problem": "Which SUM is marketplace and which is project is observed only by tests gated on TEST_LOCAL_PG_URL or HOSTED_TEST_DATABASE_URL; the always-run test_category_usage.py checks only that 'is true' and two case expressions appear and feeds canned rows through a mock session.",
+      "impact": "Swapping the two SUM lines would reverse marketplace and project counts everywhere and pass the default test run; real-PG tests would catch it when they are run.",
+      "recommendation": "Assert in a non-gated test that the first aggregate is the 'then 1 else 0' expression and the second 'then 0 else 1'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/rest_api/models/test_workflow_category_lists_postgres.py",
+      "title": "pg_trgm race handler catches only IntegrityError",
+      "problem": "The engine fixture's CREATE EXTENSION IF NOT EXISTS pg_trgm race handler catches only IntegrityError and swallows it without checking the extension exists; concurrent creation under xdist can surface other DBAPI errors. Reachability unconfirmed.",
+      "impact": "Possible flaky error in the PG-gated test fixture under parallel runs; no production effect.",
+      "recommendation": "Catch the wider DBAPI error and re-check pg_extension, or create the extension once per session.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/assistant/test_category_service.py",
+      "title": "Stats agreement test mocks the counter",
+      "problem": "test_stats_total_agrees_with_delete_guard mocks count_category_usage, so it checks the mocked object against itself; its comment about soft-deleted hosted apps describes SQL behaviour the test never runs. The create-category router test passes a two-key stats dict that hides a missing-key regression.",
+      "impact": "No behaviour consequence today; the test gives false assurance that stats and guard agree.",
+      "recommendation": "Back the agreement test with a real session, or delete the claim; pass the full stats shape in the router tests.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User: list as known follow-up in the MR report",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "B1: optional boolean is_global query param on GET /v1/hosted-applications, narrows every scope",
+      "status": "pass",
+      "notes": "router Query(None) passed to list_apps; term added only when is_global is not None"
+    },
+    {
+      "kind": "spec",
+      "item": "B1: is_global joins cursor scope only when set; old cursors still match",
+      "status": "pass",
+      "notes": "cursor key only under 'is not None'; cursor tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "B1: OpenAPI description reads 'with scope=project, false excludes published apps'",
+      "status": "pass",
+      "notes": "router and openapi baseline carry the exact string"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: workflows - no production change; autonomous workflows counted and not listed; a test documents it",
+      "status": "pass",
+      "notes": "test_legacy_autonomous_workflow_is_counted_not_listed"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: MR report states data-query result for categorised non-sequential workflows and the three fix options",
+      "status": "fail",
+      "notes": "No MR report or data-query result in the diff; only a test docstring lists the options. See CR-005."
+    },
+    {
+      "kind": "spec",
+      "item": "B3: hosted real-PostgreSQL tests - lists equal count_category_usage hosted numbers",
+      "status": "partial",
+      "notes": "Tests exist but count via private _grouped_counts with hardcoded live_only. See CR-003."
+    },
+    {
+      "kind": "spec",
+      "item": "B3: hosted unknown category id stays 400",
+      "status": "partial",
+      "notes": "Code and test give 422 INVALID_FILTER, spec says 400; workflow list differs. See CR-001."
+    },
+    {
+      "kind": "spec",
+      "item": "B3: workflow real-PostgreSQL tests match counts; legacy autonomous counted not listed",
+      "status": "pass",
+      "notes": "use public count_category_usage and WorkflowConfigIndexService.run"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: compiled-SQL equality tests extended to the is_global term",
+      "status": "pass",
+      "notes": "present in test_catalog.py and workflow SQL pins"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: router and catalog unit tests for is_global",
+      "status": "pass",
+      "notes": "passed through, absent unchanged, false kept, bad value rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: without real PostgreSQL tests skip and MR lists AC1, AC2, AC3, AC5 NOT VERIFIED",
+      "status": "pending-stage-7",
+      "notes": "Skip gating exists; real-PG run and MR wording are execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: OpenAPI baseline regenerated and contains the new parameter",
+      "status": "pass",
+      "notes": "openapi.json adds is_global between created_by and shared"
+    },
+    {
+      "kind": "spec",
+      "item": "B5: rebase, force-with-lease push, commit subjects, MR !5009 description, reported-only items",
+      "status": "pending-stage-7",
+      "notes": "Git and MR actions leave no trace in a diff; commit subject defect is CR-004. Execution evidence."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no change to list_scope, delete guard, workflow autonomous filter",
+      "status": "pass",
+      "notes": "no production change beyond is_global in this round"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: scope=marketplace hosted list equals marketplace hosted count for an admin",
+      "status": "pending-stage-7",
+      "notes": "Test exists; needs a real PostgreSQL run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: scope=project&is_global=false hosted list equals project hosted count",
+      "status": "pending-stage-7",
+      "notes": "Test exists; needs a real PostgreSQL run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: deleted hosted apps appear in no list and no count",
+      "status": "pending-stage-7",
+      "notes": "Test exists; needs a real PostgreSQL run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: without is_global hosted lists return what they do today; a test pins this",
+      "status": "pass",
+      "notes": "term and cursor key added only when set; wide-scope assertion present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: workflow marketplace and project lists equal counts except documented autonomous",
+      "status": "pending-stage-7",
+      "notes": "Gated on TEST_LOCAL_PG_URL; needs a real PostgreSQL run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: NULL is_global treated as project; for workflows and hosted apps it cannot occur and a test says so",
+      "status": "pending-stage-7",
+      "notes": "NOT NULL tests exist; IntegrityError proof needs real PostgreSQL"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: category DELETE leaves no reference a list or filter can return; unknown id 400",
+      "status": "partial",
+      "notes": "Guard and deleted-apps tests present; unknown id pinned as 422 not 400. See CR-001."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: baseline matches code, ruff and category tests pass, AC1/2/3/5 ran on real PostgreSQL",
+      "status": "pending-stage-7",
+      "notes": "Lint, test results and real-PG run are execution evidence; see also CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: branch rebased, force-with-lease push, user's two local files untouched, MR updated",
+      "status": "pending-stage-7",
+      "notes": "Local files absent from the diff; push and MR description are Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: is_global=false honoured not treated as unset; cursor binding; legacy cursor still valid",
+      "status": "pass",
+      "notes": "'is not None' in filters, cursor scope and validation; tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: MR report states data-query result for non-sequential workflows and three fix options",
+      "status": "fail",
+      "notes": "No data-query result or MR report in the diff; left to the user. See CR-005."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "git-workflow.md requires 'EPMCDME-####: Description'; 11 of 12 subjects match, one starts with a lowercase branch-style prefix and not a ticket id (CR-004)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "category_usage.py is its own concern, has license header, future annotations and typed signatures; catalog.py and hosted_applications.py filter additions fit their core responsibility"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security guide in the repo (absent standard); concrete-issue check run: bound parameters, admin routes keep auth, is_global is a typed bool that only narrows rows. No issue found."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; 5 blocking findings (2 decision_needed: the unknown-category 400 vs 422 contradiction and the missing MR data-query report; a stale contract test, hosted tests bypassing count_category_usage, and one non-conforming commit subject) plus 6 advisory; 0 deferred, 10 dismissed as noise or intended per spec. Confidence is low because decision_needed items remain; AC1/2/3/5/6 real-PostgreSQL runs are pending Stage 7.",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

@@ -20,6 +20,7 @@ from fastapi import status
 from sqlalchemy.exc import IntegrityError
 
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.repository.category_usage import CategoryUsage
 from codemie.rest_api.models.category import Category
 from codemie.service.assistant.category_service import DatabaseCategoryService
 
@@ -299,38 +300,37 @@ class TestUpdateCategory:
         assert exc.value.code == status.HTTP_404_NOT_FOUND
 
 
+USAGE_PATH = 'codemie.service.assistant.category_service.count_category_usage'
+
+
+def _names(*values):
+    r = MagicMock()
+    r.all.return_value = list(values)
+    return r
+
+
+def _category_result():
+    r = MagicMock()
+    r.first.return_value = Category(id="engineering", name="Engineering", description="Test")
+    return r
+
+
 class TestDeleteCategory:
     """Tests for delete_category method."""
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_delete_category_success(self, mock_session_cls, category_service):
-        """Test successful category deletion when no assistants assigned."""
-        existing_category = Category(id="engineering", name="Engineering", description="Test")
-
+    def test_delete_category_success(self, mock_session_cls, mock_usage, category_service):
+        """Test successful category deletion when nothing is assigned."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Mock the category query result (first exec call)
-        mock_category_result = MagicMock()
-        mock_category_result.first.return_value = existing_category
-
-        # Mock the count query result (second exec call)
-        mock_count_result = MagicMock()
-        mock_count_result.one.return_value = 0  # No assistants
-
-        # Configure session.exec to return different results for different calls
-        # (count queries for assistants, workflows, hosted applications - all zero)
-        mock_session.exec.side_effect = [
-            mock_category_result,
-            mock_count_result,
-            mock_count_result,
-            mock_count_result,
-        ]
+        category_result = _category_result()
+        mock_session.exec.side_effect = [category_result]
+        mock_usage.return_value = {"engineering": CategoryUsage()}
 
         category_service.delete_category("engineering")
 
-        # Verify session operations were called
-        mock_session.delete.assert_called_once_with(existing_category)
+        mock_session.delete.assert_called_once_with(category_result.first.return_value)
         mock_session.commit.assert_called_once()
 
     @patch('codemie.service.assistant.category_service.Session')
@@ -338,8 +338,6 @@ class TestDeleteCategory:
         """Test deleting non-existent category raises 404."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Mock the category query to return None (category not found)
         mock_category_result = MagicMock()
         mock_category_result.first.return_value = None
         mock_session.exec.return_value = mock_category_result
@@ -349,36 +347,14 @@ class TestDeleteCategory:
 
         assert exc.value.code == status.HTTP_404_NOT_FOUND
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_delete_category_with_assistants(self, mock_session_cls, category_service):
+    def test_delete_category_with_assistants(self, mock_session_cls, mock_usage, category_service):
         """Test deleting category with assigned assistants raises 409."""
-        existing_category = Category(id="engineering", name="Engineering", description="Test")
-
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Mock the category query result (first exec call)
-        mock_category_result = MagicMock()
-        mock_category_result.first.return_value = existing_category
-
-        # Mock the count query result (second exec call) - 5 assistants assigned
-        mock_count_result = MagicMock()
-        mock_count_result.one.return_value = 5
-
-        # Configure session.exec to return different results for different calls
-        mock_names_result = MagicMock()
-        mock_names_result.all.return_value = ["A1", "A2"]
-        mock_no_workflows = MagicMock()
-        mock_no_workflows.one.return_value = 0
-        mock_no_hosted_apps = MagicMock()
-        mock_no_hosted_apps.one.return_value = 0
-        mock_session.exec.side_effect = [
-            mock_category_result,
-            mock_count_result,
-            mock_names_result,
-            mock_no_workflows,
-            mock_no_hosted_apps,
-        ]
+        mock_session.exec.side_effect = [_category_result(), _names("A1", "A2")]
+        mock_usage.return_value = {"engineering": CategoryUsage(marketplace_assistants=3, project_assistants=2)}
 
         with pytest.raises(ExtendedHTTPException) as exc:
             category_service.delete_category("engineering")
@@ -386,19 +362,16 @@ class TestDeleteCategory:
         assert exc.value.code == status.HTTP_409_CONFLICT
         assert "5 assigned assistants (A1, A2)" in exc.value.details
         assert "workflows" not in exc.value.details
+        mock_session.delete.assert_not_called()
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_delete_category_used_only_by_workflow(self, mock_session_cls, category_service):
+    def test_delete_category_used_only_by_workflow(self, mock_session_cls, mock_usage, category_service):
         """A category used only by workflows is rejected, with count and names."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-        results = [MagicMock() for _ in range(5)]
-        results[0].first.return_value = Category(id="engineering", name="Engineering", description="Test")
-        results[1].one.return_value = 0  # assistants
-        results[2].one.return_value = 12  # workflows
-        results[3].all.return_value = [f"WF{i}" for i in range(10)]
-        results[4].one.return_value = 0  # hosted applications
-        mock_session.exec.side_effect = results
+        mock_session.exec.side_effect = [_category_result(), _names(*[f"WF{i}" for i in range(10)])]
+        mock_usage.return_value = {"engineering": CategoryUsage(marketplace_workflows=7, project_workflows=5)}
 
         with pytest.raises(ExtendedHTTPException) as exc:
             category_service.delete_category("engineering")
@@ -409,21 +382,17 @@ class TestDeleteCategory:
         assert "assistants" not in exc.value.details
         assert "hosted applications" not in exc.value.details
         # the names query is capped at 10 per type
-        assert "LIMIT" in str(mock_session.exec.call_args_list[3].args[0]).upper()
+        assert "LIMIT" in str(mock_session.exec.call_args_list[1].args[0]).upper()
         mock_session.delete.assert_not_called()
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_delete_category_used_only_by_hosted_app(self, mock_session_cls, category_service):
+    def test_delete_category_used_only_by_hosted_app(self, mock_session_cls, mock_usage, category_service):
         """A category used only by a live hosted application is rejected, with count and name."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-        results = [MagicMock() for _ in range(5)]
-        results[0].first.return_value = Category(id="engineering", name="Engineering", description="Test")
-        results[1].one.return_value = 0  # assistants
-        results[2].one.return_value = 0  # workflows
-        results[3].one.return_value = 1  # hosted applications
-        results[4].all.return_value = ["My App"]
-        mock_session.exec.side_effect = results
+        mock_session.exec.side_effect = [_category_result(), _names("My App")]
+        mock_usage.return_value = {"engineering": CategoryUsage(project_hosted_apps=1)}
 
         with pytest.raises(ExtendedHTTPException) as exc:
             category_service.delete_category("engineering")
@@ -432,38 +401,67 @@ class TestDeleteCategory:
         assert "1 assigned hosted applications (My App)" in exc.value.details
         assert "assistants" not in exc.value.details
         assert "workflows" not in exc.value.details
-        # the hosted-application queries exclude soft-deleted apps
-        count_stmt = str(mock_session.exec.call_args_list[3].args[0]).upper()
-        names_stmt = str(mock_session.exec.call_args_list[4].args[0]).upper()
-        assert "DELETED_AT IS NULL" in count_stmt
+        # the names query excludes soft-deleted apps
+        names_stmt = str(mock_session.exec.call_args_list[1].args[0]).upper()
         assert "DELETED_AT IS NULL" in names_stmt
         mock_session.delete.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            CategoryUsage(),  # none, or only a soft-deleted hosted app (not counted by the helper)
+            CategoryUsage(project_workflows=1),
+            CategoryUsage(marketplace_hosted_apps=1),
+        ],
+    )
+    @patch(USAGE_PATH)
+    @patch('codemie.service.assistant.category_service.Session')
+    def test_stats_total_agrees_with_delete_guard(self, mock_session_cls, mock_usage, usage, category_service):
+        """Stats total is 0 exactly when delete succeeds; a refused delete implies total > 0."""
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.side_effect = [_category_result(), _names("X")]
+        mock_usage.return_value = {"engineering": usage}
+
+        total = category_service.get_category_stats("engineering")["total_usage_count"]
+        try:
+            category_service.delete_category("engineering")
+            deleted = True
+        except ExtendedHTTPException as e:
+            assert e.code == status.HTTP_409_CONFLICT
+            deleted = False
+
+        assert (total == 0) == deleted
 
 
 class TestGetCategoryStats:
     """Tests for get_category_stats method."""
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_get_category_stats(self, mock_session_cls, category_service):
-        """Test getting category statistics."""
-        mock_session = MagicMock()
-        mock_session_cls.return_value.__enter__.return_value = mock_session
-        mock_session.exec.return_value.one.side_effect = [(10, 5), 3]  # (marketplace, project), workflows
+    def test_get_category_stats(self, mock_session_cls, mock_usage, category_service):
+        """Stats return all six counts plus the total."""
+        mock_usage.return_value = {"engineering": CategoryUsage(10, 5, 3, 2, 1, 4)}
 
         result = category_service.get_category_stats("engineering")
 
-        assert result["marketplace_assistants_count"] == 10
-        assert result["project_assistants_count"] == 5
-        assert result["workflows_count"] == 3
+        assert result == {
+            "marketplace_assistants_count": 10,
+            "project_assistants_count": 5,
+            "marketplace_workflow_count": 3,
+            "project_workflow_count": 2,
+            "marketplace_hosted_app_count": 1,
+            "project_hosted_app_count": 4,
+            "total_usage_count": 25,
+        }
 
+    @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
-    def test_get_category_stats_no_assistants(self, mock_session_cls, category_service):
-        """Test statistics for category with no assistants."""
-        mock_session = MagicMock()
-        mock_session_cls.return_value.__enter__.return_value = mock_session
-        mock_session.exec.return_value.one.side_effect = [(0, 0), 0]
+    def test_get_category_stats_unused(self, mock_session_cls, mock_usage, category_service):
+        """Statistics for an unused category are all zero."""
+        mock_usage.return_value = {"engineering": CategoryUsage()}
 
         result = category_service.get_category_stats("engineering")
 
+        assert result["total_usage_count"] == 0
         assert result["marketplace_assistants_count"] == 0
-        assert result["project_assistants_count"] == 0

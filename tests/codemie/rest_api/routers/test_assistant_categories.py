@@ -142,6 +142,11 @@ class TestListAssistantCategories:
                     "update_date": "2024-01-01T00:00:00Z",
                     "marketplace_assistants_count": 5,
                     "project_assistants_count": 3,
+                    "marketplace_workflow_count": 1,
+                    "project_workflow_count": 2,
+                    "marketplace_hosted_app_count": 4,
+                    "project_hosted_app_count": 6,
+                    "total_usage_count": 21,
                 }
             ],
             "page": 0,
@@ -164,6 +169,12 @@ class TestListAssistantCategories:
             assert data["total"] == 1
             assert data["pages"] == 1
             assert len(data["categories"]) == 1
+            item = data["categories"][0]
+            assert item["marketplaceWorkflowCount"] == 1
+            assert item["projectWorkflowCount"] == 2
+            assert item["marketplaceHostedAppCount"] == 4
+            assert item["projectHostedAppCount"] == 6
+            assert item["totalUsageCount"] == 21
 
     @pytest.mark.asyncio
     async def test_list_categories_with_pagination(self):
@@ -234,7 +245,15 @@ class TestGetAssistantCategory:
     async def test_get_category_success(self, sample_categories):
         """Test successfully retrieving a category by ID."""
         category = sample_categories[0]
-        stats = {"marketplace_assistants_count": 5, "project_assistants_count": 3}
+        stats = {
+            "marketplace_assistants_count": 5,
+            "project_assistants_count": 3,
+            "marketplace_workflow_count": 1,
+            "project_workflow_count": 2,
+            "marketplace_hosted_app_count": 4,
+            "project_hosted_app_count": 6,
+            "total_usage_count": 21,
+        }
 
         with (
             patch("codemie.rest_api.routers.category.Category.find_by_id") as mock_find,
@@ -253,6 +272,11 @@ class TestGetAssistantCategory:
             assert data["name"] == "Engineering"
             assert data["marketplaceAssistantCount"] == 5
             assert data["projectAssistantCount"] == 3
+            assert data["marketplaceWorkflowCount"] == 1
+            assert data["projectWorkflowCount"] == 2
+            assert data["marketplaceHostedAppCount"] == 4
+            assert data["projectHostedAppCount"] == 6
+            assert data["totalUsageCount"] == 21
 
     @pytest.mark.asyncio
     async def test_get_category_not_found(self):
@@ -292,7 +316,7 @@ class TestCreateAssistantCategory:
             date=datetime.now(UTC),
             update_date=datetime.now(UTC),
         )
-        stats = {"marketplace_assistants_count": 0, "project_assistants_count": 0}
+        stats = {"total_usage_count": 0, "marketplace_workflow_count": 0}
 
         with (
             patch("codemie.rest_api.routers.category.category_service.create_category") as mock_create,
@@ -313,6 +337,9 @@ class TestCreateAssistantCategory:
             assert data["id"] == "testing"
             assert data["name"] == "Testing"
             assert data["marketplaceAssistantCount"] == 0
+            assert data["totalUsageCount"] == 0
+            assert data["marketplaceWorkflowCount"] == 0
+            assert data["projectHostedAppCount"] == 0
 
     @pytest.mark.asyncio
     async def test_create_category_without_description(self):
@@ -418,7 +445,15 @@ class TestUpdateAssistantCategory:
             date=datetime(2024, 1, 1, tzinfo=UTC),
             update_date=datetime.now(UTC),
         )
-        stats = {"marketplace_assistants_count": 5, "project_assistants_count": 3}
+        stats = {
+            "marketplace_assistants_count": 5,
+            "project_assistants_count": 3,
+            "marketplace_workflow_count": 1,
+            "project_workflow_count": 2,
+            "marketplace_hosted_app_count": 4,
+            "project_hosted_app_count": 6,
+            "total_usage_count": 21,
+        }
 
         with (
             patch("codemie.rest_api.routers.category.category_service.get_category_stats") as mock_stats,
@@ -440,6 +475,11 @@ class TestUpdateAssistantCategory:
             assert data["name"] == "Software Engineering"
             assert data["description"] == "Updated description"
             assert data["marketplaceAssistantCount"] == 5
+            assert data["marketplaceWorkflowCount"] == 1
+            assert data["projectWorkflowCount"] == 2
+            assert data["marketplaceHostedAppCount"] == 4
+            assert data["projectHostedAppCount"] == 6
+            assert data["totalUsageCount"] == 21
 
     @pytest.mark.asyncio
     async def test_update_category_not_found(self):

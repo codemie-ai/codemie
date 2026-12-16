@@ -20,7 +20,7 @@ it records the order of the quota lock and the idempotency lookup, and replays b
 """
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -28,20 +28,26 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import bindparam, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import StaticPool
+from sqlmodel import Session
 
 from codemie.core.models import Application
+from codemie.core.workflow_models.workflow_config import WorkflowConfig
 from codemie.core.hosted_applications.access import manageable
 from codemie.core.hosted_applications.errors import HostedApplicationError
+from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.core.hosted_applications.protocol import decode_cursor
+from codemie.repository import category_usage
 from codemie.repository.hosted_applications.repository import (
     HostedApplicationRepository,
     HostedTransaction,
     as_uuid,
     not_found,
 )
+from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationJobs as Job,
@@ -714,6 +720,110 @@ async def test_list_rejects_malformed_category_filters(catalog, people, category
     assert error.value.code == "INVALID_FILTER"
 
 
+async def project_with_published_and_private_apps(catalog, people, engine):
+    """Two private apps and one published app in one project; returns the published app's name."""
+    for name in ("Private one", "Private two"):
+        await create(catalog, people["creator"], name=name)
+    published = await create(catalog, people["creator"], name="Published")
+    await set_app(engine, published["id"], is_global=True)
+    return published["name"]
+
+
+@pytest.mark.asyncio
+async def test_is_global_false_excludes_published_apps_from_the_project_scope(catalog, people, engine):
+    """``scope=project`` stays wide for an admin (a published app is listed) until the page sends ``is_global=false``."""
+    await project_with_published_and_private_apps(catalog, people, engine)
+    admin = people["admin"]
+    assert sorted(await names(catalog, admin, scope="project")) == ["Private one", "Private two", "Published"]
+    assert sorted(await names(catalog, admin, scope="project", is_global=None)) == [
+        "Private one",
+        "Private two",
+        "Published",
+    ]
+    assert sorted(await names(catalog, admin, scope="project", is_global=False)) == ["Private one", "Private two"]
+    assert await names(catalog, admin, scope="project", is_global=True) == ["Published"]
+
+
+@pytest.mark.asyncio
+async def test_is_global_narrows_the_marketplace_scope_too(catalog, people, engine):
+    await project_with_published_and_private_apps(catalog, people, engine)
+    admin = people["admin"]
+    assert await names(catalog, admin, scope="marketplace", is_global=False) == []
+    assert await names(catalog, admin, scope="marketplace", is_global=True) == ["Published"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_global", ["x", "false", 0, 1, []])
+async def test_list_rejects_a_non_boolean_is_global(catalog, people, is_global):
+    with pytest.raises(HostedApplicationError) as error:
+        await catalog.list_apps(people["creator"], is_global=is_global)
+    assert error.value.code == "INVALID_FILTER"
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_is_bound_to_is_global(catalog, people, engine):
+    await project_with_published_and_private_apps(catalog, people, engine)
+    admin = people["admin"]
+    page = await catalog.list_apps(admin, scope="project", is_global=False, limit=1, sort="created_desc")
+    assert len(page["items"]) == 1 and page["next_cursor"]
+    for replay in ({}, {"is_global": True}):
+        with pytest.raises(HostedApplicationError) as error:
+            await catalog.list_apps(
+                admin, scope="project", limit=1, sort="created_desc", cursor=page["next_cursor"], **replay
+            )
+        assert error.value.code == "INVALID_CURSOR"
+    second = await catalog.list_apps(
+        admin, scope="project", is_global=False, limit=1, sort="created_desc", cursor=page["next_cursor"]
+    )
+    assert len(second["items"]) == 1 and second["items"][0]["id"] != page["items"][0]["id"]
+    assert second["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_minted_without_is_global_carries_no_is_global_key(catalog, people, engine):
+    """Cursors issued before the filter existed keep working: the key joins the scope only when one is sent."""
+    await project_with_published_and_private_apps(catalog, people, engine)
+    admin = people["admin"]
+    page = await catalog.list_apps(admin, scope="project", limit=1, sort="created_desc")
+    assert page["next_cursor"]
+    legacy = {
+        "actor": admin.principal_id,
+        "scope": "project",
+        "q": "",
+        "artifact": None,
+        "version_state": None,
+        "project": [],
+        "created_by": None,
+        "shared": None,
+        "status": None,
+        "sort": "created_desc",
+    }
+    assert decode_cursor(page["next_cursor"], legacy, catalog.repository.secret)["id"]
+    second = await catalog.list_apps(
+        admin, scope="project", is_global=None, limit=1, sort="created_desc", cursor=page["next_cursor"]
+    )
+    assert len(second["items"]) == 1
+
+
+def test_list_filters_add_an_is_global_term_only_when_it_is_set():
+    """Set means ``is not None``: ``False`` adds ``is_global IS false``, it is never read as unset."""
+    from sqlalchemy.dialects import postgresql
+
+    from codemie.service.hosted_applications.catalog import list_filters
+
+    apps = App.__table__
+    dialect = postgresql.dialect()
+
+    def sql(terms):
+        return [str(term.compile(dialect=dialect)) for term in terms]
+
+    assert sql(list_filters(apps, is_global=False)) == sql([apps.c.is_global.is_(False)])
+    assert sql(list_filters(apps, is_global=True)) == sql([apps.c.is_global.is_(True)])
+    assert sql(list_filters(apps)) == []
+    assert sql(list_filters(apps, is_global=None)) == []
+    assert sql(list_filters(apps, is_global=False)) != sql(list_filters(apps, is_global=True))
+
+
 # The behaviour of the filter itself runs on real PostgreSQL: SQLite has no JSONB ``@>`` containment.
 
 
@@ -876,6 +986,166 @@ async def test_the_unfiltered_marketplace_still_lists_a_published_app_without_ca
     viewer = identity("viewer")
     assert await listed(service, viewer, scope="marketplace") == ["Legacy"]
     assert await listed(service, viewer, scope="marketplace", category=[CATEGORY_A]) == []
+
+
+# ---- the lists behind a category's counts hold the same apps as the counts (real PostgreSQL) ----
+
+
+async def add_admin(engine, identity):
+    """A platform admin whose ``users`` row is eligible (active, regular): the list reads that row, not the token.
+
+    A row that is not eligible gives an empty list for an admin, which the equality tests would read as "0 = 0";
+    they therefore also assert the list is not empty whenever the count is above zero.
+    """
+    async with engine.begin() as connection:
+        await connection.execute(
+            UserDB.__table__.insert().values(
+                id="admin",
+                username="admin",
+                email="admin@example.com",
+                user_type="regular",
+                is_active=True,
+                is_admin=True,
+                is_maintainer=False,
+                is_auditor=False,
+                auth_source="local",
+                email_verified=False,
+            )
+        )
+        await connection.execute(
+            UserProject.__table__.insert().values(
+                id=uuid4().hex, user_id="admin", project_name=PROJECT, is_project_admin=False, is_default=False
+            )
+        )
+    actor = identity("admin")
+    actor.user.is_admin = True  # ENV=local forces it on at construction; the fixture's factory turns it off
+    return actor
+
+
+async def hosted_counts(engine, category_id):
+    """(marketplace, project) hosted-app counts of one category, from the public ``count_category_usage``.
+
+    ``count_category_usage`` also counts assistants and workflows, so their (empty) tables are created beside the
+    hosted schema first; the hosted numbers are then read off the same result the category endpoints serve.
+    """
+
+    def count(sync):
+        for table in (Assistant.__table__, WorkflowConfig.__table__):
+            table.create(sync, checkfirst=True)
+        with Session(bind=sync) as session:
+            usage = category_usage.count_category_usage(session, [category_id])[category_id]
+        return usage.marketplace_hosted_apps, usage.project_hosted_apps
+
+    async with engine.begin() as connection:
+        return await connection.run_sync(count)
+
+
+async def all_ids(service, actor, **filters):
+    """Every id of a list, following ``next_cursor``; ``created_desc`` because the default sort key is mutable."""
+    ids, cursor = [], None
+    for _ in range(50):
+        page = await service.list_apps(actor, limit=2, sort="created_desc", cursor=cursor, **filters)
+        ids += [item["id"] for item in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return ids
+    raise AssertionError("the list did not end")
+
+
+def seeded_actor(principal):
+    """A seeded principal as an actor, for helpers that cannot request the ``identity`` fixture."""
+    now = datetime.now(timezone.utc)
+    sign_in = VerifiedIdentityContext(
+        principal, "local_jwt", now - timedelta(seconds=10), now + timedelta(hours=1), b"a" * 32
+    )
+    user = User(id=principal, username=principal, name=principal, project_names=[PROJECT])
+    user.is_admin = False
+    return HostedActor(user, sign_in)
+
+
+async def categorised_apps(service, engine, *, published, private, uncategorised=1):
+    """``published`` marketplace apps and ``private`` project apps in category A, plus uncategorised ones."""
+    creator = seeded_actor("other-owner")
+    made = {"published": [], "private": []}
+    for index in range(published):
+        app = await live_app(service, creator, f"Published {index}", categories=[CATEGORY_A])
+        await set_app(engine, app["id"], is_global=True)
+        made["published"].append(app["id"])
+    for index in range(private):
+        app = await live_app(service, creator, f"Private {index}", categories=[CATEGORY_A])
+        made["private"].append(app["id"])
+    for index in range(uncategorised):
+        await live_app(service, creator, f"Uncategorised {index}")
+    return made
+
+
+@pytest.mark.asyncio
+async def test_marketplace_list_equals_marketplace_count(live, identity):
+    service, engine = live
+    admin = await add_admin(engine, identity)
+    made = await categorised_apps(service, engine, published=3, private=2)
+    marketplace, _ = await hosted_counts(engine, CATEGORY_A)
+    listed_ids = await all_ids(service, admin, scope="marketplace", category=[CATEGORY_A])
+    assert marketplace == 3 and listed_ids, "an ineligible admin row would give an empty list"
+    assert len(listed_ids) == marketplace and set(listed_ids) == set(made["published"])
+
+
+@pytest.mark.asyncio
+async def test_project_list_with_is_global_false_equals_project_count(live, identity):
+    service, engine = live
+    admin = await add_admin(engine, identity)
+    made = await categorised_apps(service, engine, published=3, private=2)
+    _, project = await hosted_counts(engine, CATEGORY_A)
+    listed_ids = await all_ids(service, admin, scope="project", is_global=False, category=[CATEGORY_A])
+    assert project == 2 and listed_ids, "an ineligible admin row would give an empty list"
+    assert len(listed_ids) == project and set(listed_ids) == set(made["private"])
+    # A published app is in neither this list nor the project count.
+    assert not set(listed_ids) & set(made["published"])
+    # Without is_global the project scope stays wide for an admin (CORE-18): published apps are listed too.
+    wide = await all_ids(service, admin, scope="project", category=[CATEGORY_A])
+    assert set(wide) == set(made["private"]) | set(made["published"])
+
+
+@pytest.mark.asyncio
+async def test_deleted_apps_are_in_no_list_and_no_count(live, identity):
+    service, engine = live
+    admin = await add_admin(engine, identity)
+    made = await categorised_apps(service, engine, published=1, private=1)
+    gone = []
+    for name, is_global in (("Gone private", False), ("Gone published", True)):
+        app = await live_app(service, seeded_actor("other-owner"), name, categories=[CATEGORY_A])
+        # A purging app keeps its category ids until the purge clears the row.
+        await set_app(
+            engine, app["id"], is_global=is_global, lifecycle_state="purging", deleted_at=datetime.now(timezone.utc)
+        )
+        gone.append(app["id"])
+    assert await hosted_counts(engine, CATEGORY_A) == (1, 1)
+    marketplace = await all_ids(service, admin, scope="marketplace", category=[CATEGORY_A])
+    project = await all_ids(service, admin, scope="project", is_global=False, category=[CATEGORY_A])
+    assert marketplace == made["published"] and project == made["private"]
+    assert not set(gone) & (set(marketplace) | set(project))
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_category_id_is_refused_as_an_invalid_filter(live, identity):
+    """An id that no longer exists in ``categories`` is a malformed filter on a hosted list, answered 422
+    ``INVALID_FILTER`` (the plan and spec say 400; ``HostedApplicationError`` defaults to 422). The workflow list
+    answers an empty 200 instead; the difference is reported, not changed here."""
+    service, engine = live
+    admin = await add_admin(engine, identity)
+    with pytest.raises(HostedApplicationError) as error:
+        await service.list_apps(admin, scope="project", is_global=False, category=["missing"])
+    assert error.value.code == "INVALID_FILTER" and error.value.status == 422
+
+
+@pytest.mark.asyncio
+async def test_is_global_is_not_null_on_hosted_apps(live):
+    """AC6: the usage count reads ``is_global IS TRUE`` and the list reads ``is_global IS false``; neither would
+    see a NULL, so the column must not hold one."""
+    _, engine = live
+    app = await live_app(live[0], seeded_actor("owner"), "Never null")
+    with pytest.raises(IntegrityError):
+        await set_app(engine, app["id"], is_global=None)
 
 
 # ---- no moderation scope (S-28, supersedes S-20) ----

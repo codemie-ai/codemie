@@ -80,13 +80,22 @@ RequiredCategoryIds = Annotated[list[CategoryId], AfterValidator(_required)]
 
 
 class CategoryResponse(BaseModel):
-    """Response model for category with assistant counts"""
+    """Response model for category with usage counts (assistants, workflows and hosted apps)"""
 
     id: str
     name: str
     description: Optional[str] = None
     marketplace_assistants_count: Optional[int] = Field(default=0, serialization_alias="marketplaceAssistantCount")
     project_assistants_count: Optional[int] = Field(default=0, serialization_alias="projectAssistantCount")
+    marketplace_workflow_count: int = Field(default=0, serialization_alias="marketplaceWorkflowCount")
+    project_workflow_count: int = Field(default=0, serialization_alias="projectWorkflowCount")
+    marketplace_hosted_app_count: int = Field(default=0, serialization_alias="marketplaceHostedAppCount")
+    project_hosted_app_count: int = Field(default=0, serialization_alias="projectHostedAppCount")
+    total_usage_count: int = Field(
+        default=0,
+        serialization_alias="totalUsageCount",
+        description="Sum of all assistant, workflow and hosted app counts",
+    )
     date: datetime = Field(serialization_alias="createdAt")
     update_date: Optional[datetime] = Field(default=None, serialization_alias="updatedAt")
 

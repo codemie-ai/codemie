@@ -163,7 +163,7 @@ def normalize_values(value, max_items, max_text):
 
 
 def list_filters(  # noqa: PLR0913 - categories join a signature that was already over the limit
-    apps, *, project=(), categories=(), created_by=None, shared=None, status=None
+    apps, *, project=(), categories=(), created_by=None, is_global=None, shared=None, status=None
 ):
     """Terms the list adds on top of ``list_scope``; each only narrows the rows the scope already allows."""
     terms = []
@@ -184,6 +184,10 @@ def list_filters(  # noqa: PLR0913 - categories join a signature that was alread
     if created_by:
         # The creator's display name, as the skills catalog filters (``created_by.name``).
         terms.append(apps.c.created_by["name"].as_string() == created_by)
+    if is_global is not None:
+        # Set means "not None": ``False`` is the value the page sends (it keeps published apps out of the project
+        # scope, which stays wide for a platform admin), so it must never read as unset.
+        terms.append(apps.c.is_global.is_(is_global))
     if shared:
         # Any live per-person grant, by name or through a share link: the named-grant rule with any grantee.
         granted = named_grant_service.grant_exists_term(
@@ -238,7 +242,7 @@ VERSION_STATES = (
 
 
 def _valid_list_filters(  # noqa: PLR0913 - categories join a signature that was already over the limit
-    *, scope, q, artifact_kind, version_state, projects, categories, created_by, shared, status, sort, limit
+    *, scope, q, artifact_kind, version_state, projects, categories, created_by, is_global, shared, status, sort, limit
 ) -> bool:
     """Whether the list filters are well formed; mine-only filters are refused on any other scope.
 
@@ -248,6 +252,7 @@ def _valid_list_filters(  # noqa: PLR0913 - categories join a signature that was
         projects is None
         or categories is None
         or (created_by is not None and len(created_by) > MAX_FILTER_TEXT)
+        or (is_global is not None and not isinstance(is_global, bool))
         or shared not in (None, *SHARING_FILTERS)
         or status not in (None, *STATUS_FILTERS)
         or ((shared is not None or status is not None) and scope != "mine")
@@ -595,7 +600,7 @@ class HostedApplicationCatalog(
             return await tx.finish(op, await self._project(tx, app, identity.user))
 
     async def list_apps(  # noqa: PLR0913 - categories join a signature that was already over the limit
-        self,
+        self,  # NOSONAR - S107 is reported on the parameter list, as for the catalog endpoint
         identity,
         *,
         scope="mine",
@@ -605,6 +610,7 @@ class HostedApplicationCatalog(
         project=None,
         category=None,
         created_by=None,
+        is_global=None,
         shared=None,
         status=None,
         sort="updated_desc",
@@ -622,6 +628,7 @@ class HostedApplicationCatalog(
             projects=projects,
             categories=categories,
             created_by=created_by,
+            is_global=is_global,
             shared=shared,
             status=status,
             sort=sort,
@@ -644,6 +651,9 @@ class HostedApplicationCatalog(
         if categories:
             # Added only when something is selected, so cursors minted before this filter existed still match.
             cursor_scope["category"] = categories
+        if is_global is not None:
+            # Same rule: a cursor minted without the filter keeps its scope, one minted with it is bound to its value.
+            cursor_scope["is_global"] = is_global
         async with self.repository.transaction(*identity) as tx:
             user = await self._platform_user(tx, identity.user)
             if categories and len(await categories_by_id(tx.session, categories)) != len(categories):
@@ -654,6 +664,7 @@ class HostedApplicationCatalog(
                 project=projects,
                 categories=categories,
                 created_by=created_by,
+                is_global=is_global,
                 shared=shared,
                 status=status,
             )

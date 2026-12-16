@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-27T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 10,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "10 files in the diffstat (L by the 7-10 mapping), with 2 new files (category_usage.py and its test) across src and tests directories plus the OpenAPI baseline. Scored 5 because of the volume of churn (457 insertions, 324 deletions)." },
+    { "dimension": "technical_risk", "reason": "New shared helper category_usage.py runs grouped jsonb_array_elements_text queries across Assistant, WorkflowConfig and HostedApplications. It replaces per-service counting logic, and is read-only with no auth surface." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

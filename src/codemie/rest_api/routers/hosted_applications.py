@@ -246,7 +246,7 @@ async def revoke(
 
 
 @router.get("/hosted-applications")
-async def catalog(  # noqa: PLR0913 - the category filter joins a query signature that was already long
+async def catalog(  # noqa: PLR0913 - the category and is_global filters join a query signature that was already long
     identity: HostedActor = Depends(hosted_actor),  # NOSONAR - S107 is reported on the parameter list
     value: HostedApplicationsRuntime = Depends(runtime),
     scope: str = Query("mine", description="mine, project, marketplace or shared"),
@@ -258,6 +258,7 @@ async def catalog(  # noqa: PLR0913 - the category filter joins a query signatur
         None, description="Category ids, any of them (repeat for several)"
     ),
     created_by: str | None = Query(None, max_length=200, description="Creator display name, as in skills"),
+    is_global: Annotated[bool | None, Query(description="with scope=project, false excludes published apps")] = None,
     shared: str | None = Query(None, description="mine scope only: private, people or project"),
     status: str | None = Query(None, description="mine scope only: draft, published or unpublished"),
     sort: str = "updated_desc",
@@ -274,6 +275,7 @@ async def catalog(  # noqa: PLR0913 - the category filter joins a query signatur
             project=project,
             category=category,
             created_by=created_by,
+            is_global=is_global,
             shared=shared,
             status=status,
             sort=sort,

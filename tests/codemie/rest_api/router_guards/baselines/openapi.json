@@ -6385,7 +6385,7 @@
         "type": "object"
       },
       "CategoryResponse": {
-        "description": "Response model for category with assistant counts",
+        "description": "Response model for category with usage counts (assistants, workflows and hosted apps)",
         "properties": {
           "createdAt": {
             "format": "date-time",
@@ -6419,6 +6419,16 @@
             "default": 0,
             "title": "Marketplaceassistantcount"
           },
+          "marketplaceHostedAppCount": {
+            "default": 0,
+            "title": "Marketplacehostedappcount",
+            "type": "integer"
+          },
+          "marketplaceWorkflowCount": {
+            "default": 0,
+            "title": "Marketplaceworkflowcount",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -6434,6 +6444,22 @@
             ],
             "default": 0,
             "title": "Projectassistantcount"
+          },
+          "projectHostedAppCount": {
+            "default": 0,
+            "title": "Projecthostedappcount",
+            "type": "integer"
+          },
+          "projectWorkflowCount": {
+            "default": 0,
+            "title": "Projectworkflowcount",
+            "type": "integer"
+          },
+          "totalUsageCount": {
+            "default": 0,
+            "description": "Sum of all assistant, workflow and hosted app counts",
+            "title": "Totalusagecount",
+            "type": "integer"
           },
           "updatedAt": {
             "anyOf": [
@@ -67217,7 +67243,7 @@
         ]
       },
       "post": {
-        "description": "Create a new category. Admin access required.\n\nThe category ID will be auto-generated from the name using humanization logic:\n- Special characters are removed\n- Spaces are replaced with underscores\n- All text is lowercased\n\nExample: \"Migration & Modernization\" \u2192 \"migration_modernization\"\n\nArgs:\n    request: Category creation request with name and description\n\nReturns:\n    Created category with assistant counts (will be 0 for new categories)\n\nRaises:\n    400: Invalid request data or duplicate category ID\n    403: User is not an admin",
+        "description": "Create a new category. Admin access required.\n\nThe category ID will be auto-generated from the name using humanization logic:\n- Special characters are removed\n- Spaces are replaced with underscores\n- All text is lowercased\n\nExample: \"Migration & Modernization\" \u2192 \"migration_modernization\"\n\nArgs:\n    request: Category creation request with name and description\n\nReturns:\n    Created category with usage counts (all 0 for new categories)\n\nRaises:\n    400: Invalid request data or duplicate category ID\n    403: User is not an admin",
         "operationId": "create_assistant_category_v1_assistants_categories_post",
         "requestBody": {
           "content": {
@@ -67267,7 +67293,7 @@
     },
     "/v1/assistants/categories/list": {
       "get": {
-        "description": "Get paginated list of categories with assistant counts.\n\nReturns counts separated by marketplace vs project assistants.\nThis is the preferred endpoint for admin UI with pagination support.\n\nArgs:\n    page: Page number (0-indexed, default: 0)\n    per_page: Number of items per page (1-100, default: 10)\n\nReturns:\n    Paginated response with categories and metadata",
+        "description": "Get paginated list of categories with usage counts.\n\nCounts cover assistants, workflows and hosted apps, separated by marketplace vs project,\nplus a total.\nThis is the preferred endpoint for admin UI with pagination support.\n\nArgs:\n    page: Page number (0-indexed, default: 0)\n    per_page: Number of items per page (1-100, default: 10)\n\nReturns:\n    Paginated response with categories and metadata",
         "operationId": "list_assistant_categories_v1_assistants_categories_list_get",
         "parameters": [
           {
@@ -67336,7 +67362,7 @@
     },
     "/v1/assistants/categories/{id}": {
       "delete": {
-        "description": "Delete a category. Admin access required.\n\nThis operation will fail with a 409 Conflict error if any assistants\n(marketplace or project) are assigned to this category.\nThe admin must first remove all assistants from the category before deletion.\n\nArgs:\n    id: Category ID to delete\n\nReturns:\n    204 No Content on successful deletion\n\nRaises:\n    403: User is not an admin\n    404: Category not found\n    409: Category has assigned assistants and cannot be deleted",
+        "description": "Delete a category. Admin access required.\n\nThis operation will fail with a 409 Conflict error if any assistants, workflows or\nhosted apps (marketplace or project) are assigned to this category.\nThe admin must first remove them from the category before deletion.\n\nArgs:\n    id: Category ID to delete\n\nReturns:\n    204 No Content on successful deletion\n\nRaises:\n    403: User is not an admin\n    404: Category not found\n    409: Category is in use and cannot be deleted",
         "operationId": "delete_assistant_category_v1_assistants_categories__id__delete",
         "parameters": [
           {
@@ -67378,7 +67404,7 @@
         ]
       },
       "get": {
-        "description": "Get a specific category by ID with assistant counts.\n\nArgs:\n    id: Category ID (humanized, e.g., \"migration_modernization\")\n\nReturns:\n    Category details with assistant counts\n\nRaises:\n    404: Category not found",
+        "description": "Get a specific category by ID with usage counts (assistants, workflows, hosted apps).\n\nArgs:\n    id: Category ID (humanized, e.g., \"migration_modernization\")\n\nReturns:\n    Category details with usage counts\n\nRaises:\n    404: Category not found",
         "operationId": "get_assistant_category_v1_assistants_categories__id__get",
         "parameters": [
           {
@@ -67427,7 +67453,7 @@
         ]
       },
       "put": {
-        "description": "Update an existing category. Admin access required.\n\nIf assistants are assigned to this category, the operation will succeed\nbut the response will include the count of affected assistants.\nThe frontend should display a warning to the admin when editing categories\nwith assigned assistants.\n\nArgs:\n    id: Category ID to update\n    request: Category update request with new name and description\n\nReturns:\n    Updated category with current assistant counts\n\nRaises:\n    403: User is not an admin\n    404: Category not found",
+        "description": "Update an existing category. Admin access required.\n\nIf assistants, workflows or hosted apps are assigned to this category, the operation\nwill succeed but the response will include the counts of affected entities.\nThe frontend should display a warning to the admin when editing categories\nin use.\n\nArgs:\n    id: Category ID to update\n    request: Category update request with new name and description\n\nReturns:\n    Updated category with current usage counts\n\nRaises:\n    403: User is not an admin\n    404: Category not found",
         "operationId": "update_assistant_category_v1_assistants_categories__id__put",
         "parameters": [
           {
@@ -75141,6 +75167,24 @@
               ],
               "description": "Creator display name, as in skills",
               "title": "Created By"
+            }
+          },
+          {
+            "description": "with scope=project, false excludes published apps",
+            "in": "query",
+            "name": "is_global",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "with scope=project, false excludes published apps",
+              "title": "Is Global"
             }
           },
           {

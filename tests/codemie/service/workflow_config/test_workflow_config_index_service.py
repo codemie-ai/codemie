@@ -345,3 +345,44 @@ def test_run_minimal_response_handles_legacy_null_conversation_starters(mock_que
     )
 
     assert result.data[0].conversation_starters == []
+
+
+def _list_query(user, categories, **kwargs):
+    """The SQL text ``WorkflowConfigIndexService.run`` hands the session for a category-filtered list."""
+    with patch('codemie.service.workflow_config.workflow_config_index_service.Session') as session_class:
+        session = MagicMock()
+        session_class.return_value.__enter__.return_value = session
+        session.exec.return_value.all.return_value = []
+        session.exec.return_value.one.return_value = 0
+        WorkflowConfigIndexService.run(
+            user=user, filter_by_user=False, page=0, per_page=20, filters={"categories": categories}, **kwargs
+        )
+    return str(session.exec.call_args[0][0])
+
+
+def test_category_filtered_admin_list_without_scope_is_the_non_global_sequential_workflows(mock_admin_user):
+    """The project split of the category count: non-global workflows, sequential only, in the category."""
+    query = _list_query(mock_admin_user, ["cat-1"])
+
+    assert "workflows.is_global = false" in query
+    assert "workflows.is_global = true" not in query
+    assert "workflows.mode = :mode_1" in query
+    assert query.count("@>") == 1
+
+
+def test_category_filtered_marketplace_list_is_the_global_sequential_workflows(mock_admin_user):
+    """The marketplace split of the category count: global workflows, sequential only, in the category."""
+    query = _list_query(mock_admin_user, ["cat-1"], scope="marketplace")
+
+    assert "workflows.is_global = true" in query
+    assert "is_global = false" not in query
+    assert "workflows.mode = :mode_1" in query
+    assert query.count("@>") == 1
+
+
+def test_two_category_ids_are_any_of_two_containment_terms(mock_admin_user):
+    query = _list_query(mock_admin_user, ["cat-1", "cat-2"])
+
+    assert query.count("@>") == 2
+    first, second = (query.index("@>"), query.rindex("@>"))
+    assert " OR " in query[first:second]

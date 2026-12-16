@@ -20,13 +20,12 @@ from __future__ import annotations
 
 from fastapi import status
 from psycopg2.errors import UniqueViolation
-from sqlalchemy import cast
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, case, func, select
+from sqlmodel import Session, select
 
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException, ValidationException
+from codemie.repository.category_usage import category_usage_names, count_category_usage
 from codemie.rest_api.models.category import Category
 
 # ============================================================================
@@ -35,6 +34,7 @@ from codemie.rest_api.models.category import Category
 
 _UNIQUE_CONSTRAINT = UniqueViolation
 _MAX_NAMES = 10  # names listed per entity type in the blocked-delete error
+_USAGE_LABELS = {"assistants": "assistants", "workflows": "workflows", "hosted_apps": "hosted applications"}
 
 # ============================================================================
 # Database-Based Implementation
@@ -247,13 +247,9 @@ class DatabaseCategoryService:
             category_id: ID of category to delete
 
         Raises:
-            ExtendedHTTPException: 409 if category has assigned assistants, 404 if category doesn't exist
+            ExtendedHTTPException: 409 if assistants, workflows or hosted applications are assigned,
+                404 if category doesn't exist
         """
-        # Import here to avoid circular dependency
-        from codemie.core.workflow_models import WorkflowConfig
-        from codemie.rest_api.models.assistant import Assistant
-        from codemie.rest_api.models.hosted_application import HostedApplications
-
         # Start transaction - all operations must complete atomically
         with Session(Category.get_engine()) as session:
             category_query = select(Category).where(Category.id == category_id)
@@ -266,64 +262,46 @@ class DatabaseCategoryService:
                     details=f"Category with ID '{category_id}' not found",
                 )
 
-            usages = []
-            for label, model, live in (
-                ("assistants", Assistant, None),
-                ("workflows", WorkflowConfig, None),
-                ("hosted applications", HostedApplications, HostedApplications.deleted_at.is_(None)),
-            ):
-                used = cast(model.categories, JSONB).contains([category_id])
-                if live is not None:
-                    used = used & live
-                count = session.exec(select(func.count()).where(used)).one()
-                if count > 0:
-                    names = session.exec(select(model.name).where(used).order_by(model.name).limit(_MAX_NAMES)).all()
-                    usages.append(f"{count} assigned {label} ({', '.join(names)})")
+            usage = count_category_usage(session, [category_id])[category_id]
+            if usage.total > 0:
+                counts = {
+                    "assistants": usage.marketplace_assistants + usage.project_assistants,
+                    "workflows": usage.marketplace_workflows + usage.project_workflows,
+                    "hosted_apps": usage.marketplace_hosted_apps + usage.project_hosted_apps,
+                }
+                used_kinds = [kind for kind, count in counts.items() if count > 0]
+                names = category_usage_names(session, category_id, used_kinds, _MAX_NAMES)
+                usages = [
+                    f"{counts[kind]} assigned {_USAGE_LABELS[kind]} ({', '.join(names[kind])})" for kind in used_kinds
+                ]
 
-            if usages:
                 raise ExtendedHTTPException(
                     code=status.HTTP_409_CONFLICT,
                     message="Cannot delete category",
                     details=f"Cannot delete category with {' and '.join(usages)}",
                 )
 
-            # 3. Delete the category (within same transaction, with all relevant rows locked)
+            # 3. Delete the category. The guard above is count-then-delete and takes no row lock, so an assign
+            # that commits between the count and this delete can still leave a reference to the deleted id.
             session.delete(category)
             session.commit()
             logger.info(f"Deleted category: {category_id}")
 
     def get_category_stats(self, category_id: str) -> dict[str, int]:
         """
-        Get assistant counts by type for a category using a single optimized query.
+        Get usage counts for a category: assistants, workflows and non-deleted hosted applications.
+
+        Uses the same counting as the category list and the delete guard.
 
         Args:
             category_id: ID of category to get stats for
 
         Returns:
-            Dictionary with marketplace_assistants_count, project_assistants_count and workflows_count
+            Dictionary with marketplace/project counts for assistants, workflows and hosted apps,
+            plus total_usage_count
         """
-        # Import here to avoid circular dependency
-        from codemie.core.workflow_models import WorkflowConfig
-        from codemie.rest_api.models.assistant import Assistant
-
-        with Session(Assistant.get_engine()) as session:
-            # Use conditional aggregation with CASE statements in a single query
-            query = select(
-                func.count(case((Assistant.is_global.is_(True), 0))).label('marketplace_count'),
-                func.count(case((Assistant.is_global.is_(False), 0))).label('project_count'),
-            ).where(Assistant.categories.cast(JSONB).contains([category_id]))
-
-            result = session.exec(query).one()
-
-            workflows_count = session.exec(
-                select(func.count()).where(cast(WorkflowConfig.categories, JSONB).contains([category_id]))
-            ).one()
-
-            return {
-                "marketplace_assistants_count": result[0],
-                "project_assistants_count": result[1],
-                "workflows_count": workflows_count,
-            }
+        with Session(Category.get_engine()) as session:
+            return count_category_usage(session, [category_id])[category_id].as_counts()
 
 
 # ============================================================================

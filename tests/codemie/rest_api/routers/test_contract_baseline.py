@@ -688,10 +688,23 @@ CATEGORY_KEYS = {
     "description",
     "marketplaceAssistantCount",
     "projectAssistantCount",
+    "marketplaceWorkflowCount",
+    "projectWorkflowCount",
+    "marketplaceHostedAppCount",
+    "projectHostedAppCount",
+    "totalUsageCount",
     "createdAt",
     "updatedAt",
 }
-STATS = {"marketplace_assistants_count": 0, "project_assistants_count": 0}
+STATS = {
+    "marketplace_assistants_count": 0,
+    "project_assistants_count": 0,
+    "marketplace_workflow_count": 0,
+    "project_workflow_count": 0,
+    "marketplace_hosted_app_count": 0,
+    "project_hosted_app_count": 0,
+    "total_usage_count": 0,
+}
 
 
 class TestCategoryContract:

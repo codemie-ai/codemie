@@ -851,6 +851,24 @@ def test_the_list_passes_the_category_filter_to_the_catalog(client, signed_in):
     assert list_apps.await_args.kwargs["category"] is None
 
 
+def test_the_list_passes_is_global_to_the_catalog_as_a_boolean_or_none(client, signed_in):
+    """``false`` is a value, not "unset": it must reach the catalog as ``False``, the one value the page sends."""
+    list_apps = AsyncMock(return_value={"items": [], "next_cursor": None})
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(list_apps=list_apps))
+    for sent, expected in (("false", False), ("true", True)):
+        assert client.get(f"/v1/hosted-applications?scope=project&is_global={sent}").status_code == 200
+        assert list_apps.await_args.kwargs["is_global"] is expected
+    assert client.get("/v1/hosted-applications?scope=project").status_code == 200
+    assert list_apps.await_args.kwargs["is_global"] is None
+
+
+def test_the_list_refuses_a_non_boolean_is_global_before_the_catalog(client, signed_in):
+    list_apps = AsyncMock(return_value={"items": []})
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(list_apps=list_apps))
+    assert client.get("/v1/hosted-applications?is_global=maybe").status_code == 422
+    assert list_apps.await_count == 0
+
+
 def test_the_category_filter_count_and_length_are_the_catalogs_rule_as_for_project(client, signed_in):
     """Both repeated filters reach the catalog as sent; it answers ``INVALID_FILTER`` for 51 ids or a long one."""
     list_apps = AsyncMock(return_value={"items": [], "next_cursor": None})

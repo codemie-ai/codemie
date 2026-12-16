@@ -19,8 +19,9 @@ Repository for category database operations.
 import math
 from typing import Any, Dict, List
 
-from sqlmodel import Session, case, func, select
+from sqlmodel import Session, func, select
 
+from codemie.repository.category_usage import count_category_usage
 from codemie.rest_api.models.category import Category
 
 
@@ -28,36 +29,10 @@ class CategoryRepository:
     """Repository for category database operations"""
 
     @staticmethod
-    def _build_counts_subquery(assistant_model):
-        """
-        Build subquery to unnest assistant categories and aggregate counts.
-
-        Returns a subquery that can be used for filtering or as a CTE.
-        """
-        return select(
-            func.jsonb_array_elements_text(assistant_model.categories).label("category_id"),
-            assistant_model.is_global,
-        ).select_from(assistant_model)
-
-    @staticmethod
-    def _aggregate_counts(subquery):
-        """
-        Aggregate counts from unnested subquery.
-
-        Returns query with category_id, marketplace_count, project_count.
-        """
-        return select(
-            subquery.c.category_id,
-            func.sum(case((subquery.c.is_global, 1), else_=0)).label("marketplace_count"),
-            func.sum(case((~subquery.c.is_global, 1), else_=0)).label("project_count"),
-        ).group_by(subquery.c.category_id)
-
-    @staticmethod
-    def _query_for_name_sort(session: Session, assistant_model, page: int, per_page: int) -> List[Dict[str, Any]]:
+    def _query_for_name_sort(session: Session, page: int, per_page: int) -> List[Dict[str, Any]]:
         """
         Query categories sorted by name (optimized: paginate first, then count).
         """
-        # Step 1: Get paginated categories (simple, fast query)
         categories = list(
             session.exec(select(Category).order_by(Category.name.asc()).offset(page * per_page).limit(per_page)).all()
         )
@@ -65,18 +40,8 @@ class CategoryRepository:
         if not categories:
             return []
 
-        # Step 2: Build counts query for only these specific categories
-        category_ids = [cat.id for cat in categories]
-        counts_subquery = CategoryRepository._build_counts_subquery(assistant_model).subquery()
-        counts_query = CategoryRepository._aggregate_counts(counts_subquery).where(
-            counts_subquery.c.category_id.in_(category_ids)
-        )
+        usage = count_category_usage(session, [cat.id for cat in categories])
 
-        # Step 3: Execute and build lookup dictionary
-        counts_result = session.exec(counts_query).all()
-        counts_dict = {row[0]: {"marketplace": row[1], "project": row[2]} for row in counts_result}
-
-        # Step 4: Combine categories with counts
         return [
             {
                 "id": cat.id,
@@ -84,8 +49,7 @@ class CategoryRepository:
                 "description": cat.description,
                 "date": cat.date,
                 "update_date": cat.update_date,
-                "marketplace_assistants_count": counts_dict.get(cat.id, {}).get("marketplace", 0),
-                "project_assistants_count": counts_dict.get(cat.id, {}).get("project", 0),
+                **usage[cat.id].as_counts(),
             }
             for cat in categories
         ]
@@ -99,7 +63,7 @@ class CategoryRepository:
     @staticmethod
     def query(page: int = 0, per_page: int = 10) -> Dict[str, Any]:
         """
-        Query categories with assistant counts, supporting pagination.
+        Query categories with usage counts (assistants, workflows, hosted apps), supporting pagination.
 
         Strategy:
         - Categories are sorted by name (alphabetically)
@@ -117,14 +81,12 @@ class CategoryRepository:
                 - total: Total number of categories
                 - pages: Total number of pages
         """
-        from codemie.rest_api.models.assistant import Assistant
-
         with Session(Category.get_engine()) as session:
             # Get total count and calculate pages
             total = session.exec(select(func.count()).select_from(Category)).one()
             pages = math.ceil(total / per_page) if per_page > 0 else 1
 
-            result_categories = CategoryRepository._query_for_name_sort(session, Assistant, page, per_page)
+            result_categories = CategoryRepository._query_for_name_sort(session, page, per_page)
 
             return {
                 "categories": result_categories,

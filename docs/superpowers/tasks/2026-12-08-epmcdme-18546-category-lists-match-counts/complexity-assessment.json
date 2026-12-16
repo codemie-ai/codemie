@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Verify with tests that workflow and hosted-application category lists match count_category_usage for a platform admin (fix only if a gap is found), rebase branch EPMCDME-17254 onto origin/main, and confirm category DELETE leaves no dangling references.",
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The analysis already shows two open gaps that need a user decision (needs_input) before any production change. Hosted scope=project (HostedApplicationCatalog.list_scope) also returns is_global apps, so the list can exceed the project count. The workflow lists drop non-sequential (legacy autonomous) rows that count_category_usage counts. The brief's file pointer (workflow_config_repository.py) and decision D5 are not confirmed by the code or the previous run's artifacts. 'Fix only if a gap is found' leaves the scope open, with rework risk."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17254",
+  "head": "42b9134a8502df95fd5c31cdbc5cf0a500150977",
+  "runner": "poetry",
+  "started_at": "2026-12-08T16:30:00+00:00",
+  "completed_at": "2026-12-08T18:56:21.985924+00:00",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2517,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); lint-imports kept 1 contract; ruff format left 4386 files unchanged; no files modified by auto-fix"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4324,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); poetry build produced sdist and wheel"
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 717,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "4037 files checked, 0 missing headers"
+    },
+    {
+      "id": "secret-scan",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 25713,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "run on the host with docker: ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace; 'no leaks found'"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 1433569,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); 86 failed, 330 errors, 45828 passed. Not caused by the changed files: the first run's database was missing the codemie schema and used a sync URL for HOSTED_TEST_DATABASE_URL (hosted fixture errors, 330). Re-running the 45 failing non-enterprise test files with a correct PostgreSQL setup gives 39 failed / 1136 passed on this branch and 39 failed / 1121 passed on origin/main, the same failing tests apart from one parametrised cli_analytics case that swaps between runs (test_live_session_stored_paths, parametrised on [all]/[mixed]). The tests/enterprise failures (about 50) are ModuleNotFoundError: codemie_enterprise (optional extra not installed) and were not baselined on main. No failing file is among the 17 changed files. | FOLLOW-UP, tests/enterprise baselined (same container setup, dev group installed at run time, pytest -n 3): origin/main (2f2d38d3e, detached worktree) = 53 failed, 1466 passed, 16 skipped, 1 error; branch HEAD (42b9134a8) = 53 failed, 1466 passed, 16 skipped, 1 error. The 54 failing/erroring test ids are identical on both (diff of sorted FAILED/ERROR lists is empty), and 36 tracebacks in each run are ModuleNotFoundError: No module named 'codemie_enterprise' (optional extra not installed); the remaining failures sit in the same tests/enterprise/mcp_auth files on both sides and were not analysed one by one. So the enterprise failures are pre-existing / environmental, identical on origin/main, and the branch does not change the outcome. The 39 non-enterprise failures are likewise identical on origin/main. User-approved to proceed. Status stays FAIL (not PASS): the gate did not exit 0 and the failures are not fixed here."
+    },
+    {
+      "id": "postgresql-tests",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 38135,
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"tests/codemie/rest_api/models/test_workflow_category_lists_postgres.py tests/codemie/service/hosted_applications/test_catalog.py\"",
+      "exit_code": 0,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); 206 passed, 0 skipped on a throwaway pgvector/pgvector:pg17 container (HOSTED_TEST_DATABASE_URL=postgresql+asyncpg://..., TEST_LOCAL_PG_URL, codemie schema created). An earlier attempt with a bare database and a sync URL errored in the fixture and is not counted."
+    },
+    {
+      "id": "acs-tests",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 31761,
+      "command": "make test-acs",
+      "exit_code": 0,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); ACS_TEST_PG_URL pointed at the throwaway PostgreSQL 17 container; 20 passed. The change touches nothing under codemie_acs, so this is extra coverage."
+    },
+    {
+      "id": "check-alembic",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 126,
+      "command": "make check-alembic",
+      "exit_code": 0,
+      "notes": "pre-push hook always-on step (scripts/git-hooks/pre_push.sh); one head in each history"
+    },
+    {
+      "id": "check-deps",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 544,
+      "command": "make check-deps",
+      "exit_code": 0,
+      "notes": "not wired in the hooks; run as a repo make target. poetry.lock matches pyproject.toml. Source marked hook as the closest category"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 458,
+      "command": "make ruff-changed",
+      "exit_code": 0,
+      "notes": "run in a throwaway container from codemie-codemie:latest (repo copied from a read-only mount, dev group installed with poetry at run time, make installed via apt); pre-commit hook step 2.a.1; no new strict ruff issue in 7 changed Python files"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: coverage not requested"
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "Skip if: Sonar configuration, network access, or credentials unavailable; no Sonar token or Node-based runner configured in this run. Only CI/the review pipeline can settle it."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "notes": "aggregate of ruff, license, gitleaks and test, which ran individually above"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "N/A",
+      "command": "scripts/git-hooks/validate_secrets.sh",
+      "notes": "staged-diff variant of the secret scan; nothing is staged and the full-tree make gitleaks gate ran instead"
+    },
+    {
+      "id": "sonar-local-pre-push",
+      "source": "hook",
+      "status": "N/A",
+      "command": "scripts/git-hooks/pre_push.sh (pytest + sonar-local)",
+      "notes": "opt-in via CODEMIE_PREPUSH_ENABLED; duplicates the tests and static-analysis gates above"
+    }
+  ],
+  "failures": {
+    "tests": "ERROR tests/codemie/service/hosted_applications/test_worker.py::test_expired_lease_cannot_write_or_accept\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_infrastructure_conditions_are_retryable_failures[WRITER_ACTIVE-409]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_infrastructure_conditions_are_retryable_failures[STORAGE_LIMIT-413]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_infrastructure_conditions_are_retryable_failures[UPLOAD_SIZE_MISMATCH-422]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_truncated_validator_stream_is_not_an_artifact_rejection\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_accepted_version_stores_the_preview_pointer\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_preview_leaves_verdict_report_and_audit_unchanged\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[capture_error]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[digest_mismatch]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[no_picture]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[not_a_jpeg]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[pull_error]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[size_mismatch]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_that_fails_a_check_is_left_out_and_the_version_is_accepted[wrong_dimensions]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_an_accept_without_a_picture_clears_a_stale_pointer\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_no_room_leaves_the_pointer_empty\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_without_object_room_is_left_out[2-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_preview_without_object_room_is_left_out[3-True]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_capture_starts_only_with_room_for_the_capture_and_the_writes_in_the_budget[-1-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_capture_starts_only_with_room_for_the_capture_and_the_writes_in_the_budget[1-True]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[capture_error]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[digest_mismatch]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[no_picture]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[not_a_jpeg]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[pull_error]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[size_mismatch]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_each_failed_capture_is_counted_once[wrong_dimensions]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validator_reason_is_counted_as_it_is[off]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validator_reason_is_counted_as_it_is[busy]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validator_reason_is_counted_as_it_is[no_picture]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validator_reason_is_counted_as_it_is[unknown]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validator_reason_is_counted_as_it_is[failed]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_stored_picture_is_counted_as_captured\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_write_failure_after_the_pull_is_counted_as_failed_once\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_picture_without_room_is_counted_as_no_room\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details0-True]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details1-True]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details2-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details3-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details4-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_only_a_job_with_a_positive_integer_retry_count_skips_the_capture[details5-False]\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_capture_without_budget_is_counted_as_skipped_budget\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_the_lock_wait_uses_the_spare_time_of_the_job\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_no_capture_for_a_rejected_version\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_no_capture_for_a_version_awaiting_configuration\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_validation_writer_gets_claim_lease_and_renewals\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validation_passed_with_stale_signatures_is_recorded_on_its_job\nERROR tests/codemie/service/hosted_applications/test_worker.py::test_a_validation_with_fresh_signatures_records_no_fallback\n= 86 failed, 45828 passed, 418 skipped, 5 xfailed, 788 warnings, 330 errors in 1428.35s (0:23:48) =\nmake: *** [Makefile:31: test] Error 1"
+  }
+}

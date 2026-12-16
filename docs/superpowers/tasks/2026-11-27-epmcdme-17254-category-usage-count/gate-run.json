@@ -1,0 +1,74 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-17254",
+ "head": "cb421be00bd99327a3fdf4a48051ddd9f70ec4a3",
+ "runner": "custom",
+ "started_at": "2026-11-27T00:00:00Z",
+ "completed_at": "2026-11-27T00:00:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make ruff",
+   "exit_code": 127,
+   "notes": "`make` not installed in this shell (exit 127, command not found); gate unverified, not passed"
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make build",
+   "exit_code": 127,
+   "notes": "`make` not installed in this shell (exit 127, command not found); gate unverified, not passed"
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make license-check",
+   "exit_code": 127,
+   "notes": "`make` not installed in this shell (exit 127, command not found); gate unverified, not passed"
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make gitleaks",
+   "exit_code": 127,
+   "notes": "`make` not installed in this shell (exit 127, command not found); gate unverified, not passed"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make test",
+   "exit_code": 127,
+   "notes": "`make` not installed in this shell (exit 127, command not found); gate unverified, not passed"
+  },
+  {
+   "id": "pre-commit",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "bash scripts/git-hooks/pre_commit.sh",
+   "notes": "hook wraps make targets; unavailable here; unverified"
+  },
+  {
+   "id": "pre-push",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "bash scripts/git-hooks/pre_push.sh",
+   "notes": "hook wraps make targets; unavailable here; unverified"
+  }
+ ],
+ "failures": {}
+}

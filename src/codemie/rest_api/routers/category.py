@@ -70,9 +70,10 @@ def list_assistant_categories(
     per_page: int = Query(10, ge=1, le=100, description="Items per page"),
 ):
     """
-    Get paginated list of categories with assistant counts.
+    Get paginated list of categories with usage counts.
 
-    Returns counts separated by marketplace vs project assistants.
+    Counts cover assistants, workflows and hosted apps, separated by marketplace vs project,
+    plus a total.
     This is the preferred endpoint for admin UI with pagination support.
 
     Args:
@@ -96,13 +97,13 @@ def get_assistant_category(
     id: str,
 ):
     """
-    Get a specific category by ID with assistant counts.
+    Get a specific category by ID with usage counts (assistants, workflows, hosted apps).
 
     Args:
         id: Category ID (humanized, e.g., "migration_modernization")
 
     Returns:
-        Category details with assistant counts
+        Category details with usage counts
 
     Raises:
         404: Category not found
@@ -147,7 +148,7 @@ def create_assistant_category(request: CategoryCreateRequest):
         request: Category creation request with name and description
 
     Returns:
-        Created category with assistant counts (will be 0 for new categories)
+        Created category with usage counts (all 0 for new categories)
 
     Raises:
         400: Invalid request data or duplicate category ID
@@ -181,17 +182,17 @@ def update_assistant_category(id: str, request: CategoryUpdateRequest):
     """
     Update an existing category. Admin access required.
 
-    If assistants are assigned to this category, the operation will succeed
-    but the response will include the count of affected assistants.
+    If assistants, workflows or hosted apps are assigned to this category, the operation
+    will succeed but the response will include the counts of affected entities.
     The frontend should display a warning to the admin when editing categories
-    with assigned assistants.
+    in use.
 
     Args:
         id: Category ID to update
         request: Category update request with new name and description
 
     Returns:
-        Updated category with current assistant counts
+        Updated category with current usage counts
 
     Raises:
         403: User is not an admin
@@ -217,9 +218,9 @@ def delete_assistant_category(id: str):
     """
     Delete a category. Admin access required.
 
-    This operation will fail with a 409 Conflict error if any assistants
-    (marketplace or project) are assigned to this category.
-    The admin must first remove all assistants from the category before deletion.
+    This operation will fail with a 409 Conflict error if any assistants, workflows or
+    hosted apps (marketplace or project) are assigned to this category.
+    The admin must first remove them from the category before deletion.
 
     Args:
         id: Category ID to delete
@@ -230,7 +231,7 @@ def delete_assistant_category(id: str):
     Raises:
         403: User is not an admin
         404: Category not found
-        409: Category has assigned assistants and cannot be deleted
+        409: Category is in use and cannot be deleted
     """
     category_service.delete_category(id)
     # Return None for 204 No Content (status code is already set in decorator)

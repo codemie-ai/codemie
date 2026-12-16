@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from codemie.repository.category_repository import CategoryRepository
+from codemie.repository.category_usage import CategoryUsage
 from codemie.rest_api.models.category import Category
 
 
@@ -51,168 +52,72 @@ def mock_categories():
     ]
 
 
-class TestCategoryRepositoryHelperMethods:
-    """Tests for helper methods that build queries."""
+def _usage_for(*ids, **overrides):
+    return {i: overrides.get(i, CategoryUsage()) for i in ids}
 
-    def test_build_counts_subquery_structure(self):
-        """Test that _build_counts_subquery creates correct query structure."""
-        from codemie.rest_api.models.assistant import Assistant
 
-        subquery_statement = CategoryRepository._build_counts_subquery(Assistant)
-
-        # Verify it's a select statement
-        assert hasattr(subquery_statement, "selected_columns")
-
-        # Convert to SQL string to inspect
-        sql_str = str(subquery_statement.compile(compile_kwargs={"literal_binds": True}))
-
-        # Verify it selects from assistants table
-        assert "assistants" in sql_str.lower()
-
-        # Verify it uses jsonb_array_elements_text
-        assert "jsonb_array_elements_text" in sql_str.lower()
-
-        # Verify it selects categories column
-        assert "categories" in sql_str.lower()
-
-        # Verify it selects is_global column
-        assert "is_global" in sql_str.lower()
-
-    def test_aggregate_counts_structure(self):
-        """Test that _aggregate_counts creates correct aggregation query."""
-        from codemie.rest_api.models.assistant import Assistant
-
-        # Create a subquery first
-        subquery_statement = CategoryRepository._build_counts_subquery(Assistant)
-        subquery = subquery_statement.subquery()
-
-        # Build aggregation query
-        agg_query = CategoryRepository._aggregate_counts(subquery)
-
-        # Convert to SQL string
-        sql_str = str(agg_query.compile(compile_kwargs={"literal_binds": True}))
-
-        # Verify it has SUM functions
-        assert sql_str.lower().count("sum") >= 2  # At least 2 SUMs
-
-        # Verify it has CASE statements for conditional counting
-        assert "case" in sql_str.lower()
-
-        # Verify it groups by category_id
-        assert "group by" in sql_str.lower()
-        assert "category_id" in sql_str.lower()
+USAGE_PATH = "codemie.repository.category_repository.count_category_usage"
 
 
 class TestCategoryRepositoryNameSort:
     """Tests for name-based sorting query logic."""
 
+    @patch(USAGE_PATH)
     @patch("codemie.repository.category_repository.Session")
-    def test_name_sort_executes_two_queries(self, mock_session_cls, mock_categories):
-        """Test that name sort executes pagination query then counts query."""
-        mock_session = MagicMock()
-        mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Setup mocks
-        mock_session.exec.return_value.one.return_value = 3
-        paginated_cats = [mock_categories[0], mock_categories[1]]
-        counts_results = [("engineering", 2, 1), ("data-analytics", 1, 0)]
-        mock_session.exec.return_value.all.side_effect = [paginated_cats, counts_results]
-
-        # Execute
-        CategoryRepository.query(page=0, per_page=2)
-
-        # Verify session.exec was called 3 times (1 for count, 2 for data)
-        assert mock_session.exec.call_count == 3
-
-    @patch("codemie.repository.category_repository.Session")
-    def test_name_sort_pagination_applied(self, mock_session_cls, mock_categories):
+    def test_name_sort_pagination_applied(self, mock_session_cls, mock_usage, mock_categories):
         """Test that OFFSET and LIMIT are correctly applied in name sort."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Setup mocks
         mock_session.exec.return_value.one.return_value = 10
-        mock_session.exec.return_value.all.side_effect = [[mock_categories[0]], [("engineering", 2, 1)]]
+        mock_session.exec.return_value.all.return_value = [mock_categories[0]]
+        mock_usage.return_value = _usage_for("engineering")
 
-        # Execute with specific pagination
         CategoryRepository.query(page=2, per_page=5)
 
-        # Get the second call (first query after count) - the pagination query
-        pagination_call = mock_session.exec.call_args_list[1]
-        query = pagination_call[0][0]
-        sql_str = str(query.compile(compile_kwargs={"literal_binds": True}))
+        query = mock_session.exec.call_args_list[1][0][0]
+        sql_str = str(query.compile(compile_kwargs={"literal_binds": True})).lower()
+        assert "limit" in sql_str
+        assert "offset" in sql_str
 
-        # Verify OFFSET and LIMIT
-        assert "limit" in sql_str.lower() or "5" in sql_str  # LIMIT 5
-        assert "offset" in sql_str.lower() or "10" in sql_str  # OFFSET 10 (page 2 * per_page 5)
-
+    @patch(USAGE_PATH)
     @patch("codemie.repository.category_repository.Session")
-    def test_name_sort_filters_counts_by_category_ids(self, mock_session_cls, mock_categories):
-        """Test that counts query filters by the paginated category IDs."""
+    def test_name_sort_counts_only_page_ids_in_one_call(self, mock_session_cls, mock_usage, mock_categories):
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Setup mocks
         mock_session.exec.return_value.one.return_value = 3
-        paginated_cats = [mock_categories[0], mock_categories[1]]  # engineering, data-analytics
-        mock_session.exec.return_value.all.side_effect = [paginated_cats, []]
+        mock_session.exec.return_value.all.return_value = [mock_categories[0], mock_categories[1]]
+        mock_usage.return_value = _usage_for("engineering", "data-analytics")
 
-        # Execute
         CategoryRepository.query(page=0, per_page=2)
 
-        # Get the third call - the counts query
-        counts_call = mock_session.exec.call_args_list[2]
-        query = counts_call[0][0]
-        sql_str = str(query.compile(compile_kwargs={"literal_binds": True}))
+        mock_usage.assert_called_once_with(mock_session, ["engineering", "data-analytics"])
 
-        # Verify WHERE clause with IN
-        assert "where" in sql_str.lower()
-        assert "in" in sql_str.lower()
-
+    @patch(USAGE_PATH)
     @patch("codemie.repository.category_repository.Session")
-    def test_name_sort_combines_categories_with_counts(self, mock_session_cls, mock_categories):
-        """Test that name sort correctly combines categories with their counts."""
+    def test_name_sort_combines_categories_with_all_counts(self, mock_session_cls, mock_usage, mock_categories):
+        """A category used by assistant, workflow and hosted app gets all six counts and the total."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Setup mocks
         mock_session.exec.return_value.one.return_value = 3
-        paginated_cats = [mock_categories[0], mock_categories[1]]
-        counts_results = [("engineering", 5, 3), ("data-analytics", 2, 1)]
-        mock_session.exec.return_value.all.side_effect = [paginated_cats, counts_results]
+        mock_session.exec.return_value.all.return_value = [mock_categories[0], mock_categories[1]]
+        mock_usage.return_value = _usage_for(
+            "engineering", "data-analytics", engineering=CategoryUsage(5, 3, 2, 1, 4, 6)
+        )
 
-        # Execute
         result = CategoryRepository.query(page=0, per_page=2)
 
-        # Verify data combination
-        assert len(result["categories"]) == 2
-        assert result["categories"][0]["id"] == "engineering"
-        assert result["categories"][0]["marketplace_assistants_count"] == 5
-        assert result["categories"][0]["project_assistants_count"] == 3
-        assert result["categories"][1]["id"] == "data-analytics"
-        assert result["categories"][1]["marketplace_assistants_count"] == 2
-        assert result["categories"][1]["project_assistants_count"] == 1
-
-    @patch("codemie.repository.category_repository.Session")
-    def test_name_sort_defaults_missing_counts_to_zero(self, mock_session_cls, mock_categories):
-        """Test that categories without counts get 0 for both marketplace and project."""
-        mock_session = MagicMock()
-        mock_session_cls.return_value.__enter__.return_value = mock_session
-
-        # Setup mocks
-        mock_session.exec.return_value.one.return_value = 2
-        paginated_cats = [mock_categories[0], mock_categories[1]]
-        # Only engineering has counts
-        counts_results = [("engineering", 5, 3)]
-        mock_session.exec.return_value.all.side_effect = [paginated_cats, counts_results]
-
-        # Execute
-        result = CategoryRepository.query(page=0, per_page=2)
-
-        # Verify data-analytics gets 0 counts
-        assert result["categories"][1]["id"] == "data-analytics"
-        assert result["categories"][1]["marketplace_assistants_count"] == 0
-        assert result["categories"][1]["project_assistants_count"] == 0
+        first, second = result["categories"]
+        assert first["id"] == "engineering"
+        assert first["marketplace_assistants_count"] == 5
+        assert first["project_assistants_count"] == 3
+        assert first["marketplace_workflow_count"] == 2
+        assert first["project_workflow_count"] == 1
+        assert first["marketplace_hosted_app_count"] == 4
+        assert first["project_hosted_app_count"] == 6
+        assert first["total_usage_count"] == 21
+        assert second["id"] == "data-analytics"
+        assert second["total_usage_count"] == 0
+        assert second["marketplace_assistants_count"] == 0
 
 
 class TestCategoryRepositoryPaginationLogic:
@@ -269,21 +174,23 @@ class TestCategoryRepositoryPaginationLogic:
 class TestCategoryRepositoryDefaultBehavior:
     """Tests for default parameter behavior."""
 
+    @patch(USAGE_PATH)
     @patch("codemie.repository.category_repository.Session")
-    def test_default_order_by_is_name(self, mock_session_cls, mock_categories):
+    def test_default_order_by_is_name(self, mock_session_cls, mock_usage, mock_categories):
         """Test that when order_by is None, it defaults to NAME sorting."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
 
         # Setup mocks
         mock_session.exec.return_value.one.return_value = 1
-        mock_session.exec.return_value.all.side_effect = [[mock_categories[0]], [("engineering", 2, 1)]]
+        mock_session.exec.return_value.all.return_value = [mock_categories[0]]
+        mock_usage.return_value = _usage_for("engineering")
 
-        # Execute
         CategoryRepository.query(page=0, per_page=10)
 
-        # Verify it executed multiple queries (name sort pattern: count + categories + counts)
-        assert mock_session.exec.call_count == 3  # Name sort executes 3 queries
+        # total count + categories page; counts come from the shared helper
+        assert mock_session.exec.call_count == 2
+        mock_usage.assert_called_once()
 
 
 class TestCategoryRepositoryEmptyResults:
