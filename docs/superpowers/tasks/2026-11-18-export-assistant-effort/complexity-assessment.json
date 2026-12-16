@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Add effort to assistant export spec and workflow converter ENVELOPE_FIELDS with round-trip tests.",
+  "generated": "2026-11-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 14,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are clear, but AC4 references a test and xfail marker that do not exist in this repo, so that criterion needs reinterpretation (M, below L)." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing temperature/top_p field handling in the assistant exporter. The envelope schema fixture mirrors the external codemie_iac package and lacks effort, so conformance and parity tests may fail if the installed package does not support effort. Unverified (M)." },
+    { "dimension": "file_change_estimate", "reason": "Two source files, the envelope schema fixture, the golden JSON, and 2-3 test files (M, below L)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

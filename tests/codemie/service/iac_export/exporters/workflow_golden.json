@@ -21,6 +21,7 @@
         "a2": {
           "id": "a2",
           "model": "gpt-4",
+          "effort": "low",
           "system_prompt": "Ship it",
           "skill_ids": [
             "Release Skill"
@@ -46,7 +47,8 @@
           "id": "s1",
           "assistant_id": "a1",
           "next": {
-            "state_id": "end"
+            "state_id": "end",
+            "override_task": true
           }
         }
       ]

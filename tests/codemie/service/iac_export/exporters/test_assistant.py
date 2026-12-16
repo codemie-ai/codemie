@@ -18,17 +18,22 @@ from unittest.mock import patch
 
 import pytest
 from codemie_tools.base.models import CredentialTypes
+from sqlalchemy.orm.attributes import set_committed_value
 
+from codemie.configs.llm_effort import EffortLevel
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.assistant import (
     Assistant,
+    AssistantRequest,
     Context,
     ContextType,
     MCPServerDetails,
     PromptVariable,
     ToolDetails,
     ToolKitDetails,
+    ToolPermissionsConfig,
 )
+from codemie.rest_api.models.hedging import HedgingConfig, HedgingToolDetails
 from codemie.rest_api.models.settings import CredentialValues, SettingsBase
 from codemie.rest_api.security.user import User
 from codemie.service.iac_export.document import ExportError, to_canonical_bytes
@@ -40,6 +45,27 @@ from tests.codemie.service.iac_export.envelope.conformance import assert_conform
 GOLDEN = Path(__file__).parent / "assistant_golden.json"
 MODULE = "codemie.service.iac_export.exporters.assistant"
 SECRETS = ("tool-secret-AAA", "mcp-env-secret-BBB", "mcp-token-secret-CCC", "var-secret-DDD", "header-secret-EEE")
+
+
+# AssistantRequest fields the envelope cannot carry, each with the reason it is not exported.
+# `effort` is deliberately NOT here: it must be exported.
+NOT_EXPORTED_REQUEST_FIELDS: dict[str, str] = {
+    "agent_card": "A2A agent card is not part of the assistant envelope",
+    "agent_mode": "runtime mode, not part of the assistant envelope",
+    "bedrock": "Bedrock assistants are provider-managed, not exportable",
+    "bedrock_agentcore_runtime": "Bedrock AgentCore runtime is provider-managed, not exportable",
+    "codeminion": "CodeMinions runtime configuration (reserved config field), not part of the assistant envelope",
+    "custom_metadata": "envelope cannot carry it (see test_fields_the_envelope_cannot_carry_are_not_exported)",
+    "guardrail_assignments": "guardrail assignments are environment-specific, not exported",
+    "headroom_config": "the envelope has no field for headroom (see test_headroom_blocks_are_not_exported_because_the_envelope_has_no_field_for_them)",
+    "hide_tool_outputs": "UI display flag, not part of the assistant envelope",
+    "image_generation_model": "environment-specific model choice, not part of the envelope",
+    "plan_prompt": "envelope cannot carry it (see test_fields_the_envelope_cannot_carry_are_not_exported)",
+    "skip_integration_validation": "request-time flag, not stored state",
+    "smart_tool_selection_enabled": "runtime flag, not part of the assistant envelope",
+    "source_assistant_id": "provenance id of another environment's assistant, not portable",
+    "type": "derived by the platform, not part of the assistant envelope",
+}
 
 
 def _setting(id_: str, secret: str) -> SettingsBase:
@@ -89,6 +115,7 @@ def _assistant() -> Assistant:
             PromptVariable(key="tone", default_value="friendly"),
             PromptVariable(key="api_key", default_value=SECRETS[3], is_sensitive=True),
         ],
+        effort=EffortLevel.LOW,
         created_by=None,
         creator="creator-id",
     )
@@ -456,3 +483,55 @@ def test_a_user_who_can_only_read_the_assistant_is_denied():
         with pytest.raises(ExtendedHTTPException) as exc:
             AssistantExporter(resolver=_resolver()).export("assistant-uuid-1", user=User(id="u", username="u"))
     assert exc.value.code == 401  # the platform's access-denied code for assistants, as on its read path
+
+
+def test_export_assistant_spec_covers_every_update_field():
+    assistant = _assistant()
+    # populate every field that is exported only when set
+    assistant.effort = EffortLevel.LOW
+    assistant.temperature = 0.5
+    assistant.top_p = 0.9
+    assistant.icon_url = "https://example.com/icon.png"
+    assistant.tools_tokens_size_limit = 1000
+    assistant.file_attachment_enabled = True
+    assistant.hedging_config = HedgingConfig(tool=HedgingToolDetails(name="fast"), timeout_ms=300)
+    assistant.tool_permissions = ToolPermissionsConfig(allow_override=False)
+
+    spec = json.loads(to_canonical_bytes(_export(assistant)))["spec"]
+
+    required = set(AssistantRequest.model_fields) - set(NOT_EXPORTED_REQUEST_FIELDS)
+    assert required <= set(spec), sorted(required - set(spec))
+
+
+def test_assistant_effort_is_exported_as_a_plain_string():
+    assistant = _assistant()
+    assistant.effort = EffortLevel.LOW
+
+    document = json.loads(to_canonical_bytes(_export(assistant)))
+
+    assert document["spec"]["effort"] == "low"
+    assert_conforms(document)
+
+
+def test_assistant_effort_loaded_from_the_database_is_exported():
+    # The column is a String: a row comes back as a plain "low", not an EffortLevel.
+    assistant = _assistant()
+    set_committed_value(assistant, "effort", "low")
+    assert type(assistant.effort) is str
+
+    document = json.loads(to_canonical_bytes(_export(assistant)))
+
+    assert document["spec"]["effort"] == "low"
+    assert_conforms(document)
+
+
+def test_assistant_without_effort_omits_the_key():
+    assistant = _assistant()
+    assistant.effort = None
+    assistant.temperature = 0.5
+    assistant.top_p = 0.9
+
+    spec = json.loads(to_canonical_bytes(_export(assistant)))["spec"]
+
+    assert "effort" not in spec
+    assert spec["temperature"] == 0.5 and spec["top_p"] == 0.9

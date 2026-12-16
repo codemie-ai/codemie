@@ -49,6 +49,7 @@
       "Support"
     ],
     "slug": "helper",
+    "effort": "low",
     "mcp_servers": [
       {
         "name": "docs",

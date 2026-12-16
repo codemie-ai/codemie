@@ -40,6 +40,7 @@ YAML_CONFIG = yaml.safe_dump(
             {
                 "id": "a2",
                 "model": "gpt-4",
+                "effort": "low",
                 "system_prompt": "Ship it",
                 "skill_ids": ["skill-id-1"],
                 "mcp_servers": [
@@ -50,7 +51,7 @@ YAML_CONFIG = yaml.safe_dump(
                 ],
             },
         ],
-        "states": [{"id": "s1", "assistant_id": "a1", "next": {"state_id": "end"}}],
+        "states": [{"id": "s1", "assistant_id": "a1", "next": {"state_id": "end", "override_task": True}}],
     },
     sort_keys=False,
 )
@@ -70,6 +71,15 @@ CONTRACT_YAML = yaml.safe_dump(
         **CONTRACT_WORKFLOW_KEYS,
         "assistants": [{"id": "a1", "assistant_id": "asst-id-1"}],
         "states": [{"id": "s1", "assistant_id": "a1", "next": {"state_id": "end"}, **CONTRACT_STATE_KEYS}],
+    },
+    sort_keys=False,
+)
+
+
+EFFORT_YAML = yaml.safe_dump(
+    {
+        "assistants": [{"id": "a1", "assistant_id": "asst-id-1", "effort": "low"}],
+        "states": [{"id": "s1", "assistant_id": "a1", "next": {"state_id": "end", "override_task": True}}],
     },
     sort_keys=False,
 )
@@ -136,6 +146,12 @@ def test_render_of_export_equals_stored_yaml_config():
     assert render(definition, {"Helper": "asst-id-1"}) == PLAIN_YAML
 
 
+def test_render_of_export_keeps_assistant_effort_and_next_override_task():
+    document = _export(_workflow(EFFORT_YAML))
+    definition = document.spec.model_dump(mode="json")["workflow"]
+    assert render(definition, {"Helper": "asst-id-1"}) == EFFORT_YAML
+
+
 def test_workflow_fields_the_envelope_models_are_exported_and_the_rest_are_not():
     spec = json.loads(to_canonical_bytes(_export()))["spec"]
     assert set(spec) == {"start_hint", "workflow", "credential_values"}
@@ -159,6 +175,22 @@ def test_headroom_blocks_are_not_exported_because_the_envelope_has_no_field_for_
 
     assert "headroom" not in definition
     assert "headroom" not in definition["assistants"]["a1"]
+
+
+def test_workflow_next_override_task_is_exported():
+    spec = json.loads(to_canonical_bytes(_export()))["spec"]
+    state = next(s for s in spec["workflow"]["states"] if s["id"] == "s1")
+    assert state["next"]["override_task"] is True
+
+
+def test_workflow_assistant_effort_survives_export():
+    spec = json.loads(to_canonical_bytes(_export()))["spec"]
+    assert spec["workflow"]["assistants"]["a2"]["effort"] == "low"
+
+
+def test_workflow_assistant_without_effort_has_no_effort_key():
+    spec = json.loads(to_canonical_bytes(_export()))["spec"]
+    assert "effort" not in spec["workflow"]["assistants"]["a1"]
 
 
 def test_credential_values_list_the_assistant_mcp_auth_tokens():
@@ -457,7 +489,7 @@ def test_format_fields_the_exporter_does_not_carry_stay_out_of_the_export():
         "states": [{"id": "s1", "assistant_id": "a1", "next": {"state_id": "end"}}],
     }
     extra = {
-        "assistants": [{"id": "a1", "assistant_id": "asst-id-1", "effort": "high"}],
+        "assistants": [{"id": "a1", "assistant_id": "asst-id-1", "top_p": 0.5}],
     }
 
     assert _definition({**base, **extra}) == _definition(base)

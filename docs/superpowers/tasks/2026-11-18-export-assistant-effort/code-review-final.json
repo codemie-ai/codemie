@@ -1,0 +1,110 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Compact review: approve, 0 blocking, 0 advisory"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Compact review: approve, 0 blocking, 0 advisory"
+    }
+  ],
+  "reviewed_head": "0115dfa00b8e8988f84d4c4e1abf2100a36084dd",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens found nothing; acceptance AC1-AC5 pass, AC6/AC7 pending-stage-7, AC8 partial concern dismissed (override_task is its own commit 4b3b05d9fc). 0 deferred, 1 dismissed; no reachability pass was needed.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1 assistant effort exported as plain string",
+      "status": "pass",
+      "notes": "_scalar_fields uses .value; AssistantSpec.effort; golden updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 workflow assistant keeps effort",
+      "status": "pass",
+      "notes": "effort added to ENVELOPE_FIELDS assistant; test and golden"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3 None effort omits key, temperature/top_p unchanged",
+      "status": "pass",
+      "notes": "covered by None-effort and workflow a1 tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4 test_export_assistant_spec_covers_every_update_field",
+      "status": "pass",
+      "notes": "present with reasoned exclusion list; effort not excluded"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 tests a-d",
+      "status": "pass",
+      "notes": "assistant, workflow, None case, both goldens updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6 schema regenerated from released cdk",
+      "status": "pending-stage-7",
+      "notes": "envelope_schema.json uncommitted modification; provenance not verifiable from diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 conformance/golden/parity tests pass",
+      "status": "pending-stage-7",
+      "notes": "needs test run"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 override_task in ENVELOPE_FIELDS next with test, separate commit",
+      "status": "pass",
+      "notes": "field and test present; separate commit 4b3b05d9fc confirmed via git log"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "standards audit not expected for compact profile"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "standards audit not expected for compact profile"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "standards audit not expected for compact profile"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens found nothing; acceptance AC1-AC5 pass, AC6/AC7 pending-stage-7, AC8 partial concern dismissed (override_task is its own commit 4b3b05d9fc). 0 deferred, 1 dismissed; no reachability pass was needed.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

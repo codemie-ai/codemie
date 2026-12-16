@@ -175,6 +175,7 @@ class AssistantSpec(BaseModel):
     slug: str | None = None
     temperature: float | None = None
     top_p: float | None = None
+    effort: str | None = None
     tools_tokens_size_limit: int | None = None
     mcp_servers: list[McpServerSpec] = Field(default_factory=list)
     assistant_ids: list[str] = Field(default_factory=list)  # assistant names
@@ -320,6 +321,8 @@ def _scalar_fields(a: Assistant) -> dict[str, Any]:
         "slug": a.slug,
         "temperature": a.temperature,
         "top_p": a.top_p,
+        # The column is a String, so a row loaded from the database carries a plain str, not an EffortLevel.
+        "effort": getattr(a.effort, "value", a.effort) or None,
         "tools_tokens_size_limit": a.tools_tokens_size_limit,
         "enabled_builtin_subagents": [s.value for s in a.enabled_builtin_subagents or []],
         "disabled_context_tools": list(a.disabled_context_tools or []),
