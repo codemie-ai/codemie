@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 16,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New workspace_send package (packer, snapshot), hosted workspace_send orchestrator, router endpoint, request/workspace models and agent workspace service uploaded flag." },
+    { "dimension": "technical_risk", "reason": "Idempotent multi-step orchestrator with derived step keys, etag lookback on replay, cancellation-safe cleanup tasks, and path validation/exclusion in the packer with edge-case-heavy tests." },
+    { "dimension": "file_change_estimate", "reason": "16 files changed per diffstat (about 7 source, 1 doc, 1 OpenAPI baseline, 7 test files), mostly new; 1696 insertions." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at L: path-traversal and folder-boundary validation plus enumerated edge-case/error variants in the packer and orchestrator"
+  ],
+  "split_recommendation": null
+}

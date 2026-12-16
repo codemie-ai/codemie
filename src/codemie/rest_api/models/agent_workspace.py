@@ -116,9 +116,12 @@ class WorkspaceFileItemResponse(BaseModel):
     size: int
     version: int
     update_date: Optional[datetime] = None
+    uploaded_to_chat: bool = False
 
     @classmethod
-    def from_model(cls, workspace_file: AgentWorkspaceFile) -> "WorkspaceFileItemResponse":
+    def from_model(
+        cls, workspace_file: AgentWorkspaceFile, uploaded_to_chat: bool = False
+    ) -> "WorkspaceFileItemResponse":
         return cls(
             path=workspace_file.path,
             mime_type=workspace_file.mime_type,
@@ -126,6 +129,7 @@ class WorkspaceFileItemResponse(BaseModel):
             size=workspace_file.size,
             version=workspace_file.version,
             update_date=workspace_file.update_date,
+            uploaded_to_chat=uploaded_to_chat,
         )
 
 

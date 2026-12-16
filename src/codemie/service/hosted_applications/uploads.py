@@ -28,6 +28,7 @@ from codemie.core.hosted_applications.protocol import check_etag, etag
 from codemie.repository.hosted_applications.repository import as_uuid, not_found
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationJobs as Job,
+    HostedApplicationOperations as Operation,
     HostedApplicationVersions as Version,
     HostedApplicationStorageAttempts as Attempt,
     HostedApplications as App,
@@ -44,8 +45,52 @@ MAX_UPLOAD_RESETS = 10
 # The storage prefix is rooted at the application: nothing reads an owner back from a key.
 
 
+ZIP_EXPANSION_BYTES = 500 * 1024 * 1024
+
+
+def expansion_limit(artifact_kind, byte_size):
+    return byte_size if artifact_kind == "html" else ZIP_EXPANSION_BYTES
+
+
+def quota_refusal():
+    return HostedApplicationError("QUOTA_EXCEEDED", "Not enough application storage is available", 409)
+
+
+def version_limit_refusal():
+    return HostedApplicationError("VERSION_LIMIT", "Remove retained versions before creating another version", 409)
+
+
+async def retained_version_count(session, app_id):
+    """Versions an app keeps, whatever their state."""
+    return (await session.execute(select(func.count(Version.id)).where(Version.app_id == app_id))).scalar_one()
+
+
+def open_uploads_refusal():
+    return HostedApplicationError(
+        "UPLOAD_CONCURRENCY_LIMIT",
+        f"You can have up to {MAX_OPEN_UPLOADS} uploads in progress; finish or cancel one first",
+        409,
+    )
+
+
+async def open_upload_count(session, principal_id):
+    """Versions of the creator's applications that are still uploading."""
+    return (
+        await session.execute(
+            select(func.count(Version.id))
+            .join(App, (App.id == Version.app_id))
+            .where(App.created_by["id"].as_string() == principal_id, Version.validation_state == "uploading")
+        )
+    ).scalar_one()
+
+
 def expansion_bound(version):
-    return version.expected_bytes if version.artifact_kind == "html" else 500 * 1024 * 1024
+    return expansion_limit(version.artifact_kind, version.expected_bytes)
+
+
+def minimum_reserve(artifact_kind, byte_size):
+    """Storage a new version of this kind and size holds from the creator's quota while it uploads."""
+    return byte_size + expansion_limit(artifact_kind, byte_size) + REPORT_HEADROOM
 
 
 def attempt_prefix(app_id, version_id, attempt_id):
@@ -126,7 +171,7 @@ class UploadServiceMixin:
     @staticmethod
     def _reserve(tx, amount):
         if tx.quota.stored_bytes + tx.quota.reserved_bytes + amount > tx.quota.byte_limit:
-            raise HostedApplicationError("QUOTA_EXCEEDED", "Not enough application storage is available", 409)
+            raise quota_refusal()
         tx.quota.reserved_bytes += amount
         tx.quota.revision += 1
         tx.quota.updated_at = tx.now
@@ -159,7 +204,9 @@ class UploadServiceMixin:
             "limits": {"byte_size": version.expected_bytes, "expanded_bytes": expansion_bound(version)},
         }
 
-    async def begin_version(self, identity, app_id, request, if_match, key):
+    async def begin_version(  # noqa: PLR0913 - send_ref is an optional keyword on the existing public signature
+        self, identity, app_id, request, if_match, key, *, send_ref=None
+    ):
         await self.directory.require(identity)
         if self.storage is None:
             raise HostedApplicationError("STORAGE_UNAVAILABLE", "Application storage is unavailable", 503)
@@ -177,34 +224,16 @@ class UploadServiceMixin:
                 return replay
             check_etag(if_match, "app", app.id, app.revision)
             # The creator's quota row is locked for this transaction, so concurrent starts cannot overshoot.
-            open_uploads = (
-                await tx.session.execute(
-                    select(func.count(Version.id))
-                    .join(App, (App.id == Version.app_id))
-                    .where(
-                        App.created_by["id"].as_string() == tx.quota.principal_id,
-                        Version.validation_state == "uploading",
-                    )
-                )
-            ).scalar_one()
-            if open_uploads >= MAX_OPEN_UPLOADS:
-                raise HostedApplicationError(
-                    "UPLOAD_CONCURRENCY_LIMIT",
-                    f"You can have up to {MAX_OPEN_UPLOADS} uploads in progress; finish or cancel one first",
-                    409,
-                )
+            if await open_upload_count(tx.session, tx.quota.principal_id) >= MAX_OPEN_UPLOADS:
+                raise open_uploads_refusal()
             sequence = (
                 await tx.session.execute(
                     select(func.coalesce(func.max(Version.sequence), 0)).where(Version.app_id == app.id)
                 )
             ).scalar_one() + 1
-            retained = (
-                await tx.session.execute(select(func.count(Version.id)).where(Version.app_id == app.id))
-            ).scalar_one()
+            retained = await retained_version_count(tx.session, app.id)
             if retained >= MAX_RETAINED_VERSIONS or sequence >= 2147483647:
-                raise HostedApplicationError(
-                    "VERSION_LIMIT", "Remove retained versions before creating another version", 409
-                )
+                raise version_limit_refusal()
             version = Version(
                 id=uuid4(),
                 app_id=app.id,
@@ -231,7 +260,7 @@ class UploadServiceMixin:
                 revision=1,
                 created_at=tx.now,
             )
-            reserve = request.byte_size + expansion_bound(version) + REPORT_HEADROOM
+            reserve = minimum_reserve(request.artifact_kind, request.byte_size)
             self._reserve(tx, reserve)
             tx.session.add(version)
             await tx.session.flush()
@@ -256,8 +285,37 @@ class UploadServiceMixin:
                 op,
                 self._begin_projection(app, version, attempt),
                 201,
-                details={"version_id": str(version.id), "reserved_bytes": reserve},
+                details={
+                    "version_id": str(version.id),
+                    "reserved_bytes": reserve,
+                    # A workspace send tags its versions so a retry finds them again by the send, whatever the bytes.
+                    **({"send_ref": send_ref, "sha256": request.sha256} if send_ref else {}),
+                },
             )
+
+    async def send_versions(self, identity, app_id, send_ref):
+        """The versions one workspace send began on this app, newest first, as ``version_id`` and ``sha256``.
+
+        Read from the hosted operation ledger rows that ``begin_version`` tagged with ``send_ref``, so a retry can
+        cancel the unfinished version of an earlier attempt even when the workspace bytes have changed since.
+        """
+        await self.directory.require(identity)
+        async with self.repository.transaction(*identity) as tx:
+            app = await tx.managed_app(app_id, identity.user)
+            rows = (
+                await tx.session.execute(
+                    select(Operation.audit_details)
+                    .where(
+                        Operation.actor_id == identity.user.id,
+                        Operation.action == "version.create",
+                        Operation.app_id == app.id,
+                        Operation.state == "completed",
+                        Operation.audit_details["send_ref"].as_string() == send_ref,
+                    )
+                    .order_by(Operation.created_at.desc(), Operation.id.desc())
+                )
+            ).scalars()
+            return [{"version_id": row["version_id"], "sha256": row.get("sha256")} for row in rows]
 
     async def get_version(self, identity, app_id, version_id):
         await self.directory.require(identity)

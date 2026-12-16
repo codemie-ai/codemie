@@ -34,6 +34,15 @@ from codemie_tools.data_management.workspace.tools_vars import (
 )
 
 
+# Fields the model never sees: the checksum is noise, uploaded_to_chat is for the workspace browser only.
+_HIDDEN_FIELDS = {"checksum", "uploaded_to_chat"}
+
+
+def _drop_hidden(item: dict) -> None:
+    for field in _HIDDEN_FIELDS:
+        item.pop(field, None)
+
+
 class ExecuteWorkspaceScriptInput(BaseModel):
     script_path: str = Field(description="Workspace-relative path to the Python script to execute.")
     export_files: Optional[list[str]] = Field(
@@ -77,17 +86,17 @@ class ExecuteWorkspaceScriptTool(CodeMieTool):
     def _dump_json(payload) -> str:
         if isinstance(payload, list):
             data = [
-                item.model_dump(mode="json", exclude={"checksum"}) if hasattr(item, "model_dump") else item
+                item.model_dump(mode="json", exclude=_HIDDEN_FIELDS) if hasattr(item, "model_dump") else item
                 for item in payload
             ]
         elif hasattr(payload, "model_dump"):
             raw = payload.model_dump(mode="json")
-            raw.pop("checksum", None)
+            _drop_hidden(raw)
             for val in raw.values():
                 if isinstance(val, list):
                     for item in val:
                         if isinstance(item, dict):
-                            item.pop("checksum", None)
+                            _drop_hidden(item)
             data = raw
         else:
             data = payload

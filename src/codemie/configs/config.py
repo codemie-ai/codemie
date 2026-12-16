@@ -125,6 +125,10 @@ class Config(BaseSettings):
     HOSTED_APPS_CLAMAV_UPSTREAM_RECORD: str = "current.cvd.clamav.net"
     # Storage per owner: every retained version, covers and uploads in progress.
     HOSTED_APPS_QUOTA_BYTES: int = Field(default=2147483648, ge=1048576)
+    # Workspace sends one API process works on at once. A send holds its files and packed archive in memory until
+    # it ends; further sends wait up to the queue time below, then are refused as busy.
+    HOSTED_APPS_WORKSPACE_SEND_MAX_CONCURRENT: int = Field(default=2, ge=1)
+    HOSTED_APPS_WORKSPACE_SEND_QUEUE_SECONDS: int = Field(default=30, ge=1)
 
     # CodeMinions sessions (EPMCDME-17375). The sandbox provider reads its own settings, not Config.
     # Sandbox provider that runs the sessions; empty means the default provider. An unknown name keeps CodeMinions

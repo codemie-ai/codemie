@@ -1,0 +1,329 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up for CR-001..006; CR-007..013 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001..006 now; CR-007..013 fix-later (recommended)"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up for CR-001..006; CR-007..013 fix-later"
+    }
+  ],
+  "reviewed_head": "1d93a257fa8542bec36771325dd57638b1110f4f",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "6 blocking findings (1 critical): replay-then-fail cleanup can delete an app from an earlier successful send, cancellation/filename/memory gaps, and untested router argument wiring. Acceptance lens n/a (no spec) so confidence is low; 7 advisory, 0 deferred, 3 dismissed as noise. Reachability (2.3) was only partially verified against catalog code, from the two read source files.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "data-contract",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 6,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 76,
+      "title": "Etag lookback shorter than named and heuristic",
+      "problem": "MAX_ETAG_LOOKBACK = 4 but range(1, MAX_ETAG_LOOKBACK) tries only 3 earlier revisions. Any other revision bump between the original begin and the replay (edits, other sends) breaks replay detection, so begin ends in IDEMPOTENCY_CONFLICT or PRECONDITION_FAILED and enters cleanup. The snapshot is also taken from the current workspace before the key is consulted, so a changed workspace turns a retry into a conflict. Same root cause as CR-002.",
+      "impact": "Retry with the same send key does not return the recorded result; combined with CR-002 can remove a successful earlier app. Reachability: loop read directly; trigger needs interleaved revisions.",
+      "recommendation": "Look up the recorded begin result for the step key instead of guessing etags, or at least make the range cover MAX_ETAG_LOOKBACK revisions (range(1, MAX_ETAG_LOOKBACK + 1)).",
+      "status": "fixed",
+      "fix": {
+        "change": "etag lookback range now covers MAX_ETAG_LOOKBACK earlier revisions; empty-loop assert replaced by an explicit error",
+        "test": "test_replay_finds_the_begin_recorded_four_revisions_ago"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 94,
+      "title": "Cleanup deletes app from earlier successful send",
+      "problem": "create() sets created_app = app['id'] whether create_app created a new app or replayed the recorded result of an earlier successful send. If the replayed send then fails (conflict from a changed workspace, exhausted lookback, transfer failure), _clean_up deletes the application and its versions. Same root cause as CR-001.",
+      "impact": "Data loss: an app the user may already be using is deleted by a retry. Path confirmed by reading run/create/_clean_up.",
+      "recommendation": "Set created_app only when the app was freshly created (e.g. detect a replay from the catalog response or pre-check by the recorded key); never delete an app on a replayed create.",
+      "status": "fixed",
+      "fix": {
+        "change": "create() marks the app as this send's own only when it is still at revision 1, so a replayed create of an earlier successful send is never deleted",
+        "test": "test_failed_replay_never_deletes_the_app_of_the_earlier_successful_send"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 98,
+      "title": "VersionCreate validation error escapes as 500",
+      "problem": "begin() builds VersionCreate from snapshot.filename (folder stem, unsanitised). A stem the validator rejects (e.g. containing characters canonical_artifact_path refuses, over 255 bytes) raises a pydantic ValidationError, not HostedApplicationError. Reachability of specific stems unconfirmed.",
+      "impact": "Request fails with an unmapped 500 after the new app was created, then cleanup deletes the app; the user gets no clear refusal.",
+      "recommendation": "Validate/sanitise the filename in the snapshot step, or catch pydantic ValidationError in begin and raise a 422 HostedApplicationError before creating the app.",
+      "status": "fixed",
+      "fix": {
+        "change": "VersionCreate is built (and its ValidationError mapped to a 422 WORKSPACE_SEND_INVALID) before any app is created",
+        "test": "test_a_filename_hosted_refuses_is_a_422_and_creates_nothing"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 137,
+      "title": "Cleanup not protected from task cancellation",
+      "problem": "run catches BaseException and awaits _clean_up. On CancelledError (client disconnect) the awaits inside the cancelled task can be interrupted, and a SEND_CLEANUP_FAILED raised from cleanup replaces the original exception.",
+      "impact": "Uploading version or new app left orphaned on disconnect; one of four upload slots can be consumed. Reachability unconfirmed against the server's disconnect handling.",
+      "recommendation": "Run cleanup under asyncio.shield or handle CancelledError separately, and re-raise the original exception after cleanup.",
+      "status": "fixed",
+      "fix": {
+        "change": "cleanup runs as a shielded task kept in a module set; a cleanup failure on cancellation is logged and the original CancelledError is re-raised",
+        "test": "test_cancellation_still_cancels_the_version_and_deletes_the_new_app"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/workspace_send/snapshot.py",
+      "line": 88,
+      "title": "Chat-uploaded blobs read with no cap",
+      "problem": "_read calls bytes_content() with no size cap; chat-uploaded rows record size 0 so _check_metadata passes, and totals are checked only after each full read. Up to 5000 files, plus the ZIP and deflate buffer, can be held per request, above the documented 100 MiB buffer and read-with-a-cap claims.",
+      "impact": "Unbounded memory per request; concurrent sends can exhaust the process. Docs state a cap that the code does not implement.",
+      "recommendation": "Read at most FILE_BYTES+1 per file, track a running total and abort before the next read; align the architecture doc with the real peak.",
+      "status": "fixed",
+      "fix": {
+        "change": "folder send packs each file into a ZipPacker as it is read and aborts once the archive passes the ZIP limit; architecture doc states the real peak",
+        "test": "test_folder_send_stops_reading_once_the_archive_passes_the_zip_limit"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_hosted_applications_workspace_send.py",
+      "title": "Router tests never assert target, key or selection",
+      "problem": "Router tests patch both AgentWorkspaceService and send_snapshot and never assert call arguments; BODY always uses new_app and no test posts an app_id body successfully. Swapping new_app/app_id, a wrong Idempotency-Key, or dropping folder/paths would pass.",
+      "impact": "Regression in router wiring (breaking replay safety) ships unnoticed. Router source hosted_applications.py:443-476.",
+      "recommendation": "Assert send.await_args for NewApp/ExistingApp and the Idempotency-Key arg, and that snapshot_for_send received a SendSelection built from the body; add a successful app_id test.",
+      "status": "fixed",
+      "fix": {
+        "change": "router tests assert the SendSelection, target type, filename and key passed on, and add a successful app_id request",
+        "test": "test_new_app_body_reaches_the_orchestrator_with_the_key_and_the_selection; test_app_id_body_sends_a_new_version_to_that_app"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/hosted_applications.py",
+      "line": 443,
+      "title": "Non-validation errors bypass hosted error shape",
+      "problem": "snapshot_for_send is wrapped only for ValidationException; ensure_conversation_readable or repository errors would surface as generic 500s. mode=file also ignores folder and skips the dotfile/.map exclusions folder mode applies.",
+      "impact": "Narrow trigger: unusual repository errors or odd file-mode input; workaround is none but consequence is an inconsistent error shape. Reachability unconfirmed.",
+      "recommendation": "Map the other expected exceptions to the hosted error format and confirm the file-mode rules are intended.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/agent_workspace_service.py",
+      "line": 402,
+      "title": "uploaded_to_chat derived from negated prefix",
+      "problem": "The flag is computed as not blob_owner.startswith(self._get_blob_owner('')); an owner not prefixed that way (user id starting with 'workspace-', legacy owners) is mislabeled.",
+      "impact": "Listing may mislabel files; no send logic depends on it today. Reachability unconfirmed.",
+      "recommendation": "Compare against an explicit chat-upload owner set, or document the owner-format invariant.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 112,
+      "title": "assert used for control flow",
+      "problem": "assert last is not None in begin is stripped under python -O.",
+      "impact": "No behavior consequence unless run with -O; then raise last would raise None.",
+      "recommendation": "Replace with an explicit check or restructure the loop.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 132,
+      "title": "No state check after begin2 replay",
+      "problem": "After begin2 there is no re-check; a replayed begin2 returning an already canceled or stored version goes straight to _upload_and_complete. Also a replayed past-upload version returns 201 without comparing sha.",
+      "impact": "Narrow trigger: a second retry after a cleanup; reachability unconfirmed.",
+      "recommendation": "Re-run the state check on begin2's version before uploading.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/workspace_send.py",
+      "line": 166,
+      "title": "Cancel step keys fixed per send key",
+      "problem": "cancel, cancel-stale and delete step keys are per send key, not per version/etag, so a second cancel may hit an idempotency conflict or replay a recorded result; cleanup swallows it as a warning.",
+      "impact": "Narrow trigger: repeated cancellation on retries; leaves an uploading version open. Reachability unconfirmed.",
+      "recommendation": "Include the version id (and etag) in the step name.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/test_hosted_workspace_send.py",
+      "title": "Orchestrator verified only against FakeCatalog",
+      "problem": "All tests use an in-file FakeCatalog re-implementing replay/etag/cancel semantics; replayed begin after success and stale-upload cancel on retry are unproven against the real catalog (known gap reported by implementer). Current projections do contain the keys read.",
+      "impact": "A projection rename leaves tests green while the real send takes the cleanup path and deletes the app.",
+      "recommendation": "Add a contract test with the real catalog projection keys or a HOSTED_TEST_DATABASE_URL-backed test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/workspace_send/test_snapshot.py",
+      "title": "Limits test greps router source text",
+      "problem": "test_limits_match_capabilities_route checks literal substrings in router source, not the capabilities route output; the constants are duplicated.",
+      "impact": "Limits can drift from hosted's published limits with the test still green.",
+      "recommendation": "Call the capabilities handler and compare each field to the snapshot constants.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new concerns placed in new modules; license headers present; only small additions to large router and service files"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "packer.py validates paths, refuses paths outside folder, rejects case collisions; no concrete security issue found in files read (snapshot.py and router not opened)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "6 blocking findings (1 critical): replay-then-fail cleanup can delete an app from an earlier successful send, cancellation/filename/memory gaps, and untested router argument wiring. Acceptance lens n/a (no spec) so confidence is low; 7 advisory, 0 deferred, 3 dismissed as noise. Reachability (2.3) was only partially verified against catalog code, from the two read source files.",
+    "confidence": "low",
+    "risk_flags": [
+      "data-contract",
+      "public-api"
+    ]
+  }
+}

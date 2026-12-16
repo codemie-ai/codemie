@@ -22,6 +22,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,7 @@ from codemie.rest_api.models.hosted_application_requests import (
     AppCreate,
     AppPatch,
     VersionCreate,
+    WorkspaceSendRequest,
     UploadComplete,
     UploadReset,
     VersionConfiguration,
@@ -53,8 +55,13 @@ from codemie.rest_api.models.hosted_application_requests import (
 )
 from codemie.rest_api.security.user import User
 from codemie.core.content_disposition import safe_disposition
+from codemie.core.exceptions import ValidationException
+from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.hosted_applications.downloads import CONTENT_TYPES, OriginalDownload
 from codemie.service.hosted_applications.runtime import HostedApplicationsRuntime
+from codemie.service.hosted_applications.send_admission import admitted
+from codemie.service.hosted_applications.workspace_send import ExistingApp, NewApp, send_snapshot
+from codemie.service.workspace_send.snapshot import SendSelection
 
 
 class LaunchRequest(RequestModel):
@@ -529,6 +536,55 @@ async def begin(
     key: str = Header(..., alias="Idempotency-Key"),
 ) -> JSONResponse:
     return reply(await value.catalog.begin_version(identity, app_id, body, match, key), 201)
+
+
+@router.post("/hosted-applications/workspace-sends")
+async def send_workspace(
+    body: WorkspaceSendRequest,
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(mutation)],
+    key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> JSONResponse:
+    """Send a chat-workspace file, folder or root as a new application or as a new version of one.
+
+    The selection is checked from row metadata and the creator's limits first, then the workspace bytes are read
+    once up front; hosted's own create, upload and complete steps then run as for a
+    browser upload, so every hosted refusal, limit and validation rule applies unchanged.
+    """
+    if identity.identity is None:
+        raise HostedApplicationError("AUTHENTICATION_REQUIRED", "A supported CodeMie login is required", 401)
+    await value.directory.require(identity)
+    selection = SendSelection(
+        conversation_id=body.conversation_id, mode=body.mode, folder=body.folder, paths=body.paths
+    )
+    try:
+        prepared = await run_in_threadpool(AgentWorkspaceService().prepare_send, identity.user, selection)
+    except ValidationException as exc:
+        raise HostedApplicationError("WORKSPACE_SEND_INVALID", str(exc), 422) from exc
+    await value.catalog.send_preflight(
+        identity,
+        app_id=body.app_id,
+        artifact_kind=prepared.artifact_kind,
+        min_bytes=prepared.min_bytes,
+    )
+    target = NewApp(body.new_app) if body.new_app is not None else ExistingApp(body.app_id)
+    async with admitted():
+        try:
+            snapshot = await run_in_threadpool(prepared.read)
+        except ValidationException as exc:
+            raise HostedApplicationError("WORKSPACE_SEND_INVALID", str(exc), 422) from exc
+        result = await send_snapshot(value.catalog, identity, snapshot, target, key)
+    return reply(
+        {
+            "app_id": result.app_id,
+            "name": result.name,
+            "version_id": result.version_id,
+            "validation_state": result.validation_state,
+            "excluded": snapshot.excluded,
+            "content_changed": result.content_changed,
+        },
+        201,
+    )
 
 
 @router.get("/hosted-applications/{app_id}/versions/{version_id}")

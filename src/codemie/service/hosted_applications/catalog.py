@@ -53,7 +53,17 @@ from codemie.service.hosted_applications.receiving import ReceivingServiceMixin
 from codemie.service.hosted_applications.versions import VersionServiceMixin
 from codemie.service.hosted_applications.publication import PublicationServiceMixin
 from codemie.service.hosted_applications.downloads import DownloadServiceMixin
-from codemie.service.hosted_applications.uploads import UploadServiceMixin
+from codemie.service.hosted_applications.uploads import (
+    MAX_OPEN_UPLOADS,
+    MAX_RETAINED_VERSIONS,
+    UploadServiceMixin,
+    minimum_reserve,
+    open_upload_count,
+    open_uploads_refusal,
+    quota_refusal,
+    retained_version_count,
+    version_limit_refusal,
+)
 from codemie.service.hosted_applications.categories import (
     INVALID_CATEGORIES,
     PUBLISHED_NEEDS_ONE,
@@ -471,19 +481,8 @@ class HostedApplicationCatalog(
             if replay is not None:
                 await tx.managed_app(replay["id"], user)
                 return replay
-            created = await tx.session.scalar(
-                select(func.count(App.id)).where(
-                    App.created_by["id"].as_string() == identity.principal_id,
-                    App.lifecycle_state == "active",
-                )
-            )
-            if created >= MAX_APPLICATIONS_PER_OWNER:
-                raise HostedApplicationError(
-                    "APPLICATION_LIMIT",
-                    f"You can keep up to {MAX_APPLICATIONS_PER_OWNER} applications; "
-                    "delete applications you no longer need",
-                    409,
-                )
+            if await self._owned_app_count(tx.session, identity.principal_id) >= MAX_APPLICATIONS_PER_OWNER:
+                raise self._application_limit_refusal()
             await require_existing(tx.session, request.categories)
             app = App(
                 id=uuid4(),
@@ -506,6 +505,49 @@ class HostedApplicationCatalog(
             await tx.session.flush()
             op.app_id = app.id
             return await tx.finish(op, await self._project(tx, app, user), 201)
+
+    @staticmethod
+    async def _owned_app_count(session, principal_id):
+        return await session.scalar(
+            select(func.count(App.id)).where(
+                App.created_by["id"].as_string() == principal_id, App.lifecycle_state == "active"
+            )
+        )
+
+    @staticmethod
+    def _application_limit_refusal():
+        return HostedApplicationError(
+            "APPLICATION_LIMIT",
+            f"You can keep up to {MAX_APPLICATIONS_PER_OWNER} applications; delete applications you no longer need",
+            409,
+        )
+
+    async def send_preflight(self, identity, *, app_id, artifact_kind, min_bytes):
+        """Refuse a workspace send that is certain to fail, before any of its files are read.
+
+        ``app_id`` is the existing app that gets the version, or None for a new app. The quota and the open uploads
+        are the app creator's, as in ``begin_version``, so a manager is checked against the app's owner; a caller
+        who does not manage the app gets the same 404. Advisory and lock-free: ``create_app`` and ``begin_version``
+        still decide under the creator's quota lock. ``min_bytes`` is the smallest size the artifact can have when
+        that is known beforehand (a single HTML file's size, a ZIP's mandatory records), else None; the smallest
+        reservation of that artifact kind is checked. An existing app that keeps the most versions it may is refused.
+        """
+        async with self.repository.transaction(*identity) as tx:
+            if app_id is None:
+                principal = identity.principal_id
+                if await self._owned_app_count(tx.session, principal) >= MAX_APPLICATIONS_PER_OWNER:
+                    raise self._application_limit_refusal()
+            else:
+                app = await tx.managed_app(app_id, identity.user)
+                principal = app.created_by.id
+                if await retained_version_count(tx.session, app.id) >= MAX_RETAINED_VERSIONS:
+                    raise version_limit_refusal()
+            quota = await tx.read_quota(principal)
+            if await open_upload_count(tx.session, principal) >= MAX_OPEN_UPLOADS:
+                raise open_uploads_refusal()
+            needed = minimum_reserve(artifact_kind, min_bytes or 1)
+            if quota.stored_bytes + quota.reserved_bytes + needed > quota.byte_limit:
+                raise quota_refusal()
 
     async def get_app(self, identity, app_id, *, states=("active",)):
         user_id = bindparam("viewer_id", identity.principal_id, type_=Text)

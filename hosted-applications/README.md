@@ -146,6 +146,8 @@ source control or plain values.
 | `HOSTED_APPS_VALIDATOR_KEY` | secret, at least 32 characters | Required. Shared with the validator as `VALIDATOR_SERVICE_KEY`. |
 | `HOSTED_APPS_CLAMAV_UPSTREAM_RECORD` | `current.cvd.clamav.net` | DNS TXT record the API resolves itself before it accepts a validation done with signatures older than 48 hours; it never trusts the upstream version the validator reports. Empty accepts no such validation. Keep it equal to the validator's `CLAMAV_UPSTREAM_RECORD`. |
 | `HOSTED_APPS_QUOTA_BYTES` | `2147483648` (default) | Storage per creator: every retained version, covers and uploads in progress of the applications a user created, whoever uploads them. At least 1 MiB. |
+| `HOSTED_APPS_WORKSPACE_SEND_MAX_CONCURRENT` | `2` (default) | Workspace sends one API process works on at once. A send holds its files and packed archive in memory until it ends. At least 1. |
+| `HOSTED_APPS_WORKSPACE_SEND_QUEUE_SECONDS` | `30` (default) | How long a further send waits for a free slot before it is refused with `SEND_BUSY` (HTTP 429). At least 1. |
 
 The rest comes from settings the platform already has:
 

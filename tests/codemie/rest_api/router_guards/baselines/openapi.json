@@ -42022,6 +42022,11 @@
             ],
             "title": "Update Date"
           },
+          "uploaded_to_chat": {
+            "default": false,
+            "title": "Uploaded To Chat",
+            "type": "boolean"
+          },
           "version": {
             "title": "Version",
             "type": "integer"
@@ -42074,6 +42079,69 @@
           "matches"
         ],
         "title": "WorkspaceGrepResponse",
+        "type": "object"
+      },
+      "WorkspaceSendRequest": {
+        "additionalProperties": false,
+        "description": "A chat-workspace file, folder or root to send as a new application or as a new version of one.",
+        "properties": {
+          "app_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Id"
+          },
+          "conversation_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "folder": {
+            "default": "",
+            "maxLength": 1024,
+            "title": "Folder",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "file",
+              "folder"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "new_app": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5000,
+            "title": "Paths",
+            "type": "array"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "mode",
+          "paths"
+        ],
+        "title": "WorkspaceSendRequest",
         "type": "object"
       },
       "WriteFileResponse": {
@@ -75344,6 +75412,65 @@
           }
         ],
         "summary": "Creators",
+        "tags": [
+          "Hosted applications"
+        ]
+      }
+    },
+    "/v1/hosted-applications/workspace-sends": {
+      "post": {
+        "description": "Send a chat-workspace file, folder or root as a new application or as a new version of one.\n\nThe selection is checked from row metadata and the creator's limits first, then the workspace bytes are read\nonce up front; hosted's own create, upload and complete steps then run as for a\nbrowser upload, so every hosted refusal, limit and validation rule applies unchanged.",
+        "operationId": "send_workspace_v1_hosted_applications_workspace_sends_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Send Workspace",
         "tags": [
           "Hosted applications"
         ]

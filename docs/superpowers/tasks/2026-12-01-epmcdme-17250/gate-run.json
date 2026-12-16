@@ -1,0 +1,58 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-17250_send-workspace-artifact-to-hosted-apps",
+ "head": "b0d4562554b620650b681c9bf101a0c48dcc4e5c",
+ "runner": "poetry (wsl-native)",
+ "started_at": "2026-12-01T19:30:00Z",
+ "completed_at": "2026-12-01T19:58:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1500,
+   "command": "make ruff",
+   "exit_code": 0,
+   "notes": "run in WSL-native copy of HEAD via venv ruff (poetry run ruff lacked binary in new env)"
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 4331,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1339,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 33000,
+   "command": "make gitleaks",
+   "exit_code": 0,
+   "notes": "run in WSL (docker); no leaks found"
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 671000,
+   "command": "make test",
+   "exit_code": 1,
+   "notes": "70 failed + 1 collection error (41928 passed, 1138 skipped, 5 xfailed) in 671s, no hang. All fail identically on merge base 8afeed7f1f (rerun of the 14 failing files there: 77 failed + same collection error); HEAD-only failures: none. Pre-existing: tests/enterprise/mcp_auth/* (bridge tests, missing enterprise package), codemie_tools/code/linter + coder/test_diff_update_utils, cli_analytics/postgres live tests (need PostgreSQL). None touched by branch diff."
+  }
+ ],
+ "failures": {
+  "unit": "70 failed, 1 error, 41928 passed. Failing files: tests/enterprise/mcp_auth/* (bridge tests); tests/codemie_tools/code/linter/impl/test_python_linter.py; tests/codemie_tools/code/linter/facade/test_python_facade.py; tests/codemie_tools/code/coder/test_diff_update_utils.py; tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py; tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py. All also fail on merge base."
+ }
+}

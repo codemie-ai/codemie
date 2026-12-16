@@ -58,6 +58,13 @@ from codemie.service.script_tool_calls.observer import ScriptRunObserver
 from codemie.service.script_tool_calls.outcome_metrics import ScriptCallMetricsListener
 from codemie.service.workspace_script_bridge import resolve_tool_calling_settings
 from codemie.service.workspace_archive import WorkspaceArchive, build_workspace_archive, ensure_conversation_readable
+from codemie.service.workspace_send.snapshot import (
+    PreparedSend,
+    SendSelection,
+    WorkspaceSnapshot,
+    prepare_send,
+    snapshot_for_send,
+)
 from codemie_tools.base.artifact_publishing import PublishContext
 from codemie_tools.base.file_object import FileObject
 from codemie_tools.base.execution_timing import SandboxRunReport, report_sandbox_run
@@ -396,6 +403,10 @@ class AgentWorkspaceService:
         self._validate_glob(glob)
         workspace = self.get_workspace(workspace_id, user)
         db_files = self.repository.list_files(workspace.id)
+        uploads = self._get_conversation_uploaded_files(workspace.conversation_id)
+        # A row is a chat upload when it points at a blob the conversation's own uploads name; files the assistant
+        # generated and skill files are registered under their own blob owners.
+        upload_keys = {self._blob_identity_key(f.blob_owner, f.blob_name, f.mime_type) for f in uploads}
 
         existing_paths: set[str] = set()
         filtered_files = []
@@ -403,14 +414,19 @@ class AgentWorkspaceService:
             existing_paths.add(workspace_file.path)
             if not self._path_matches_glob(workspace_file.path, glob):
                 continue
-            filtered_files.append(WorkspaceFileItemResponse.from_model(workspace_file))
+            row_key = self._blob_identity_key(
+                workspace_file.blob_owner, workspace_file.blob_name, workspace_file.mime_type
+            )
+            filtered_files.append(
+                WorkspaceFileItemResponse.from_model(workspace_file, uploaded_to_chat=row_key in upload_keys)
+            )
 
-        for virtual_file in self._get_conversation_uploaded_files(workspace.conversation_id):
+        for virtual_file in uploads:
             if virtual_file.path in existing_paths:
                 continue
             if not self._path_matches_glob(virtual_file.path, glob):
                 continue
-            filtered_files.append(WorkspaceFileItemResponse.from_model(virtual_file))
+            filtered_files.append(WorkspaceFileItemResponse.from_model(virtual_file, uploaded_to_chat=True))
 
         return filtered_files
 
@@ -612,9 +628,14 @@ class AgentWorkspaceService:
 
         return WorkspaceInputFiles(input_files, warnings)
 
-    def _workspace_source_files(self, workspace: AgentWorkspace) -> list[AgentWorkspaceFile]:
-        """The files a workspace lists: its DB rows, then conversation uploads not shadowed by a DB path."""
-        db_files = list(self.repository.list_files(workspace.id))
+    def _workspace_source_files(
+        self, workspace: AgentWorkspace, include_deleted: bool = False
+    ) -> list[AgentWorkspaceFile]:
+        """The files a workspace lists: its DB rows, then conversation uploads not shadowed by a DB path.
+
+        ``include_deleted`` keeps soft-deleted rows, so a deleted file still shadows a chat upload of the same path.
+        """
+        db_files = list(self.repository.list_files(workspace.id, include_deleted=include_deleted))
         existing_paths = {workspace_file.path for workspace_file in db_files}
         return db_files + [
             virtual_file
@@ -625,6 +646,14 @@ class AgentWorkspaceService:
     def build_workspace_archive(self, workspace_id: str, user: User) -> WorkspaceArchive:
         """Zip every workspace file for download-all; see ``codemie.service.workspace_archive``."""
         return build_workspace_archive(self, workspace_id, user)
+
+    def prepare_send(self, user: User, selection: SendSelection) -> PreparedSend:
+        """Resolve and check a send's selection from row metadata, reading no file; see ``workspace_send``."""
+        return prepare_send(self, user, selection)
+
+    def snapshot_for_send(self, user: User, selection: SendSelection) -> WorkspaceSnapshot:
+        """Read a file, folder or root selection once for a hosted-application send; see ``workspace_send``."""
+        return snapshot_for_send(self, user, selection)
 
     def _collect_input_file(
         self, workspace_file: AgentWorkspaceFile, input_files: list[FileObject], warnings: list[str]

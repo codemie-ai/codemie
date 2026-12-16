@@ -186,3 +186,21 @@ class SecurityReason(RequestModel):
     @classmethod
     def validate_reason(cls, value):
         return _plain(value, 1000)
+
+
+class WorkspaceSendRequest(RequestModel):
+    """A chat-workspace file, folder or root to send as a new application or as a new version of one."""
+
+    conversation_id: StrictStr = Field(min_length=1, max_length=200)
+    mode: Literal["file", "folder"]
+    # Empty means the workspace root; every file is still named explicitly in ``paths``.
+    folder: StrictStr = Field(default="", max_length=1024)
+    paths: list[StrictStr] = Field(max_length=5000)
+    app_id: UUID | None = None
+    new_app: AppCreate | None = None
+
+    @model_validator(mode="after")
+    def one_target(self):
+        if (self.app_id is None) == (self.new_app is None):
+            raise ValueError("Send to an existing application (app_id) or a new one (new_app), not both")
+        return self

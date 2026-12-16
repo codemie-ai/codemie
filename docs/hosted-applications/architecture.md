@@ -307,6 +307,73 @@ When a ZIP contains several possible site roots or entry pages, the version stop
 `awaiting_configuration` and a manager picks them in the security-checks dialog. A worker that
 loses its lease is fenced out: its writes are rejected and the prefix is cleaned up.
 
+#### Send from a chat workspace
+
+A chat workspace is a second source of version bytes. `POST /v1/hosted-applications/workspace-sends`
+takes a conversation id, one `.html`/`.htm` file or a folder (or the workspace root) with explicit
+file paths, and either `app_id` (a new version) or `new_app` (an application plus its first
+version). The route sits in the hosted router, so the feature switch, external-account refusal,
+verified sign-in, CSRF and content-type checks are the ones every hosted mutation uses. The bytes
+are produced by the server instead of the browser; the version then goes through the same begin,
+transfer, complete and validation steps. The send never selects or publishes the version, so the
+live version of an existing application does not change.
+
+- **Send key.** The caller's `Idempotency-Key`. Each hosted step gets a derived key,
+  `ws:<sha256(key:step)[:48]>`. The `app` step depends on the send key alone; the version steps also
+  carry what they act on: `begin` the SHA-256 of the bytes and the try number, `complete` and `cancel`
+  the version id. A replay of the same bytes re-enters every step and receives the recorded results (one
+  app, one version). The same key with a different application body is hosted's `IDEMPOTENCY_CONFLICT`.
+  A retry of a send that already got its bytes in (its version is `queued`, `validating`,
+  `awaiting_configuration` or `accepted`) returns that version whatever the workspace holds now, so one send
+  never yields two versions; when the bytes have changed the response carries `content_changed: true`,
+  because the new bytes were not sent. A send whose version was `rejected` or `failed`, or was cancelled,
+  is retried with the current bytes as a new version.
+- **Send tag.** `begin_version` takes an optional `send_ref` (a hash of the send key). It is written to the
+  version's hosted operation record next to the bytes' SHA-256 and takes no part in the request digest, so
+  a browser upload replays as before. `send_versions` lists the versions a send began on an application,
+  newest first, from those records.
+- **Cleanup.** After `begin`, a failure cancels the version. When the send created the application it
+  is deleted, and if that fails the error (`SEND_CLEANUP_FAILED`) names the application id. A retry
+  first cancels, by the recorded id, every unfinished version of this send whose bytes differ from the
+  ones being sent, so a version left by an interrupted attempt stops holding an upload slot even after
+  the file was edited. For the same bytes it replays the earlier `begin`: a version that finished is
+  returned, one still uploadable continues, and one that was interrupted or cancelled is cancelled and
+  the next try begins under its own key (up to five tries, then `SEND_RECOVERY_EXHAUSTED`), so a key never
+  sticks. A request that loses the upload to another request of the same send (`UPLOAD_IN_PROGRESS`,
+  `UPLOAD_IMMUTABLE`) runs no cleanup: it returns the winner's result, or `SEND_IN_PROGRESS` while that
+  upload is still running. A retry whose upload another request is still writing can still cancel it,
+  because hosted does not show the upload's lease to the send.
+- **Snapshot.** All bytes are read once into memory before `begin`; the SHA-256 and the stream sent to
+  `transfer` come from that buffer, so a file overwritten after the send started cannot change the
+  version. For a folder, each file is read, checked and added to the ZIP before the next is read, and the
+  send stops once the archive passes 100 MiB, so the peak is the archive plus one file (at most 50 MiB).
+  The storage backends return a whole blob per read; a single file is checked only after that read.
+- **Packing.** Entries are named relative to the chosen folder and sit at the ZIP root with no wrapper
+  folder. Left out and reported in the response: reserved workspace paths, `__MACOSX/`, `.DS_Store`,
+  any dotfile path segment and `*.map`. Empty folders are not represented, names that differ only by
+  letter case are refused, a selected `.zip` is refused, and the output is deterministic (sorted names,
+  fixed timestamps, deflate; an entry that would pack beyond 20:1 is stored, so the archive stays under hosted's
+  100:1 ratio).
+  A path outside the folder (`docs2/x` for `docs`), a deleted file or an unknown path is refused.
+  This is separate from the workspace download-all archive and does not change its rules.
+- **Limits.** Row metadata (file size, file count, total size) is checked before any blob is read. Files
+  uploaded to the chat have no recorded size, so they are checked on their real size, and the running
+  total, before anything is created. A preflight then reads the creator's quota, open uploads, (for an existing app) the app's retained
+  versions and (for a new application) the application count, and refuses a send that is certain to fail,
+  before any file is read. The quota check uses the smallest size the artifact can have: a single HTML file's
+  recorded size, doubled by its expansion bound, or a ZIP's mandatory records (headers, central directory
+  and end record), which always reserve at least its 500 MiB expansion headroom, plus the report headroom.
+  It takes no lock and reserves nothing; hosted's `begin` and `create` still enforce every limit under the
+  creator's quota lock before any bytes are transferred. A ZIP's final size is known only after packing, and
+  a chat upload's only after it is read, so a folder or chat upload that fits the lower bound can still be
+  refused there.
+- **Concurrency.** One API process packs and sends at most `HOSTED_APPS_WORKSPACE_SEND_MAX_CONCURRENT`
+  sends at once (2 by default), from reading the files to the end of the send, since the bytes stay in
+  memory until then. A further send waits up to `HOSTED_APPS_WORKSPACE_SEND_QUEUE_SECONDS` (30), then is
+  refused with `SEND_BUSY` (429). The limit is per process, not across replicas.
+- **Deleted files.** The selection sees soft-deleted rows, so a file deleted from the workspace is refused
+  even when a chat upload has the same path; the workspace browser's own listing is unchanged.
+
 ### Open an application
 
 ```mermaid
@@ -992,6 +1059,7 @@ constant in the code (the runbook lists the constants):
 | Identity | `IDP_PROVIDER`, optional `JWKS_*` (platform) | Every `IDP_PROVIDER` works, with JWKS validation on or off. `JWT_ISSUER` is not read by hosted code. The `users` and `user_projects` tables serve the access rule and publisher names. Service accounts can launch applications they can read. The hosted identity comes from the token the platform accepted: the validated local JWT (`local`), `x-auth-request-access-token` (`keycloak`), `Authorization: Bearer` (`oidc`, `entraid-oidc`), or the token `JwksValidatingIdp` verified (any provider with JWKS on). Hosted applications check the token's `exp` only when the platform does (local JWT, JWKS); for a token the platform accepts without checking `exp`, the sign-in follows the platform session instead, renewed for 24 hours by each accepted request. Without a `sid` in a checked token, a viewing session lasts one token lifetime. Without JWKS validation, the API must be reachable only through the ingress. The content domain must not share a registrable domain with the identity provider. |
 | Secrets | `HOSTED_APPS_CREDENTIAL_SECRET`, `HOSTED_APPS_VALIDATOR_KEY` | HMAC key for sessions, tickets and idempotency, and the key shared with the validator. Both come from the secret manager. |
 | Storage and quota | `FILES_STORAGE_TYPE`, `HOSTED_APPS_STORAGE_BUCKET`, `HOSTED_APPS_QUOTA_BYTES` | The backend, the dedicated bucket for version files, and the per-creator quota (2 GiB by default) that version files and card covers share. |
+| Workspace sends | `HOSTED_APPS_WORKSPACE_SEND_MAX_CONCURRENT`, `HOSTED_APPS_WORKSPACE_SEND_QUEUE_SECONDS` | Sends from a chat workspace one process runs at once (2) and how long another waits for a slot (30 s) before `SEND_BUSY`. |
 | Validation | `HOSTED_APPS_VALIDATOR_URL` | The private validator Service, for example `http://codemie-hosted-validator:8091` (loopback in local development). Plain HTTP inside the cluster, like the platform's other internal services: the NetworkPolicy admits only API pods and the service key authenticates the API; a service mesh adds mTLS where one exists. |
 
 The hosted database pool (10 connections, 2 s wait) is separate from the core pool on the same
@@ -1055,6 +1123,10 @@ custom parser. ZIP extraction is bounded to 500 MiB total, 50 MiB per file, 5,00
 a cumulative 100:1 expansion ratio. Path, collision, link/device/encryption, type and static-site
 checks follow inside the sandbox. ClamAV itself also parses untrusted inputs, so its isolation and
 resource limits matter. Uploaded bytes remain private until validation succeeds.
+
+A send from a chat workspace follows the same order: the workspace selection is checked against the
+limits from file metadata, chat uploads on their real bytes, and only then do `create` and `begin`
+apply the application count, open-upload and quota checks.
 
 ### Usage analytics
 
