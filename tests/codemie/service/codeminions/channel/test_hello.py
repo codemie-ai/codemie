@@ -760,3 +760,35 @@ async def test_post_resume_hello_401_ends_stopped_with_window(engine, router):
     assert session.continue_until is not None
     assert ACTOR not in port.actors
     assert world.host.received == []  # session.stop was never sent
+
+
+async def test_an_opening_hello_stores_whether_the_host_takes_files(engine, synthetic_contract):
+    world = World(engine, FakeRouter(), claimed=False, state=SessionState.STARTING)
+    world.host.parts = ["text", "file"]
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.OPENED
+
+    assert world.binding().supports_files is True
+
+
+async def test_the_latest_hello_decides_the_stored_supports_files(engine, synthetic_contract):
+    world = World(engine, FakeRouter())
+    world.open_position([])
+    world.host.parts = ["text", "file"]
+    with Session(engine) as db:
+        binding = db.get(CodeMinionsBinding, world.binding_id)
+        binding.hello_due = True
+        db.add(binding)
+        db.commit()
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+    assert world.binding().supports_files is True
+
+    world.host.parts = None  # a runtime that no longer names the file part, or names none at all
+    with Session(engine) as db:
+        binding = db.get(CodeMinionsBinding, world.binding_id)
+        binding.hello_due = True
+        db.add(binding)
+        db.commit()
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+
+    assert world.binding().supports_files is False

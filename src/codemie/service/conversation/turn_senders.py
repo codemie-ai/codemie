@@ -47,10 +47,15 @@ if TYPE_CHECKING:
     from codemie.service.conversation.decisions import DecideOutcome, DecisionContext
 
 UNSUPPORTED_MSG = "The assistant cannot take this part of the message"
+FILES_RESTART_MSG = "This session cannot take files: restart the session to attach them. Your text is kept"
+# The refusal kind of a session whose runtime takes no files: the companion UI reads it as ``error.refusal`` and locks
+# the workspace panel with the restart instruction (AC18).
+OLD_RUNTIME_REFUSAL = "old_runtime"
 # The part names of the request fields that have one of their own; every other field is a part by its field name.
 PART_TEXT = "text"
 PART_ATTACHMENTS = "attachments"
 PART_MODEL = "model"
+PART_FILE = "file"  # a sandbox file part (AC18): honoured only by a sender whose runtime takes files
 _PART_NAMES = {"text": PART_TEXT, "content_raw": PART_TEXT, "file_names": PART_ATTACHMENTS, "llm_model": PART_MODEL}
 # The fields the send route sets on every message (``routers/conversation/send.py``): never the client's part.
 ROUTE_FIELDS = frozenset({"conversation_id", "stream", "background_task"})
@@ -100,14 +105,27 @@ def _blank(value: Any) -> bool:
     return value is None or value is False or (isinstance(value, str | list | dict | tuple) and not value)
 
 
-def refuse_unsupported(message: TurnMessage, supported: set[str]) -> None:
-    """Refuse (422, ``details.reason = unsupported``) a message carrying a part the sender cannot honour."""
-    unsupported = sorted(message_parts(message.chat) - supported)
+def refuse_unsupported(
+    message: TurnMessage,
+    supported: set[str],
+    *,
+    carried: frozenset[str] | set[str] = frozenset(),
+    old_runtime: bool = False,
+) -> None:
+    """Refuse (422, ``details.reason = unsupported``) a message carrying a part the sender cannot honour. ``carried``
+    names the parts the content carries beyond the chat request's fields (a file part). A refused file part gets the
+    restart message; the text is not dropped, the client keeps it. ``old_runtime`` says the sandbox takes no files: the
+    refused file parts then carry the typed ``refusal`` the companion UI locks on (AC18)."""
+    unsupported = sorted((message_parts(message.chat) | set(carried)) - supported)
     if unsupported:
+        files_refused = PART_FILE in unsupported or (old_runtime and PART_ATTACHMENTS in unsupported)
+        details: dict[str, Any] = {"reason": "unsupported", "parts": unsupported}
+        if old_runtime and files_refused:
+            details["refusal"] = OLD_RUNTIME_REFUSAL
         raise ExtendedHTTPException(
             code=422,
-            message=UNSUPPORTED_MSG,
-            details={"reason": "unsupported", "parts": unsupported},
+            message=FILES_RESTART_MSG if files_refused else UNSUPPORTED_MSG,
+            details=details,
         )
 
 

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -155,3 +156,73 @@ def test_recorded_agent_state_validates_against_a_schema_that_defines_it(sample:
     assert payload["open_question_ids"]
     assert '"agent.state"' in (PKG / "schemas/v1/e3-events.schema.json").read_text()
     contract.load(1).check_event_payload("agent.state", payload)
+
+
+RUNTIME_COMMIT = (
+    "cde943252a404a2c434914a8838cd2d738144cf3"  # the runtime HEAD with the workspace contract (EPMCDME-18557)
+)
+WORKSPACE_EVENTS = {
+    "workspace.file.put",
+    "workspace.file.deleted",
+    "workspace.file.changed",
+    "workspace.file.skipped",
+    "workspace.snapshot",
+}
+
+
+def _e3_defs() -> dict:
+    return json.loads((PKG / "schemas/v1/e3-events.schema.json").read_text())["$defs"]
+
+
+def test_pin_names_the_workspace_contract_commit() -> None:
+    first, _ = _pin_entries()
+
+    assert first == f"commit {RUNTIME_COMMIT}"
+
+
+def test_vendored_events_schema_defines_the_workspace_event_kinds() -> None:
+    assert WORKSPACE_EVENTS.issubset(_e3_defs())
+
+
+def test_vendored_events_schema_lists_symlink_among_the_skipped_reasons() -> None:
+    reason = _e3_defs()["workspace.file.skipped"]["properties"]["reason"]["description"]
+
+    assert '"symlink"' in reason
+
+
+def test_vendored_message_refused_documents_put_failed() -> None:
+    refused = _e3_defs()["message.refused"]["properties"]["error"]["properties"]["code"]["description"]
+
+    assert "put_failed" in refused
+
+
+def test_vendored_messages_schema_defines_the_file_messages() -> None:
+    from codemie.clients.codeminions_contract import contract
+
+    defined = set(contract.load(1).kinds("e2-messages.schema.json"))
+
+    assert {"session.workspace.put", "session.workspace.delete", "session.workspace.snapshot"} <= defined
+
+
+def test_vendored_hello_schema_documents_the_file_part() -> None:
+    hello = json.loads((PKG / "schemas/v1/e2-hello.schema.json").read_text())
+    parts = hello["$defs"]["answer"]["properties"]["parts"]["description"]
+
+    assert "documented values text and file" in parts
+
+
+def test_vendored_index_publishes_the_workspace_limits_the_adapter_uses() -> None:
+    from codemie.service.codeminions.channel import files_contract as fc
+
+    host_limits = json.loads((PKG / "index.json").read_text())["host"]["limits"]
+    pinned = {
+        "put_max_bytes": host_limits["workspace_put_max_bytes"],
+        "sync_max_bytes": host_limits["workspace_sync_max_bytes"],
+        "max_files": host_limits["workspace_max_files"],
+        "max_incomplete_puts": host_limits["workspace_staging_max_files"],
+        "staging_max_bytes": host_limits["workspace_staging_max_bytes"],
+        "sync_budget_events": host_limits["workspace_turn_budget_events"],
+        "sync_budget_bytes": host_limits["workspace_turn_budget_bytes"],
+    }
+
+    assert pinned == {name: getattr(fc.LIMITS, name) for name in pinned}

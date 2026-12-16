@@ -95,6 +95,10 @@
           "$ref": "common.schema.json#/$defs/stream",
           "description": "Random id drawn at host process start, never reused"
         },
+        "start_id": {
+          "$ref": "common.schema.json#/$defs/stream",
+          "description": "Random id drawn once per host process start and never renewed, not even when stream is (an instance change). A changed start_id means the host process restarted; the same start_id with a changed stream means the sandbox was forked or restored; both the same means the session was resumed. Absent: unknown (a host that predates it)"
+        },
         "acp": {
           "type": [
             "null",
@@ -107,6 +111,13 @@
           "type": "integer",
           "minimum": 1,
           "description": "Host-wide event cap (index.json host.limits.event_max_bytes)"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Content part types the host honours, documented values text and file; absent means text only"
         }
       }
     }

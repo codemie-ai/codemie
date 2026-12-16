@@ -192,6 +192,7 @@ class FailureReason(StrEnum):
     SETUP_FAILED = "setup_failed"
     SANDBOX_FAILED = "sandbox_failed"
     UNRECOVERABLE = "unrecoverable"
+    FILES_UNSUPPORTED = "files_unsupported"
 
 
 # The fixed user-facing text of each reason (a failed setup is shown with its bounded setup result instead).
@@ -201,6 +202,9 @@ FAILURE_MESSAGES: dict[FailureReason, str] = {
     FailureReason.SETUP_FAILED: "the session setup failed",
     FailureReason.SANDBOX_FAILED: "the sandbox could not be started or resumed",
     FailureReason.UNRECOVERABLE: "the session failed",
+    FailureReason.FILES_UNSUPPORTED: (
+        "this session's runtime does not take files from the chat; start a new session to send them"
+    ),
 }
 
 

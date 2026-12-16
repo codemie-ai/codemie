@@ -391,7 +391,9 @@ async def test_admin_message_in_stopping_is_held_through_stopped_and_delivered_a
     to it, as a message written in ``work`` and held by a suspend is delivered after resume."""
     session_id, actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
     binding = repo.open_binding(session_id)
-    assert repo.record_hello(binding.id, served_versions()[-1])  # a contract version, not the row version
+    assert repo.record_hello(
+        binding.id, served_versions()[-1], supports_files=False
+    )  # a contract version, not the row version
     await service.stop(session_id)
     with Session(engine) as db:
         assert insert_message(
@@ -411,7 +413,7 @@ async def test_admin_message_in_stopping_is_held_through_stopped_and_delivered_a
 
     assert held()  # under the pre-stop marker
     await snapshots.checkpoint_done(actor)
-    repo.record_hello(repo.open_binding(session_id).id, served_versions()[-1])
+    repo.record_hello(repo.open_binding(session_id).id, served_versions()[-1], supports_files=False)
     assert held()  # in the session.stop step, its session.stop deliverable
     await snapshots.session_stopped(actor)
 
@@ -421,7 +423,7 @@ async def test_admin_message_in_stopping_is_held_through_stopped_and_delivered_a
     fake_port.set_snapshot_readiness(repo.newest_stop_row(session_id).tag_name, Readiness.READY)
 
     await service.continue_session(session_id)
-    repo.record_hello(repo.open_binding(session_id).id, served_versions()[-1])
+    repo.record_hello(repo.open_binding(session_id).id, served_versions()[-1], supports_files=False)
 
     assert repo.get(session_id).state == SessionState.WORK
     # The fake host channel answers nothing, so the earlier control rows are still pending here; on a real host they
@@ -476,7 +478,7 @@ async def _stopped_by_host(repo, snapshots, session_id, actor) -> None:
     session = repo.get(session_id)
     assert session.state == SessionState.STOPPING
     assert (session.step_kind, session.snapshot_in_progress) == (KIND_STOP, None)
-    assert repo.record_hello(repo.open_binding(session_id).id, session.version)
+    assert repo.record_hello(repo.open_binding(session_id).id, session.version, supports_files=False)
     await snapshots.session_stopped(actor)
 
 

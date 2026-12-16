@@ -43,9 +43,11 @@
         "type": {
           "type": "string",
           "minLength": 1,
-          "description": "Documented values: \"text\". Later part types (files) are new values; a receiver refuses a type it cannot honour"
+          "description": "Documented values: \"text\" and \"file\". A \"file\" part is honoured only after the host's workspace.file.put for its file; a receiver refuses a type it cannot honour"
         },
-        "text": {"type": "string", "description": "The text of a \"text\" part"}
+        "text": {"type": "string", "description": "The text of a \"text\" part"},
+        "path": {"type": "string", "minLength": 1, "description": "The absolute, final sandbox path of a \"file\" part"},
+        "name": {"type": "string", "minLength": 1, "description": "The display name of a \"file\" part"}
       },
       "if": {"properties": {"type": {"const": "text"}}},
       "then": {"required": ["text"]},

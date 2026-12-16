@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -63,8 +64,8 @@ class _FakeRepository:
         self.workspaces[workspace.conversation_id] = workspace
         return workspace
 
-    def list_files(self, workspace_id: str) -> list[AgentWorkspaceFile]:
-        return [f for f in self.files if f.workspace_id == workspace_id]
+    def list_files(self, workspace_id: str, include_deleted: bool = False) -> list[AgentWorkspaceFile]:
+        return [f for f in self.files if f.workspace_id == workspace_id and (include_deleted or f.deleted_at is None)]
 
     def get_file(self, workspace_id: str, path: str, include_deleted: bool = False) -> AgentWorkspaceFile | None:
         return next((f for f in self.files if f.workspace_id == workspace_id and f.path == path), None)
@@ -334,3 +335,45 @@ def test_sync_uploaded_files_tolerates_a_concurrent_insert_of_the_same_path(
     synced = service.sync_uploaded_files(EXECUTION_ID, [_token(USER_ID)], _entity())
 
     assert [f.path for f in synced] == [winner_row[0].path]
+
+
+def test_sync_does_not_re_register_an_attachment_the_user_deleted(
+    service: AgentWorkspaceService, repository: _FakeRepository
+) -> None:
+    token = _token(USER_ID, "ok.pdf")
+    service.sync_uploaded_files("conv-1", [token], _user())
+    deleted = repository.files[0]
+    deleted.deleted_at = datetime.now()
+
+    synced = service.sync_uploaded_files("conv-1", [token], _user())
+
+    assert synced == []
+    assert len(repository.files) == 1
+    assert repository.files[0].deleted_at is not None
+
+
+def test_sync_registers_a_new_upload_at_the_path_of_a_deleted_file(
+    service: AgentWorkspaceService, repository: _FakeRepository
+) -> None:
+    service.sync_uploaded_files("conv-1", [_token(USER_ID, "ok.pdf")], _user())
+    repository.files[0].deleted_at = datetime.now()
+    new_upload = FileObject(name="ok.pdf", mime_type="text/plain", owner=USER_ID).to_encoded_url()
+
+    synced = service.sync_uploaded_files("conv-1", [new_upload], _user())
+
+    assert len(synced) == 1
+    assert repository.files[0].deleted_at is None
+
+
+def test_deleted_upload_is_not_listed_as_a_virtual_workspace_file(
+    service: AgentWorkspaceService, repository: _FakeRepository
+) -> None:
+    token = _token(USER_ID, "ok.pdf")
+    service.sync_uploaded_files("conv-1", [token], _user())
+    repository.files[0].deleted_at = datetime.now()
+    workspace_id = repository.files[0].workspace_id
+
+    with patch.object(AgentWorkspaceService, "_get_conversation_uploaded_file_urls", return_value=[token]):
+        virtual = service._get_conversation_uploaded_files("conv-1", workspace_id)
+
+    assert virtual == []

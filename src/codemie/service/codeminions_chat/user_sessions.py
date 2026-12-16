@@ -27,6 +27,7 @@ The visible events are read through ``visible_page`` by the conversation feed's 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -44,6 +45,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.codeminions import CodeMinionsSession, SessionState
 from codemie.service.codeminions.event_kinds import AGENT_QUESTION, AGENT_TURN_END, USER_ANSWER, USER_MESSAGE
+from codemie.service.codeminions_chat.workspace_instructions import with_workspace_instructions
 from codemie.service.codeminions_chat import sleep_answer
 from codemie.service.codeminions_chat.chat_projection import SETUP_DONE, project_page
 from codemie.service.codeminions_chat.page_context import page_context
@@ -68,6 +70,11 @@ from codemie.service.codeminions.sessions.user_kinds import (
 
 if TYPE_CHECKING:
     from codemie.rest_api.security.user import User
+    from codemie.service.codeminions.channel.delivery import DeliveryResult
+
+
+_ACCEPTING_POLL_S = 0.25
+_EVENT_PAGE = 500  # the stored events one file-confirmation read takes
 
 
 class AssistantNotFound(SessionNotFound):
@@ -257,7 +264,13 @@ class CodeMinionUserSessions:
     # --- start ------------------------------------------------------------------------------------------------------
 
     async def start(
-        self, user: User, assistant_id: str, content: MessageContent, conversation_id: str | None
+        self,
+        user: User,
+        assistant_id: str,
+        content: MessageContent,
+        conversation_id: str | None,
+        *,
+        hold: bool = False,
     ) -> UserSessionView:
         """Checks in order: the CodeMinion (404), its project (403), the live cap (429), the given chat (404, or 422
         for another assistant's). Then the chat is created when none is given, named from the text, and the S0 start
@@ -273,7 +286,7 @@ class CodeMinionUserSessions:
             )
         inserted = False
         try:
-            started = await self._sessions.start(user, start_request(assistant, text, conversation_id))
+            started = await self._sessions.start(user, start_request(assistant, text, conversation_id, hold=hold))
             inserted = True
         finally:
             if created is not None and not inserted:
@@ -382,6 +395,56 @@ class CodeMinionUserSessions:
         if agent is None:
             return None
         return question_id in agent.open_question_ids
+
+    async def file_op(self, user: User, session_id: str, kind: str, payload: dict[str, Any]) -> DeliveryResult:
+        """One sandbox file message of the session (a put chunk, a delete), unrecorded: the owner's read access is
+        checked, then the messages API sends it (``SessionMessages.send_file_op``)."""
+        await asyncio.to_thread(self._owned_readable, user, session_id)
+        return await self._require_messages().send_file_op(session_id, kind, payload)
+
+    async def wait_accepting(self, session_id: str, timeout_s: float = 30.0) -> bool:
+        """Whether the session takes file messages, waited for at most ``timeout_s``: its sandbox has said hello (the
+        binding is claimed) or the session is already at work. A session that ended is not waited for."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            session, binding = await asyncio.to_thread(
+                lambda: (self._repo.get(session_id), self._repo.open_binding(session_id))
+            )
+            if session is None or session.state in (SessionState.FAILED, SessionState.STOPPED):
+                return False
+            if binding is not None and (binding.claimed_at is not None or session.state == SessionState.WORK):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(_ACCEPTING_POLL_S)
+
+    async def release_first_task(self, session_id: str, task: str | None = None) -> None:
+        """The files of a files-first start are delivered (or could not be): the session may send its first task, with
+        ``task`` in place of the stored one when given."""
+        await asyncio.to_thread(self._repo.release_first_task, session_id, task)
+
+    def host_restarted(self, session_id: str) -> bool:
+        """Whether the session's host process restarted since the chat workspace was last mirrored: its binding's start
+        id from the last hello differs from the one the mirror was made under. Unknown (a host with no start id, or a
+        binding with no baseline yet) is not a restart."""
+        binding = self._repo.binding(session_id)
+        if binding is None or binding.start_id is None or binding.mirrored_start_id is None:
+            return False
+        return binding.start_id != binding.mirrored_start_id
+
+    def mark_mirrored(self, session_id: str) -> None:
+        """The chat workspace was reconciled with the sandbox: the binding's current start id is the mirror's."""
+        binding = self._repo.binding(session_id)
+        if binding is not None:
+            self._repo.mark_mirrored(binding.id)
+
+    def event_cursor(self, session_id: str) -> int:
+        """The ordinal of the session's newest stored event (0 for none): the file confirmations come after it."""
+        return self._events.last_ordinals([session_id]).get(session_id, 0)
+
+    def events_after(self, session_id: str, after: int) -> list[tuple[int, str, Any]]:
+        """The stored events of the session after ``after``, as (ordinal, kind, payload), one page."""
+        return [(row.ordinal, row.kind, row.payload) for row in self._events.page_after(session_id, after, _EVENT_PAGE)]
 
     async def stop(self, user: User, session_id: str, *, after_step: bool = False) -> UserSessionView:
         """The S0 stop with ``stop_reason = user``; the owner only, never refused on lost access. ``after_step`` (the
@@ -514,7 +577,7 @@ def _start_policy(assistant: Assistant, floor: ToolCallPolicy | None) -> ToolCal
 
 
 def start_request(
-    assistant: Assistant, text: str, conversation_id: str, floor: ToolCallPolicy | None = None
+    assistant: Assistant, text: str, conversation_id: str, floor: ToolCallPolicy | None = None, *, hold: bool = False
 ) -> StartRequest:
     """The S0 start of ``assistant``'s configuration: repositories and setup script, setup and work settings (setup
     falls back to the work ones), setup and work public host group ids (snapshotted as given), project, the tool-call
@@ -528,6 +591,7 @@ def start_request(
         configuration={
             "repositories": [repository.model_dump(exclude_none=True) for repository in codeminion.repositories],
             "setup": codeminion.setup_script,
+            **({"files_first": True} if hold else {}),
         },
         project=assistant.project,
         setting_ids={"setup": setup, "work": work},
@@ -537,7 +601,7 @@ def start_request(
         conversation_id=conversation_id,
         model=assistant.llm_model_type,
         first_message=text,
-        instructions=assistant.system_prompt,
+        instructions=with_workspace_instructions(assistant.system_prompt),
         plugins=[plugin.model_dump() for plugin in codeminion.plugins],
     )
 

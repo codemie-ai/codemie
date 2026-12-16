@@ -74,6 +74,7 @@ from codemie.service.external_agent.frames import (
 from codemie.service.codeminions.integration_names import integration_id
 from codemie.service.codeminions.repository_origin import matching_repository
 from codemie.service.integration_gateway.audit import bounded_id
+from codemie.service.codeminions_chat.answer_links import drop_file_links
 from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
     AGENT_START,
@@ -744,7 +745,8 @@ def _message_chunk(event: ProjectedEvent, update: dict[str, Any], ctx: PageConte
     parent = agent_placement(event, ctx)
     text = _text(update)
     thought_id = ctx.text.chunk(parent, event.seq, text)
-    return thought_frame(_TEXT_AUTHOR, ThoughtAuthorType.Agent, text, id=thought_id)
+    # A link a chunk holds whole is dropped here; one split across chunks is dropped when the entry is read back.
+    return thought_frame(_TEXT_AUTHOR, ThoughtAuthorType.Agent, drop_file_links(text), id=thought_id)
 
 
 def _plan(event: ProjectedEvent, update: dict[str, Any], ctx: PageContext) -> StreamedGenerationResult:  # noqa: ARG001  # shared handler signature
@@ -779,7 +781,7 @@ def _turn_end(event: ProjectedEvent, ctx: PageContext, *, note: bool = True) -> 
     ``note=False`` (a turn with a budget error frame) never adds it."""
     frame = answer_chunk("", 0)
     frame.last = True
-    frame.generated = ctx.text.last_main or None
+    frame.generated = drop_file_links(ctx.text.last_main) or None
     reason = event.payload.get("stopReason") if isinstance(event.payload, dict) else None
     if reason == _END_TURN or not note:
         return [frame]

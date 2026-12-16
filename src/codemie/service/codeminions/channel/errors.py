@@ -110,6 +110,16 @@ class HostRefused(ChannelError):
         self.status = status
 
 
+class FilePutRefused(HostRefused):
+    """The sandbox refused a file put (``put_failed``, 409): a refusal for that file only. ``file_id`` is None when the
+    answer names none; the refusal is then of the put the answer came to. The row stays pending and is sent again
+    under the same file id (a restage)."""
+
+    def __init__(self, file_id: str | None):
+        super().__init__(409)
+        self.file_id = file_id
+
+
 class HostUnavailable(ChannelError):
     """The host did not answer; transient."""
 

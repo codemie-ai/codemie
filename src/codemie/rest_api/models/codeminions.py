@@ -292,6 +292,11 @@ class CodeMinionsBinding(SQLModel, table=True):
     hello_due: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     source_snapshot_id: str | None = Field(default=None)
     contract_version: int | None = Field(default=None)
+    supports_files: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    # The host process's start id from its last hello, and the one the chat workspace was last mirrored under: a
+    # difference means the host restarted since the mirror, so the next turn reconciles with the sandbox (18557).
+    start_id: str | None = Field(default=None)
+    mirrored_start_id: str | None = Field(default=None)
 
 
 class CodeMinionsSessionSnapshot(SQLModel, table=True):

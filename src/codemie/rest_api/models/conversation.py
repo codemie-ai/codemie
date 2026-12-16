@@ -178,6 +178,8 @@ class AssistantDetails(BaseModel):
     tools: Optional[List[Tool]] = None
     conversation_starters: List[str] = Field(default_factory=list)
     hide_tool_outputs: bool = False
+    # A CodeMinion assistant's sandbox takes file parts (EPMCDME-18557, decision 4); None for any other assistant.
+    supports_files: bool | None = None
 
 
 class UserMark(BaseModel):

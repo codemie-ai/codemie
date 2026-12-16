@@ -81,3 +81,14 @@ def test_deleting_a_skill_owned_file_only_soft_deletes_the_row(service):
     service.repository.soft_delete_file.assert_called_once_with(WORKSPACE_ID, PATH)
     service.file_repository.write_file.assert_not_called()
     service.file_repository.delete_file.assert_not_called()
+
+
+def test_a_replacement_upload_clears_the_refusal_of_the_old_bytes(service):
+    row = _skill_row()
+    row.sync_state = "refused"
+    row.sync_reason = "size_limit"
+    service.repository.get_file.return_value = row
+
+    saved = service._upsert_workspace_file_content(WORKSPACE_ID, PATH, "small")
+
+    assert (saved.sync_state, saved.sync_reason) == ("synced", None)

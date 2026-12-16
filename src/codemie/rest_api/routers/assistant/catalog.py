@@ -29,6 +29,7 @@ from codemie.rest_api.models.guardrail import GuardrailEntity
 from codemie.rest_api.models.assistant import (
     Assistant,
     AssistantListResponse,
+    AssistantType,
     NestedAssistantResponse,
     ToolKitDetails,
     AssistantSortBy,
@@ -317,6 +318,9 @@ def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONRe
     response_data = jsonable_encoder(assistant)
     _mask_response_secrets(response_data)
     response_data["skills"] = skills_data
+    if assistant.type == AssistantType.CODEMINION:
+        # A minion takes files from the chat workspace; this is known before any session exists (EPMCDME-18557).
+        response_data["supports_files"] = True
 
     # Add the effective model and explain any user override, project or platform fallback.
     effective_llm_model, effective_llm_model_source = _resolve_effective_llm_model(assistant, response_data, user)

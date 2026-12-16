@@ -49,7 +49,7 @@ from codemie.rest_api.models.codeminions import (
     SnapshotStep,
 )
 from codemie.service.codeminions.sessions.user_kinds import FailureReason
-from codemie.service.codeminions.channel import fence, tokens
+from codemie.service.codeminions.channel import fence, files_contract, tokens
 from codemie.service.codeminions.channel.client import UNKNOWN_LEASE_EPOCH, ChannelClient, HelloAnswer
 from codemie.service.codeminions.channel.errors import (
     ChannelError,
@@ -251,7 +251,13 @@ class HelloRunner:
             return await self._react(ctx, error, rounds, _ahead_count(error, ahead))
         if ctx.generation == 0:
             return await self._open(ctx, answer, _Restart(stream=None, after_seq=0, upto_seq=None, requeue=False))
-        await asyncio.to_thread(self._sessions.record_hello, ctx.binding_id, answer.version)
+        await asyncio.to_thread(
+            self._sessions.record_hello,
+            ctx.binding_id,
+            answer.version,
+            supports_files=files_contract.supports_files(answer),
+            start_id=answer.start_id,
+        )
         return HelloOutcome.CLAIMED
 
     async def _react(self, ctx: _Context, error: ChannelError, rounds: int, ahead: int) -> HelloOutcome:  # noqa: PLR0911  # one early return per distinct outcome
@@ -437,7 +443,12 @@ class HelloRunner:
             f"CodeMinions generation opened after hello: session={sid} from={ctx.generation} "
             f"start_seq={restart.after_seq}"
         )
-        self._sessions.record_hello(ctx.binding_id, answer.version)
+        self._sessions.record_hello(
+            ctx.binding_id,
+            answer.version,
+            supports_files=files_contract.supports_files(answer),
+            start_id=answer.start_id,
+        )
 
     def _fail_sync(self, sid: str) -> None:
         """Fail the session after a failed ``hello``. A ``stopping`` session is left alone: its stop step's deadline

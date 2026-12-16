@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The kinds of the stored session events, one name each: the runtime's (contract 38ab3b8), the gateway's and the
+"""The kinds of the stored session events, one name each: the runtime's (contract 8639cfa), the gateway's and the
 backend's own. Every CodeMinion module takes a kind from here instead of writing its literal. The outbox message kinds
 (``session.*`` the backend sends) are in ``channel.outbox``."""
 

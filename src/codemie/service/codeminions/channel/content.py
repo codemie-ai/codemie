@@ -14,17 +14,19 @@
 
 """The content of a user message, from the CodeMinion turn sender down to the runtime payload (contract 257a937).
 
-One ``MessageContent`` travels the whole path: typed parts and options, so a new part type (a file) or an option (a
-model) is added here and in the sender's ``refuse_unsupported`` set, not in every signature on the way. Text is the one
-part type today. ``payload`` is the ``session.agent``/``session.message`` payload, ``{content: [{type, text}],
-options: {}}``; ``stored`` is the ``user.message`` event payload: ``text`` (what every reader of the event takes) plus
-the same ``content`` parts.
+One ``MessageContent`` travels the whole path: typed parts and options, so a new part type or an option (a model) is
+added here and in the sender's ``refuse_unsupported`` set, not in every signature on the way. The part types are text
+and the sandbox file part (AC18). ``payload`` is the ``session.agent``/``session.message`` payload,
+``{content: [{type, text} | {type, path, name}], options: {}}``; ``stored`` is the ``user.message`` event payload:
+``text`` (what every reader of the event takes) plus the same ``content`` parts.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from codemie.service.codeminions.channel.files_contract import FILE_PART, file_part
 
 PART_TYPE_TEXT = "text"
 
@@ -39,10 +41,22 @@ class TextPart:
 
 
 @dataclass(frozen=True)
+class FilePart:
+    """A file in the sandbox workspace: ``path`` is the final absolute sandbox path, ``name`` the display name."""
+
+    path: str | None = None
+    name: str | None = None
+    type: Literal["file"] = FILE_PART
+
+    def wire(self) -> dict[str, Any]:
+        return file_part(path=self.path, name=self.name)
+
+
+@dataclass(frozen=True)
 class MessageContent:
     """A user message's typed parts and options."""
 
-    parts: tuple[TextPart, ...]
+    parts: tuple[TextPart | FilePart, ...]
     options: dict[str, Any] = field(default_factory=dict)
     # What the journal and the chat keep when it differs from what the agent is told (the answer of a question form:
     # the agent gets the structured text, the user's history shows the chosen options), and the form's own fields.
@@ -71,8 +85,14 @@ class MessageContent:
         """The ``user.message`` event payload: ``text`` and the same ``content`` parts; the displayed text and the
         extra fields when the message has them (never the text only the agent is told)."""
         if self.display is None:
-            return {"text": self.text, "content": [part.wire() for part in self.parts]}
-        extra = {
-            key: value for key, value in self.extra.items() if value is not None and key not in ("text", "content")
-        }
-        return {"text": self.display, "content": [TextPart(self.display).wire()], **extra}
+            return {"text": self.text, "content": [part.wire() for part in self.parts], **self._stored_extra()}
+        return {"text": self.display, "content": [TextPart(self.display).wire()], **self._stored_extra()}
+
+    def _stored_extra(self) -> dict[str, Any]:
+        return {key: value for key, value in self.extra.items() if value is not None and key not in ("text", "content")}
+
+    def with_extra(self, extra: dict[str, Any]) -> MessageContent:
+        """The same message with more fields kept in its stored event (never sent to the agent)."""
+        return MessageContent(
+            parts=self.parts, options=self.options, display=self.display, extra={**self.extra, **extra}
+        )

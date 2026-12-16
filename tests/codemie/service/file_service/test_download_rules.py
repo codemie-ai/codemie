@@ -39,7 +39,7 @@ def _repo() -> MagicMock:
     repo = MagicMock()
     repo.get_by_id_for_user.return_value = None
     repo.get_by_conversation_for_user.return_value = None
-    repo.find_by_blob.return_value = None
+    repo.find_live_by_blob.return_value = None
     return repo
 
 
@@ -47,12 +47,23 @@ def test_accepts_own_id() -> None:
     assert can_download(_file("user-1"), _user(), None, "tok", _repo()) is True
 
 
-def test_accepts_own_workspace() -> None:
+def test_accepts_live_file_of_own_workspace() -> None:
     repo = _repo()
     repo.get_by_id_for_user.return_value = MagicMock()
+    repo.find_live_by_blob.return_value = MagicMock()
 
     assert can_download(_file("workspace-ws1"), _user(), None, "tok", repo) is True
     repo.get_by_id_for_user.assert_called_once_with("ws1", "user-1")
+    repo.find_live_by_blob.assert_called_once_with("ws1", "workspace-ws1", "doc.pdf", "application/pdf")
+
+
+def test_refuses_deleted_file_of_own_workspace_even_though_workspace_is_owned() -> None:
+    repo = _repo()
+    repo.get_by_id_for_user.return_value = MagicMock()
+    repo.find_live_by_blob.return_value = None
+
+    assert can_download(_file("workspace-ws1"), _user(), None, "tok", repo) is False
+    repo.find_live_by_blob.assert_called_once_with("ws1", "workspace-ws1", "doc.pdf", "application/pdf")
 
 
 def _share(mocker, tokens: set[str]) -> None:
@@ -89,17 +100,26 @@ def test_share_refuses_foreign_workspace_token_pasted_into_history(mocker) -> No
     repo.get_by_conversation_for_user.return_value = MagicMock(id="ws-sharer")
 
     assert can_download(_file("workspace-other", "artifacts/t1/x.xlsx"), _user(), "share-token", "tok", repo) is False
-    repo.find_by_blob.assert_called_once_with("ws-sharer", "workspace-other", "artifacts/t1/x.xlsx", "application/pdf")
+    repo.find_live_by_blob.assert_called_once_with("ws-sharer", "workspace-other", "artifacts/t1/x.xlsx")
 
 
 def test_share_grants_artifact_registered_in_sharers_workspace(mocker) -> None:
     _share(mocker, set())
     repo = _repo()
     repo.get_by_conversation_for_user.return_value = MagicMock(id="conv-1")
-    repo.find_by_blob.return_value = MagicMock()
+    repo.find_live_by_blob.return_value = MagicMock()
 
     assert can_download(_file("workspace-conv-1", "artifacts/t1/x.xlsx"), _user(), "share-token", "tok", repo) is True
     repo.get_by_conversation_for_user.assert_called_once_with("conv-1", "sharer")
+
+
+def test_share_refuses_deleted_file_of_sharers_workspace(mocker) -> None:
+    _share(mocker, set())
+    repo = _repo()
+    repo.get_by_conversation_for_user.return_value = MagicMock(id="conv-1")
+    repo.find_live_by_blob.return_value = None
+
+    assert can_download(_file("workspace-conv-1", "artifacts/t1/x.xlsx"), _user(), "share-token", "tok", repo) is False
 
 
 def test_share_keeps_legacy_mcp_images_links(mocker) -> None:
@@ -118,15 +138,15 @@ def test_rejects_unsafe_shape_even_for_own_owner() -> None:
 
 def test_accepts_source_blob_referenced_by_the_users_own_workspace() -> None:
     repo = _repo()
-    repo.user_references_blob.return_value = True
+    repo.find_live_by_blob_for_user.return_value = MagicMock()
 
     assert can_download(_file("skill-sk1", "ab12/a.py"), _user(), None, "tok", repo) is True
-    repo.user_references_blob.assert_called_once_with("user-1", "skill-sk1", "ab12/a.py")
+    repo.find_live_by_blob_for_user.assert_called_once_with("user-1", "skill-sk1", "ab12/a.py", "application/pdf")
 
 
 def test_rejects_source_blob_no_workspace_of_the_user_references() -> None:
     repo = _repo()
-    repo.user_references_blob.return_value = False
+    repo.find_live_by_blob_for_user.return_value = None
 
     assert can_download(_file("skill-sk1", "ab12/a.py"), _user(), None, "tok", repo) is False
 
@@ -136,7 +156,7 @@ def test_other_owners_never_consult_the_source_blob_rule() -> None:
 
     can_download(_file("somebody-else"), _user(), None, "tok", repo)
 
-    repo.user_references_blob.assert_not_called()
+    repo.find_live_by_blob_for_user.assert_not_called()
 
 
 _BUCKET = "test-bucket"

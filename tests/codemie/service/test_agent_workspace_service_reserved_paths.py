@@ -57,8 +57,8 @@ class _FakeRepository:
     def get_by_conversation_for_user(self, conversation_id: str, user_id: str) -> AgentWorkspace | None:
         return self.workspace if conversation_id == CONVERSATION_ID else None
 
-    def list_files(self, workspace_id: str) -> list[AgentWorkspaceFile]:
-        return [f for f in self.files if f.workspace_id == workspace_id and f.deleted_at is None]
+    def list_files(self, workspace_id: str, include_deleted: bool = False) -> list[AgentWorkspaceFile]:
+        return [f for f in self.files if f.workspace_id == workspace_id and (include_deleted or f.deleted_at is None)]
 
     def get_file(self, workspace_id: str, path: str, include_deleted: bool = False) -> AgentWorkspaceFile | None:
         return next((f for f in self.files if f.workspace_id == workspace_id and f.path == path), None)

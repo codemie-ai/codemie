@@ -176,6 +176,24 @@ async def test_hello_returns_frozen_answer():
 
 
 @pytest.mark.asyncio
+async def test_hello_reads_the_start_id_when_the_host_sends_one():
+    client, _ = _client(_answer(200, {**_hello_body(), "start_id": "run-9"}))
+
+    answer = await client.hello(ADDRESS, TOKEN, SESSION, None, after_seq=0, lease_epoch=EPOCH, version=VERSION)
+
+    assert answer.start_id == "run-9"
+
+
+@pytest.mark.asyncio
+async def test_hello_without_a_start_id_is_unknown_not_a_restart():
+    client, _ = _client(_answer(200, _hello_body()))
+
+    answer = await client.hello(ADDRESS, TOKEN, SESSION, None, after_seq=0, lease_epoch=EPOCH, version=VERSION)
+
+    assert answer.start_id is None
+
+
+@pytest.mark.asyncio
 async def test_send_returns_whether_received_matches():
     client, _ = _client(_answer(202, {"received": "m1"}), _answer(202, {"received": "other"}))
     assert (

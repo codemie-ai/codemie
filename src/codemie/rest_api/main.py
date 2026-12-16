@@ -1977,9 +1977,10 @@ async def extended_http_exception_handler(request: Request, exc: ExtendedHTTPExc
     else:
         msg = "Status: {exc.code}, Error: {exc.message}, Details: {exc.details}, Help: {exc.help}".format(exc=exc)
         logger.warning(msg)
-    return JSONResponse(
-        status_code=exc.code, content={"error": {"message": exc.message, "details": exc.details, "help": exc.help}}
-    )
+    error = {"message": exc.message, "details": exc.details, "help": exc.help}
+    if isinstance(exc.details, dict) and "refusal" in exc.details:
+        error["refusal"] = exc.details["refusal"]  # a typed refusal the client reads next to the message (AC18)
+    return JSONResponse(status_code=exc.code, content={"error": error})
 
 
 @app.exception_handler(BrokerAuthRequiredException)

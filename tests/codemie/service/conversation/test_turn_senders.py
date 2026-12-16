@@ -123,3 +123,32 @@ def test_decides_during_own_turn_is_off_by_default_and_on_for_a_flagged_source(m
     assert turn_senders.decides_during_own_turn("plain") is False
     assert turn_senders.decides_during_own_turn("flagged") is True
     assert turn_senders.decides_during_own_turn("unknown") is False
+
+
+def test_a_file_part_the_sender_cannot_take_is_refused_with_a_restart_message_and_keeps_the_text():
+    import pytest
+
+    from codemie.core.exceptions import ExtendedHTTPException
+    from codemie.service.conversation import turn_senders as ts
+
+    message = _message(_sent(text="keep this text"))
+
+    with pytest.raises(ExtendedHTTPException) as refused:
+        ts.refuse_unsupported(message, {ts.PART_TEXT}, carried={ts.PART_FILE})
+
+    assert refused.value.code == 422
+    assert refused.value.details == {"reason": "unsupported", "parts": ["file"]}
+    assert "restart" in refused.value.message
+    assert message.text == "keep this text"
+
+
+def test_a_file_part_the_sender_takes_is_not_refused():
+    from codemie.service.conversation import turn_senders as ts
+
+    ts.refuse_unsupported(_message(_sent(text="hi")), {ts.PART_TEXT, ts.PART_FILE}, carried={ts.PART_FILE})
+
+
+def test_a_text_only_message_is_not_refused_for_files():
+    from codemie.service.conversation import turn_senders as ts
+
+    ts.refuse_unsupported(_message(_sent(text="hi")), {ts.PART_TEXT})

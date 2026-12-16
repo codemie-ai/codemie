@@ -1525,13 +1525,39 @@ def test_record_hello_keeps_the_first_claim_and_clears_hello_due(repo, engine):
     assert repo.mark_hello_due(binding.id)
     assert repo.open_binding(created.id).hello_due
 
-    assert repo.record_hello(binding.id, 1)
+    assert repo.record_hello(binding.id, 1, supports_files=False)
     first = repo.open_binding(created.id)
     assert first.claimed_at is not None and not first.hello_due
     assert repo.mark_hello_due(binding.id)
-    assert repo.record_hello(binding.id, 1)
+    assert repo.record_hello(binding.id, 1, supports_files=False)
     assert repo.open_binding(created.id).claimed_at == first.claimed_at
-    assert not repo.record_hello("no-such-binding", 1)
+    assert not repo.record_hello("no-such-binding", 1, supports_files=False)
+
+
+def test_the_first_hello_is_the_mirror_baseline_and_a_later_start_id_differs_until_mirrored(repo, engine):
+    created = _new(repo, engine)
+    binding = repo.open_binding(created.id)
+
+    assert repo.record_hello(binding.id, 1, supports_files=True, start_id="host-1")
+    first = repo.open_binding(created.id)
+    assert (first.start_id, first.mirrored_start_id) == ("host-1", "host-1")
+
+    assert repo.record_hello(binding.id, 1, supports_files=True, start_id="host-2")  # the host restarted
+    restarted = repo.open_binding(created.id)
+    assert (restarted.start_id, restarted.mirrored_start_id) == ("host-2", "host-1")
+
+    assert repo.mark_mirrored(binding.id)
+    assert repo.open_binding(created.id).mirrored_start_id == "host-2"
+
+
+def test_a_hello_without_a_start_id_keeps_what_was_stored(repo, engine):
+    created = _new(repo, engine)
+    binding = repo.open_binding(created.id)
+    assert repo.record_hello(binding.id, 1, supports_files=True, start_id="host-1")
+
+    assert repo.record_hello(binding.id, 1, supports_files=True)  # a host that predates the start id
+
+    assert repo.open_binding(created.id).start_id == "host-1"
 
 
 # --- contract version on binding and snapshot ----------------------------------------------------------------------
@@ -1542,9 +1568,21 @@ def test_record_hello_stores_the_answered_version_on_the_binding(repo, engine):
     binding = repo.open_binding(created.id)
     assert binding.contract_version is None
 
-    assert repo.record_hello(binding.id, 7)
+    assert repo.record_hello(binding.id, 7, supports_files=False)
 
     assert repo.open_binding(created.id).contract_version == 7
+
+
+def test_record_hello_stores_the_supports_files_of_the_latest_hello(repo, engine):
+    created = _new(repo, engine)
+    binding = repo.open_binding(created.id)
+    assert binding.supports_files is False
+
+    assert repo.record_hello(binding.id, 1, supports_files=True)
+    assert repo.open_binding(created.id).supports_files is True
+
+    assert repo.record_hello(binding.id, 1, supports_files=False)
+    assert repo.open_binding(created.id).supports_files is False
 
 
 def test_a_first_start_binding_has_no_version_and_a_given_one_is_stored(repo, engine):
@@ -1560,7 +1598,7 @@ def test_a_first_start_binding_has_no_version_and_a_given_one_is_stored(repo, en
 
 def test_begin_snapshot_records_the_open_bindings_version(repo, engine):
     stored = _in_work(repo, engine)
-    assert repo.record_hello(repo.open_binding(stored.id).id, 7)
+    assert repo.record_hello(repo.open_binding(stored.id).id, 7, supports_files=False)
 
     snapshot_id = repo.begin_snapshot(stored.id, stored.version, SnapshotReason.PHASE_SWITCH, "tag-v")
 
@@ -1571,7 +1609,7 @@ def test_record_snapshot_version_takes_the_bindings_version_recorded_after_the_b
     stored = _in_work(repo, engine)
     snapshot_id = repo.begin_snapshot(stored.id, stored.version, SnapshotReason.PHASE_SWITCH, "tag-v")
     assert _raw(engine, CodeMinionsSessionSnapshot, snapshot_id).contract_version is None
-    assert repo.record_hello(repo.open_binding(stored.id).id, 7)
+    assert repo.record_hello(repo.open_binding(stored.id).id, 7, supports_files=False)
 
     assert repo.record_snapshot_version(stored.id, snapshot_id)
 
@@ -1581,7 +1619,7 @@ def test_record_snapshot_version_takes_the_bindings_version_recorded_after_the_b
 def test_record_snapshot_version_keeps_the_begin_version_when_no_open_binding_has_one(repo, engine):
     stored = _in_work(repo, engine)
     binding = repo.open_binding(stored.id)
-    assert repo.record_hello(binding.id, 7)
+    assert repo.record_hello(binding.id, 7, supports_files=False)
     snapshot_id = repo.begin_snapshot(stored.id, stored.version, SnapshotReason.PHASE_SWITCH, "tag-v")
     assert repo.end_binding_by_id(binding.id)
 
@@ -1948,3 +1986,15 @@ def test_caller_rows_repr_never_shows_a_credential_or_password():
 
     assert "do-not-print" not in repr(rows)
     assert "w1" in repr(rows)
+
+
+def test_releasing_a_first_task_marks_the_configuration_and_replaces_the_task_without_a_new_version(repo, engine):
+    created = _new(repo, engine)
+    before = repo.get(created.id)
+
+    assert repo.release_first_task(created.id, "task with files")
+
+    after = repo.get(created.id)
+    assert after.configuration["files_released"] is True
+    assert (after.task, after.version) == ("task with files", before.version)
+    assert not repo.release_first_task("no-such-session")

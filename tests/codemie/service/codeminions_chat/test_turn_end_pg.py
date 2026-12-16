@@ -21,6 +21,7 @@ Needs an isolated PostgreSQL database (``HOSTED_TEST_DATABASE_URL``).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import threading
 import time
@@ -40,6 +41,7 @@ from codemie.repository import codeminions_outbox_repository as outbox_repo
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.repository.codeminions_turn_end_repository import CodeMinionsTurnEndRepository
+from codemie.rest_api.models.agent_workspace import AgentWorkspace, AgentWorkspaceFile
 from codemie.rest_api.models.codeminions import CodeMinionsOutboxMessage, CodeMinionsTurnEnd, OutboxState
 from codemie.rest_api.models.conversation import Conversation, ConversationMetrics, GeneratedMessage
 from codemie.rest_api.security.user import User
@@ -48,6 +50,8 @@ from codemie.service.codeminions_chat.history_pairs import HistoryPairWriter
 from codemie.service.codeminions_chat.history_repair import HistoryPairRepair
 from codemie.repository.codeminions_turn_boundaries import Boundary
 from codemie.service.codeminions_chat.turn_end import TurnEndOutcome, TurnEndStep, _load_chat
+from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository
+from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.conversation_service import ConversationService
 from codemie.service.spend.ledger import LedgerUsage, RequestCost
 from codemie.service.spend.spend_service import MarkRead, spend_service
@@ -70,7 +74,14 @@ def engine():
     engine = create_engine(os.environ["HOSTED_TEST_DATABASE_URL"], json_serializer=json_serializer)
     with engine.begin() as conn:  # the lock keeps parallel workers from racing on a fresh database
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('history_pairs_pg'))"))
-        for table in [*TABLES, *EVENT_TABLES, CodeMinionsTurnEnd.__table__, CodeMinionsOutboxMessage.__table__]:
+        for table in [
+            *TABLES,
+            *EVENT_TABLES,
+            CodeMinionsTurnEnd.__table__,
+            CodeMinionsOutboxMessage.__table__,
+            AgentWorkspace.__table__,  # the live-file links of the turn's history read the workspace files
+            AgentWorkspaceFile.__table__,
+        ]:
             table.create(conn, checkfirst=True)
     with patch("codemie.clients.postgres.PostgresClient.get_engine", return_value=engine):
         yield engine
@@ -191,6 +202,72 @@ def _ended_turn(engine: Engine, minion_: _MinionFixture) -> tuple[HistoryPairWri
     writer.write(session_id)
     [boundary] = events.finished_turns(session_id)
     return writer, boundary
+
+
+class _BlobStore:
+    """The blob store of the turn's artifact copy: an in-memory dict keyed by (owner, name)."""
+
+    def __init__(self, store: dict[tuple[str, str], bytes]) -> None:
+        self.store = store
+
+    def write(self, *, owner: str, name: str, mime_type: str, data: bytes) -> None:
+        self.store[(owner, name)] = data
+
+    def read(self, *, owner: str, name: str, mime_type: str) -> bytes:
+        return self.store[(owner, name)]
+
+
+def test_a_turn_end_copies_the_workspace_file_to_the_turn_and_names_it_in_the_turn(
+    engine,
+    minion,  # noqa: F811
+    metric,
+    ledger,
+):
+    """CR-010: a file the sandbox made in the turn gets an ``artifacts/<turn_id>/`` row, and its token is one of the
+    turn's file names on the Assistant reference entry that holds the turn."""
+    chat, session_id, events, sessions = minion
+    _, boundary = _ended_turn(engine, minion)
+    with Session(engine) as db:
+        user_id = db.get(Conversation, chat).user_id
+    repository = AgentWorkspaceRepository()
+    workspace = repository.save_workspace(AgentWorkspace(conversation_id=chat, user_id=user_id))
+    content = b"# report"
+    owner = f"workspace-{workspace.id}"
+    blobs = _BlobStore({(owner, "reports/summary.md"): content})
+    repository.save_file(
+        AgentWorkspaceFile(
+            workspace_id=workspace.id,
+            path="reports/summary.md",
+            blob_owner=owner,
+            blob_name="reports/summary.md",
+            mime_type="text/markdown",
+            checksum=hashlib.sha256(content).hexdigest(),
+            size=len(content),
+            version=1,
+            sync_state="synced",
+            confirmed_sha256=hashlib.sha256(content).hexdigest(),
+        )
+    )
+    service = object.__new__(AgentWorkspaceService)
+    service.repository = repository
+
+    with (
+        patch("codemie.service.codeminions_chat.workspace_sync.RepositoryBlobStore", return_value=blobs),
+        patch(f"{_SERVICE}.AgentWorkspaceService", return_value=service),
+    ):
+        outcome = _step(engine, events, sessions).handle(session_id, boundary)
+
+    assert outcome is TurnEndOutcome.SENT
+    assert repository.get_file(workspace.id, f"artifacts/{boundary.turn_id}/summary.md") is not None
+    tokens = service.turn_artifact_tokens(chat, user_id, boundary.turn_id)
+    assert len(tokens) == 1
+    with Session(engine) as db:
+        entries = [
+            m
+            for m in db.get(Conversation, chat).history
+            if m.role == ChatRole.ASSISTANT and boundary.turn_id in (m.turn_ids or [])
+        ]
+    assert entries and tokens[0] in entries[-1].file_names
 
 
 def test_a_failed_turn_end_is_repaired_by_reconcile_and_settled_once(engine, minion, metric):  # noqa: F811

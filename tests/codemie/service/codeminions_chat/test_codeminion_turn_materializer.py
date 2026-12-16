@@ -230,7 +230,10 @@ class _World:
 
     def sources(self) -> HistorySources:
         return HistorySources(
-            events=self.events, approvals=self.approvals, sessions_of=self._sessions_of, aliases=self._aliases
+            events=self.events,
+            approvals=self.approvals,
+            sessions_of=self._sessions_of,
+            aliases=self._aliases,
         )
 
     def materializer(self) -> CodeMinionTurnMaterializer:
@@ -887,3 +890,19 @@ def test_the_answers_entry_alone_holds_no_copy_of_the_question_step():
 
     assert _steps(resumed, "agent:toolu_q") == []
     assert resumed.message == "Done"
+
+
+# --- file links in the answer ---------------------------------------------------------------------------------------
+
+
+def test_answer_shows_a_markdown_link_to_a_file_path_as_its_label():
+    rows = [
+        _message(1, "hello"),
+        _chunk(2, "Saved [q3](/var/work/workspace/reports/q3.csv), see [docs](https://example.com/d)"),
+        _turn_end(3, turn_id="turn-0"),
+    ]
+    world = _World(rows)
+
+    [_, answer] = world.expand(_pair(1))
+
+    assert answer.message == "Saved q3, see [docs](https://example.com/d)"

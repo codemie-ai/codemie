@@ -43,6 +43,7 @@ that is not the session owner's chat of its assistant, reports nothing (``histor
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -229,6 +230,7 @@ class TurnEndStep:
     def _report(self, session: CodeMinionsSession, user: User, assistant: Any, boundary: Boundary) -> TurnEndOutcome:
         """Every part of the turn end, under the conversation lock; raises when one fails."""
         turn_id = boundary.turn_id
+        self._mirror_files(session, user, boundary)
         refused = self._record_turn(session, user, boundary)
         if refused is not None:
             return refused
@@ -238,6 +240,23 @@ class TurnEndStep:
         self._settle(conversation)
         _send_metrics(user, assistant, conversation, turn_id)
         return TurnEndOutcome.SENT
+
+    def _mirror_files(self, session: CodeMinionsSession, user: User, boundary: Boundary) -> None:
+        """AC2, AC3d: the sandbox's file events of the turn are applied to the workspace before the turn's file cards
+        are made, here under the turn end, so they are mirrored with no stream open and the cards never miss a file."""
+        # heavy, lazy
+        from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository  # noqa: PLC0415
+        from codemie.service.codeminions_chat.workspace_sync import mirror_turn_events  # noqa: PLC0415
+
+        try:
+            workspace = AgentWorkspaceRepository().get_by_conversation_for_user(session.conversation_id, user.id)
+            if workspace is None:
+                return
+            turns = self._events.finished_turns(session.id)
+            earlier = [turn.ordinal for turn in turns if turn.ordinal < boundary.ordinal]
+            mirror_turn_events(self._events, session.id, workspace.id, max(earlier, default=0), boundary.ordinal)
+        except Exception as exc:  # noqa: BLE001 - the turn end is reported whatever the mirror does
+            logger.warning(f"Workspace files of the turn not mirrored: {type(exc).__name__}")
 
     def _record_turn(self, session: CodeMinionsSession, user: User, boundary: Boundary) -> TurnEndOutcome | None:
         """Append the turn's id to, and put the published file names on, the Assistant reference entry of the history
@@ -260,8 +279,9 @@ class TurnEndStep:
             refused = chat_refusal(conversation, session)
             if refused is not None:
                 return TurnEndOutcome(refused.value)
-            names = ConversationService.turn_generated_file_names(conversation.id, user.id, boundary.turn_id)
             history = list(conversation.history or [])
+            self._reference_turn_files(conversation, user.id, boundary.turn_id, _turn_started_at(history, ref))
+            names = ConversationService.turn_generated_file_names(conversation.id, user.id, boundary.turn_id)
             for position, message in enumerate(history):
                 held = message.history_ref
                 if (
@@ -282,6 +302,40 @@ class TurnEndStep:
                     db.commit()
                     break
         return None
+
+    @staticmethod
+    def _reference_turn_files(conversation: Conversation, user_id: str, turn_id: str | None, started_at: Any) -> None:
+        """D19: the sandbox's workspace-folder files of the turn get artifact references, so the turn's file cards
+        list them. Idempotent per path. A failure is logged and the turn is kept."""
+        if turn_id is None or started_at is None:
+            return
+        # heavy, lazy
+        from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository  # noqa: PLC0415
+        from codemie.service.codeminions_chat.workspace_sync import create_turn_references  # noqa: PLC0415
+
+        try:
+            repository = AgentWorkspaceRepository()
+            workspace = repository.get_by_conversation_for_user(conversation.id, user_id)
+            if workspace is None:
+                return
+            create_turn_references(repository, workspace.id, turn_id, started_at)
+        except Exception:
+            logger.exception(f"Could not record the workspace files of turn {turn_id}")
+
+
+def _turn_started_at(history: list[Any], ref: str) -> datetime | None:
+    """When the turn began: the date of the user message just before the entry that holds the turn's reference, in
+    naive UTC; None when no such entry or message exists."""
+    for position, message in enumerate(history):
+        held = message.history_ref
+        if held is None or held.kind != CODEMINION_REF_KIND or held.ref != ref or message.role != ChatRole.ASSISTANT:
+            continue
+        for earlier in reversed(history[:position]):
+            if earlier.role == ChatRole.USER and earlier.date is not None:
+                started = earlier.date
+                return started.astimezone(UTC).replace(tzinfo=None) if started.tzinfo else started
+        return None
+    return None
 
 
 def _turn_ids_update(message: Any, turn_id: str | None) -> dict[str, Any]:

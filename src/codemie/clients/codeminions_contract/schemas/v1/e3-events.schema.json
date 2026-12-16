@@ -222,7 +222,7 @@
           "properties": {
             "code": {
               "type": "string",
-              "description": "Refusal reason. Documented values: message.invalid (a payload that fails its $defs; also agent input before setup.done ok and an invalid session.resume), capability.missing (a kind unknown to the request's version), session.unavailable, internal; from the session host also busy (a checkpoint that did not quiesce in time), unknown_question (no pending question with that id), stopped (the session is stopping or stopped), unsupported (a kind the host does not handle, or a session.agent or session.message content part type or option it cannot honour), already_started (a second session.start, or session.agent with an agent session already started or recorded) and handler_error (the host failed handling the message). retryable says whether to send the message again (true only for busy and session.unavailable); readers key on retryable and ignore other values"
+              "description": "Refusal reason. Documented values: message.invalid (a payload that fails its $defs; also agent input before setup.done ok and an invalid session.resume), capability.missing (a kind unknown to the request's version), session.unavailable, internal; from the session host also busy (a checkpoint that did not quiesce in time), unknown_question (no pending question with that id), stopped (the session is stopping or stopped), unsupported (a kind the host does not handle, or a session.agent or session.message content part type or option it cannot honour), already_started (a second session.start, or session.agent with an agent session already started or recorded), handler_error (the host failed handling the message) and put_failed (a session.workspace.put the host refused; the message names its file_id). retryable says whether to send the message again (true only for busy and session.unavailable); readers key on retryable and ignore other values"
             },
             "message": {
               "anyOf": [
@@ -592,6 +592,10 @@
         "result": {
           "type": "string",
           "description": "Free text: \"ok\", or \"failed: <reason>\". Fixed reasons: \"failed: timeout\" (setup ran past its deadline, its processes were ended), \"failed: host restarted during setup\". Readers match on the \"ok\" value and the \"failed: \" prefix"
+        },
+        "hold": {
+          "type": "boolean",
+          "description": "Echo of session.start hold: true only on the live setup's setup.done (ok and failed: ...) when the request carried hold true. Absent means unknown: no echo on a setup.done owed after a host restart (result restarted), none after a restore, and none from a host that predates hold"
         }
       }
     },
@@ -656,6 +660,121 @@
         "oom_score_adj": {
           "type": ["integer", "null"],
           "description": "The host process's effective oom_score_adj read back from /proc (the host asks for -900, which holds only with CAP_SYS_RESOURCE); null when it cannot be read"
+        }
+      }
+    },
+    "workspace.file.put": {
+      "type": "object",
+      "description": "The host wrote a file into the workspace folder for a session.workspace.put that verified. Metadata only, emitted directly by the host (not through the scan); the backend sends a file part only after it. path is the final absolute sandbox path, after any name collision was resolved. Never carries the oversize marker",
+      "properties": {
+        "file_id": {
+          "type": "string",
+          "description": "The file_id of the session.workspace.put"
+        },
+        "path": {
+          "type": "string",
+          "description": "The final absolute sandbox path of the file, under the workspace folder"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex sha256 of the whole file"
+        }
+      }
+    },
+    "workspace.file.changed": {
+      "type": "object",
+      "description": "A file in the workspace folder was created or changed, found by the host's scan or by a delete whose confirmed_sha256 did not match. Content is chunked: data is one chunk of the base64 of the gzip of the file, part is 0-based of parts. path is absolute. Never carries the oversize marker",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The absolute sandbox path of the file"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The file's size in bytes, before compression"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex sha256 of the whole file"
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based index of this chunk"
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "data": {
+          "type": "string",
+          "description": "This chunk of the base64 of the gzip of the file"
+        }
+      }
+    },
+    "workspace.file.deleted": {
+      "type": "object",
+      "description": "A file in the workspace folder was removed, by a session.workspace.delete that matched its confirmed_sha256 or had none, or by the host's scan. path is the absolute sandbox path",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The absolute sandbox path of the removed file"
+        }
+      }
+    },
+    "workspace.file.skipped": {
+      "type": "object",
+      "description": "The host did not read a file in the workspace folder, so its content never reaches an event. Over the sync limit, a symlink in the folder, a deny-listed name, or the per-turn budget or final-scan deadline. Never carries the oversize marker",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The absolute sandbox path of the file"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Documented values: \"size\" (over the sync limit), \"symlink\" (a symlink in the workspace folder), \"secret\" (a deny-listed name), \"budget\" (the per-turn event budget or the final-scan deadline). Readers ignore other values"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The limit the file passed, in bytes, when the reason is \"size\""
+        }
+      }
+    },
+    "workspace.snapshot": {
+      "type": "object",
+      "description": "The host's listing of the workspace folder, emitted on resume and in answer to a session.workspace.snapshot request. Chunked: each part lists some of the files, part is 0-based of parts. Paths are absolute; no content and no secret or escaping link is listed",
+      "properties": {
+        "files": {
+          "type": "array",
+          "description": "The files of this part",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "The absolute sandbox path"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Hex sha256 of the whole file"
+              }
+            }
+          }
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based index of this part"
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

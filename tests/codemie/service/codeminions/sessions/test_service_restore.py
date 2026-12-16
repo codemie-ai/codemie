@@ -425,7 +425,7 @@ async def test_a_failed_stop_snapshot_continues_from_the_older_ready_row_and_res
     fake_port.fail("snapshot", ProviderError("tag failed"))
     await snapshots.checkpoint_done(actor)  # the pre-stop snapshot's tag fails
     session = repo.get(session_id)
-    assert repo.record_hello(repo.open_binding(session_id).id, session.version)
+    assert repo.record_hello(repo.open_binding(session_id).id, session.version, supports_files=False)
     await snapshots.session_stopped(actor)
     session = repo.get(session_id)
     assert session.state == SessionState.STOPPED
@@ -922,7 +922,7 @@ async def _continued_from_a_fallback(
     fake_port.fail("snapshot", ProviderError("tag failed"))
     await snapshots.checkpoint_done(actor)
     session = repo.get(session_id)
-    assert repo.record_hello(repo.open_binding(session_id).id, session.version)
+    assert repo.record_hello(repo.open_binding(session_id).id, session.version, supports_files=False)
     await snapshots.session_stopped(actor)
     source = repo.continue_source(session_id)
     assert source.reason == SnapshotReason.PHASE_SWITCH

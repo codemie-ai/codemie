@@ -280,3 +280,23 @@ async def test_decoding_and_tls_read_errors_are_typed():
     with pytest.raises(HostUnavailable):
         await read_capped(response, 1024)
     assert response.is_closed
+
+
+def test_put_failed_refusal_is_a_per_file_refusal_naming_its_file_id(contract):
+    from codemie.service.codeminions.channel.delivery import is_refusal
+    from codemie.service.codeminions.channel.errors import FilePutRefused
+
+    with pytest.raises(FilePutRefused) as refused:
+        classify("messages", 409, {"code": "put_failed", "file_id": "f-1"}, contract, stream=STREAM, position=None)
+    assert refused.value.file_id == "f-1"
+    assert is_refusal(refused.value)
+
+
+def test_put_failed_without_a_file_id_refuses_the_message_that_was_answered(contract):
+    from codemie.service.codeminions.channel.delivery import is_refusal
+    from codemie.service.codeminions.channel.errors import FilePutRefused
+
+    with pytest.raises(FilePutRefused) as refused:
+        classify("messages", 409, {"code": "put_failed"}, contract, stream=STREAM, position=None)
+    assert refused.value.file_id is None
+    assert is_refusal(refused.value)

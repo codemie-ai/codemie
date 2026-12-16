@@ -48,3 +48,25 @@ def test_a_displayed_message_stores_what_the_user_saw_and_sends_the_agent_its_fu
         "a2ui_action": action,
         "a2ui_data_model": {"answers": [["Yes"]]},
     }
+
+
+# --- the file part (EPMCDME-18557, AC18) -----------------------------------------------------------------------------
+
+
+def test_a_file_part_travels_in_the_payload_and_text_is_unchanged():
+    from codemie.service.codeminions.channel.content import FilePart, MessageContent, TextPart
+
+    content = MessageContent(parts=(TextPart("see it"), FilePart(path="/var/work/workspace/a.txt", name="a.txt")))
+
+    assert content.text == "see it"
+    assert content.payload()["content"] == [
+        {"type": "text", "text": "see it"},
+        {"type": "file", "path": "/var/work/workspace/a.txt", "name": "a.txt"},
+    ]
+    assert content.stored()["content"][1] == {"type": "file", "path": "/var/work/workspace/a.txt", "name": "a.txt"}
+
+
+def test_a_file_part_with_no_fields_is_a_bare_file_part():
+    from codemie.service.codeminions.channel.content import FilePart
+
+    assert FilePart().wire() == {"type": "file"}

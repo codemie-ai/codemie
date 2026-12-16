@@ -57,6 +57,7 @@ from codemie.service.codeminions.sessions.user_kinds import USER_ANSWER, USER_ME
 
 if TYPE_CHECKING:
     from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
+    from codemie.service.codeminions.channel.delivery import DeliveryResult
     from codemie.rest_api.models.codeminions import CodeMinionsBinding, CodeMinionsSession
     from codemie.service.codeminions.sessions.host_channel import HostChannel
 
@@ -120,6 +121,15 @@ class SessionMessages:
         if record:
             return await self._record(session_id, (USER_MESSAGE, content.stored()), ("session.message", payload))
         return await self._deliver(session_id, "session.message", payload)
+
+    async def send_file_op(self, session_id: str, kind: str, payload: dict[str, Any]) -> DeliveryResult:
+        """One sandbox file message (a put chunk or a delete), unrecorded: the pre-write checks, the admission (a
+        suspended session is resumed), then the outbox row's delivery; the delivery result says what the host did."""
+        with message_refusals():
+            self._host.check(kind, payload)
+        await self._admit(session_id)
+        with message_refusals():
+            return await self._host.send(UUID(session_id), kind, payload)
 
     async def send_answer(self, session_id: str, question_id: str, answer: str, *, record: bool = False) -> SessionView:
         """Send ``session.answer``; with ``record`` only to the open question (else ``QuestionClosed``) and with

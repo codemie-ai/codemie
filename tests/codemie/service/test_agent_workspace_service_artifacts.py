@@ -49,8 +49,25 @@ class _FakeRepository:
     def get_by_conversation_for_user(self, conversation_id, user_id):
         return self.workspace if conversation_id == CONVERSATION_ID else None
 
-    def list_files(self, workspace_id):
-        return [f for f in self.files if f.deleted_at is None]
+    def list_files(self, workspace_id, include_deleted=False):
+        return [f for f in self.files if include_deleted or f.deleted_at is None]
+
+    def get_by_id(self, workspace_id):
+        return self.workspace if workspace_id == WORKSPACE_ID else None
+
+    def find_live_by_blob(self, workspace_id, blob_owner, blob_name, mime_type=None):
+        return next(
+            (
+                f
+                for f in self.files
+                if f.workspace_id == workspace_id
+                and f.blob_owner == blob_owner
+                and f.blob_name == blob_name
+                and (mime_type is None or f.mime_type == mime_type)
+                and f.deleted_at is None
+            ),
+            None,
+        )
 
     def get_file(self, workspace_id, path, include_deleted=False):
         return next((f for f in self.files if f.path == path), None)

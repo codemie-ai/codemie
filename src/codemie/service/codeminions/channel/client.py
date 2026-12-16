@@ -39,7 +39,7 @@ from jsonschema import ValidationError
 
 from codemie.clients.codeminions_contract.contract import Contract
 from codemie.configs.logger import logger
-from codemie.service.codeminions.channel import fence
+from codemie.service.codeminions.channel import fence, files_contract
 from codemie.service.codeminions.channel.answers import (
     answer_cap,
     classify,
@@ -138,6 +138,11 @@ class HelloAnswer:
     oldest_seq: int
     stream: str
     event_max_bytes: int
+    # The optional capability names of the host (``file`` when it handles put, delete and snapshot); absent is ().
+    parts: tuple[str, ...] = ()
+    # The host process's start id, drawn once per start: a changed one means the host restarted, the same one with a
+    # changed stream a restore. Absent: unknown (a host that predates it).
+    start_id: str | None = None
 
 
 class ChannelClient:
@@ -201,6 +206,8 @@ class ChannelClient:
             oldest_seq=answer["oldest_seq"],
             stream=answer["stream"],
             event_max_bytes=answer["event_max_bytes"],
+            parts=_names(answer.get("parts")),
+            start_id=answer.get("start_id") if isinstance(answer.get("start_id"), str) else None,
         )
 
     def check_message(  # noqa: PLR0913  # collaborators injected explicitly
@@ -230,10 +237,16 @@ class ChannelClient:
             "lease_epoch": lease_epoch,
         }
         _check(contract, "message", body)
-        try:
-            contract.check_payload(kind, payload)
-        except ValidationError as e:
-            raise _invalid(f"payload of {kind}", e) from None
+        if kind in files_contract.FILE_KINDS:  # the adapter checks the vendored schema, then its own invariants
+            try:
+                files_contract.check_payload(kind, payload)
+            except files_contract.FileContractError as e:
+                raise InvalidRequest(f"payload of {kind} is not the file contract shape: {e}") from None
+        else:
+            try:
+                contract.check_payload(kind, payload)
+            except ValidationError as e:
+                raise _invalid(f"payload of {kind}", e) from None
         try:  # serialized as httpx puts it on the wire: UTF-8, no ASCII escapes, strict JSON
             wire = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         except ValueError:  # NaN or infinity; a lone surrogate (UnicodeEncodeError)
@@ -399,6 +412,13 @@ class ChannelClient:
         except Exception as e:  # anything else from the transport or the answer still reaches the caller typed
             logger.warning(f"CodeMinions channel {call} for session {session_id} failed: {type(e).__name__}")
             raise ChannelProtocolError(f"{call} failed: {type(e).__name__}") from e
+
+
+def _names(raw: Any) -> tuple[str, ...]:
+    """The capability names of a hello answer; absent, or not a list, is text only."""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(name for name in raw if isinstance(name, str))
 
 
 def _check(contract: Contract, body_name: str, body: dict[str, Any]) -> None:

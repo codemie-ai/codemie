@@ -67,7 +67,8 @@ def page_context(  # noqa: PLR0913
     """The context of ``page``, whose first event has ordinal ``first_ordinal``; ``entry_starts`` are the session's
     history entry starts (``entry_extents``), where the main agent's text resets. ``with_previews`` (the owner's
     events page only) also reads the stored request preview of each requested and decided approval, in the same
-    one approvals query; the setting aliases are one more lookup. ``refusal_open`` (a gateway budget refusal is open
+    one approvals query; the setting aliases are one more lookup.
+    ``refusal_open`` (a gateway budget refusal is open
     before the page, so the page starts inside its hidden window) is one more bounded query. ``repositories`` (the
     session's configured ``(name, url)`` list) is called only when the page may hold a setup-time gateway record.
     A page that may continue a run of text, or end a turn, also replays the visible events before it

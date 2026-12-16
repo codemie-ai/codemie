@@ -61,7 +61,9 @@ import json
 from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
+from codemie.chains.base import ThoughtAuthorType
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
@@ -85,12 +87,22 @@ from codemie.service.codeminions_chat import turn_claim
 from codemie.service.codeminions_chat.no_decisions import NoDecisions
 from codemie.service.codeminions_chat.user_sessions import CodeMinionUserSessions, UserSessionView
 from codemie.service.codeminions_chat.wiring import chat_for
+from codemie.service.codeminions_chat.workspace_delivery import SessionFileOps, deliver_before_message, notes_of
+from codemie.service.codeminions_chat.workspace_sync import TurnSync
 from codemie.service.conversation.feed_cursor import FeedCursor
 from codemie.service.conversation.feed_service import FeedService, follow_turn, turn_end_rule
 from codemie.service.conversation.a2ui_intake import materialize_a2ui_action_text
-from codemie.service.conversation.turn_senders import PART_TEXT, TurnMessage, refuse_unsupported
+from codemie.service.conversation.turn_senders import (
+    PART_ATTACHMENTS,
+    PART_FILE,
+    PART_TEXT,
+    TurnMessage,
+    refuse_unsupported,
+)
 from codemie.service.conversation.turns import TURN_RUNNING_MSG, TURN_RUNNING_REASON, TurnRunning
+from codemie.service.external_agent.frames import thought_frame
 from codemie.service.live_wake import runtime as live_runtime
+from codemie.service.workspace_source import has_pending_workspace_files, sandbox_takes_files
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -125,6 +137,7 @@ def default_approvals() -> ApprovalService | None:
 
 _PART_FORM_ACTION = "a2ui_action"
 _PART_FORM_MODEL = "a2ui_data_model"
+_NOTICE_AUTHOR = "CodeMinion"  # the author of the sync-in notes the stream shows
 _ANSWER_EVENT = "answer"
 _AGENT_SURFACE_PREFIX = "agent:"  # the card of a question id with a reserved prefix is shown under this prefix
 _FORM_MAX_BYTES = 20_000
@@ -170,6 +183,69 @@ def _form_surface(message: TurnMessage) -> str | None:
             code=422, message="Invalid question form answer", details={"reason": "invalid_form"}
         )
     return surface_id
+
+
+_AWAKE_STATES = frozenset({SessionState.STARTING, SessionState.WORK})
+
+
+def _was_asleep(session: UserSessionView) -> bool:
+    """A session that is not working (suspended, stopped, failed, or changing state) comes back by a resume or a
+    restore, so its turn reconciles the workspace with the sandbox's snapshot (CR-022)."""
+    return session.state not in _AWAKE_STATES
+
+
+def _notice_line(text: str) -> str:
+    """One sync-in note as an NDJSON line: a system thought with no id of the event log (it is not a stored event)."""
+    frame = thought_frame(_NOTICE_AUTHOR, ThoughtAuthorType.System, text, id=f"workspace:notice:{uuid4().hex}")
+    return frame.model_dump_json() + "\n"
+
+
+def _queue_local_files(message: TurnMessage) -> None:
+    """The workspace's files that were never in a sandbox are queued for the first delivery."""
+    from codemie.service.agent_workspace_service import AgentWorkspaceService  # noqa: PLC0415  # heavy, lazy
+
+    AgentWorkspaceService().queue_local_files_for_sandbox(message.conversation_id, message.user.id)
+
+
+def _attached(content: MessageContent, message: TurnMessage) -> MessageContent:
+    """The message's attachments kept on its stored user event, so the chat shows them on the user's message again
+    when it is reopened (AC4). The agent is not told them here: the delivery put the files into the sandbox."""
+    names = list(message.chat.file_names or [])
+    return content.with_extra({"file_names": names}) if names else content
+
+
+def _task_with_notes(text: str, delivered: MessageContent) -> str | None:
+    """The first task with the delivery's notes (each names a file and its path in the workspace); None when there is
+    nothing to add."""
+    notes = notes_of(delivered)
+    if not notes:
+        return None
+    return f"{text}\n\nWorkspace files:\n" + "\n".join(f"- {note}" for note in notes)
+
+
+def _has_files_to_send(message: TurnMessage) -> bool:
+    """Whether the first message of a new session comes with files (attachments, or files put into Browse Files before
+    it): such a session is started to take files first, so a runtime that does not take them is found out before its
+    task goes (AC18)."""
+    if message.chat.file_names:
+        return True
+    from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository  # noqa: PLC0415  # heavy, lazy
+
+    repository = AgentWorkspaceRepository()
+    workspace = repository.get_by_conversation_for_user(message.conversation_id, message.user.id)
+    return workspace is not None and bool(repository.list_files(workspace.id))
+
+
+def _register_attachments(message: TurnMessage) -> None:
+    """AC4, AC5: the message's attachments become workspace files of its conversation (a record each, no copy). In a
+    sandbox-backed workspace they wait as pending_put, and the delivery before the message puts them into the sandbox
+    folder. Called once the conversation's session exists, so the workspace knows it is sandbox-backed."""
+    names = list(message.chat.file_names or [])
+    if not names:
+        return
+    from codemie.service.agent_workspace_service import AgentWorkspaceService  # noqa: PLC0415  # heavy, lazy
+
+    AgentWorkspaceService().sync_uploaded_files(message.conversation_id, names, message.user)
 
 
 class MinionTurnSender:
@@ -254,7 +330,7 @@ class MinionTurnSender:
     async def send(self, message: TurnMessage) -> AsyncIterator[str]:
         if not feature.codeminions_enabled():
             raise ExtendedHTTPException(code=404, message="Not found")
-        refuse_unsupported(message, {PART_TEXT, _PART_FORM_ACTION, _PART_FORM_MODEL})
+        await asyncio.to_thread(self._refuse_file_parts, message)
         form = _form_surface(message)
         if form is None:
             if not message.text.strip():
@@ -269,11 +345,25 @@ class MinionTurnSender:
             raise ExtendedHTTPException(
                 code=409, message=TURN_RUNNING_MSG, details={"reason": TURN_RUNNING_REASON}
             ) from exc
+        turn = TurnSync(message.conversation_id, message.user.id)
         try:
-            after = await self._deliver(self._user_sessions(message.request), message, form)
+            after = await self._deliver(self._user_sessions(message.request), message, form, turn)
         except CodeMinionsSessionError as exc:
             raise http_error(exc) from exc
-        return self.frames(message, after)
+        stream = self.frames(message, after)
+        return self._pumped(stream, turn) if turn.active else stream
+
+    @staticmethod
+    def _refuse_file_parts(message: TurnMessage) -> None:
+        """AC4, AC18: attachments and pending workspace file changes are accepted by a sandbox that takes files, and
+        refused (422, the restart message, the text kept) by one that said hello without the file part. A sandbox not
+        heard from yet is never refused. Reads the stored state only."""
+        pending = has_pending_workspace_files(message.conversation_id, message.user.id)
+        takes_files = sandbox_takes_files(message.conversation_id)
+        supported = {PART_TEXT, _PART_FORM_ACTION, _PART_FORM_MODEL} | (
+            {PART_FILE, PART_ATTACHMENTS} if takes_files else set()
+        )
+        refuse_unsupported(message, supported, carried={PART_FILE} if pending else set(), old_runtime=not takes_files)
 
     async def stop(self, conversation_id: str, user: User, request: Request) -> None:
         """The session stop of the conversation's session (``stop_reason = user``, ``after_step``); no session, one
@@ -326,7 +416,9 @@ class MinionTurnSender:
             logger.warning(f"CodeMinion stop step failed: {type(exc).__name__}")
 
     @staticmethod
-    async def _deliver(service: CodeMinionUserSessions, message: TurnMessage, form: str | None = None) -> int:
+    async def _deliver(
+        service: CodeMinionUserSessions, message: TurnMessage, form: str | None = None, turn: TurnSync | None = None
+    ) -> int:
         """Deliver the message's content; the last event ordinal before it (0 for a new session). A session of another
         CodeMinion in the chat refuses it (422 ``other_codeminion``). An answer refused as ``QuestionClosed`` is retried
         once as a message: the question closed between the read and the send, so the text is sent as a message.
@@ -334,50 +426,121 @@ class MinionTurnSender:
         ``form`` is the surface id of a question card's answer (``_form_surface``): it is the answer to that open
         question and nothing else: a card for a question that is not open (answered, slept, another one) or one that
         closes meanwhile is a 422 ``question_not_open``, never a free message, so a second click sends nothing."""
-        user, content = message.user, MessageContent.of_text(message.text)
+        user, content = message.user, _attached(MessageContent.of_text(message.text), message)
+        turn = turn if turn is not None else TurnSync(message.conversation_id, message.user.id)
         if form is not None:
-            return await MinionTurnSender._deliver_form(service, message, form)
+            return await MinionTurnSender._deliver_form(service, message, form, turn)
         found = await asyncio.to_thread(service.list, user, message.conversation_id)
         session: UserSessionView | None = found[0] if found else None
         if session is None:
-            await service.start(user, message.assistant.id, content, message.conversation_id)
+            hold = await asyncio.to_thread(_has_files_to_send, message)
+            started = await service.start(user, message.assistant.id, content, message.conversation_id, hold=hold)
+            await turn.bind(
+                SessionFileOps(service, user, started.id), resumed=False, cursor=0, user=user
+            )  # new sandbox
+            await asyncio.to_thread(_register_attachments, message)
+            # Files put into Browse Files before this first message were never in a sandbox: they are queued too.
+            await asyncio.to_thread(_queue_local_files, message)
+            # The workspace's pending files go to the new sandbox once it exists (CR-013). The start already carries the
+            # task, so what the delivery reports is shown as the turn's notices, not in the start message.
+            delivered = await MinionTurnSender._deliver_first_files(service, user, started.id, message, turn, hold)
+            turn.add_notices(notes_of(delivered))
             return 0
         if session.assistant_id != message.assistant.id:
             raise ExtendedHTTPException(code=422, message=OTHER_CODEMINION_MSG, details={"reason": "other_codeminion"})
+        # The turn's sync-in is bound before any delivery; a session asleep before this turn is resumed by it, and its
+        # snapshot is applied before the delivery so the first message already sees the restored files (AC14).
+        await turn.bind(SessionFileOps(service, user, session.id), resumed=_was_asleep(session), user=user)
+        await turn.settle_resume()
+        await asyncio.to_thread(_register_attachments, message)
         if session.state == SessionState.STOPPED:
-            await service.continue_(user, session.id, content)
+            # The stopped session takes the pending files before the message goes on, as every other branch does (AC5)
+            content = await deliver_before_message(
+                service, user, session.id, message.conversation_id, message.text, turn=turn
+            )
+            await service.continue_(user, session.id, _attached(content, message))
         elif session.open_question_id is not None:
+            content = await deliver_before_message(
+                service, user, session.id, message.conversation_id, message.text, turn=turn
+            )
             try:
                 await service.answer(user, session.id, session.open_question_id, content.text)
             except QuestionClosed:
-                await service.message(user, session.id, content)
+                await service.message(user, session.id, _attached(content, message))
         elif session.asleep_question_id is not None:
+            content = await deliver_before_message(
+                service, user, session.id, message.conversation_id, message.text, turn=turn
+            )
             try:  # the only QuestionClosed that escapes is "this question is being answered already"
                 await service.answer_after_sleep(user, session.id, session.asleep_question_id, content.text, content)
             except QuestionClosed as exc:
                 raise _question_not_open() from exc
         else:
-            await service.message(user, session.id, content)
+            content = await deliver_before_message(
+                service, user, session.id, message.conversation_id, message.text, turn=turn
+            )
+            await service.message(user, session.id, _attached(content, message))
         return session.last_seq
 
     @staticmethod
-    async def _deliver_form(service: CodeMinionUserSessions, message: TurnMessage, surface_id: str) -> int:
+    async def _deliver_first_files(  # noqa: PLR0913
+        service: CodeMinionUserSessions,
+        user: User,
+        session_id: str,
+        message: TurnMessage,
+        turn: TurnSync,
+        hold: bool,
+    ) -> MessageContent:
+        """The files of a new session's first message. A session started to take files first holds its task until the
+        sandbox has said hello; the files are put then, and the task is released with their paths named in it, so the
+        minion starts with the files in the folder and knows where they are. A sandbox that is not ready in time takes
+        the task as it is: the files stay pending, are named in a notice and go with the next message."""
+        if not hold:
+            return await deliver_before_message(
+                service, user, session_id, message.conversation_id, message.text, turn=turn
+            )
+        delivered = MessageContent.of_text(message.text)
+        task: str | None = None
+        try:
+            if await service.wait_accepting(session_id):
+                delivered = await deliver_before_message(
+                    service, user, session_id, message.conversation_id, message.text, turn=turn
+                )
+                task = _task_with_notes(message.text, delivered)
+            else:
+                logger.info("CodeMinion session was not ready for the first files; the task goes without them")
+                turn.add_notices(["The sandbox was not ready for your files yet: they are sent with your next message"])
+        finally:
+            await service.release_first_task(session_id, task)
+        return delivered
+
+    @staticmethod
+    async def _deliver_form(
+        service: CodeMinionUserSessions, message: TurnMessage, surface_id: str, turn: TurnSync | None = None
+    ) -> int:
         found = await asyncio.to_thread(service.list, message.user, message.conversation_id)
         if not found:
             raise _question_not_open()
         session: UserSessionView = found[0]
         if session.assistant_id != message.assistant.id:
             raise ExtendedHTTPException(code=422, message=OTHER_CODEMINION_MSG, details={"reason": "other_codeminion"})
+        if turn is not None:
+            await turn.bind(SessionFileOps(service, message.user, session.id), resumed=_was_asleep(session))
         question_id = session.open_question_id
         shown = _form_display(message.text, message.chat.a2ui_data_model)
         asked = session.asleep_question_id
         if question_id is None and (asked is not None or session.state == SessionState.SUSPENDED):
-            await MinionTurnSender._deliver_form_after_sleep(service, message, session, asked, shown, surface_id)
+            await MinionTurnSender._deliver_form_after_sleep(service, message, session, asked, shown, surface_id, turn)
             return session.last_seq
         if question_id is None or surface_id not in (question_id, f"{_AGENT_SURFACE_PREFIX}{question_id}"):
             raise _question_not_open()
+        # The workspace's pending files go to the sandbox before the answer, which names them (CR-012): an answer is a
+        # string, so the delivery's notes are carried in its text.
+        content = await deliver_before_message(
+            service, message.user, session.id, message.conversation_id, shown, turn=turn
+        )
         try:
-            await service.answer(message.user, session.id, question_id, shown)
+            await service.answer(message.user, session.id, question_id, content.text)
         except QuestionClosed as exc:
             raise _question_not_open() from exc
         return session.last_seq
@@ -390,6 +553,7 @@ class MinionTurnSender:
         asked: str | None,
         shown: str,
         surface_id: str,
+        turn: TurnSync | None = None,
     ) -> None:
         """Question, sleep, answer: the host is gone, the journal still shows the question. The answer wakes the
         session and goes to the question when the host asks it again; else it goes as a message."""
@@ -397,9 +561,11 @@ class MinionTurnSender:
         if asked is not None and surface_id not in (asked, f"{_AGENT_SURFACE_PREFIX}{asked}"):
             raise _question_not_open()
         told = materialize_a2ui_action_text(shown, chat.a2ui_action or {}, chat.a2ui_data_model)
-        content = MessageContent.of_text(told).shown_as(
-            shown, {"a2ui_action": chat.a2ui_action, "a2ui_data_model": chat.a2ui_data_model}
+        # The workspace's pending files go to the sandbox before the answer or message that wakes it (AC5).
+        delivered = await deliver_before_message(
+            service, message.user, session.id, message.conversation_id, told, turn=turn
         )
+        content = delivered.shown_as(shown, {"a2ui_action": chat.a2ui_action, "a2ui_data_model": chat.a2ui_data_model})
         if asked is None:
             await service.message(message.user, session.id, content)
             return
@@ -407,6 +573,31 @@ class MinionTurnSender:
             await service.answer_after_sleep(message.user, session.id, asked, shown, content)
         except QuestionClosed as exc:  # being answered already: a second click sends nothing
             raise _question_not_open() from exc
+
+    @staticmethod
+    async def _pumped(lines: AsyncIterator[str], turn: TurnSync) -> AsyncIterator[str]:
+        """The turn's stream with its sync-in pump: the sandbox events the turn has not read are applied before each
+        line, so the stream and the workspace move together. A failed drain is logged and the stream goes on; the
+        turn's partial assemblies are dropped when the stream ends, however it ends. The sync-in's notes (a skipped
+        file names its limit, a refused change its file) go to the user as thought lines before the line that follows
+        them, and the last ones after the final read (AC15)."""
+        closed = False
+        try:
+            async for line in lines:
+                try:
+                    await turn.drain()
+                except Exception as exc:  # noqa: BLE001 - the chat stream never fails for a file sync
+                    logger.warning(f"Workspace sync-in drain failed: {type(exc).__name__}")
+                for notice in turn.take_notices():
+                    yield _notice_line(notice)
+                yield line
+            turn.close()
+            closed = True
+            for notice in turn.take_notices():
+                yield _notice_line(notice)
+        finally:
+            if not closed:
+                turn.close()
 
     async def frames(self, message: TurnMessage, after: int) -> AsyncIterator[str]:
         """The turn's frames after ordinal ``after`` as NDJSON lines, until the turn ends or pauses: the shared

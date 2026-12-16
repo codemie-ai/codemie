@@ -21,7 +21,7 @@ from codemie.configs import logger
 from codemie.core.ability import Ability, Action
 from codemie.core.constants import ChatRole
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.models.assistant import Assistant
+from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.core.workflow_models import WorkflowConfig
 from codemie.rest_api.models.conversation import (
     Conversation,
@@ -38,6 +38,7 @@ from codemie.utils.datetime_utils import get_timestamp_bounds
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
+from codemie.service.workspace_source import sandbox_takes_files
 from codemie.service.conversation_service import ConversationService, with_entry_keys
 from codemie.service.constants import (
     DEFAULT_HISTORY_ITEMS_PER_PAGE,
@@ -221,6 +222,7 @@ def _enrich_conversation_with_assistant_or_workflow_data(
             conversation_starters=a.conversation_starters,
             hide_tool_outputs=a.hide_tool_outputs,
             tools=[Tool(name=tool.name, label=tool.label) for toolkit in a.toolkits for tool in toolkit.tools],
+            supports_files=sandbox_takes_files(conversation_id) if a.type == AssistantType.CODEMINION else None,
         )
         for a in assistants
     ]

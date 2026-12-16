@@ -112,7 +112,7 @@ def _zip_workspace_files(
     left out and listed in ``_SKIPPED_FILES.txt``.
     """
     workspace = service.get_workspace(workspace_id, user)
-    files = service._workspace_source_files(workspace)
+    files = _archivable(service._workspace_source_files(workspace))
     if not files:
         progress.outcome = "empty"
         raise ValidationException("Workspace has no downloadable files")
@@ -164,6 +164,17 @@ def ensure_conversation_readable(workspace: AgentWorkspace, user: User) -> None:
     conversation = Conversation.find_owner_ref(workspace.conversation_id)
     if conversation is not None and not Ability(user).can(Action.READ, conversation):
         raise ValidationException(f"Workspace '{workspace.id}' not found")
+
+
+def _archivable(files: list[AgentWorkspaceFile]) -> list[AgentWorkspaceFile]:
+    """The files an archive holds: a file over the sync limit has no usable content (the workspace read refuses it), so
+    it and the turn cards that read through it are left out."""
+    refused = {file.path for file in files if getattr(file, "sync_state", None) == "refused"}
+    return [
+        file
+        for file in files
+        if getattr(file, "sync_state", None) != "refused" and getattr(file, "reference_path", None) not in refused
+    ]
 
 
 def _read_archive_entry(service: AgentWorkspaceService, workspace_file: AgentWorkspaceFile) -> bytes | None:

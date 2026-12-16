@@ -15,13 +15,17 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
-from typing import Optional
+from typing import Annotated, Optional
 
 import base64
-from fastapi import APIRouter, Depends, Query, Response
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.routing import APIRoute
 from starlette import status
 
-from codemie.configs import logger
+from codemie.configs import config, logger
 from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.rest_api.models.agent_workspace import (
     AgentWorkspaceResponse,
@@ -38,8 +42,10 @@ from codemie.rest_api.models.agent_workspace import (
 )
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie.service.conversation.turn_senders import OLD_RUNTIME_REFUSAL
 from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.workspace_archive import WorkspaceArchiveFailedError, WorkspaceArchiveTooLargeError
+from codemie.service.workspace_source import PANEL_FILES_RESTART_MSG, SandboxFilesUnsupported, WorkspaceFileRefused
 
 router = APIRouter(
     tags=["Agent Workspace"],
@@ -50,7 +56,32 @@ router = APIRouter(
 workspace_service = AgentWorkspaceService()
 
 
+def _refusal_help(details: Any) -> str:
+    """The hint that fits the refusal's reason, so a refused delete is not told to shrink a file."""
+    details = details if isinstance(details, dict) else {}
+    if details.get("refusal") == "delete_not_allowed":
+        return "Ask the minion to remove the file in its sandbox; it then leaves the panel."
+    if details.get("reason") == "size_limit":
+        return "Upload a smaller file, or split it, then try again."
+    return "Check the file and try again, or remove it from the sandbox."
+
+
 def _as_http_error(exception: Exception) -> ExtendedHTTPException:
+    if isinstance(exception, SandboxFilesUnsupported):
+        return ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message=PANEL_FILES_RESTART_MSG,
+            details={"reason": "unsupported", "refusal": OLD_RUNTIME_REFUSAL},
+            help="Restart the session, then try again.",
+        )
+    if isinstance(exception, WorkspaceFileRefused):
+        # Every refusal of a file is a 422 whose details name the reason (EPMCDME-18557, decision 3)
+        return ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message=str(exception),
+            details=exception.details,
+            help=_refusal_help(exception.details),
+        )
     if isinstance(exception, ValidationException):
         return ExtendedHTTPException(
             code=status.HTTP_400_BAD_REQUEST,
@@ -105,6 +136,31 @@ def create_workspace(
         raise _as_http_error(exception) from exception
 
 
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024  # the boundaries and the form fields around the file in the request body
+
+
+class _UploadSizeLimitedRoute(APIRoute):
+    """Refuses an upload whose declared size is over the limit before the body is read: FastAPI parses and spools a
+    multipart body before the endpoint runs, so a check inside the endpoint comes after the bytes are stored."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def limited(request: Request) -> Response:
+            declared = request.headers.get("content-length", "")
+            limit = config.FILES_STORAGE_MAX_UPLOAD_SIZE
+            if declared.isdigit() and int(declared) > limit + _MULTIPART_OVERHEAD_BYTES:
+                raise _as_http_error(
+                    WorkspaceFileRefused(
+                        f"The upload is over the {limit}-byte limit",
+                        {"reason": "size_limit", "limit_bytes": limit},
+                    )
+                )
+            return await handler(request)
+
+        return limited
+
+
 @router.get(
     "/workspaces",
     response_model=list[AgentWorkspaceResponse],
@@ -145,6 +201,34 @@ def list_workspace_files(
         raise _as_http_error(exception) from exception
 
 
+def upload_workspace_file(
+    workspace_id: str,
+    file: Annotated[UploadFile, File(description="The file to upload into the workspace")],
+    user: Annotated[User, Depends(authenticate)],
+    file_path: Annotated[
+        str | None,
+        Form(description="Workspace-relative path of the file; defaults to the upload's filename"),
+    ] = None,
+) -> WorkspaceFileItemResponse:
+    try:
+        target = file_path or file.filename
+        if not target:
+            raise ValidationException("file_path is required when the upload has no filename")
+        # One byte past the limit is read, so an oversize upload is detected without reading all of it
+        data = file.file.read(config.FILES_STORAGE_MAX_UPLOAD_SIZE + 1)
+        return workspace_service.panel_upload_file(workspace_id, target, data, user)
+    except Exception as exception:
+        raise _as_http_error(exception) from exception
+
+
+router.add_api_route(
+    "/workspaces/{workspace_id}/files",
+    upload_workspace_file,
+    methods=["POST"],
+    route_class_override=_UploadSizeLimitedRoute,
+)
+
+
 @router.put(
     "/workspaces/{workspace_id}/files",
     response_model=WorkspaceFileItemResponse,
@@ -156,7 +240,7 @@ def upsert_workspace_file(
     user: User = Depends(authenticate),
 ) -> WorkspaceFileItemResponse:
     try:
-        return workspace_service.upsert_text_file(workspace_id, request.file_path, request.content, user)
+        return workspace_service.panel_upsert_text_file(workspace_id, request.file_path, request.content, user)
     except Exception as exception:
         raise _as_http_error(exception) from exception
 
@@ -271,7 +355,7 @@ def delete_workspace_file(
     user: User = Depends(authenticate),
 ) -> WorkspaceDeleteFileResponse:
     try:
-        return workspace_service.delete_file(workspace_id, file_path, user)
+        return workspace_service.panel_delete_file(workspace_id, file_path, user)
     except Exception as exception:
         raise _as_http_error(exception) from exception
 

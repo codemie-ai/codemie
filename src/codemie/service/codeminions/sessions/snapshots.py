@@ -69,6 +69,7 @@ tag call (C108). Logs carry ids, states and error types only.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -79,7 +80,7 @@ from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
-from codemie.repository.codeminions_session_repository import RowEnd, SnapshotStart
+from codemie.repository.codeminions_session_repository import FILES_RELEASED, RowEnd, SnapshotStart
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsSession,
@@ -129,6 +130,9 @@ KIND_AGENT = AGENT_KIND
 # QUIESCE_TIMEOUT, 60 s). No busy retry is written with less than this left before the pre-stop deadline (AR3-5);
 # such a refusal is forced instead (``force_snapshot``).
 HOST_QUIESCE_WAIT_S = 60
+# How long a files-first session's first task waits for the chat to put the files in the sandbox.
+FILES_FIRST_WAIT_S = 45.0
+_FILES_POLL_S = 0.25
 
 # A stop's actor delete whose outcome is unknown (or that the provider refuses in a transitional state, e.g. while an
 # unknown resume is still landing) is retried after a re-read: ``NotFound`` on the re-read counts as deleted. The
@@ -512,11 +516,42 @@ class SnapshotEngine:
         if session.state != SessionState.STARTING or session.snapshot_in_progress is not None:
             logger.info(f"CodeMinions session {session.id} ignored setup_done in {session.state}")
             return
+        if await asyncio.to_thread(self._files_refused, session):
+            await self._end_failed(session, FailureReason.FILES_UNSUPPORTED)
+            return
+        session = await self._after_files(session)
         snapshot_id = await asyncio.to_thread(self._begin_phase_switch, session)
         if snapshot_id is None:
             logger.info(f"CodeMinions session {session.id} lost the race to record setup_done")
             return
         await self.deliver(session.id)
+
+    async def _after_files(self, session: CodeMinionsSession) -> CodeMinionsSession:
+        """A files-first session (``files_first``) holds its first task until the chat has put the files in the sandbox
+        (``release_first_task``), at most ``FILES_FIRST_WAIT_S``; the session is read again, as the release may have
+        changed its task. Any other session goes on at once."""
+        if (session.configuration or {}).get("files_first") is not True:
+            return session
+        deadline = time.monotonic() + FILES_FIRST_WAIT_S
+        current = session
+        while not (current.configuration or {}).get(FILES_RELEASED) and time.monotonic() < deadline:
+            await asyncio.sleep(_FILES_POLL_S)
+            read = await asyncio.to_thread(self._repo.get, session.id)
+            if read is None or read.state != SessionState.STARTING:
+                return current
+            current = read
+        if not (current.configuration or {}).get(FILES_RELEASED):
+            logger.warning(f"CodeMinions session {session.id} sent its first task without waiting longer for files")
+        return current
+
+    def _files_refused(self, session: CodeMinionsSession) -> bool:
+        """A session started to take files first (``files_first``, sent as ``hold``) whose host said hello without the
+        ``file`` part is failed before its first task is sent (EPMCDME-18557, AC18). A host that has not said hello yet
+        is unknown, not refused: the task goes as it did before (the files then stay pending and are noted)."""
+        if (session.configuration or {}).get("files_first") is not True:
+            return False
+        binding = self._repo.open_binding(session.id)
+        return binding is not None and binding.contract_version is not None and not binding.supports_files
 
     async def _setup_failed(self, session: CodeMinionsSession, result: str | None) -> None:
         # Outside ``starting`` or with a snapshot in progress a failed setup is ignored, as an ok one is there.
@@ -524,6 +559,10 @@ class SnapshotEngine:
             logger.info(f"CodeMinions session {session.id} ignored failed setup_done in {session.state}")
             return
         logger.warning(f"CodeMinions session {session.id} setup failed: {bounded_setup_result(result)}")
+        await self._end_failed(session, FailureReason.SETUP_FAILED)
+
+    async def _end_failed(self, session: CodeMinionsSession, reason: FailureReason) -> None:
+        """Delete the starting session's actor and settle it ``failed`` with ``reason``."""
         binding = await asyncio.to_thread(self._repo.open_binding, session.id)
         if binding is not None and not await self.delete_actor(session.id, binding.actor_name):
             return  # the start deadline settles it
@@ -534,7 +573,7 @@ class SnapshotEngine:
             SessionState.STARTING,
             SessionState.FAILED,
             binding,
-            FailureReason.SETUP_FAILED,
+            reason,
         )
 
     def _begin_phase_switch(self, session: CodeMinionsSession) -> str | None:

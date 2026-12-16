@@ -295,7 +295,8 @@ async def test_start_copies_assistant_config(world):
     assert request.tool_call_policy == "auto_approve"
     assert request.model == "claude-x"
     assert request.assistant_id == "a-1"
-    assert request.instructions == "Be brief."
+    assert request.instructions.startswith("Be brief.\n\n## Workspace for the user\n")
+    assert "/var/work/workspace" in request.instructions and "32 MB" in request.instructions
     assert request.plugins == [{"marketplace": "https://plugins.example.com/org/market", "plugin": "lint"}]
 
 

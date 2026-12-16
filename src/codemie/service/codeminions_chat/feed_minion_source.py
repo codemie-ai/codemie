@@ -75,6 +75,7 @@ from codemie.service.conversation.feed_sources import (
     TurnFramesItem,
 )
 from codemie.service.feed_wake import session_key
+from codemie.service.workspace_source import takes_files
 
 MINION_SOURCE = "codeminion"
 
@@ -125,10 +126,10 @@ def _stop_phase(view: UserSessionView) -> StopPhase | None:
     return "after_step" if view.stop_requested else None
 
 
-def _state_detail(view: UserSessionView) -> dict[str, Any]:
+def _state_detail(view: UserSessionView, supports_files: bool) -> dict[str, Any]:
     """The ``detail`` of the session's state: its id and phase, plus each of the stop, failure, continue and
-    stop-reason facts the view carries."""
-    detail: dict[str, Any] = {"session_id": view.id, "phase": view.phase}
+    stop-reason facts the view carries, and whether the sandbox takes file parts (EPMCDME-18557, decision 4)."""
+    detail: dict[str, Any] = {"session_id": view.id, "phase": view.phase, "supports_files": supports_files}
     if view.stop_requested:
         detail["stop_requested"] = True
     if view.failure is not None:
@@ -161,9 +162,10 @@ def _agent(view: UserSessionView) -> dict[str, Any] | None:
     return {**asdict(view.agent), "open_question_ids": list(view.agent.open_question_ids)}
 
 
-def minion_state(view: UserSessionView, openers: Sequence[Opener]) -> SourceState:
+def minion_state(view: UserSessionView, openers: Sequence[Opener], *, supports_files: bool = True) -> SourceState:
     """The session's part of the conversation state, from its owner view and its open turn openers: running only while
-    the session is polled and an opener is open."""
+    the session is polled and an opener is open. ``supports_files`` is the binding's capability (True until it says
+    hello without the file part)."""
     ended = view.state in _ENDED or view.status == SessionState.STOPPED.value
     in_turn = view.state in POLLABLE_STATES and bool(openers)
     asked = view.open_question_id is not None or view.asleep_question_id is not None
@@ -182,7 +184,7 @@ def minion_state(view: UserSessionView, openers: Sequence[Opener]) -> SourceStat
         mode = "answer"
     else:
         mode = "message"
-    detail = _state_detail(view)
+    detail = _state_detail(view, supports_files)
     # Nothing to stop once ended, while stopping, or while a Stop already waits for the live step to end.
     stop_phase = _stop_phase(view)
     can_stop = not ended and stop_phase is None
@@ -241,7 +243,10 @@ class MinionFeedSource:
         pairing = deps.events.pairings([session.id])[session.id]
         spans = entry_extents(deps.events.markers([session.id], ENTRY_OPENING_KINDS), pairing)
         view = reader_view(deps.approvals, deps.events, session, reader.id)
-        state = minion_state(view, list(pairing.open)) if view is not None else None
+        binding = deps.sessions.binding(session.id)
+        state = (
+            minion_state(view, list(pairing.open), supports_files=takes_files(binding)) if view is not None else None
+        )
         items, cursor, more = self._items(deps, session, spans, position, limit)
         return SourcePage(items=items, position=cursor, state=state, more=more)
 

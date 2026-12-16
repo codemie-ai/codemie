@@ -46,7 +46,8 @@ def _create_schema(engine: Engine) -> None:
     # Production enforces one row per (workspace, path) through a migration; the model does not declare it.
     with engine.begin() as connection:
         connection.exec_driver_sql(
-            "CREATE UNIQUE INDEX uq_agent_workspace_files_workspace_path ON agent_workspace_files (workspace_id, path)"
+            "CREATE UNIQUE INDEX uq_agent_workspace_files_workspace_path ON agent_workspace_files (workspace_id, path) "
+            "WHERE sync_state <> 'pending_put'"
         )
 
 
@@ -297,3 +298,28 @@ class TestUserReferencesBlob:
         assert repository.user_references_blob("u2", "skill-sk1", "ab12/a.py") is False
         assert repository.soft_delete_file("w1", "skills/foo/a.py") is True
         assert repository.user_references_blob("u1", "skill-sk1", "ab12/a.py") is False
+
+
+class TestFindLiveByBlob:
+    def test_finds_only_a_live_row_of_that_workspace_for_the_blob(self, repository, sqlite_engine):
+        with Session(sqlite_engine) as session:
+            _workspace(session, "w1", "u1")
+            _workspace(session, "w2", "u2")
+        repository.seed_references(
+            "w1", SOURCE_KIND_SKILL, "sk1", "skills/foo", [_ref("skills/foo/a.py", blob="ab12/a.py")]
+        )
+
+        assert repository.find_live_by_blob("w1", "skill-sk1", "ab12/a.py") is not None
+        assert repository.find_live_by_blob("w2", "skill-sk1", "ab12/a.py") is None
+        assert repository.find_live_by_blob("w1", "skill-sk1", "other.py") is None
+
+    def test_soft_deleted_row_is_not_live_but_find_by_blob_still_sees_it(self, repository, sqlite_engine):
+        with Session(sqlite_engine) as session:
+            _workspace(session, "w1", "u1")
+        repository.seed_references(
+            "w1", SOURCE_KIND_SKILL, "sk1", "skills/foo", [_ref("skills/foo/a.py", blob="ab12/a.py")]
+        )
+        assert repository.soft_delete_file("w1", "skills/foo/a.py") is True
+
+        assert repository.find_live_by_blob("w1", "skill-sk1", "ab12/a.py") is None
+        assert repository.find_by_blob("w1", "skill-sk1", "ab12/a.py") is not None

@@ -42,6 +42,10 @@
         "egress": {
           "$ref": "e4-settings.schema.json"
         },
+        "hold": {
+          "type": "boolean",
+          "description": "True: after setup the host starts no agent session and no turn until the first turn input (session.agent, or session.message on a recorded session). The host echoes it on the live setup's setup.done. session.start cannot be re-sent after a restart (already_started), so hold is one request per session. Absent or false: no hold"
+        },
         "setup_timeout_s": {
           "type": "integer",
           "minimum": 1,
@@ -228,11 +232,58 @@
     },
     "session.workspace.put": {
       "type": "object",
-      "description": "Open object"
+      "description": "Puts one part of a file into the workspace folder /var/work/workspace; all fields optional at the schema level. file_id names the file across its parts, part (0-based) of parts is this chunk, data is that chunk of the base64 gzip content, sha256 is the hex sha256 of the whole file. path is relative to the workspace folder. confirmed_sha256 is the version the sender last saw, checked by the host when present. Documented in contract/README.md Message payloads.",
+      "properties": {
+        "file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative to the workspace folder"
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "type": "string"
+        },
+        "confirmed_sha256": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The sha256 the sender last saw for path; optional"
+        }
+      }
     },
     "session.workspace.delete": {
       "type": "object",
-      "description": "Open object"
+      "description": "Deletes a file in the workspace folder. path is relative to the workspace folder. confirmed_sha256 is the version the sender last saw, checked by the host when present.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative to the workspace folder"
+        },
+        "confirmed_sha256": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The sha256 the sender last saw for path; optional"
+        }
+      }
+    },
+    "session.workspace.snapshot": {
+      "type": "object",
+      "description": "Asks the host to report the state of the workspace folder. Open object; no field is read yet. Documented in contract/README.md Message payloads."
     },
     "session.diag": {
       "type": "object",

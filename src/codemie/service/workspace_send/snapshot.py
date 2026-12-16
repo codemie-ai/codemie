@@ -183,13 +183,27 @@ def _read_zip(
     return WorkspaceSnapshot(f"{stem}.zip", "zip", packed, hashlib.sha256(packed).hexdigest(), excluded)
 
 
+def _sendable(rows: list[AgentWorkspaceFile], paths: list[str]) -> list[AgentWorkspaceFile]:
+    """The rows a send may read. A file over the sync limit has no content in the workspace, so selecting it (or a
+    turn card of it) is refused, as its download is. A staged upload that waits beside a live file of the same path
+    is left out: the path names the live file, as in a read (EPMCDME-18557)."""
+    live = [row for row in rows if row.deleted_at is None]
+    refused = {row.path for row in live if row.sync_state == "refused"}
+    refused |= {row.path for row in live if row.reference_path in refused}
+    for path in (normalize_path(raw) for raw in paths):
+        if path in refused:
+            raise ValidationException(f"File '{path}' is over the sync limit and cannot be sent")
+    held = {row.path for row in live if row.sync_state != "pending_put"}
+    return [row for row in rows if not (row.sync_state == "pending_put" and row.path in held)]
+
+
 def prepare_send(service: AgentWorkspaceService, user: User, selection: SendSelection) -> PreparedSend:
     """Check a selection against the rows and limits, reading no file; refusals are ValidationException."""
     if not selection.paths:
         raise ValidationException("Select at least one file to send")
     workspace = _find_workspace(service, user, selection.conversation_id)
     # Deleted rows are kept so a deleted file still shadows a chat upload of the same path and is refused.
-    rows = service._workspace_source_files(workspace, include_deleted=True)
+    rows = _sendable(service._workspace_source_files(workspace, include_deleted=True), selection.paths)
     if selection.mode == "file":
         if len(selection.paths) != 1:
             raise ValidationException("Send one file at a time, or send a folder")

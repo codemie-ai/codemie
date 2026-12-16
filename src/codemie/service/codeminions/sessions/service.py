@@ -480,6 +480,8 @@ class CodeMinionsSessionService:
         if configuration.get("setup") is not None:
             payload["setup"] = configuration["setup"]
         payload["agent_load_timeout_s"] = agent_load_timeout_s()
+        if configuration.get("files_first") is True:
+            payload["hold"] = True  # the host starts no turn until the first input, which waits for the hello's check
         if model:
             payload["model"] = model
         if instructions and instructions.strip():

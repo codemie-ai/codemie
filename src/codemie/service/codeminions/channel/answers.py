@@ -35,12 +35,14 @@ from jsonschema import ValidationError
 from codemie.clients.codeminions_contract import contract as contract_module
 from codemie.clients.codeminions_contract.contract import E2_FAILURES, Contract
 from codemie.configs.logger import logger
+from codemie.service.codeminions.channel import files_contract
 from codemie.service.codeminions.channel.errors import (
     ChannelError,
     ChannelProtocolError,
     ChannelUnauthorized,
     ContractNotServed,
     ContractUnsupported,
+    FilePutRefused,
     Fenced,
     HostMoved,
     HostRefused,
@@ -249,6 +251,8 @@ def _check_success(call: str, status: int, body: Any, body_name: str | None, con
 
 def _failure(call: str, status: int, body: Any, contract: Contract) -> ChannelError:
     code = body.get("code") if isinstance(body, dict) else None
+    if code == files_contract.REFUSAL_PUT_FAILED and status == HTTPStatus.CONFLICT:
+        return _put_failed(call, status, body)
     row = _FAILURES.get(code) if isinstance(code, str) else None
     if row is None or row[0] != status:
         raise _protocol_error(call, status, "unknown failure code")
@@ -257,6 +261,19 @@ def _failure(call: str, status: int, body: Any, contract: Contract) -> ChannelEr
     except ValidationError:
         raise _protocol_error(call, status, f"{code} body breaks its schema") from None
     return row[1](body)
+
+
+def _put_failed(call: str, status: int, body: Any) -> FilePutRefused:
+    """The file-contract refusal ``put_failed`` on a messages answer: a refusal of one file. A body that names its file
+    id gives it. A body that names none refuses the put this answer belongs to: the answer comes to the request that
+    carried the put's message id, so the refusal is correlated by that message id, not by the body."""
+    if not isinstance(body, dict) or "file_id" not in body:
+        return FilePutRefused(None)
+    try:
+        refused = files_contract.parse_refusal(body)
+    except files_contract.FileContractError:
+        raise _protocol_error(call, status, "put_failed file id is not a string") from None
+    return FilePutRefused(refused.file_id if refused is not None else None)
 
 
 def _state_not_saved(body: Any, contract: Contract) -> bool:

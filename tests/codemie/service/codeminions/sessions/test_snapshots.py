@@ -229,6 +229,58 @@ async def test_setup_done_writes_its_control_row_and_one_agent_row(
     assert fake_host.calls == [("deliver", UUID(session_id))]
 
 
+async def _started_files_first(service) -> tuple[str, str]:
+    view = await service.start(USER, StartRequest("task", {"files_first": True}, template="tpl-a"))
+    return view.id, view.actor_name
+
+
+async def test_a_files_first_session_whose_host_takes_no_files_fails_before_its_task_is_sent(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    session_id, actor = await _started_files_first(service)
+    assert repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=False)
+
+    await snapshots.setup_done(actor)
+
+    session = repo.get(session_id)
+    assert (session.state, session.failure_reason) == (SessionState.FAILED, "files_unsupported")
+    assert not [row for row in outbox_rows(engine, session_id) if row.kind == KIND_AGENT]  # the task never went
+
+
+async def test_a_files_first_session_whose_host_takes_files_sends_its_task(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    session_id, actor = await _started_files_first(service)
+    assert repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=True)
+
+    await snapshots.setup_done(actor)
+
+    assert repo.get(session_id).state == SessionState.WORK
+    assert [row for row in outbox_rows(engine, session_id) if row.kind == KIND_AGENT]
+
+
+async def test_a_files_first_session_with_no_hello_yet_falls_back_to_sending_its_task(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    session_id, actor = await _started_files_first(service)  # no hello: the capability is unknown
+
+    await snapshots.setup_done(actor)
+
+    assert repo.get(session_id).state == SessionState.WORK
+    assert [row for row in outbox_rows(engine, session_id) if row.kind == KIND_AGENT]
+
+
+async def test_a_session_not_started_for_files_is_never_refused_for_them(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    session_id, actor = await _started(service, repo, fake_port, fake_host)
+    assert repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=False)
+
+    await snapshots.setup_done(actor)
+
+    assert repo.get(session_id).state == SessionState.WORK
+
+
 async def test_checkpoint_done_records_the_reply_position_on_the_row(
     service, repo, snapshots, engine, fake_port, fake_host
 ):
@@ -248,7 +300,7 @@ async def test_a_snapshot_records_its_bindings_version(
     service, repo, snapshots, engine, fake_port, fake_host, synthetic_contract
 ):
     session_id, actor = await _started(service, repo, fake_port, fake_host)
-    assert repo.record_hello(repo.open_binding(session_id).id, synthetic_contract)
+    assert repo.record_hello(repo.open_binding(session_id).id, synthetic_contract, supports_files=False)
 
     await snapshots.setup_done(actor)
 
@@ -268,7 +320,7 @@ async def test_a_hello_recorded_after_setup_done_reaches_the_snapshot_at_the_bac
     await snapshots.setup_done(actor)
     [row] = _rows(engine, session_id)
     assert row.contract_version is None
-    assert repo.record_hello(repo.open_binding(session_id).id, synthetic_contract)
+    assert repo.record_hello(repo.open_binding(session_id).id, synthetic_contract, supports_files=False)
 
     await snapshots.checkpoint_done(actor)
 
@@ -633,7 +685,9 @@ async def _stop_step(repo, snapshots, fake_port, fake_host, session_id, actor) -
 async def test_idle_work_stop_snapshots_before_session_stop(service, repo, snapshots, engine, fake_port, fake_host):
     session_id, actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
     binding = repo.open_binding(session_id)
-    assert repo.record_hello(binding.id, repo.get(session_id).version)  # a claimed channel, no hello due
+    assert repo.record_hello(
+        binding.id, repo.get(session_id).version, supports_files=False
+    )  # a claimed channel, no hello due
 
     # 1. The pre-stop snapshot: session.checkpoint under the ``stop`` marker, then suspend, tag, resume and hello.
     await service.stop(session_id)
@@ -666,7 +720,7 @@ async def test_idle_work_stop_snapshots_before_session_stop(service, repo, snaps
     binding = repo.open_binding(session_id)
     assert binding.hello_due
     assert not deliverable(session, binding, stop_message)
-    assert repo.record_hello(binding.id, session.version)
+    assert repo.record_hello(binding.id, session.version, supports_files=False)
     assert deliverable(repo.get(session_id), repo.open_binding(session_id), stop_message)
 
     # 3. session.stopped: its position lands on the ``stop`` row, the one holding the tag.
@@ -860,7 +914,7 @@ async def _answer_the_stop_step(repo, snapshots, session_id, actor) -> None:
     """The post-resume ``hello`` lifts the fence; the host answers ``session.stop`` with ``session.stopped``."""
     session = repo.get(session_id)
     assert (session.step_kind, session.snapshot_in_progress) == (KIND_STOP, None)
-    assert repo.record_hello(repo.open_binding(session_id).id, session.version)
+    assert repo.record_hello(repo.open_binding(session_id).id, session.version, supports_files=False)
     await snapshots.session_stopped(actor)
 
 
@@ -1901,3 +1955,42 @@ async def test_an_admin_resume_still_unknown_stays_resuming_for_settle(
     view = await service.resume(session_id)
 
     assert view.state == SessionState.RESUMING
+
+
+@pytest.fixture
+def short_files_wait(monkeypatch):
+    from codemie.service.codeminions.sessions import snapshots as snapshots_module
+
+    monkeypatch.setattr(snapshots_module, "FILES_FIRST_WAIT_S", 0.6)
+    monkeypatch.setattr(snapshots_module, "_FILES_POLL_S", 0.05)
+
+
+async def test_a_files_first_task_waits_for_the_chat_to_release_it_and_goes_with_the_released_task(
+    service, repo, snapshots, engine, fake_port, fake_host, short_files_wait
+):
+    import asyncio
+
+    session_id, actor = await _started_files_first(service)
+    assert repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=True)
+
+    setup = asyncio.create_task(snapshots.setup_done(actor))
+    await asyncio.sleep(0.2)
+    assert repo.get(session_id).state == SessionState.STARTING  # held: the files are not in the sandbox yet
+    assert repo.release_first_task(session_id, "task\n\nWorkspace files:\n- a.txt is in the workspace at /x/a.txt")
+    await setup
+
+    assert repo.get(session_id).state == SessionState.WORK
+    [agent] = [row for row in outbox_rows(engine, session_id) if row.kind == KIND_AGENT]
+    assert "/x/a.txt" in agent.payload["content"][0]["text"]
+
+
+async def test_a_files_first_task_that_is_never_released_goes_after_the_bounded_wait(
+    service, repo, snapshots, engine, fake_port, fake_host, short_files_wait
+):
+    session_id, actor = await _started_files_first(service)
+    assert repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=True)
+
+    await snapshots.setup_done(actor)
+
+    assert repo.get(session_id).state == SessionState.WORK
+    assert [row for row in outbox_rows(engine, session_id) if row.kind == KIND_AGENT]

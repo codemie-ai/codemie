@@ -33,7 +33,7 @@ from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.routers.conversation import events as events_router
 from codemie.rest_api.security.user import User
-from codemie.service.codeminions.channel.content import MessageContent
+from codemie.service.codeminions.channel.content import FilePart, MessageContent, TextPart
 from codemie.rest_api.models.codeminions import CodeMinionsSession, SessionState
 from codemie.service.codeminions.sessions.events import append_llm_refused
 from codemie.service.codeminions.sessions.user_kinds import AgentContext
@@ -52,6 +52,7 @@ from codemie.service.codeminions_chat import turn_claim, turn_sender as sender_m
 from codemie.service.codeminions_chat.feed_minion_decisions import MINION_DECISIONS
 from codemie.service.codeminions_chat.feed_minion_source import minion_state
 from codemie.service.codeminions_chat.turn_sender import MinionTurnSender
+from codemie.service.codeminions_chat.workspace_sync import TurnSync
 from codemie.service.conversation import feed_service as feed_service_module
 from codemie.service.conversation.feed_service import KEEP_ALIVE_LINE
 from codemie.service.codeminions_chat.user_sessions import UserSessionView, session_views
@@ -65,6 +66,7 @@ from codemie.service.conversation.decisions import (
     PendingDecision,
     RequestedBy,
 )
+from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository
 from codemie.service.conversation import turn_senders, turns
 from codemie.service.conversation.turn_senders import TurnMessage
 from codemie.service.conversation.turns import TurnRunning
@@ -76,6 +78,19 @@ sessions = stored.sessions
 sid = stored.sid
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def no_sandbox_workspace(monkeypatch):
+    """No conversation has a sandbox file workspace here: the sender's turn is not bound to one, so the stream is the
+    frames as before. The workspace sync and its turn pump have their own tests (test_turn_sync, test_workspace_*)."""
+    monkeypatch.setattr(AgentWorkspaceRepository, "get_by_conversation_for_user", lambda self, *_: None)
+    # and a turn does not create one either (the sync-in's first-message workspace, AC2)
+    monkeypatch.setattr(
+        "codemie.service.agent_workspace_service.AgentWorkspaceService.get_or_create_workspace_for_conversation",
+        lambda self, *_: None,
+    )
+
 
 USER = User(id="u-1", username="u1", name="U1")
 ASSISTANT = SimpleNamespace(id="a-minion", type="CodeMinion")
@@ -115,6 +130,18 @@ class FakeUserSessions:
         self.fail = fail or {}
         self.calls: list[tuple] = []
         self.reads: list[str] = []
+        self.holds: list[bool] = []
+        self.accepting = True
+        self.order: list[str] = []
+        self.released: list[tuple[str, str | None]] = []
+
+    async def wait_accepting(self, session_id, timeout_s=30.0):
+        self.order.append("wait")
+        return self.accepting
+
+    async def release_first_task(self, session_id, task=None):
+        self.order.append("release")
+        self.released.append((session_id, task))
 
     def _go(self, *call):
         self.calls.append(call)
@@ -133,7 +160,8 @@ class FakeUserSessions:
         live = [view for view in self.found if view.state not in ("stopped", "failed")]
         return live[0].id if live else None
 
-    async def start(self, user, assistant_id, content, conversation_id):
+    async def start(self, user, assistant_id, content, conversation_id, hold=False):
+        self.holds.append(hold)
         return self._go("start", assistant_id, content, conversation_id)
 
     async def message(self, user, session_id, content):
@@ -219,6 +247,12 @@ class FakeClaim:
 
 
 @pytest.fixture(autouse=True)
+def no_files_to_send(monkeypatch) -> None:
+    """No database here: a new session's first message has no files unless a test says so."""
+    monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: False)
+
+
+@pytest.fixture(autouse=True)
 def claims(monkeypatch) -> FakeClaim:
     """No database here: every sender built in a test claims through ``FakeClaim``."""
     fake = FakeClaim([])
@@ -259,6 +293,24 @@ async def test_the_session_decides_the_delivery_and_the_start_position(found, ca
     assert await sender.send(_message()) == "stream"
     assert service.calls == [call]
     assert positions == [after]
+
+
+async def test_the_message_goes_with_the_content_the_workspace_delivery_returns(monkeypatch):
+    service = FakeUserSessions([_view()])
+    sender = _sender(service)
+    delivered = MessageContent(
+        parts=(TextPart("fix the test"), FilePart(path="/var/work/workspace/a.txt", name="a.txt"))
+    )
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        assert (session_id, conversation_id, text) == ("s-1", "c-1", "fix the test")
+        return delivered
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    monkeypatch.setattr(sender, "frames", lambda message, start: "stream")
+
+    assert await sender.send(_message()) == "stream"
+    assert service.calls == [("message", "s-1", delivered)]
 
 
 class _SleptEvents:
@@ -338,6 +390,24 @@ async def test_a_text_reply_to_the_slept_question_wakes_the_session_and_answers_
     [(call, session_id, question_id, answer, fallback)] = service.calls
     assert (call, session_id, question_id, answer) == ("answer_after_sleep", "s-1", "q-1", "go with a")
     assert fallback.text == "go with a"  # the message it falls back to when the host does not ask the question again
+
+
+async def test_a_reply_to_the_slept_question_delivers_the_pending_files_first(monkeypatch):
+    service = FakeUserSessions([_slept_view("agent.question")])
+    delivered = MessageContent(parts=(TextPart("go with a"), TextPart("Workspace files:\n- b.txt was delivered")))
+    order = []
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        order.append("delivery")
+        return delivered
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+
+    await _sender(service).send(_message("go with a"))
+
+    [(call, _session, _question, answer, fallback)] = service.calls
+    assert order == ["delivery"] and call == "answer_after_sleep"
+    assert "b.txt was delivered" in answer and "b.txt was delivered" in fallback.text
 
 
 async def test_a_second_reply_while_the_first_wakes_the_session_is_a_422_and_sends_nothing():
@@ -546,14 +616,18 @@ async def test_blank_or_oversized_text_is_refused_before_delivery(text, code):
         ({"file_names": ["report.pdf"], "llm_model": "gpt-4o"}, ["attachments", "model"]),
     ],
 )
-async def test_a_part_other_than_text_is_refused_not_dropped(parts, refused):
+async def test_a_part_other_than_text_is_refused_not_dropped(parts, refused, monkeypatch):
+    monkeypatch.setattr(sender_module, "sandbox_takes_files", lambda conversation_id: False)
     service = FakeUserSessions([_view()])
 
     with pytest.raises(ExtendedHTTPException) as raised:
         await _sender(service).send(_message(**parts))
 
     assert raised.value.code == 422
-    assert raised.value.details == {"reason": "unsupported", "parts": refused}
+    expected = {"reason": "unsupported", "parts": refused}
+    if "attachments" in refused:  # a file the old runtime cannot take: the typed refusal the companion locks on (AC18)
+        expected["refusal"] = "old_runtime"
+    assert raised.value.details == expected
     assert service.calls == []
 
 
@@ -1067,3 +1141,258 @@ async def test_continue_after_claims_nothing_for_an_item_of_another_kind(claims)
     await MinionTurnSender(approvals=FakeApprovals).continue_after(_outcome(kind="assistant"), _CONTEXT)
 
     assert claims.log == []
+
+
+# --- sandbox files of a message: the refusal, the form answer, a new sandbox, the sync notes (EPMCDME-18557, AC5-AC7,
+# AC15, AC18) -----------------------------------------------------------------------------------------------------------
+
+
+def _pending_files(monkeypatch, *, takes_files: bool) -> None:
+    monkeypatch.setattr(sender_module, "has_pending_workspace_files", lambda conversation_id, user_id: True)
+    monkeypatch.setattr(sender_module, "sandbox_takes_files", lambda conversation_id: takes_files)
+
+
+async def test_a_message_with_pending_files_to_a_sandbox_without_the_file_part_is_refused_and_nothing_is_sent(
+    monkeypatch,
+):
+    _pending_files(monkeypatch, takes_files=False)
+    service = FakeUserSessions([_view()])
+
+    with pytest.raises(ExtendedHTTPException) as refused:
+        await _sender(service).send(_message())
+
+    assert refused.value.code == 422
+    assert service.calls == []  # the text is kept by the client; no delivery and no message went out
+
+
+async def test_a_message_with_no_pending_file_is_not_refused_by_the_file_rule(monkeypatch):
+    monkeypatch.setattr(sender_module, "has_pending_workspace_files", lambda conversation_id, user_id: False)
+    monkeypatch.setattr(sender_module, "sandbox_takes_files", lambda conversation_id: False)
+
+    MinionTurnSender._refuse_file_parts(_message())  # no raise
+
+
+async def test_the_form_answer_carries_the_notes_of_the_files_the_delivery_sent(monkeypatch):
+    delivered = MessageContent(
+        parts=(
+            TextPart("Yes"),
+            TextPart("Workspace files:\n- a.txt is in the workspace at /var/work/workspace/a.txt"),
+        )
+    )
+    service = FakeUserSessions([_view(open_question_id="q-1")])
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        assert (session_id, conversation_id, text) == ("s-1", "c-1", "Yes")
+        return delivered
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+
+    await MinionTurnSender._deliver_form(service, _form_answer(), "q-1")
+
+    assert service.calls == [("answer", "s-1", "q-1", delivered.text)]
+
+
+async def test_a_new_sandbox_gets_its_pending_files_after_the_start_and_their_notes_are_shown(monkeypatch):
+    delivered = MessageContent(
+        parts=(
+            TextPart("fix the test"),
+            TextPart("Workspace files:\n- b.txt was refused by the sandbox; it stays pending"),
+        )
+    )
+    service = FakeUserSessions([])
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        assert (session_id, text) == ("s-1", "fix the test")
+        return delivered
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    turn = sender_module.TurnSync("c-1", USER.id)
+
+    assert await MinionTurnSender._deliver(service, _message(), None, turn) == 0
+
+    assert service.calls == [("start", "a-minion", CONTENT, "c-1")]
+    assert turn.take_notices() == ["b.txt was refused by the sandbox; it stays pending"]
+
+
+async def test_a_sync_note_reaches_the_stream_as_a_thought_before_the_line_that_follows_it():
+    class Turn:
+        def __init__(self) -> None:
+            self.notes = ["a.txt was not synced: it is over the 5-byte sync limit"]
+            self.closed = 0
+
+        async def drain(self) -> None:
+            return None
+
+        def take_notices(self) -> list[str]:
+            notes, self.notes = self.notes, []
+            return notes
+
+        def close(self) -> None:
+            self.closed += 1
+
+    async def lines():
+        yield "line-1\n"
+        yield "line-2\n"
+
+    turn = Turn()
+    out = [chunk async for chunk in MinionTurnSender._pumped(lines(), turn)]
+
+    assert "a.txt was not synced: it is over the 5-byte sync limit" in out[0]
+    assert out[1:] == ["line-1\n", "line-2\n"]
+    assert turn.closed == 1
+
+
+# --- attachments of a minion message (EPMCDME-18557, AC4-AC6, AC18) ----------------------------------------------------
+
+
+async def test_attachments_are_accepted_when_the_sandbox_takes_files(monkeypatch):
+    monkeypatch.setattr(sender_module, "sandbox_takes_files", lambda conversation_id: True)
+
+    MinionTurnSender._refuse_file_parts(_message(file_names=["report.pdf"]))  # no raise
+
+
+async def test_attachments_are_registered_as_workspace_files_before_the_delivery(monkeypatch):
+    from codemie.service import agent_workspace_service as workspace_module
+
+    order: list[str] = []
+
+    class FakeWorkspaceService:
+        def sync_uploaded_files(self, conversation_id, file_urls, user):
+            order.append("register")
+            assert (conversation_id, list(file_urls), user.id) == ("c-1", ["report.pdf"], "u-1")
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        order.append("deliver")
+        return MessageContent.of_text(text)
+
+    monkeypatch.setattr(workspace_module, "AgentWorkspaceService", FakeWorkspaceService)
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    service = FakeUserSessions([_view()])
+
+    await MinionTurnSender._deliver(service, _message(file_names=["report.pdf"]))
+
+    assert order == ["register", "deliver"]
+    # the stored message keeps the attachment names, so the chat shows them again when it is reopened (AC4)
+    assert service.calls == [
+        ("message", "s-1", MessageContent.of_text("fix the test").with_extra({"file_names": ["report.pdf"]}))
+    ]
+
+
+async def test_a_resumed_session_settles_its_snapshot_before_the_first_delivery(monkeypatch):
+    order: list[str] = []
+
+    async def fake_settle(self):
+        order.append("settle")
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        order.append("deliver")
+        return MessageContent.of_text(text)
+
+    monkeypatch.setattr(TurnSync, "settle_resume", fake_settle)
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    service = FakeUserSessions([_view(state=SessionState.SUSPENDED)])
+    turn = TurnSync("c-1", USER.id)
+
+    await MinionTurnSender._deliver(service, _message(), turn=turn)
+
+    assert order == ["settle", "deliver"]
+
+
+async def test_the_first_message_after_a_stopped_session_is_delivered_before_it_continues(monkeypatch):
+    delivered = MessageContent(
+        parts=(TextPart("fix the test"), FilePart(path="/var/work/workspace/a.txt", name="a.txt"))
+    )
+    order: list[str] = []
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        order.append("deliver")
+        return delivered
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    service = FakeUserSessions([_view(state=SessionState.STOPPED)])
+
+    await MinionTurnSender._deliver(service, _message())
+
+    assert order == ["deliver"]
+    assert service.calls == [("continue", "s-1", delivered)]
+
+
+async def test_a_new_session_whose_first_message_has_files_is_started_to_take_files_first(monkeypatch):
+    monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: True)
+    service = FakeUserSessions([])
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        return MessageContent.of_text(text)
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+
+    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+
+    assert service.holds == [True]
+
+
+async def test_a_new_session_with_no_files_is_started_without_the_hold():
+    service = FakeUserSessions([])
+
+    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+
+    assert service.holds == [False]
+
+
+async def test_a_files_first_start_puts_the_files_after_the_sandbox_is_ready_and_before_the_task_is_released(
+    monkeypatch,
+):
+    monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: True)
+    service = FakeUserSessions([])
+
+    async def fake_delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        service.order.append("deliver")
+        return MessageContent(
+            parts=(
+                TextPart(text),
+                TextPart("Workspace files:\n- a.txt is in the workspace at /var/work/workspace/a.txt"),
+            )
+        )
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    turn = sender_module.TurnSync("c-1", "u-1")
+
+    await MinionTurnSender._deliver(service, _message(), None, turn)
+
+    assert service.order == ["wait", "deliver", "release"]  # the files go in while the task is held
+    [(session_id, task)] = service.released
+    assert session_id == "s-1"
+    assert task is not None and task.startswith("fix the test") and "/var/work/workspace/a.txt" in task
+
+
+async def test_a_sandbox_not_ready_in_time_releases_the_task_and_keeps_the_files_pending(monkeypatch):
+    monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: True)
+    service = FakeUserSessions([])
+    service.accepting = False
+
+    async def fake_delivery(*args, **kwargs):
+        raise AssertionError("nothing is put into a sandbox that does not take messages")
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+    turn = sender_module.TurnSync("c-1", "u-1")
+
+    await MinionTurnSender._deliver(service, _message(), None, turn)
+
+    assert service.order == ["wait", "release"]
+    assert service.released == [("s-1", None)]
+    assert any("not ready" in note for note in turn.take_notices())
+
+
+async def test_a_failing_delivery_still_releases_the_task(monkeypatch):
+    monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: True)
+    service = FakeUserSessions([])
+
+    async def fake_delivery(*args, **kwargs):
+        raise RuntimeError("blob store down")
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
+
+    with pytest.raises(RuntimeError):
+        await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+
+    assert service.released == [("s-1", None)]

@@ -38,7 +38,17 @@
     "limits": {
       "event_max_bytes": 1048576,
       "retain_events": 10000,
-      "retain_bytes": 67108864
+      "retain_bytes": 67108864,
+      "workspace_put_max_bytes": 104857600,
+      "workspace_sync_max_bytes": 33554432,
+      "workspace_staging_max_files": 4,
+      "workspace_staging_max_bytes": 268435456,
+      "workspace_max_files": 5000,
+      "workspace_scan_interval_s": 3,
+      "workspace_scan_timeout_s": 10,
+      "workspace_final_scan_deadline_s": 30,
+      "workspace_turn_budget_events": 2000,
+      "workspace_turn_budget_bytes": 50331648
     }
   }
 }

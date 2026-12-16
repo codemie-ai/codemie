@@ -187,7 +187,7 @@ async def test_work_with_a_young_unclaimed_binding_is_no_candidate_and_not_faile
 
 async def test_wake_of_a_claimed_binding_is_not_failed(service, repo, snapshots, engine, fake_port):
     session_id, actor = await _in_work(service, repo, snapshots)
-    repo.record_hello(repo.open_binding(session_id).id, 1)
+    repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=False)
     await service.suspend(session_id)
     await snapshots.checkpoint_done(actor)
     await service.resume(session_id)
@@ -203,7 +203,7 @@ async def test_wake_of_a_claimed_binding_is_not_failed(service, repo, snapshots,
 
 async def test_replace_with_a_slow_hello_is_not_failed(service, repo, snapshots, engine, fake_port):
     session_id, actor = await _in_work(service, repo, snapshots)
-    repo.record_hello(repo.open_binding(session_id).id, 1)
+    repo.record_hello(repo.open_binding(session_id).id, 1, supports_files=False)
     await service.suspend(session_id)
     await snapshots.checkpoint_done(actor)
     _age_bindings(engine, session_id)  # the old binding is old; the replace opens a new one
@@ -229,7 +229,7 @@ async def test_hello_landing_before_the_reread_leaves_the_actor_and_work(service
     def open_binding(sid):
         binding = original(sid)
         if not calls:
-            repo.record_hello(binding.id, 1)  # the hello lands right after the candidate read
+            repo.record_hello(binding.id, 1, supports_files=False)  # the hello lands right after the candidate read
         calls.append(sid)
         return binding
 
@@ -249,7 +249,7 @@ async def test_hello_landing_after_the_delete_loses_the_guarded_write(service, r
     original = fake_port.delete
 
     async def delete(name, uid=None):
-        repo.record_hello(binding_id, 1)
+        repo.record_hello(binding_id, 1, supports_files=False)
         await original(name, uid=uid)
 
     fake_port.delete = delete

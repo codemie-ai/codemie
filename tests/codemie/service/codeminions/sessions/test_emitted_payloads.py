@@ -139,6 +139,20 @@ async def test_session_start_carries_the_agent_load_timeout_900_s_by_default_and
     _check("session.start", payload)
 
 
+async def test_session_start_holds_the_host_only_for_a_session_started_to_take_files(service, fake_host):
+    await service.start(User(id="admin-1", username="admin"), StartRequest("fix", {**CONFIG, "files_first": True}))
+
+    payload = _start_payload_of(fake_host)
+    assert payload["hold"] is True
+    _check("session.start", payload)
+
+
+async def test_session_start_has_no_hold_otherwise(service, fake_host):
+    await service.start(User(id="admin-1", username="admin"), StartRequest("fix", CONFIG))
+
+    assert "hold" not in _start_payload_of(fake_host)
+
+
 async def test_session_start_carries_the_configured_agent_load_timeout(service, fake_host, monkeypatch):
     monkeypatch.setattr(config, "CODEMINIONS_AGENT_LOAD_TIMEOUT_S", 1200)
 

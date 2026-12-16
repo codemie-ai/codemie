@@ -50,6 +50,13 @@ CODEMINIONS_MODELS = [
     models.CodeMinionsTurnEnd,
 ]
 
+# Columns that a revision added after the consolidated baseline, so the baseline DDL cannot carry them.
+# Each is exempt from the table comparison only, and only on the table it belongs to.
+LATER_REVISION_COLUMNS = {
+    # Added by revision a9c4e7b2d5f1 (EPMCDME-18557), after the consolidated baseline 8b1d5e6f2a90.
+    "codeminions_bindings": {"supports_files", "start_id", "mirrored_start_id"},
+}
+
 
 class RecordedDdl:
     """What ``upgrade()`` asked ``op`` to create: tables rebuilt from ``create_table`` and the ``create_index`` calls."""
@@ -121,8 +128,9 @@ def test_codeminions_table_matches_model(codeminions_ddl: RecordedDdl, model: ty
     expected = model.__table__
 
     migrated, modelled = table_shape(created), table_shape(expected)
+    later = LATER_REVISION_COLUMNS.get(model.__tablename__, set())
 
-    assert migrated["columns"] == modelled["columns"]
+    assert migrated["columns"] == {name: shape for name, shape in modelled["columns"].items() if name not in later}
     assert migrated["checks"] == modelled["checks"]
     assert migrated["uniques"] == modelled["uniques"]
     # The session -> snapshot marker FK is added by create_foreign_key, after both tables exist.
@@ -130,6 +138,12 @@ def test_codeminions_table_matches_model(codeminions_ddl: RecordedDdl, model: ty
     assert (
         migrated["foreign_keys"] | (marker if model is models.CodeMinionsSession else set()) == modelled["foreign_keys"]
     )
+
+
+def test_later_revision_columns_exist_only_on_their_model() -> None:
+    for table_name, columns in LATER_REVISION_COLUMNS.items():
+        holders = {m.__tablename__ for m in CODEMINIONS_MODELS if columns & set(m.__table__.columns.keys())}
+        assert holders == {table_name}
 
 
 def test_codeminions_creates_exactly_the_model_tables(codeminions_ddl: RecordedDdl) -> None:

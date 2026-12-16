@@ -190,7 +190,7 @@ def test_concurrent_prepare_calls_on_one_conversation_create_one_workspace():
         patch.object(AgentWorkspaceService, "sync_uploaded_files"),
         patch.object(AgentWorkspaceService, "_get_conversation_uploaded_file_urls", return_value=[]),
         patch.object(AgentWorkspaceService, "_user_id", return_value="u1"),
-        patch("codemie.service.agent_workspace_service.AgentWorkspaceResponse.from_model", side_effect=lambda w: w),
+        patch.object(AgentWorkspaceService, "_workspace_response", side_effect=lambda w: w),
     ):
         skill_service.get_skills_by_ids.return_value = []
         seeder.return_value.ensure_seeded.return_value = []

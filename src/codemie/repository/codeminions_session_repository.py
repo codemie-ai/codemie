@@ -95,6 +95,9 @@ from codemie.service.codeminions.event_kinds import (
 
 _S = CodeMinionsSession
 
+# The session configuration key the chat sets when it has delivered the files of a files-first start.
+FILES_RELEASED = "files_released"
+
 
 def _transition_guards(session_id: str, version: int, from_states: list[str], to: str) -> list[Any]:
     """The WHERE of a guarded transition: the version, the source states, no live step, and the revoked rule.
@@ -1012,15 +1015,43 @@ class CodeMinionsSessionRepository:
             db.commit()
             return _won(result)
 
-    def record_hello(self, binding_id: str, version: int) -> bool:
-        """A ``hello`` was answered on this binding at contract ``version``: store the version, keep the first
+    def record_hello(self, binding_id: str, version: int, *, supports_files: bool, start_id: str | None = None) -> bool:
+        """A ``hello`` was answered on this binding at contract ``version``: store the version and whether the host
+        takes files (the ``file`` capability of its answer, read by REST without waking the sandbox), keep the first
         ``claimed_at`` (or set it now), clear ``hello_due``. False when no such binding exists."""
         return self._update_binding(
             binding_id,
             claimed_at=func.coalesce(_B.claimed_at, utcnow()),
             hello_due=False,
             contract_version=version,
+            supports_files=supports_files,
+            # The first hello of a binding has nothing to reconcile: it is the baseline a later restart differs from.
+            **(
+                {"start_id": start_id, "mirrored_start_id": func.coalesce(_B.mirrored_start_id, start_id)}
+                if start_id is not None
+                else {}
+            ),
         )
+
+    def mark_mirrored(self, binding_id: str) -> bool:
+        """The chat workspace was reconciled with the sandbox under the binding's current start id."""
+        return self._update_binding(binding_id, mirrored_start_id=_B.start_id)
+
+    def release_first_task(self, session_id: str, task: str | None = None) -> bool:
+        """The chat finished delivering the files of a files-first start (``files_first``): the session's ``setup_done``
+        may now send its first task, ``task`` (the text with the delivery's notes) when given. Only the configuration
+        and the task change; the session's version is not touched, so no guarded update of it is lost."""
+        with get_session(self._engine) as db:
+            row = db.get(_S, session_id)
+            if row is None:
+                return False
+            values: dict[str, Any] = {"configuration": {**(row.configuration or {}), FILES_RELEASED: True}}
+            if task is not None:
+                values["task"] = task
+            db.exec(update(_S).where(_S.id == session_id).values(**values).execution_options(synchronize_session=False))
+            _touched(db, session_id)
+            db.commit()
+            return True
 
     def mark_hello_due(self, binding_id: str) -> bool:
         """Record that this binding needs a ``hello``; False when no such binding exists."""

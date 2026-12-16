@@ -46,6 +46,7 @@ end that has no done marker (given up here, or never scheduled: a restart, no sc
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
@@ -243,11 +244,12 @@ def _pairs(
         ref = input_ref(session.id, ordinal)
         row = rows.get(ordinal) or (_opening_event(db, session.id, 0) if ordinal == 0 else None)
         date, text = _pair_date_and_text(session, row)
+        names = _attachment_names(row)
         held_index = next((held[(ref, role)] for role in _ROLES if (ref, role) in held), None)
         position = held_index if held_index is not None else index
         if held_index is None:
             index += 1
-        entries.extend(_missing_roles(ref, held, text, position, date))
+        entries.extend(_missing_roles(ref, held, _PairEntry(text, position, date, names)))
     return entries
 
 
@@ -260,23 +262,37 @@ def _pair_date_and_text(session: CodeMinionsSession, row: CodeMinionsSessionEven
     return date, text
 
 
+def _attachment_names(row: CodeMinionsSessionEvent | None) -> list[str]:
+    """The attachments the user sent with an input, kept on its stored event; none for any other event."""
+    payload = row.payload if row is not None and row.kind in ENTRY_OPENING_KINDS else None
+    names = payload.get("file_names") if isinstance(payload, dict) else None
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+
+@dataclass(frozen=True)
+class _PairEntry:
+    """What one input's pair is made of: the user's text, its position and date, and the attachments it shows."""
+
+    text: str
+    position: int
+    date: datetime
+    file_names: list[str] = field(default_factory=list)
+
+
 def _missing_roles(
-    ref: str,
-    held: Mapping[tuple[str, ChatRole], int | None],
-    text: str,
-    position: int,
-    date: datetime,
+    ref: str, held: Mapping[tuple[str, ChatRole], int | None], entry: _PairEntry
 ) -> list[GeneratedMessage]:
-    """The roles of ``ref``'s pair that ``held`` lacks, at ``position``."""
+    """The roles of ``ref``'s pair that ``held`` lacks, at the entry's position; the user's entry shows its files."""
     from codemie.rest_api.models.conversation import GeneratedMessage, HistoryRef  # noqa: PLC0415
 
     history_ref = HistoryRef(kind=CODEMINION_REF_KIND, ref=ref)
     return [
         GeneratedMessage(
             role=role,
-            message=text if role == ChatRole.USER else None,
-            history_index=position,
-            date=date,
+            message=entry.text if role == ChatRole.USER else None,
+            file_names=entry.file_names if role == ChatRole.USER and entry.file_names else None,
+            history_index=entry.position,
+            date=entry.date,
             history_ref=history_ref,
         )
         for role in _ROLES

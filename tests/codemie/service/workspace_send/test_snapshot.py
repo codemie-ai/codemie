@@ -297,3 +297,28 @@ def test_the_listing_still_shows_the_attachment_after_the_workspace_file_is_dele
     workspace = AgentWorkspace(id="ws", conversation_id=CONVERSATION, user_id="u1")
     assert [r.path for r in service._workspace_source_files(workspace)] == ["report.html"]
     assert service._workspace_source_files(workspace, include_deleted=True) == [deleted]
+
+
+def test_a_file_over_the_sync_limit_and_its_card_are_not_sent():
+    refused = _row("report.html")
+    refused.sync_state = "refused"
+    card = _row("artifacts/t1/report.html")
+    card.reference_path = "report.html"
+    env = _Env([refused, card], {"report.html": b"old", "artifacts/t1/report.html": b"old"})
+
+    for path in ("report.html", "artifacts/t1/report.html"):
+        with pytest.raises(ValidationException):
+            env.run(mode="file", paths=[path])
+    assert env.reads == []
+
+
+def test_a_staged_upload_beside_a_live_file_is_not_the_one_sent():
+    live = _row("page.html")
+    staged = _row("page.html")
+    staged.sync_state = "pending_put"
+    staged.blob_name = "staged"
+    env = _Env([live, staged], {"page.html": b"live", "staged": b"new"})
+
+    assert env.run(mode="file", paths=["page.html"]).data == b"live"
+    assert env.run(mode="folder", paths=["page.html"]).artifact_kind == "zip"
+    assert env.reads == ["page.html", "page.html"]

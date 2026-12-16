@@ -21,14 +21,16 @@ import time
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
+from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
-from codemie.configs import logger
+from codemie.configs import config, logger
 from codemie.core.constants import ChatRole
 from codemie.core.exceptions import ValidationException
 from codemie.core.models import UserEntity
-from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository
+from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository, WorkspaceSyncConflict
+from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.rest_api.models.agent_workspace import (
     AgentWorkspace,
@@ -56,6 +58,17 @@ from codemie.service.script_tool_calls.fanout import fan_out
 from codemie.service.script_tool_calls.handler import build_tool_call_handlers
 from codemie.service.script_tool_calls.observer import ScriptRunObserver
 from codemie.service.script_tool_calls.outcome_metrics import ScriptCallMetricsListener
+from codemie.service.codeminions import feature
+from codemie.service.codeminions.channel import files_contract as fc
+from codemie.service.workspace_source import (
+    SOURCE_CHAT,
+    SYNC_LIMIT_REASON,
+    SYNC_REFUSED,
+    WorkspaceFileRefused,
+    refuse_panel_file_write_if_unsupported,
+    sandbox_takes_files,
+    source_for,
+)
 from codemie.service.workspace_script_bridge import resolve_tool_calling_settings
 from codemie.service.workspace_archive import WorkspaceArchive, build_workspace_archive, ensure_conversation_readable
 from codemie.service.workspace_send.snapshot import (
@@ -79,6 +92,9 @@ MULTIPLE_OLD_STRING_ERROR = (
     "if all such occurences should be replaced"
 )
 MAX_GLOB_MATCH_PATH_LENGTH = 1024
+
+
+PENDING_PUT = "pending_put"  # the sync state of a staged upload, waiting for its delivery
 
 
 class WorkspaceFileContent:
@@ -135,6 +151,7 @@ class AgentWorkspaceService:
         resolved_workspace_id = workspace.id
         if resolved_workspace_id is None:
             raise ValidationException(f"Workspace '{workspace_id}' not found")
+        self._refuse_if_read_only(resolved_workspace_id, file_path)
         saved_file = self._upsert_workspace_file_content(resolved_workspace_id, file_path, content, mime_type=mime_type)
         return WorkspaceFileItemResponse.from_model(saved_file)
 
@@ -200,7 +217,20 @@ class AgentWorkspaceService:
             file_urls=self._get_conversation_uploaded_file_urls(request.conversation_id),
             user=user,
         )
-        return AgentWorkspaceResponse.from_model(existing)
+        return self._workspace_response(existing)
+
+    @staticmethod
+    def _workspace_response(workspace: AgentWorkspace) -> AgentWorkspaceResponse:
+        """The workspace as the API shows it (EPMCDME-18557, decisions 2 and 4): ``source`` is ``sandbox`` when the
+        conversation has a minion session, and ``supports_files`` is the session binding's capability."""
+        # With CodeMinions off the panel's writes are local, so the workspace shows as a chat one that takes files.
+        on = feature.codeminions_enabled()
+        sandboxed = on and bool(CodeMinionsSessionRepository().list(conversation_id=workspace.conversation_id))
+        return AgentWorkspaceResponse.from_model(
+            workspace,
+            source="sandbox" if sandboxed else "chat",
+            supports_files=sandbox_takes_files(workspace.conversation_id) if on else True,
+        )
 
     def sync_uploaded_files(
         self,
@@ -213,16 +243,15 @@ class AgentWorkspaceService:
             return []
 
         workspace = self._get_or_create_workspace(conversation_id, user)
-        existing_files = self.repository.list_files(workspace.id)
-        known_blob_keys = {
-            self._blob_identity_key(
-                workspace_file.blob_owner,
-                workspace_file.blob_name,
-                workspace_file.mime_type,
-            )
-            for workspace_file in existing_files
-        }
-        known_paths = {workspace_file.path for workspace_file in existing_files}
+        # AC8a: a soft-deleted row still blocks its blob, so a deleted attachment is not re-created by the next sync.
+        # Paths come from live rows only, so a new upload at a deleted file's path is registered again.
+        existing_files = self.repository.list_files(workspace.id, include_deleted=True)
+        known_blob_keys = {key for workspace_file in existing_files for key in self._known_blob_keys(workspace_file)}
+        known_paths = {workspace_file.path for workspace_file in existing_files if workspace_file.deleted_at is None}
+        # An attachment of a sandbox-backed workspace waits as pending_put for the next message (CR-004, AC4): the
+        # delivery puts it into the sandbox folder before the message. The sandbox is not woken here. With CodeMinions
+        # off the same upload stays an ordinary local record, as the panel's writes do (_sandbox_writes).
+        sandbox_backed = self._sandbox_writes(workspace.id)
 
         synced_files: list[WorkspaceFileItemResponse] = []
         for file_url in file_urls:
@@ -237,19 +266,38 @@ class AgentWorkspaceService:
 
             blob_key = self._blob_identity_key(file_object.owner, file_object.name, file_object.mime_type)
             workspace_path = self._try_normalize_uploaded_file_path(file_object)
-            if workspace_path is None:
-                continue
-            if blob_key in known_blob_keys or workspace_path in known_paths:
-                continue
-            if self._skip_reserved(workspace_path) or self._skip_artifact(workspace_path):
+            if workspace_path is None or self._upload_already_known(
+                blob_key, workspace_path, known_blob_keys, known_paths, sandbox_backed
+            ):
                 continue
 
-            workspace_file = self._upsert_workspace_file_reference(workspace.id, workspace_path, file_object)
+            if sandbox_backed:
+                self._withdraw_unsent_uploads(workspace.id, workspace_path)
+            workspace_file = self._upsert_workspace_file_reference(
+                workspace.id, workspace_path, file_object, stage=sandbox_backed
+            )
+            if sandbox_backed:
+                workspace_file = self._queue_put_for_sandbox(workspace_file)
             synced_files.append(WorkspaceFileItemResponse.from_model(workspace_file))
             known_blob_keys.add(blob_key)
             known_paths.add(workspace_path)
 
         return synced_files
+
+    def _upload_already_known(
+        self,
+        blob_key: tuple[str, str, str],
+        workspace_path: str,
+        known_blob_keys: set[tuple[str, str, str]],
+        known_paths: set[str],
+        sandbox_backed: bool,
+    ) -> bool:
+        """Whether a sync skips this upload: its blob is registered (deleted rows included, AC8a), its path is live in
+        a workspace that takes no staging, or the path is reserved or an artifact. A same-named upload of a
+        sandbox-backed workspace is staged beside the live file (AC7)."""
+        if blob_key in known_blob_keys or (workspace_path in known_paths and not sandbox_backed):
+            return True
+        return bool(self._skip_reserved(workspace_path) or self._skip_artifact(workspace_path))
 
     def register_run_files(self, execution_id: str, file_urls: Sequence[str], user: User | UserEntity) -> None:
         """Seed the workspace keyed by the execution id with the run's input files.
@@ -323,7 +371,7 @@ class AgentWorkspaceService:
         if not workspace:
             raise ValidationException(f"Workspace for conversation '{conversation_id}' not found")
         ensure_conversation_readable(workspace, user)
-        return AgentWorkspaceResponse.from_model(workspace)
+        return self._workspace_response(workspace)
 
     def get_or_create_workspace_for_conversation(self, conversation_id: str, user: User) -> AgentWorkspace:
         candidate = AgentWorkspace(conversation_id=conversation_id, user_id=user.id)
@@ -343,14 +391,7 @@ class AgentWorkspaceService:
 
         workspace = self._get_or_create_workspace(conversation_id, user)
         existing_files = self.repository.list_files(workspace.id)
-        known_blob_keys = {
-            self._blob_identity_key(
-                workspace_file.blob_owner,
-                workspace_file.blob_name,
-                workspace_file.mime_type,
-            )
-            for workspace_file in existing_files
-        }
+        known_blob_keys = {key for workspace_file in existing_files for key in self._known_blob_keys(workspace_file)}
         request_blob_keys = self._extract_blob_keys(request_file_urls or [])
         conversation_blob_keys = {
             self._blob_identity_key(virtual_file.blob_owner, virtual_file.blob_name, virtual_file.mime_type)
@@ -392,7 +433,7 @@ class AgentWorkspaceService:
             return None
 
     def list_workspaces(self, user: User) -> list[AgentWorkspaceResponse]:
-        return [AgentWorkspaceResponse.from_model(workspace) for workspace in self.repository.list_for_user(user.id)]
+        return [self._workspace_response(workspace) for workspace in self.repository.list_for_user(user.id)]
 
     def list_files(
         self,
@@ -421,7 +462,8 @@ class AgentWorkspaceService:
                 WorkspaceFileItemResponse.from_model(workspace_file, uploaded_to_chat=row_key in upload_keys)
             )
 
-        for virtual_file in uploads:
+        # Unlike the keys above, the virtual entries skip an upload whose workspace row was deleted (AC8a).
+        for virtual_file in self._listed_uploads(workspace):
             if virtual_file.path in existing_paths:
                 continue
             if not self._path_matches_glob(virtual_file.path, glob):
@@ -435,12 +477,14 @@ class AgentWorkspaceService:
     ) -> WorkspaceFileItemResponse:
         self._refuse_artifact(file_path)
         workspace = self.get_workspace(workspace_id, user)
+        self._refuse_if_read_only(workspace.id, file_path)
         saved_file = self._upsert_workspace_file_content(workspace.id, file_path, content)
         return WorkspaceFileItemResponse.from_model(saved_file)
 
     def get_file_content(self, workspace_id: str, file_path: str, user: User) -> WorkspaceFileContent:
         workspace = self.get_workspace(workspace_id, user)
         workspace_file = self._get_workspace_file_or_raise(workspace, file_path)
+        self._refuse_if_refused(workspace_file)
         file_object = self.file_repository.read_file(
             file_name=workspace_file.blob_name,
             owner=workspace_file.blob_owner,
@@ -518,11 +562,193 @@ class AgentWorkspaceService:
     def download_file(self, workspace_id: str, file_path: str, user: User):
         workspace = self.get_workspace(workspace_id, user)
         workspace_file = self._get_workspace_file_or_raise(workspace, file_path)
+        self._refuse_if_refused(workspace_file)
         return self.file_repository.read_file(
             file_name=workspace_file.blob_name,
             owner=workspace_file.blob_owner,
             mime_type=workspace_file.mime_type,
         )
+
+    def panel_upsert_text_file(
+        self, workspace_id: str, file_path: str, content: str, user: User
+    ) -> WorkspaceFileItemResponse:
+        """A panel upload. Refused on a sandbox runtime that takes no files (AC18) before anything is written. An upload
+        is not an edit (AC8b): it writes the row, and in a sandbox-backed workspace the row waits as pending_put for
+        the next message (AC5, the sandbox is not woken here)."""
+        self._refuse_artifact(file_path)
+        workspace = self.get_workspace(workspace_id, user)
+        self._refuse_panel_write_if_unsupported(workspace)
+        return self._panel_write(workspace, file_path, content)
+
+    def panel_upload_file(
+        self, workspace_id: str, file_path: str, data: bytes, user: User
+    ) -> WorkspaceFileItemResponse:
+        """A binary panel upload (EPMCDME-18557, decision 1). The old-runtime refusal comes first, then the size limit
+        ``FILES_STORAGE_MAX_UPLOAD_SIZE`` (a 422 ``size_limit`` refusal); both are checked before anything is written.
+        The write itself is the panel upload path: a sandbox-backed workspace stages a ``pending_put`` row and the
+        sandbox is not woken."""
+        self._refuse_artifact(file_path)
+        workspace = self.get_workspace(workspace_id, user)
+        self._refuse_panel_write_if_unsupported(workspace)
+        normalized_path = self._normalize_write_path(file_path)
+        limit = config.FILES_STORAGE_MAX_UPLOAD_SIZE
+        if len(data) > limit:
+            raise WorkspaceFileRefused(
+                f"File '{normalized_path}' is over the {limit}-byte upload limit",
+                {"reason": "size_limit", "limit_bytes": limit, "file_path": normalized_path},
+            )
+        return self._panel_write(workspace, normalized_path, data)
+
+    @staticmethod
+    def _refuse_panel_write_if_unsupported(workspace: AgentWorkspace) -> None:
+        if feature.codeminions_enabled():
+            refuse_panel_file_write_if_unsupported(workspace.conversation_id)
+
+    def _panel_write(
+        self, workspace: AgentWorkspace, file_path: str, content: str | bytes
+    ) -> WorkspaceFileItemResponse:
+        """The write of a panel upload or text PUT, once it is allowed: staged beside a live file in a sandbox-backed
+        workspace, else written as a chat row."""
+        if self._sandbox_writes(workspace.id):
+            # An upload is not an edit (AC8b, AC7): beside a live file of the path it is staged as its own pending row;
+            # the free name is chosen at delivery, and the live file is left as it is.
+            staged_file = self._stage_sandbox_upload(workspace.id, file_path, content)
+            return WorkspaceFileItemResponse.from_model(staged_file)
+        self._refuse_if_read_only(
+            workspace.id, file_path
+        )  # an overwrite is an edit; a new or recreated path is an upload
+        saved_file = self._upsert_workspace_file_content(workspace.id, file_path, content)
+        return WorkspaceFileItemResponse.from_model(saved_file)
+
+    @staticmethod
+    def _refuse_if_refused(workspace_file: AgentWorkspaceFile) -> None:
+        """A ``refused`` sync row has no content in the workspace: a read is refused with its reason (decision 3)."""
+        if workspace_file.sync_state != SYNC_REFUSED:
+            return
+        limit = fc.LIMITS.sync_max_bytes
+        raise WorkspaceFileRefused(
+            f"File '{workspace_file.path}' is over the {limit}-byte sync limit; its content is not in the workspace",
+            {
+                "reason": workspace_file.sync_reason or SYNC_LIMIT_REASON,
+                "limit_bytes": limit,
+                "file_path": workspace_file.path,
+            },
+        )
+
+    def _stage_sandbox_upload(self, workspace_id: str, file_path: str, content: str | bytes) -> AgentWorkspaceFile:
+        """Stage a panel upload of a sandbox-backed workspace as a new pending_put row. The blob takes the path's own
+        name when no live file keeps it, else a unique name, so the live file's blob is never overwritten."""
+        normalized_path = self._normalize_write_path(file_path)
+        binary_content = content.encode("utf-8") if isinstance(content, str) else content
+        mime_type = self._guess_mime_type(normalized_path)
+        blob_owner = self._get_blob_owner(workspace_id)
+        blob_name = self._withdraw_unsent_uploads(workspace_id, normalized_path)
+        self.file_repository.write_file(name=blob_name, mime_type=mime_type, owner=blob_owner, content=content)
+        checksum = hashlib.sha256(binary_content).hexdigest()
+        # The row at a path is unique, a deleted one included: an upload over a tombstone revives it as a pending put.
+        staged = self.repository.get_file(workspace_id, normalized_path, include_deleted=True)
+        if staged is not None and staged.deleted_at is not None:
+            self._keep_tombstone_identity(staged)
+            staged.blob_owner = blob_owner
+            staged.blob_name = blob_name
+            staged.mime_type = mime_type
+            staged.checksum = checksum
+            staged.size = len(binary_content)
+            staged.version += 1
+            staged.deleted_at = None
+            staged.reference_path = None
+            staged.sync_state = PENDING_PUT
+            staged.sync_reason = None
+            staged.file_id = None
+            staged.confirmed_sha256 = None
+            staged.delivered_path = None
+            staged.source = SOURCE_CHAT
+        else:
+            staged = AgentWorkspaceFile(
+                workspace_id=workspace_id,
+                path=normalized_path,
+                blob_owner=blob_owner,
+                blob_name=blob_name,
+                mime_type=mime_type,
+                checksum=checksum,
+                size=len(binary_content),
+                sync_state=PENDING_PUT,
+            )
+        return self.repository.save_file(staged)
+
+    def _withdraw_unsent_uploads(self, workspace_id: str, normalized_path: str) -> str:
+        """Withdraw the pending uploads of a path that no delivery has named yet: a new upload replaces them, so the
+        same file is not delivered twice. Returns the blob name for the new upload (live rows keep their blobs)."""
+        kept_live_file = False
+        for row in self.repository.list_files(workspace_id):
+            if row.path != normalized_path:
+                continue
+            if row.sync_state == PENDING_PUT and row.file_id is None:
+                try:
+                    self.repository.cancel_pending_put(row.id, row.version)
+                except WorkspaceSyncConflict as exc:
+                    raise ValidationException(f"File '{normalized_path}' is busy; try again") from exc
+                continue
+            kept_live_file = True
+        return f"staged/{uuid4()}/{normalized_path}" if kept_live_file else normalized_path
+
+    def panel_delete_file(self, workspace_id: str, file_path: str, user: User) -> WorkspaceDeleteFileResponse:
+        """A panel delete. The user cannot delete a file of a sandbox-backed workspace: the minion's files are the
+        sandbox's, and a file leaves the panel only when the minion deletes it there (scope decision, AC8b). Refused
+        with a 422 ``delete_not_allowed``. A workspace without a sandbox (an assistant chat, or CodeMinions off) deletes
+        locally, as before."""
+        self._refuse_artifact(file_path)
+        workspace = self.get_workspace(workspace_id, user)
+        if self._sandbox_writes(workspace.id):
+            raise WorkspaceFileRefused(
+                "Files of a minion chat cannot be deleted here; the minion removes them in its sandbox",
+                {"reason": "unsupported", "refusal": "delete_not_allowed", "file_path": file_path},
+            )
+        return self.delete_file(workspace_id, file_path, user)
+
+    def _sandbox_writes(self, workspace_id: str) -> bool:
+        """Whether the workspace's panel writes go through the sandbox: a sandbox-backed workspace while CodeMinions is
+        on. With the feature off the minion's files are kept as local records, as the rest of the chat's."""
+        return feature.codeminions_enabled() and self._is_sandbox_backed(workspace_id)
+
+    def _is_sandbox_backed(self, workspace_id: str) -> bool:
+        """A workspace whose conversation has a CodeMinion session: its files reach the sandbox through delivery."""
+        workspace = self.repository.get_by_id(workspace_id)
+        if workspace is None or not workspace.conversation_id:
+            return False
+        return bool(CodeMinionsSessionRepository().list(conversation_id=workspace.conversation_id))
+
+    def queue_local_files_for_sandbox(self, conversation_id: str, user_id: str) -> int:
+        """Queue the files that sit in the chat's workspace but were never in a sandbox (a panel upload made before the
+        first message of a minion chat) as pending puts, so the first delivery sends them. Returns how many."""
+        workspace = self.repository.get_by_conversation_for_user(conversation_id, user_id)
+        if workspace is None:
+            return 0
+        queued = 0
+        for row in self.repository.list_files(workspace.id):
+            if (
+                row.sync_state == "synced"
+                and row.source == SOURCE_CHAT
+                and row.confirmed_sha256 is None
+                and row.reference_path is None
+                and not is_artifact_path(row.path)
+            ):
+                try:
+                    self.repository.mark_pending_put(row.id, row.version)
+                    queued += 1
+                except WorkspaceSyncConflict:
+                    logger.info(f"Workspace file {row.path!r} changed meanwhile; it is queued with the next message")
+        return queued
+
+    def _queue_put_for_sandbox(self, saved_file: AgentWorkspaceFile) -> AgentWorkspaceFile:
+        """The row written by a panel upload waits as pending_put; the caller's copy follows the transition."""
+        try:
+            self.repository.mark_pending_put(saved_file.id, saved_file.version)
+        except WorkspaceSyncConflict as exc:
+            raise ValidationException(f"File '{saved_file.path}' is busy; try again") from exc
+        saved_file.sync_state = PENDING_PUT
+        saved_file.version += 1
+        return saved_file
 
     def edit_file(
         self,
@@ -567,6 +793,7 @@ class AgentWorkspaceService:
         )
 
     def delete_file(self, workspace_id: str, file_path: str, user: User) -> WorkspaceDeleteFileResponse:
+        # A delete is allowed on any row, sandbox-source included (the view, download, upload and delete stay allowed).
         self._refuse_artifact(file_path)
         workspace = self.get_workspace(workspace_id, user)
         normalized_path = self._normalize_write_path(file_path)
@@ -589,9 +816,7 @@ class AgentWorkspaceService:
         db_files = self.repository.list_files(workspace.id)
         existing_paths = {workspace_file.path for workspace_file in db_files}
         all_files = db_files + [
-            virtual_file
-            for virtual_file in self._get_conversation_uploaded_files(workspace.conversation_id)
-            if virtual_file.path not in existing_paths
+            virtual_file for virtual_file in self._listed_uploads(workspace) if virtual_file.path not in existing_paths
         ]
 
         for workspace_file in all_files:
@@ -638,9 +863,7 @@ class AgentWorkspaceService:
         db_files = list(self.repository.list_files(workspace.id, include_deleted=include_deleted))
         existing_paths = {workspace_file.path for workspace_file in db_files}
         return db_files + [
-            virtual_file
-            for virtual_file in self._get_conversation_uploaded_files(workspace.conversation_id)
-            if virtual_file.path not in existing_paths
+            virtual_file for virtual_file in self._listed_uploads(workspace) if virtual_file.path not in existing_paths
         ]
 
     def build_workspace_archive(self, workspace_id: str, user: User) -> WorkspaceArchive:
@@ -806,8 +1029,11 @@ class AgentWorkspaceService:
             content=content,
         )
 
+        # The row at a path is unique, a deleted one included: an upload over a tombstone revives it, and the
+        # tombstone's blob identity is kept as its origin, so history still cannot re-create what was deleted (AC8a).
         workspace_file = self.repository.get_file(workspace_id, normalized_path, include_deleted=True)
         if workspace_file:
+            self._keep_tombstone_identity(workspace_file)
             workspace_file.blob_owner = blob_owner
             workspace_file.blob_name = normalized_path
             workspace_file.mime_type = mime_type
@@ -815,6 +1041,11 @@ class AgentWorkspaceService:
             workspace_file.size = len(binary_content)
             workspace_file.version += 1
             workspace_file.deleted_at = None
+            workspace_file.reference_path = None  # a written file is its own record, never a card's reference
+            workspace_file.source = SOURCE_CHAT  # a local upload over a tombstone makes the row the chat's own
+            if workspace_file.sync_state == SYNC_REFUSED:  # the refusal was about the old bytes, not these
+                workspace_file.sync_state = "synced"
+                workspace_file.sync_reason = None
         else:
             workspace_file = AgentWorkspaceFile(
                 workspace_id=workspace_id,
@@ -829,8 +1060,11 @@ class AgentWorkspaceService:
         return self.repository.save_file(workspace_file)
 
     def _upsert_workspace_file_reference(
-        self, workspace_id: str, file_path: str, file_object: FileObject
+        self, workspace_id: str, file_path: str, file_object: FileObject, *, stage: bool = False
     ) -> AgentWorkspaceFile:
+        """A row pointing at an upload's blob. ``stage`` always adds a new row (a sandbox-backed upload beside a live
+        file of its path, AC7); otherwise a live row of the path is updated and a deleted one is never revived
+        (AC8a)."""
         if not self._is_registrable_blob_ref(file_object):
             raise ValidationException(f"File '{file_object.name}' cannot be referenced from a workspace")
         # Keep uploaded chat files in their original storage location and persist only
@@ -853,8 +1087,12 @@ class AgentWorkspaceService:
         if size == 0:
             size = getattr(file_object, "size", 0) or 0
 
-        workspace_file = self.repository.get_file(workspace_id, normalized_path, include_deleted=True)
+        # A deleted row at the path is revived (the key is unique), keeping the identity it stood for (AC8a).
+        workspace_file = (
+            None if stage else self.repository.get_file(workspace_id, normalized_path, include_deleted=True)
+        )
         if workspace_file:
+            self._keep_tombstone_identity(workspace_file)
             workspace_file.blob_owner = file_object.owner
             workspace_file.blob_name = file_object.name
             workspace_file.mime_type = file_object.mime_type
@@ -887,18 +1125,29 @@ class AgentWorkspaceService:
         workspace_file = self.repository.get_file(workspace.id, normalized_path)
         if workspace_file:
             return workspace_file
-        for virtual_file in self._get_conversation_uploaded_files(workspace.conversation_id):
+        for virtual_file in self._listed_uploads(workspace):
             if virtual_file.path == normalized_path:
                 return virtual_file
         raise ValidationException(f"File '{normalized_path}' not found")
 
-    def _get_conversation_uploaded_files(self, conversation_id: str) -> list[AgentWorkspaceFile]:
+    def _listed_uploads(self, workspace: AgentWorkspace) -> list[AgentWorkspaceFile]:
+        """The chat uploads a workspace lists beside its rows. A sandbox-backed workspace does not list again an upload
+        whose row was deleted, so a file the minion removed stays removed (AC8a); other chats list every upload."""
+        if self._sandbox_writes(workspace.id):
+            return self._get_conversation_uploaded_files(workspace.conversation_id, workspace.id)
+        return self._get_conversation_uploaded_files(workspace.conversation_id)
+
+    def _get_conversation_uploaded_files(
+        self, conversation_id: str, workspace_id: str | None = None
+    ) -> list[AgentWorkspaceFile]:
         """Return virtual AgentWorkspaceFile entries for files uploaded in the conversation.
 
         These records are not persisted — blob_owner/blob_name point to the original
         upload blobs so reads are served directly from there without copying content.
         Workspace-native files (from the DB) always shadow these when paths collide.
+        With ``workspace_id``, an upload whose workspace row was soft-deleted is not listed again (AC8a).
         """
+        deleted_keys = self._deleted_blob_keys(workspace_id) if workspace_id else set()
         seen_paths: set[str] = set()
         virtual_files: list[AgentWorkspaceFile] = []
 
@@ -911,6 +1160,8 @@ class AgentWorkspaceService:
             visible = is_safe_blob_ref(file_obj) and not is_source_owned_blob_ref(file_obj)
             path = self._try_normalize_uploaded_file_path(file_obj) if visible else None
             if path is None or path in seen_paths or self._skip_reserved(path):
+                continue
+            if self._blob_identity_key(file_obj.owner, file_obj.name, file_obj.mime_type) in deleted_keys:
                 continue
             seen_paths.add(path)
             virtual_files.append(
@@ -927,6 +1178,38 @@ class AgentWorkspaceService:
             )
 
         return virtual_files
+
+    def _deleted_blob_keys(self, workspace_id: str) -> set[tuple[str, str, str]]:
+        """Blob identities of the workspace's soft-deleted rows (unfiltered lookup, AC8a). A delivered attachment's row
+        stands for the upload too, so a deleted one is not listed again from the message."""
+        return {
+            key
+            for row in self.repository.list_files(workspace_id, include_deleted=True)
+            if row.deleted_at is not None
+            for key in self._known_blob_keys(row)
+        }
+
+    @classmethod
+    def _known_blob_keys(cls, row: AgentWorkspaceFile) -> set[tuple[str, str, str]]:
+        """The blob identities a row stands for: its own blob and, once it was delivered as a workspace copy (D23), the
+        uploader's blob it came from (AC8a)."""
+        keys = {cls._blob_identity_key(row.blob_owner, row.blob_name, row.mime_type)}
+        if row.origin_blob_owner is not None or row.origin_blob_name is not None:
+            keys.add(
+                cls._blob_identity_key(
+                    row.origin_blob_owner or row.blob_owner, row.origin_blob_name or row.blob_name, row.mime_type
+                )
+            )
+        return keys
+
+    @staticmethod
+    def _keep_tombstone_identity(row: AgentWorkspaceFile) -> None:
+        """Before a tombstone is revived by an upload at its path, its blob identity becomes the row's origin, so the
+        history listing still suppresses the upload it stood for (AC8a). A row that already has an origin keeps it."""
+        if row.deleted_at is None or row.origin_blob_owner is not None or row.origin_blob_name is not None:
+            return
+        row.origin_blob_owner = row.blob_owner
+        row.origin_blob_name = row.blob_name
 
     @staticmethod
     def _get_conversation_uploaded_file_urls(conversation_id: str) -> list[str]:
@@ -1009,6 +1292,16 @@ class AgentWorkspaceService:
         if is_reserved_workspace_path(normalized):
             raise ValidationException(f"file_path is reserved: {normalized!r} is used by the script runtime")
         return normalized
+
+    def _refuse_if_read_only(self, workspace_id: str, file_path: str) -> None:
+        """Refuse an edit of a live file: a row its source does not allow, and any live file of a sandbox-backed
+        workspace (AC8b, CR-002). A deleted path has no live row, so recreating it is an upload (CR-005)."""
+        row = self.repository.get_file(workspace_id, self._normalize_write_path(file_path))
+        if row is None:
+            return
+        if source_for(row).can_write(row) and not self._sandbox_writes(workspace_id):
+            return
+        raise ValidationException(f"file_path is read-only in this workspace: {row.path!r}")
 
     @classmethod
     def _refuse_artifact(cls, file_path: str) -> None:

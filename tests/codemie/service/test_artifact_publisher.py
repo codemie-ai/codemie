@@ -56,6 +56,20 @@ class _FakeRepository:
     def get_file(self, workspace_id, path, include_deleted=False):
         return next((f for f in self.files if f.path == path), None)
 
+    def find_live_by_blob(self, workspace_id, blob_owner, blob_name, mime_type=None):
+        # Same contract as the real repository: a not-deleted row of the workspace pointing at this blob.
+        return next(
+            (
+                f
+                for f in self.files
+                if f.workspace_id == workspace_id
+                and f.blob_owner == blob_owner
+                and f.blob_name == blob_name
+                and f.deleted_at is None
+            ),
+            None,
+        )
+
     def save_file(self, workspace_file):
         if workspace_file not in self.files:
             self.files.append(workspace_file)

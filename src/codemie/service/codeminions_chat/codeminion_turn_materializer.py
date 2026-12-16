@@ -69,6 +69,7 @@ from codemie.service.codeminions.sessions.user_kinds import (
     USER_ANSWER,
     USER_MESSAGE,
 )
+from codemie.service.codeminions_chat.answer_links import drop_file_links
 from codemie.service.codeminions_chat.chat_projection import (
     SETUP_DONE,
     is_closing_status,
@@ -470,15 +471,18 @@ def _pending_cost(turn_ids: Sequence[str]) -> dict[str, Any]:
 
 
 def _expand(
-    entry: GeneratedMessage, fold: _Fold | None, conversation: Conversation, replay_v2: Callable[[], bool]
+    entry: GeneratedMessage,
+    fold: _Fold | None,
+    conversation: Conversation,
+    replay_v2: Callable[[], bool],
 ) -> GeneratedMessage:
     if fold is None:
         return entry
     if entry.role == ChatRole.USER:
         return entry.model_copy(update={"message": fold.user_text})
     update: dict[str, Any] = {
-        "message": fold.answer,
-        "thoughts": persisted_thoughts(fold.thoughts, replay_v2()) if fold.thoughts else [],
+        "message": drop_file_links(fold.answer),
+        "thoughts": persisted_thoughts(_without_file_links(fold.thoughts), replay_v2()) if fold.thoughts else [],
         "a2ui_envelopes": fold.envelopes or None,
         "assistant_id": entry.assistant_id or conversation.initial_assistant_id,
         "in_progress": not fold.finished,
@@ -489,6 +493,16 @@ def _expand(
     if fold.turn_ids:
         update |= _pending_cost(fold.turn_ids)
     return entry.model_copy(update=update)
+
+
+def _without_file_links(thoughts: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The thoughts with each text run's links to file paths shown as their labels, as the answer is."""
+    return [
+        {**thought, "message": drop_file_links(thought["message"])}
+        if ":text:" in str(thought.get("id")) and isinstance(thought.get("message"), str)
+        else thought
+        for thought in thoughts
+    ]
 
 
 def persisted_thoughts(thoughts: Sequence[dict[str, Any]], replay_v2: bool) -> list[Thought]:

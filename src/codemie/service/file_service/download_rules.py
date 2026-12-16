@@ -134,13 +134,21 @@ def _is_readable_workflow_icon(file_object: FileObject, user: User) -> bool:
         return False
 
 
-def _owns_workspace_blob(owner: str, user: User, workspace_repo: AgentWorkspaceRepository) -> bool:
-    """Rule D: a workspace-prefixed blob whose workspace belongs to the requester."""
-    if not owner.startswith(_WORKSPACE_OWNER_PREFIX):
+def _owns_workspace_blob(file_object: FileObject, user: User, workspace_repo: AgentWorkspaceRepository) -> bool:
+    """Rule D: a workspace-prefixed blob whose workspace belongs to the requester. A live row of the workspace grants
+    it, and so does a blob no workspace row points at at all (a script artifact: the owner's, as before the live-row
+    check). A row that exists but is soft-deleted is refused (D22); its link revives when the path is written again.
+    """
+    if not file_object.owner.startswith(_WORKSPACE_OWNER_PREFIX):
         return False
 
-    workspace_id = owner.removeprefix(_WORKSPACE_OWNER_PREFIX)
-    return workspace_repo.get_by_id_for_user(workspace_id, user.id) is not None
+    workspace_id = file_object.owner.removeprefix(_WORKSPACE_OWNER_PREFIX)
+    if workspace_repo.get_by_id_for_user(workspace_id, user.id) is None:
+        return False
+    mime_type = file_object.mime_type
+    if workspace_repo.find_live_by_blob(workspace_id, file_object.owner, file_object.name, mime_type) is not None:
+        return True
+    return workspace_repo.find_by_blob(workspace_id, file_object.owner, file_object.name) is None
 
 
 def _references_source_blob(file_object: FileObject, user: User, workspace_repo: AgentWorkspaceRepository) -> bool:
@@ -151,7 +159,10 @@ def _references_source_blob(file_object: FileObject, user: User, workspace_repo:
     """
     if not is_source_owned_blob_ref(file_object):
         return False
-    return workspace_repo.user_references_blob(user.id, file_object.owner, file_object.name)
+    return (
+        workspace_repo.find_live_by_blob_for_user(user.id, file_object.owner, file_object.name, file_object.mime_type)
+        is not None
+    )
 
 
 def _conversation_refers_to_file(conversation: Conversation, file_name_param: str) -> bool:
@@ -196,10 +207,7 @@ def _has_share_grant(
     if not workspace:
         return False
 
-    return (
-        workspace_repo.find_by_blob(workspace.id, file_object.owner, file_object.name, file_object.mime_type)
-        is not None
-    )
+    return workspace_repo.find_live_by_blob(workspace.id, file_object.owner, file_object.name) is not None
 
 
 def can_download(
@@ -237,7 +245,7 @@ def can_download(
 
     # Rule D: workspace blob the requester owns. A miss falls through to Rule E, which still
     # grants a share recipient viewing the sharer's workspace files.
-    if _owns_workspace_blob(owner, user, workspace_repo):
+    if _owns_workspace_blob(file_object, user, workspace_repo):
         return True
 
     # Rule D2: source blob referenced by a live row of the requester's own workspace (no source lookup is needed).

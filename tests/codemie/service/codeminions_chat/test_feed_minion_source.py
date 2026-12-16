@@ -217,6 +217,10 @@ class _Sessions:
     def list(self, conversation_id: str | None = None, **_: object) -> list[SimpleNamespace]:
         return [row for row in self.rows if row.conversation_id == conversation_id]
 
+    def binding(self, session_id: str) -> None:
+        """No binding yet: the session takes files (its capability is read by the state detail)."""
+        return None
+
 
 def _session(**fields: Any) -> CodeMinionsSession:
     values = {
@@ -504,7 +508,13 @@ def test_an_input_without_a_later_turn_end_is_running():
     state = _state(_two_turns())
 
     assert (state.reply, state.can_stop, state.input) == ("running", True, "message")
-    assert state.detail == {"session_id": _SESSION, "phase": "work", "recovery": None, "agent": None}
+    assert state.detail == {
+        "session_id": _SESSION,
+        "phase": "work",
+        "recovery": None,
+        "agent": None,
+        "supports_files": True,
+    }
 
 
 @pytest.mark.parametrize(

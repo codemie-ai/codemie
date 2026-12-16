@@ -1158,6 +1158,32 @@ class TestAssistantDetailEnrichment:
         body = json.loads(response.body)
         assert body["user_abilities"] == ["read", "write", "delete"]
 
+    def _detail_body(self, assistant):
+        from codemie.rest_api.routers.assistant.catalog import _build_assistant_detail_response
+
+        patches = self._enrichment_patches() + [
+            patch("codemie.rest_api.routers.assistant.catalog.Ability", **{"return_value.list.return_value": []}),
+            patch("codemie.rest_api.routers.assistant.catalog._get_skills_data", return_value=[]),
+        ]
+        for cm in patches:
+            cm.start()
+        try:
+            return json.loads(_build_assistant_detail_response(assistant, MagicMock(spec=User, id="user-1")).body)
+        finally:
+            for cm in patches:
+                cm.stop()
+
+    def test_minion_detail_says_it_takes_files_before_any_session(self):
+        from codemie.rest_api.models.assistant import AssistantType
+
+        assistant = self._build_assistant()
+        assistant.type = AssistantType.CODEMINION
+
+        assert self._detail_body(assistant)["supports_files"] is True
+
+    def test_ordinary_assistant_detail_has_no_supports_files(self):
+        assert "supports_files" not in self._detail_body(self._build_assistant())
+
 
 class TestAskAssistantSingleUserInvariant:
     @patch("codemie.rest_api.routers.assistant._ask.assistant_user_interaction_service.record_usage")

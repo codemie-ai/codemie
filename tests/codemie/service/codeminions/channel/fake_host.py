@@ -119,6 +119,7 @@ class FakeHost:
     token: str | None = None
     epoch: int = 0
     lease_epoch: int = 0
+    parts: list[str] | None = None  # the hello answer's capability names; None leaves the key out (a text-only host)
     fenced: bool = False
     fence_on_checkpoint: bool = True
     phase: str | None = None
@@ -221,6 +222,7 @@ class FakeHost:
             "stream": self.stream,
             "acp": None,
             "event_max_bytes": 1048576,
+            **({"parts": self.parts} if self.parts is not None else {}),
         }
 
     def _accept_claim(self, token: str | None, reclaim: dict[str, str] | None) -> bool:

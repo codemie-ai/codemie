@@ -164,7 +164,7 @@ async def _stopped_by_host(repo, snapshots, session_id: str, actor: str) -> None
     """The post-resume hello lifts the fence and the host answers session.stop."""
     session = repo.get(session_id)
     assert (session.step_kind, session.snapshot_in_progress) == (STOP_KIND, None)
-    assert repo.record_hello(repo.open_binding(session_id).id, session.version)
+    assert repo.record_hello(repo.open_binding(session_id).id, session.version, supports_files=False)
     await snapshots.session_stopped(actor)
 
 
