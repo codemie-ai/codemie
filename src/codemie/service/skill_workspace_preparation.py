@@ -28,7 +28,6 @@ from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.skill_service import SkillService
 from codemie.service.skill_workspace_seeder import SkillWorkspaceSeeder
 from codemie.service.tools.toolkit_service import ToolkitService
-from codemie.service.workspace_script_bridge import resolve_tool_calling_settings
 
 SETUP_FAILED_NOTICE = (
     "Skill files could not be set up in the workspace due to an unexpected error. Companion files may be unavailable."
@@ -44,18 +43,17 @@ def _is_tool_selected(toolkits: list[ToolKitDetails] | None, toolkit_name: str, 
 
 
 def _gate_is_open(assistant: Assistant) -> bool:
-    """The script tool is selected (directly or through a skill) and the script bridge is enabled."""
+    """The script tool is selected, directly or through a skill."""
     toolkits = ToolkitService._merge_skill_toolkits(assistant)
-    has_script_tool = _is_tool_selected(toolkits, AGENT_WORKSPACE_TOOLKIT, EXECUTE_WORKSPACE_SCRIPT_TOOL.name)
-    return has_script_tool and resolve_tool_calling_settings() is not None
+    return _is_tool_selected(toolkits, AGENT_WORKSPACE_TOOLKIT, EXECUTE_WORKSPACE_SCRIPT_TOOL.name)
 
 
 def prepare_skill_workspace(assistant: Assistant, request: AssistantChatRequest | None, user: User) -> list[str]:
     """Make the assistant's skill files available in the conversation's workspace; return notices for the model.
 
     Called by the agent builders (chat and workflow assistants alike) right before the tools are built, so
-    the side effect does not hide in a toolkit getter. It needs: attached skills, a conversation, the
-    script-execution tool among the assistant's selected tools, and the script bridge enabled.
+    the side effect does not hide in a toolkit getter. It needs: attached skills, a conversation, and the
+    script-execution tool among the assistant's selected tools.
 
     The other callers of ``ToolkitService.get_toolkit_methods()`` (script step, tool invocation) have
     no assistant skill context and intentionally do not seed. Never raises.

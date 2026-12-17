@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from codemie.configs.customer_config import CustomerConfig
 from codemie.service import skill_workspace_preparation as module
 from codemie.service.skill_workspace_preparation import SETUP_FAILED_NOTICE, prepare_skill_workspace
 from codemie.service.tools.toolkit_service import ToolkitService
@@ -46,7 +47,7 @@ def _assistant(skill_ids=("sk1", "sk2")):
 class _Env:
     """Patches the collaborators of prepare_skill_workspace and exposes them."""
 
-    def __init__(self, stack: ExitStack, *, script_selected=True, switch_on=True):
+    def __init__(self, stack: ExitStack, *, script_selected=True):
         self.seeder_cls = stack.enter_context(patch.object(module, "SkillWorkspaceSeeder"))
         self.get_skills = stack.enter_context(patch.object(module.SkillService, "get_skills_by_ids"))
         self.workspace_service = stack.enter_context(patch.object(module, "AgentWorkspaceService"))
@@ -54,9 +55,6 @@ class _Env:
         stack.enter_context(patch.object(module, "AgentWorkspaceRepository"))
         stack.enter_context(
             patch.object(ToolkitService, "_merge_skill_toolkits", return_value=_toolkits(script_selected))
-        )
-        stack.enter_context(
-            patch.object(module, "resolve_tool_calling_settings", return_value=object() if switch_on else None)
         )
 
 
@@ -79,10 +77,21 @@ def test_gate_open_seeds_in_attachment_order_and_returns_the_notices(env):
     env.seeder_cls.return_value.ensure_seeded.assert_called_once_with("w1", skills)
 
 
-@pytest.mark.parametrize("closed", ["no_skills", "no_request", "no_conversation", "tool_not_selected", "switch_off"])
+def test_skill_files_are_copied_while_the_script_bridge_is_off(env):
+    skills = [MagicMock()]
+    env.get_skills.return_value = skills
+    env.seeder_cls.return_value.ensure_seeded.return_value = []
+
+    with patch.object(CustomerConfig, "is_feature_enabled", return_value=False):
+        prepare_skill_workspace(_assistant(("sk1",)), SimpleNamespace(conversation_id="c1"), USER)
+
+    env.seeder_cls.return_value.ensure_seeded.assert_called_once_with("w1", skills)
+
+
+@pytest.mark.parametrize("closed", ["no_skills", "no_request", "no_conversation", "tool_not_selected"])
 def test_a_closed_gate_returns_nothing_and_touches_nothing(closed):
     with ExitStack() as stack:
-        env = _Env(stack, script_selected=closed != "tool_not_selected", switch_on=closed != "switch_off")
+        env = _Env(stack, script_selected=closed != "tool_not_selected")
         assistant = _assistant(() if closed == "no_skills" else ("sk1",))
         request = (
             None
