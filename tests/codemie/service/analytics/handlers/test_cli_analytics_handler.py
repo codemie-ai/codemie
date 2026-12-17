@@ -411,6 +411,35 @@ async def test_the_framework_filter_keeps_the_readers_order():
     assert [s["trace_id"] for s in data["sessions"]] == ["s4", "s1", "s3"]
 
 
+@pytest.mark.parametrize(
+    ("skill_name", "framework"),
+    [("openspec-propose", "OpenSpec"), ("speckit-plan", "Spec Kit")],
+)
+@pytest.mark.asyncio
+async def test_a_skill_dispatch_only_session_is_listed_and_detailed_under_its_framework(skill_name, framework):
+    """A session whose only classifier name is a skill dispatch is listed and detailed under that framework."""
+    sid = "s1"
+    handler = make_handler(cost_facts=[{**BASE_COST_ROW, "session_id": sid}])
+    handler._repo.get_framework_page = framework_page_reader([(sid, [skill_name]), ("other", ["openspecx"])])
+    handler._repo.get_skill_names_by_session = AsyncMock(
+        return_value=[{"session_id": sid, "skill_names": [skill_name]}]
+    )
+
+    data, _, _ = await handler.get_sessions(
+        make_filter(), page=0, per_page=20, sort_by="start_time", search=None, framework=framework
+    )
+
+    assert ([s["trace_id"] for s in data["sessions"]], data["total"]) == ([sid], 1)
+    assert data["sessions"][0]["delivery_framework"] == framework
+
+    detail_handler = make_detail_handler({"session_id": sid})
+    detail_handler._repo.get_skill_names_by_session = AsyncMock(
+        return_value=[{"session_id": sid, "skill_names": [skill_name]}]
+    )
+    detail, _, _ = await detail_handler.get_session_detail(sid, scope=DETAIL_SCOPE)
+    assert detail["delivery_framework"] == framework
+
+
 @pytest.mark.asyncio
 async def test_the_framework_filter_with_the_cost_sort_orders_the_window_at_the_catalog_rates():
     handler = make_handler(cost_facts=[{**BASE_COST_ROW, "session_id": "s4"}])

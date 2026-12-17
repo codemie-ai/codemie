@@ -177,7 +177,11 @@ def _usable_rule_body(rule: Any) -> str | None:
     if not isinstance(regex, str) or not regex:
         return None
     body = regex[1:] if regex.startswith("^") else regex
-    if any(token in body for token in ("(?", "\\d", "\\w", "\\s", "$", "\\b")):
+    # "-]" is a character class ending in a trailing hyphen (e.g. "[.-]"): valid in Python `re`, where a
+    # trailing "-" is literal, but Lucene's regexp query (what Elasticsearch runs this string as) rejects it,
+    # which fails the whole joined "(a|b|...).* " pattern and not just this one rule's part (EPMCDME-17378).
+    # _parses_as_regex() below cannot catch this: Python's own parser accepts "-]" just fine.
+    if any(token in body for token in ("(?", "\\d", "\\w", "\\s", "$", "\\b", "-]")):
         return None  # not portable to Lucene regexp
     if not _parses_as_regex(body):
         logger.warning(

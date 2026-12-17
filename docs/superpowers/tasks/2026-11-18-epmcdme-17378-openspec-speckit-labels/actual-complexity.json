@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "generated": "2026-11-18T14:36:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 7,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    {
+      "dimension": "file_change_estimate",
+      "reason": "3 files changed, 49 insertions and 2 deletions, 0 new files: two regex strings in customer-config.yaml plus parametrized cases in the existing delivery-framework unit tests and one CLI analytics handler test. Actual-mode file map places 2–3 files at S."
+    },
+    {
+      "dimension": "component_scope",
+      "reason": "One existing deliveryFramework rule list under features:cliAnalytics. Product code elsewhere is unchanged; the handler and classifier tests only check the same read-time labels. No new component and no layer boundary crossed."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is the existing deliveryFramework regex list, including the STLC alternation ^(stlc-factory:|stlc-feature). This widens ^opsx: to ^(opsx:|openspec-) and ^speckit\\. to ^speckit[.-]; openspecx and speckits stay Pure chat, and labels stay computed on read. Rollback is reverting two strings. Agrees with the XS logging example (total 6, one layer, exact pattern); the S validation example (total 11) adds an API method and a schema consumer, which this change does not."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

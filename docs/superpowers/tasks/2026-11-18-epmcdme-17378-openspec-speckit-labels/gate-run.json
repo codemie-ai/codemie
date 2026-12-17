@@ -1,0 +1,151 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17378_openspec-speckit-labels",
+  "head": "eb78bff044c65257de85328ae7bef0b927681f81",
+  "runner": "poetry",
+  "started_at": "2026-11-18T13:40:20Z",
+  "completed_at": "2026-11-18T14:28:55Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 16978,
+      "command": "poetry run ruff format && poetry run ruff check --fix && poetry run ruff check",
+      "exit_code": 0,
+      "notes": "GNU make is not installed, so the Makefile ruff recipe ran directly. Ruff left 3795 files unchanged and reported all checks passed."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 74557,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "GNU make is not installed, so the Makefile build recipe ran directly. Built codemie 0.8.0 sdist and wheel."
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10410,
+      "command": "poetry run python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "GNU make is not installed, so the Makefile license-check recipe ran directly. Checked 3469 files, 0 missing license headers."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 272082,
+      "command": "docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 0,
+      "notes": "GNU make is not installed, so the Makefile gitleaks recipe ran directly. Scanned about 82.5 MB and reported no leaks found."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 26288,
+      "command": "MSYS_NO_PATHCONV=1 bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "The first Git bash run exited 125 because MSYS rewrote -w /workspace. Reran with MSYS_NO_PATHCONV=1. gitleaks protect --staged scanned 0 commits and found no leaks."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 2357422,
+      "command": "poetry run pytest tests/",
+      "exit_code": 1,
+      "notes": "GNU make is not installed, so the Makefile test recipe ran directly. 242 failed, 33270 passed, 455 skipped, 5 xfailed, 376 warnings, 111 errors."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "poetry run pytest tests/ -W ignore::DeprecationWarning --cov --cov-report=html",
+      "exit_code": null,
+      "notes": "The user did not request coverage."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 382,
+      "command": "node scripts/sonar/run-local-sonar.js",
+      "exit_code": 1,
+      "notes": ".env.local is a directory, SONAR_TOKEN is unset, and sonar-scanner is not on PATH. The script threw EISDIR before its missing-token skip, so the local Sonar scan did not run."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "Task scope runs the component gates. make verify repeats ruff, license, gitleaks, and tests, and GNU make is not installed."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "uvx codemie-test-harness --sanity-api",
+      "exit_code": null,
+      "notes": "Not opening a merge request; local iteration only."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 14804,
+      "command": "poetry run python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Pre-push always runs this check. python and python3 are not on PATH, so it ran with poetry's interpreter. src/external/alembic/versions (219 files) and src/external/alembic_cli_analytics/versions (13 files) are OK."
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 8094,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "[pre-commit] No staged Python files - skipping Ruff format/fix check. Stage Python files to enable this check."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 6276,
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "exit_code": 0,
+      "notes": "The single commit since the merge base, 'EPMCDME-17378: Label current OpenSpec and Spec Kit skill names', matches the EPMCDME-<n>: prefix."
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": null,
+      "notes": "CODEMIE_PREPUSH_ENABLED is unset, so the hook skips pytest and sonar: [pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks. Set CODEMIE_PREPUSH_ENABLED=true to run that hook locally. The unit and sonar gates in this run are the same checks; a skipped hook does not mean CI will be green."
+    },
+    {
+      "id": "gitlab-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "gitlab-ci pre-ci-guard (wait-ci-init)",
+      "exit_code": null,
+      "notes": "GitLab pre-ci-guard needs merge-request CI variables and the external template epm-cdme/codemie-gitlab-templates. Not runnable locally. This repository has no pipeline that runs the Makefile gates."
+    }
+  ],
+  "failures": {
+    "unit": "ERROR tests/codemie/service/iac_export/test_review_fixes.py::test_secret_detection_is_not_quadratic (parameter values omitted)\nERROR tests/codemie/service/spend/test_budget_period.py::TestTheStartIsClampedToWhenTheBudgetBegan::test_a_naive_value_is_read_as_utc\n= 242 failed, 33270 passed, 455 skipped, 5 xfailed, 376 warnings, 111 errors in 2317.31s (0:38:37) =",
+    "sonar": "[sonar-local] EISDIR: illegal operation on a directory, read"
+  }
+}

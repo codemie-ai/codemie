@@ -475,6 +475,14 @@ class TestSettingsChecks:
         with patch("codemie.configs.customer_config.CustomerConfig.get_feature_setting", return_value=None):
             assert h.framework_regex().startswith("(sdlc-factory:")
 
+    def test_framework_regex_drops_a_rule_with_a_lucene_unsafe_trailing_hyphen_class(self):
+        """EPMCDME-17378: "[.-]" is valid Python `re` ("-" at the end of a class is literal there) but Lucene's
+        regexp query rejects it, which previously broke the whole joined "(a|b|...).* " pattern in Elasticsearch,
+        not just the offending rule. The rule must be dropped, not just rewritten, when it is shaped like this."""
+        rules = {"rules": [{"regex": "^sdlc-factory:", "label": "A"}, {"regex": "^speckit[.-]", "label": "B"}]}
+        with patch("codemie.configs.customer_config.CustomerConfig.get_feature_setting", return_value=rules):
+            assert h.framework_regex() == "(sdlc-factory:).*"
+
     @pytest.mark.parametrize("name", ["stlc-factory:exploratory", "stlc-feature", "stlc-feature-x", "sdlc-factory:x"])
     def test_default_framework_regex_matches_stlc_and_sdlc(self, name):
         assert re.fullmatch(DEFAULT_FRAMEWORK_SKILL_REGEX, name)
@@ -489,6 +497,15 @@ class TestSettingsChecks:
             regex = h.framework_regex()
         assert regex == "(sdlc-factory:|bmad-).*"
         assert re.fullmatch(regex, "sdlc-factory:x")
+
+    def test_framework_regex_from_real_config_has_no_lucene_unsafe_trailing_hyphen_class(self):
+        """Regression guard for EPMCDME-17378: the shipped Spec Kit rule must lead its class with "-"
+        (`^speckit[-.]`), not trail it (`^speckit[.-]`), so the Elasticsearch regexp query stays valid."""
+        assert "-]" not in h.framework_regex()
+
+    @pytest.mark.parametrize("name", ["speckit-specify", "speckit.specify", "speckit-plan"])
+    def test_framework_regex_from_real_config_matches_speckit(self, name):
+        assert re.fullmatch(h.framework_regex(), name)
 
     def test_framework_regex_falls_back_when_every_rule_is_malformed(self):
         rules = {"rules": [{"regex": "^(unterminated"}, {"regex": "^another[unterminated"}]}

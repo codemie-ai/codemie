@@ -41,6 +41,24 @@ def test_speckit():
     assert classify_delivery_framework(["speckit.something"]) == "Spec Kit"
 
 
+@pytest.mark.parametrize("skill_name", ["openspec-explore", "opsx:explore"])
+def test_current_and_legacy_openspec_names(skill_name):
+    assert classify_delivery_framework([skill_name]) == "OpenSpec"
+
+
+@pytest.mark.parametrize(
+    "skill_name",
+    ["speckit-specify", "speckit.specify", "speckit-checklist", "speckit-plan"],
+)
+def test_hyphen_and_dot_speckit_names(skill_name):
+    assert classify_delivery_framework([skill_name]) == "Spec Kit"
+
+
+@pytest.mark.parametrize("skill_name", ["openspecx", "speckits"])
+def test_openspecx_and_speckits_stay_pure_chat(skill_name):
+    assert classify_delivery_framework([skill_name]) == "Pure chat"
+
+
 def test_bmad_wins_over_openspec():
     result = classify_delivery_framework(["opsx:thing", "bmad-task"])
     assert result == "BMAD"

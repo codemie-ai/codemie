@@ -1,0 +1,61 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approved the compact review: 0 findings, edge-case lens ran, confidence low because there is no spec."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approved the compact review: 0 findings, edge-case lens ran, confidence low because there is no spec."
+    }
+  ],
+  "reviewed_head": "eb78bff044c65257de85328ae7bef0b927681f81",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "The edge-case lens ran with parseable empty output and produced no candidates (0 dismissed, 0 deferred). Acceptance was not dispatched because no spec or story exists, so this is a no-spec round and confidence is low. The compact profile omits the standards audit (standards_expected false), which is not a coverage gap.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Compact profile omits the standards audit; standards_expected is false."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Compact profile omits the standards audit; standards_expected is false."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Compact profile omits the standards audit; standards_expected is false."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "The edge-case lens ran with parseable empty output and produced no candidates (0 dismissed, 0 deferred). Acceptance was not dispatched because no spec or story exists, so this is a no-spec round and confidence is low. The compact profile omits the standards audit (standards_expected false), which is not a coverage gap.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
