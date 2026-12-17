@@ -32,6 +32,7 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | Configuration | `.ai-run/guides/development/configuration-patterns.md` | Config and environment patterns |
 | Setup | `.ai-run/guides/development/setup-guide.md` | Local setup and Claude Code Stop hook prerequisites — see [Claude Code Stop Hook](.ai-run/guides/development/setup-guide.md#claude-code-stop-hook) |
 | Local Testing | `.ai-run/guides/development/local-testing.md` | Local validation flow |
+| CodeMinions Local Stand | `.ai-run/guides/development/codeminions-local-stand.md` | `codeminion-stand`: run UI, backend, sandbox and an agent turn locally on a Mac |
 | External Services | `.ai-run/guides/integration/external-services.md` | Integration boundaries |
 | Cloud | `.ai-run/guides/integration/cloud-integrations.md` | Cloud provider integrations |
 | LLM Providers | `.ai-run/guides/integration/llm-providers.md` | Model provider configuration |
@@ -72,6 +73,7 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | Vulnerability Remediation | a scanner or CVE ticket names this repo | fix CVE-XXXX; bump vulnerable package; patch base image; rescan container | `.ai-run/guides/security/README.md` | `.ai-run/guides/quality-gates.md` |
 | Integrations | cloud, Jira, Confluence, X-ray, GDocs, MCP | add integration; fix provider call | `.ai-run/guides/integration/external-services.md` | `.ai-run/guides/integration/llm-providers.md` |
 | Budget Attribution | which project or personal budget pays for an LLM request | wrong project charged; budget fallback; trigger or workflow billing; LiteLLM customer id | `.ai-run/guides/integration/budget-attribution.md` | `.ai-run/guides/integration/llm-providers.md` |
+| CodeMinions Local Stand | run CodeMinions locally, end-to-end check of a session or sandbox change | start the stand; why does `codeminion-stand up` fail; check an agent turn locally | `.ai-run/guides/development/codeminions-local-stand.md` | `scripts/local-stand/README.md` |
 | Testing | only when user explicitly asks tests | write tests; run tests; fix failing test | `.ai-run/guides/testing/testing-patterns.md` | `.ai-run/guides/testing/testing-api-patterns.md` |
 | Git | only when user explicitly asks git ops | commit; push; create MR | `.ai-run/guides/standards/git-workflow.md` | `.ai-run/guides/quality-gates.md` |
 | Workflows | LangGraph workflows and execution | workflow node; transition; interrupt | `.ai-run/guides/workflows/langgraph-workflows.md` | `.ai-run/guides/architecture/service-layer-patterns.md` |

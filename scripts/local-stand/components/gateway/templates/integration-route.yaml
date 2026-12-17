@@ -1,0 +1,32 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+# The A-int catch-all route /i/<host>[:port]/<path> (HTTPRoute `integration`, in the namespace the a-int listener
+# admits). The match lists are built by component.sh, one exact x-codemie-upstream match per GW_UPSTREAMS entry and per
+# x-codemie-tls value: the allowlist is route matching, so an upstream off it finds no route (404), never a 403 that
+# looks like an approval wait. Not under manifests/: it needs GW_MATCHES_TLS and GW_MATCHES_PLAIN, which only the
+# component sets.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: integration, namespace: ${GITLAB_NS}}
+spec:
+  parentRefs: [{name: ${GATEWAY_NAME}, namespace: ${GATEWAY_NS}, sectionName: a-int}]
+  rules:
+  - matches:
+${GW_MATCHES_TLS}
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: integration-tls}]
+  - matches:
+${GW_MATCHES_PLAIN}
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: integration-plain}]

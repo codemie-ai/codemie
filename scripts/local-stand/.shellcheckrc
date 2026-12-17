@@ -1,0 +1,14 @@
+# ShellCheck settings of the local stand (read by `shellcheck -x`, which tests/scripts/test_local_stand_cli.py runs).
+# The components and libs are sourced by `stand`, not run on their own, so they have no shebang.
+shell=bash
+# SC2034: a component.sh declares NEEDS, KIND, INPUTS ... that `stand` reads after sourcing the file.
+disable=SC2034
+# SC2016: single quotes around text that is meant to reach another shell or a template unexpanded.
+disable=SC2016
+# SC1007: `VAR= cmd` runs cmd with VAR empty on purpose.
+disable=SC1007
+# SC2086, SC2116, SC2015, SC2153, SC2163: style notes on idioms the stand uses deliberately (word lists, `a && b || c`
+# with a harmless c, names set by a sourced file, `export "$line"`).
+disable=SC2086,SC2116,SC2015,SC2153,SC2163
+# Resolve `source` directives relative to the sourcing file.
+source-path=SCRIPTDIR

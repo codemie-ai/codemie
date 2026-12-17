@@ -1,0 +1,114 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Local stand VM: rootful Docker + kind host with nested virtualisation (/dev/kvm for the microVM path).
+# A TEMPLATE: platforms/lima.sh renders it with render_manifest (strict placeholders; a doubled dollar is a literal dollar-brace) into
+# $STAND_HOME/lima.yaml before `limactl create`. Sizes (cpus, memory, disk) are passed on the limactl command line.
+# No host mounts: nothing from the Mac is visible inside the VM.
+vmType: vz
+nestedVirtualization: true
+arch: aarch64
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+mounts: []
+networks:
+  - vzNAT: true
+containerd:
+  system: false
+  user: false
+# Port forwarding is explicit (AR-4): only the backend forward's port reaches the Mac, on 127.0.0.1. The second rule
+# ignores every other guest port on any guest address, so the VM's registry (5001), the kind API server and anything
+# else listening in the VM never claim a Mac port. Lima applies the first matching rule.
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPort: ${BACKEND_PORT}
+    hostIP: "127.0.0.1"
+    hostPort: ${BACKEND_PORT}
+  - guestIP: "0.0.0.0"
+    guestPortRange: [1, 65535]
+    proto: any
+    ignore: true
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      export DEBIAN_FRONTEND=noninteractive
+      GOV="${GO_VERSION}"
+      KV="${KUBECTL_VERSION}"
+      HV="${HELM_VERSION}"
+      # every download is skipped when the pinned version is already present, so a re-provision on
+      # `limactl start` fetches nothing
+      if ! command -v docker >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+        ok=0
+        for attempt in 1 2 3 4 5 6; do
+          if apt-get -o Acquire::Retries=3 update -qq && apt-get -o Acquire::Retries=3 install -y -qq \
+               docker.io docker-buildx git jq curl make build-essential socat python3; then ok=1; break; fi
+          sleep 15
+        done
+        [ "$ok" = 1 ] || { echo "apt-get install failed after $attempt attempts" >&2; exit 1; }
+      fi
+      # verify <file> <sha256>: refuse a download whose sha256 is not the one its publisher lists
+      verify() {
+        echo "$2  $1" | sha256sum -c - >/dev/null || { echo "checksum mismatch: $1" >&2; rm -f "$1"; exit 1; }
+      }
+      tmp=$(mktemp -d)
+      if ! /usr/local/go/bin/go version 2>/dev/null | grep -q " go$GOV "; then
+        curl -fsSL --retry 5 -o "$tmp/go.tgz" "https://go.dev/dl/go$GOV.linux-arm64.tar.gz"
+        verify "$tmp/go.tgz" "$(curl -fsSL --retry 5 "https://dl.google.com/go/go$GOV.linux-arm64.tar.gz.sha256")"
+        rm -rf /usr/local/go
+        tar -xzf "$tmp/go.tgz" -C /usr/local
+      fi
+      ln -sf /usr/local/go/bin/go /usr/local/bin/go
+      if ! kubectl version --client 2>/dev/null | grep -q "$KV"; then
+        curl -fsSL --retry 5 -o "$tmp/kubectl" "https://dl.k8s.io/release/$KV/bin/linux/arm64/kubectl"
+        verify "$tmp/kubectl" "$(curl -fsSL --retry 5 "https://dl.k8s.io/release/$KV/bin/linux/arm64/kubectl.sha256")"
+        install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
+      fi
+      if ! helm version --short 2>/dev/null | grep -q "^$HV"; then
+        curl -fsSL --retry 5 -o "$tmp/helm.tgz" "https://get.helm.sh/helm-$HV-linux-arm64.tar.gz"
+        verify "$tmp/helm.tgz" "$(curl -fsSL --retry 5 "https://get.helm.sh/helm-$HV-linux-arm64.tar.gz.sha256sum" | cut -d' ' -f1)"
+        tar -xzf "$tmp/helm.tgz" -C "$tmp"
+        install -m 0755 "$tmp/linux-arm64/helm" /usr/local/bin/helm
+      fi
+      rm -rf "$tmp"
+      sysctl -w net.ipv4.neigh.default.gc_thresh1=4096 net.ipv4.neigh.default.gc_thresh2=16384 net.ipv4.neigh.default.gc_thresh3=32768
+      sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=1048576
+      # dockerd: disable the post-quantum TLS key share (GODEBUG=tlsmlkem=0) that some middleboxes drop
+      mkdir -p /etc/systemd/system/docker.service.d
+      want='[Service]
+      Environment=GODEBUG=tlsmlkem=0'
+      if [ "$(cat /etc/systemd/system/docker.service.d/godebug.conf 2>/dev/null)" != "$want" ]; then
+        printf '%s\n' "$want" > /etc/systemd/system/docker.service.d/godebug.conf
+        systemctl daemon-reload
+        systemctl restart docker
+      fi
+      # The docker socket belongs to the VM user, so `docker` works in every `limactl shell` session at once. Joining
+      # the docker group would not: ssh sessions multiplexed over a connection opened before provisioning keep the
+      # groups they started with.
+      mkdir -p /etc/systemd/system/docker.socket.d
+      sock='[Socket]
+      SocketUser={{.User}}'
+      if [ "$(cat /etc/systemd/system/docker.socket.d/override.conf 2>/dev/null)" != "$sock" ]; then
+        printf '%s\n' "$sock" > /etc/systemd/system/docker.socket.d/override.conf
+        systemctl daemon-reload
+        systemctl restart docker.socket docker
+      fi
+      systemctl enable --now docker
+  - mode: user
+    script: |
+      #!/bin/bash
+      set -eux
+      sudo usermod -aG docker,kvm "$USER"

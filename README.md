@@ -115,6 +115,8 @@ docker compose up --build codemie postgres elasticsearch
 
 When codemie runs on the host, set `CODE_EXECUTOR_KUBECONFIG_PATH=./.kube-local/kubeconfig.yaml` so the code executor reaches k3s. With the `app` profile this is wired automatically. LiteLLM is only started by its profile; enable `LLM_PROXY_ENABLED` / `LLM_PROXY_MODE` in `.env` for codemie to use it. The Headroom sidecar is also started only by its profile (`headroom` or `full`): set `HEADROOM_PROXY_TOKEN` in `.env` (the sidecar exits without it), plus `HEADROOM_MODE=sidecar` and the `features:headroom` flag for codemie to use it.
 
+**Full local stand** (UI, backend, sandbox and an agent turn on a Mac, via Lima and kind): see [scripts/local-stand/README.md](scripts/local-stand/README.md). It is separate from the docker-compose setup above.
+
 **API Docs**: http://localhost:8080/docs
 
 CLI analytics (OTel) data is stored in the same PostgreSQL and ingested by the API itself, so the core stack above is all it needs; no extra services or `.env` keys are required.

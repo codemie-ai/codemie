@@ -1,0 +1,630 @@
+#!/usr/bin/env bash
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# codeminion-stand: one-command local stand (UI -> backend -> sandbox -> agent turn). Usage: codeminion-stand <command> [args]
+set -euo pipefail
+
+STAND_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export STAND_ROOT
+
+for _lib in "$STAND_ROOT"/lib/*.sh; do
+  # shellcheck disable=SC1090
+  source "$_lib"
+done
+unset _lib
+
+usage() {
+  cat <<'USAGE'
+usage: codeminion-stand [--print] <command> [options]
+
+commands:
+  doctor    check the host: tools, ports, resources
+  up        bring the stand up (optionally one component: codeminion-stand up <component>)
+  status    show the state of every component
+  logs      show the logs of a component
+  info      print URLs and how to reach the stand
+  down      stop and remove the stand
+
+options:
+  --print      print what up/down would do; change nothing
+  -h, --help   show this help
+USAGE
+}
+
+# _help <name> [args]: success (after printing the command's usage) when the args ask for help.
+_help() {
+  local name=$1
+  shift
+  case "${1:-}" in
+    -h | --help)
+      printf 'usage: codeminion-stand %s [options]\n' "$name"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# stand_defaults: fallbacks for names the entrypoint needs; components/names.env normally sets them.
+stand_defaults() {
+  : "${STAND_NAME:=${STAND_VM:-local-stand}}"
+  : "${BACKEND_NS:=codemie}"
+  : "${BACKEND_SERVICE:=codemie}"
+  : "${BACKEND_SERVICE_PORT:=8080}"
+  : "${BACKEND_PORT:=28080}"
+  : "${UI_PORT:=25173}"
+}
+
+# load_platform: source the platform adapter (verbs platform_*; see design "(b)"). In --print mode
+# (STAND_PRINT=1) every verb only prints what it would do.
+load_platform() {
+  : "${STAND_PLATFORM_FILE:=$STAND_ROOT/platforms/${STAND_PLATFORM:-lima}.sh}"
+  [[ -f "$STAND_PLATFORM_FILE" ]] || die "no platform adapter: $STAND_PLATFORM_FILE"
+  export STAND_PLATFORM_FILE # a host component (bootstrap) sources it for platform_exec / platform_fetch
+  # shellcheck disable=SC1090
+  source "$STAND_PLATFORM_FILE"
+}
+
+# run_doctor: the checks of lib/doctor.sh (stand_doctor) when it is present.
+run_doctor() {
+  if declare -F stand_doctor >/dev/null; then
+    stand_doctor
+  fi
+}
+
+_profile() { printf '%s' "${STAND_PROFILE:-default}"; }
+_component_dir() { printf '%s/%s' "${STAND_COMPONENTS_DIR:-$STAND_ROOT/components}" "$1"; }
+_kind_of() { _component_decl "$1" KIND; }
+
+# _reverse <words...>: the words in reverse order, one per line.
+_reverse() {
+  local out= w
+  for w in "$@"; do out="$w $out"; done
+  # shellcheck disable=SC2086
+  [[ -z "$out" ]] || printf '%s\n' $out
+}
+
+# _select <ordered> <names...>: the ordered components that are named (all when none are), in order. Dies on a
+# name the profile does not enable.
+_select() {
+  local ordered=$1 n c out=
+  shift
+  for n in "$@"; do
+    [[ " $(printf '%s ' $ordered) " == *" $n "* ]] ||
+      die "unknown component '$n': profile '$(_profile)' enables: $(printf '%s ' $ordered)"
+  done
+  for c in $ordered; do
+    if (($# == 0)) || [[ " $* " == *" $c "* ]]; then out="$out $c"; fi
+  done
+  printf '%s\n' "${out# }"
+}
+
+# _component_host_exports <component>: a component whose script needs a value only the host can compute (its
+# checkouts' git state, say) defines host_exports in component.sh. It runs here, on the host, and prints NAME=value
+# lines; each becomes an `export` in the shipped script, after the config exports. A component without the hook
+# adds nothing; a failing hook stops the script from being produced.
+_component_host_exports() {
+  local out line name
+  out=$(
+    # shellcheck disable=SC1090
+    source "${STAND_COMPONENTS_DIR:-$STAND_ROOT/components}/$1/component.sh"
+    declare -F host_exports >/dev/null || exit 0
+    host_exports
+  ) || exit 1
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    name=${line%%=*}
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "$line" == *=* ]] || die "$1: host_exports printed '$line', not NAME=value"
+    printf 'export %s=%q\n' "$name" "${line#*=}"
+  done <<<"$out"
+}
+
+# component_script <component> <snippet>: one self-contained bash script that runs <snippet> (e.g. c_apply)
+# with the component's functions. It holds: the loaded config exported (every layer variable), lib/common.sh and
+# lib/render.sh, COMPONENT_DIR (the synced copy for a cluster component, the checkout for a host one),
+# component.sh, then the snippet. The whole body is one brace group with stdin from /dev/null, so bash reads
+# the script completely before running it and no command of a component ever reads the rest of it.
+component_script() {
+  local c=$1 snippet=$2 v dir
+  dir=$(_component_dir "$c")
+  printf '{\nexec </dev/null\nset -euo pipefail\n'
+  for v in $STAND_CONFIG_VARS; do
+    [[ "$v" == STAND_HOME ]] && continue
+    printf 'export %s=%q\n' "$v" "${!v-}"
+  done
+  _component_host_exports "$c"
+  if [[ "$(_kind_of "$c")" == host ]]; then
+    printf 'export STAND_HOME=%q\nCOMPONENT_DIR=%q\n' "$STAND_HOME" "$dir"
+  else
+    printf 'COMPONENT_DIR="$STAND_STATE_DIR/src/component-%s"\n' "$c"
+  fi
+  cat "$STAND_ROOT/lib/common.sh" "$STAND_ROOT/lib/render.sh"
+  printf '\ncd "$COMPONENT_DIR"\n'
+  cat "$dir/component.sh"
+  printf '\n%s\n}\n' "$snippet"
+}
+
+# _sync_file <component> <VAR>: the host file whose path is in $VAR (a credential file, say) is copied through
+# platform_sync to $STAND_STATE_DIR/src/file-<VAR>/file, mode 600. The content is never read, printed or put on a
+# command line: it travels as a tar stream, from a private temporary directory that is removed afterwards.
+_sync_file() {
+  local c=$1 var=$2 path=${2:+${!2:-}} tmp rc
+  if [[ "$STAND_PRINT" == 1 ]]; then
+    printf '+ platform_sync file %s (%s, content not shown) file-%s\n' "${path:-\$$var}" "$var" "$var"
+    return 0
+  fi
+  [[ -n "$path" ]] || die "$c: $var is not set (the path of a file it needs in the tooling environment)"
+  [[ -f "$path" && -r "$path" ]] || die "$c: $var='$path' is not a readable file"
+  tmp=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/stand-file.XXXXXX") || die "$c: cannot make a temporary directory"
+  rc=0
+  if (umask 077 && cp "$path" "$tmp/file" && chmod 600 "$tmp/file"); then
+    platform_sync "$tmp" "file-$var" || rc=$?
+  else
+    rc=1
+  fi
+  rm -rf "$tmp"
+  ((rc == 0)) || die "$c: copying $var to the tooling environment failed"
+}
+
+# _sync_archive <component> <SRCVAR>:<REFVAR>[:<dir>,...]: the committed tree of ${REFVAR} (empty: HEAD) in the
+# checkout ${SRCVAR} -- `git archive`, never the working tree -- without the listed top-level directories, copied
+# through platform_sync to $STAND_STATE_DIR/src/archive-<SRCVAR>. Extracted into a private temporary directory on the
+# host first (platform_sync takes a directory), which is removed afterwards.
+_sync_archive() {
+  local c=$1 item=$2 svar rvar rest src ref commit tmp rc d spec=()
+  svar=${item%%:*} rest=${item#*:}
+  rvar=${rest%%:*}
+  [[ "$rest" == *:* ]] && rest=${rest#*:} || rest=
+  src=${!svar:-} ref=${!rvar:-}
+  ref=${ref:-HEAD}
+  for d in ${rest//,/ }; do spec+=(":(exclude)$d"); done
+  if [[ "$STAND_PRINT" == 1 ]]; then
+    commit=$(git -C "${src:-.}" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || commit=unresolved
+    printf '+ git -C %s archive %s (%s=%s%s) | platform_sync archive-%s\n' "${src:-\$$svar}" "$commit" "$rvar" "$ref" \
+      "${rest:+, without $rest}" "$svar"
+    return 0
+  fi
+  [[ -n "$src" ]] || die "$c: $svar is not set (the path of the checkout it builds)"
+  commit=$(git -C "$src" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+    die "$c: $rvar='$ref' is not a git ref in $svar=$src"
+  tmp=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/stand-archive.XXXXXX") || die "$c: cannot make a temporary directory"
+  rc=0
+  if git -C "$src" archive --format=tar "$commit" -- . ${spec[@]+"${spec[@]}"} | tar -xf - -C "$tmp"; then
+    platform_sync "$tmp" "archive-$svar" || rc=$?
+  else
+    rc=1
+  fi
+  rm -rf "$tmp"
+  ((rc == 0)) || die "$c: shipping git archive $commit of $svar failed"
+}
+
+# source_dest <VAR> <subdir>: the directory name under src/ a SYNC_SOURCES entry is synced to: source-<VAR> for the
+# whole checkout ("."), source-<VAR>-<subdir with / as -> for a part of it. Two components that sync different parts of
+# one checkout (gateway deploy/substrate, sandbox the whole runtime) must not overwrite each other's copy.
+source_dest() {
+  local sub=${2%/}
+  if [[ -z "$sub" || "$sub" == . ]]; then printf 'source-%s' "$1"; else printf 'source-%s-%s' "$1" "${sub//\//-}"; fi
+}
+
+# component_sync <component>: a cluster component's directory is copied into the tooling environment, and so is each
+# <VAR>:<subdir> of its SYNC_SOURCES (${VAR}/<subdir>, as src/$(source_dest <VAR> <subdir>)), each <SRCVAR>:<REFVAR>[:<dirs>] of its
+# SYNC_ARCHIVES (see _sync_archive) and each file named by a SYNC_FILES variable (src/file-<VAR>/file, see
+# _sync_file). A SYNC_FILES variable may come from the component's host_exports; a name ending in `?` is optional
+# (skipped when the variable is empty).
+component_sync() {
+  local item var sub exports files=()
+  [[ "$(_kind_of "$1")" == host ]] && return 0
+  platform_sync "$(_component_dir "$1")" "component-$1"
+  for item in $(_component_decl "$1" SYNC_ARCHIVES); do
+    _sync_archive "$1" "$item"
+  done
+  read -r -a files <<<"$(_component_decl "$1" SYNC_FILES)" # an array: a `?` must not glob
+  if ((${#files[@]})); then
+    exports=$(_component_host_exports "$1") || exit 1
+    eval "$exports"
+  fi
+  for var in ${files[@]+"${files[@]}"}; do
+    if [[ "$var" == *'?' ]]; then
+      var=${var%'?'}
+      [[ -n "${!var:-}" ]] || continue
+    fi
+    _sync_file "$1" "$var"
+  done
+  for item in $(_component_decl "$1" SYNC_SOURCES); do
+    var=${item%%:*} sub=${item#*:}
+    if [[ "$STAND_PRINT" == 1 && ( -z "${!var:-}" || ! -d "${!var}/$sub" ) ]]; then
+      # printing needs no checkout: say what would be synced
+      printf '+ platform_sync %s/%s %s (%s)\n' "${!var:-\$$var}" "$sub" "$(source_dest "$var" "$sub")" "$var"
+      continue
+    fi
+    [[ -n "${!var:-}" ]] || die "$1: $var is not set (the path of the checkout it syncs)"
+    platform_sync "${!var}/$sub" "$(source_dest "$var" "$sub")"
+  done
+}
+
+# component_run <component> <snippet>: run the snippet with the component's functions: cluster components through
+# platform_exec, host components with the local bash.
+component_run() {
+  if [[ "$(_kind_of "$1")" == host ]]; then
+    component_script "$1" "$2" | bash
+  else
+    component_script "$1" "$2" | platform_exec
+  fi
+}
+
+_wait_ready() {
+  until component_run "$1" c_ready >/dev/null 2>&1; do sleep "${STAND_READY_INTERVAL:-5}"; done
+}
+
+# _is_ready <component> [seconds]: c_ready passes within the bound.
+_is_ready() {
+  bounded "${2:-${STAND_PROBE_TIMEOUT:-60}}" component_run "$1" c_ready >/dev/null 2>&1
+}
+
+# _confirm_destructive <component>: a re-apply of a DESTRUCTIVE_APPLY=1 component deletes live sessions. Asks on a
+# terminal; STAND_YES=1 answers yes. A "no" or a stdin that is not a terminal stops `up` here.
+_confirm_destructive() {
+  local c=$1 answer=
+  [[ "${STAND_YES:-0}" == 1 ]] && return 0
+  if [[ -t 0 ]]; then
+    printf '%s: re-apply deletes live sessions. Re-apply now? [y/N] ' "$c" >&2
+    read -r answer || answer=
+    case "$answer" in y | Y | yes | YES) return 0 ;; esac
+  fi
+  die "$c: not re-applied (re-apply deletes live sessions); re-run with STAND_YES=1 or codeminion-stand up $c"
+}
+
+_forward_backend() {
+  platform_forward "$BACKEND_NS" "$BACKEND_SERVICE" "$BACKEND_SERVICE_PORT" "$BACKEND_PORT"
+}
+
+# _ensure_backend_forward <ordered>: a host component (bootstrap, ui) reaches the backend through
+# 127.0.0.1:BACKEND_PORT, so before one runs the forward of the backend the profile enables is started when that
+# backend is ready (platform_forward leaves a running forward alone). Covers `codeminion-stand up ui` after a restart.
+_ensure_backend_forward() {
+  # shellcheck disable=SC2086
+  [[ " $(printf '%s ' $1) " == *" backend "* ]] || return 0
+  if [[ "$STAND_PRINT" == 1 ]] || _is_ready backend; then _forward_backend; fi
+}
+
+# _up_component <component> <named 0|1>
+_up_component() {
+  local c=$1 named=$2 h timeout observed ready=0 destructive
+  if [[ "$STAND_PRINT" == 1 ]]; then
+    printf 'would apply %s\n' "$c"
+    if ((named)); then
+      component_sync "$c"
+      printf -- '--- apply script of %s ---\n' "$c"
+      component_script "$c" c_apply
+      printf -- '--- end of apply script of %s ---\n' "$c"
+    fi
+    return 0
+  fi
+  h=$(component_hash "$c") || exit 1
+  component_sync "$c"
+  _is_ready "$c" && ready=1
+  if ((ready)) && hash_unchanged "$c" "$h"; then
+    say "$c: ready, unchanged"
+    return 0
+  fi
+  destructive=$(_component_decl "$c" DESTRUCTIVE_APPLY)
+  if [[ "$destructive" == 1 ]] && ((!named)) && { ((ready)) || [[ -n "$(stored_hash "$c")" ]]; }; then
+    _confirm_destructive "$c"
+  fi
+  (
+    # shellcheck disable=SC1090,SC1091
+    source "$(_component_dir "$c")/component.sh"
+    if declare -F host_prepare_apply >/dev/null; then
+      host_prepare_apply
+    fi
+  )
+  say "$c: apply"
+  if ! component_run "$c" c_apply; then
+    fail "$c" apply "c_apply exited non-zero"
+  fi
+  timeout=$(_component_decl "$c" READY_TIMEOUT)
+  timeout=${timeout:-${STAND_READY_TIMEOUT:-900}}
+  if ! bounded "$timeout" _wait_ready "$c"; then
+    observed=$(bounded 30 component_run "$c" c_ready 2>&1 | tail -n 1 || true)
+    fail "$c" ready "c_ready did not pass within ${timeout}s${observed:+; last: $observed}"
+  fi
+  store_hash "$c" "$h"
+  say "$c: ready"
+}
+
+cmd_up() {
+  local names=() a ordered selected c named forwarded=0
+  _help up "$@" && return 0
+  for a in "$@"; do
+    case "$a" in
+      --print) STAND_PRINT=1 ;;
+      *) names+=("$a") ;;
+    esac
+  done
+  load_platform
+  ordered=$(order_components "$(_profile)") || exit 1
+  selected=$(_select "$ordered" ${names[@]+"${names[@]}"}) || exit 1
+  if [[ "$STAND_PRINT" == 1 ]]; then
+    printf 'would run doctor\n'
+  else
+    lock_take
+    if [[ " ${selected//$'\n'/ } " == *" backend "* ]]; then
+      [[ -f "$BACKEND_ENV_FILE" && -r "$BACKEND_ENV_FILE" ]] ||
+        die "backend: set BACKEND_ENV_FILE to a readable backend dotenv file (current path: $BACKEND_ENV_FILE)"
+      command -v python3 >/dev/null || die "backend: python3 is required to import LiteLLM settings"
+    fi
+    run_doctor
+  fi
+  platform_up
+  named=0
+  ((${#names[@]})) && named=1
+  for c in $selected; do
+    if ((!forwarded)) && [[ "$(_kind_of "$c")" == host ]]; then
+      _ensure_backend_forward "$ordered"
+      forwarded=1
+    fi
+    _up_component "$c" "$named"
+    if [[ "$c" == backend ]]; then
+      _forward_backend
+      forwarded=1
+    fi
+  done
+  say "UI: http://127.0.0.1:$UI_PORT"
+  say "login: SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD of $BACKEND_ENV_FILE"
+  warn_dirty_sources
+}
+
+# _stop_host_processes <components...>: kill the recorded process (and what it started) of each host component.
+_stop_host_processes() {
+  local c f pid
+  for c in "$@"; do
+    [[ "$(_kind_of "$c")" == host ]] || continue
+    f="$STAND_HOME/pids/$c.pid"
+    if [[ "$STAND_PRINT" == 1 ]]; then
+      printf 'would stop %s\n' "$c"
+      continue
+    fi
+    [[ -f "$f" ]] || continue
+    pid=$(cat "$f" 2>/dev/null || true)
+    [[ -n "$pid" ]] && _kill_tree "$pid"
+    rm -f "$f"
+  done
+}
+
+cmd_down() {
+  local names=() a ordered selected c
+  _help down "$@" && return 0
+  for a in "$@"; do
+    case "$a" in
+      --print) STAND_PRINT=1 ;;
+      *) names+=("$a") ;;
+    esac
+  done
+  load_platform
+  ordered=$(order_components "$(_profile)") || exit 1
+  selected=$(_select "$ordered" ${names[@]+"${names[@]}"}) || exit 1
+  [[ "$STAND_PRINT" == 1 ]] || lock_take
+  if ((${#names[@]} == 0)); then
+    # shellcheck disable=SC2046
+    _stop_host_processes $(_reverse $ordered)
+    platform_stop_forwards
+    platform_down
+    [[ "$STAND_PRINT" == 1 ]] || rm -rf "$STAND_HOME/hashes"
+    return 0
+  fi
+  # shellcheck disable=SC2046
+  for c in $(_reverse $selected); do
+    if [[ "$STAND_PRINT" == 1 ]]; then
+      printf 'would delete %s\n' "$c"
+      continue
+    fi
+    say "$c: delete"
+    component_sync "$c"
+    component_run "$c" c_delete || fail "$c" delete "c_delete exited non-zero"
+    forget_hash "$c"
+  done
+}
+
+# _age <epoch>: how long ago, in the largest whole unit (s, m, h, d).
+_age() {
+  local d=$(($(date +%s) - $1))
+  if ((d < 60)); then
+    printf '%ss' "$d"
+  elif ((d < 3600)); then
+    printf '%sm' $((d / 60))
+  elif ((d < 86400)); then
+    printf '%sh' $((d / 3600))
+  else
+    printf '%sd' $((d / 86400))
+  fi
+}
+
+# _status_capabilities: the capability records platform_up wrote to $STAND_HOME/capabilities, one line
+# "<name> <result> <unix time> [detail]" each. Never runs a probe.
+_status_capabilities() {
+  local f="$STAND_HOME/capabilities" name result at detail np=0
+  if [[ -f "$f" ]]; then
+    while read -r name result at detail; do
+      [[ -n "$name" ]] || continue
+      [[ "$name" == networkpolicy ]] && np=1
+      if [[ "$at" =~ ^[0-9]+$ ]]; then
+        printf 'capability %s: %s (%s ago)%s\n' "$name" "$result" "$(_age "$at")" "${detail:+; $detail}"
+      else
+        printf 'capability %s: %s\n' "$name" "$result"
+      fi
+    done <"$f"
+  fi
+  ((np)) || printf 'capability networkpolicy: not probed\n'
+}
+
+# _component_state <component> <platform status>: ready | changed | not ready | absent.
+_component_state() {
+  local c=$1 pstat=$2 ready=0 h stored
+  if [[ "$(_kind_of "$c")" == host || "$pstat" == ready ]]; then
+    _is_ready "$c" "${STAND_STATUS_PROBE_TIMEOUT:-120}" && ready=1 # backend's probe runs several kubectl calls in the VM: 30 s was not enough
+  fi
+  stored=$(stored_hash "$c")
+  h=$(component_hash "$c" 2>/dev/null) || h=
+  if ((ready)); then
+    if [[ -n "$stored" && "$stored" == "$h" ]]; then printf 'ready'; else printf 'changed'; fi
+  elif [[ -n "$stored" ]]; then
+    printf 'not ready'
+  else
+    printf 'absent'
+  fi
+}
+
+_status_forwards() {
+  local f port pid out=
+  for f in "$STAND_HOME"/pids/forward-*.pid; do
+    [[ -f "$f" ]] || continue
+    port=${f##*/forward-}
+    port=${port%.pid}
+    pid=$(cat "$f" 2>/dev/null || true)
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      out="$out, 127.0.0.1:$port (pid $pid)"
+    else
+      out="$out, 127.0.0.1:$port (dead)"
+    fi
+  done
+  out=${out#, }
+  printf 'forwards: %s\n' "${out:-none}"
+}
+
+cmd_status() {
+  local pstat ordered c
+  _help status "$@" && return 0
+  load_platform
+  pstat=$(platform_status) || pstat="broken: platform_status failed"
+  printf 'platform: %s\n' "$pstat"
+  _status_capabilities
+  ordered=$(order_components "$(_profile)") || exit 1
+  for c in $ordered; do
+    printf 'component %s: %s\n' "$c" "$(_component_state "$c" "$pstat")"
+  done
+  for c in $(orphaned_components "$(_profile)"); do
+    printf 'component %s: orphaned\n' "$c"
+  done
+  _status_forwards
+}
+
+cmd_logs() {
+  local c=${1:-} follow= ordered f
+  _help logs "$@" && return 0
+  [[ -n "$c" ]] || die "usage: codeminion-stand logs <component> [-f]"
+  [[ "${2:-}" == -f ]] && follow=-f
+  ordered=$(order_components "$(_profile)") || exit 1
+  _select "$ordered" "$c" >/dev/null || exit 1
+  if [[ "$(_kind_of "$c")" == host ]]; then
+    f="$STAND_HOME/logs/$c.log"
+    [[ -f "$f" ]] || die "$c: no log file yet ($f)"
+    if [[ -n "$follow" ]]; then tail -n 200 -f "$f"; else tail -n 200 "$f"; fi
+    return
+  fi
+  load_platform
+  component_sync "$c"
+  # c_logs prints the workloads, one "<namespace> <resource>" per line (e.g. "codemie deploy/codemie")
+  component_run "$c" "$(
+    cat <<SNIPPET
+declare -F c_logs >/dev/null || { echo "$c has no c_logs" >&2; exit 1; }
+follow='$follow'
+while read -r ns res; do
+  [ -n "\$ns" ] || continue
+  if [ -n "\$follow" ]; then
+    kubectl logs -n "\$ns" "\$res" --all-containers --prefix --tail=200 -f </dev/null &
+  else
+    kubectl logs -n "\$ns" "\$res" --all-containers --prefix --tail=200 </dev/null
+  fi
+done < <(c_logs)
+wait
+SNIPPET
+  )"
+}
+
+cmd_info() {
+  local x lower src ref commit
+  if [[ "${1:-}" == --print-config ]]; then
+    print_config
+    return 0
+  fi
+  _help info "$@" && return 0
+  printf 'ui: http://127.0.0.1:%s\n' "$UI_PORT"
+  printf 'backend: http://127.0.0.1:%s\n' "$BACKEND_PORT"
+  printf 'login: SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD of %s\n' "$BACKEND_ENV_FILE"
+  for x in BACKEND RUNTIME UI; do
+    lower=$(printf '%s' "$x" | tr '[:upper:]' '[:lower:]')
+    src="${x}_SRC"
+    src=${!src:-}
+    ref="${x}_REF"
+    ref=${!ref:-}
+    if [[ -z "$src" ]]; then
+      printf 'source %s: not set (%s_SRC)\n' "$lower" "$x"
+      continue
+    fi
+    commit=$(git -C "$src" rev-parse --verify --quiet "${ref:-HEAD}^{commit}" 2>/dev/null) || commit="unresolved"
+    printf 'source %s: %s @ %s = %s\n' "$lower" "$src" "${ref:-HEAD}" "$commit"
+  done
+  warn_dirty_sources
+}
+
+cmd_doctor() {
+  _help doctor "$@" && return 0
+  if declare -F stand_doctor >/dev/null; then
+    stand_doctor "$@"
+  else
+    say "doctor: no checks defined yet"
+  fi
+}
+
+main() {
+  while [[ "${1:-}" == --print ]]; do
+    STAND_PRINT=1
+    shift
+  done
+  local cmd=${1:-}
+  case "$cmd" in
+    "" | -h | --help | help)
+      usage
+      return 0
+      ;;
+  esac
+  shift
+  load_config
+  stand_defaults
+  case "$cmd" in
+    doctor | up | status | logs | info | down) "cmd_$cmd" "$@" ;;
+    # internal entry points of the tests
+    __fail) fail "$@" ;;
+    __run) run "$@" ;;
+    __bounded) bounded "$@" ;;
+    __render) render_manifest "$@" ;;
+    __order) order_components "$@" ;;
+    __orphans) orphaned_components "$@" ;;
+    __provider) resolve_role "$@" ;;
+    __hash) component_hash "$@" ;;
+    __warn_dirty) warn_dirty_sources ;;
+    __store_hash) store_hash "$1" "$(component_hash "$1")" ;;
+    __hash_unchanged) hash_unchanged "$@" ;;
+    __lock_take) lock_take; "$@" ;;
+    __lock_release) lock_release ;;
+    __platform) load_platform; "$@" ;;
+    *)
+      printf 'error: unknown command: %s\n\n' "$cmd" >&2
+      usage >&2
+      return 2
+      ;;
+  esac
+}
+
+main "$@"

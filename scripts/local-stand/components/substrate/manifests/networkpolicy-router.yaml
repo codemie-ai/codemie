@@ -1,0 +1,49 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The atenet-router ingress NetworkPolicy, narrowed (spec AC10). It has the name and namespace of Substrate v1.0.0's
+# own policy (manifests/ate-install/ate-system-networkpolicies.yaml, "atenet-router"), which admits any source on the
+# router's data ports, and replaces it in place: the component applies it server-side with --force-conflicts after the
+# install, and its readiness check compares the live spec with this one, so a Substrate re-apply reads notready.
+#
+# Admitted on the data ports (https, connect-tls) only:
+#   - every pod in namespace ate-system (Substrate's own control plane). In v1.0.0 no ate-system component dials the
+#     router's data ports (the router dials the worker pods, which this ingress policy does not filter); it is admitted
+#     for Substrate's own flows, actor-to-peer traffic included (slice 3b's A3 is the check).
+#   - pods in the backend namespace carrying the ROUTER_CLIENT_LABEL label, which only the backend's pod template sets
+#     (next to its ServiceAccount): a NetworkPolicy cannot select by ServiceAccount.
+# Not admitted: the worker pods of the actor namespace, any other namespace.
+#
+# `kubectl ate proxy` is unaffected: it reaches the router's connect-tls Service port
+# through a client-go port-forward (internal/ateclient/router.go, ServicePortForward), which kubelet serves inside the
+# pod's network namespace, and NetworkPolicy does not filter port-forward traffic (as Substrate's own policy file
+# notes for the router's unadmitted /statusz port).
+#
+# Every defaulted field (policyTypes, protocol) is written out, so the live spec equals this one when unchanged.
+# A template: render_manifest (lib/render.sh) fills in the dollar-brace names; the substrate component applies the result
+# over stdin.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: atenet-router, namespace: ate-system}
+spec:
+  podSelector: {matchLabels: {app: atenet-router}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ate-system}}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${BACKEND_NS}}}
+      podSelector: {matchLabels: {${ROUTER_CLIENT_LABEL}: "true"}}
+    ports:
+    - {protocol: TCP, port: https}
+    - {protocol: TCP, port: connect-tls}

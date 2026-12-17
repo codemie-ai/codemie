@@ -1,0 +1,68 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Throwaway GitLab CE (pinned) for the stand. The component renders the dollar-brace names and applies the result.
+# The omnibus config (with the initial root password) comes from Secret gitlab-omnibus, built by the same component;
+# the pod annotation carries its 8-hex fingerprint, so a new Secret content rolls the pod. Its external_url is the
+# in-cluster Service name with no relative path (GITLAB_PATH is /), so the route needs no rewrite. Data is an
+# emptyDir: users and tokens do not survive a pod restart (the component re-creates them). The namespace is the
+# gateway component's.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gitlab, namespace: ${GITLAB_NS}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: gitlab}}
+  template:
+    metadata:
+      labels: {app: gitlab}
+      annotations: {codeminions.dev/omnibus-secret-sha256: "${SECRET_SHA256}"}
+    spec:
+      containers:
+      - name: gitlab
+        image: ${REGISTRY}/gitlab-ce:${GITLAB_TAG}
+        env:
+        - name: GITLAB_OMNIBUS_CONFIG
+          valueFrom: {secretKeyRef: {name: gitlab-omnibus, key: config}}
+        ports: [{containerPort: 80}]
+        resources: {requests: {cpu: "1", memory: 4Gi}, limits: {memory: 8Gi}}
+        volumeMounts:
+        - {name: data, mountPath: /var/opt/gitlab}
+        - {name: logs, mountPath: /var/log/gitlab}
+        - {name: etc, mountPath: /etc/gitlab}
+        - {name: shm, mountPath: /dev/shm}
+      volumes:
+      - {name: data, emptyDir: {}}
+      - {name: logs, emptyDir: {}}
+      - {name: etc, emptyDir: {}}
+      - {name: shm, emptyDir: {medium: Memory, sizeLimit: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gitlab, namespace: ${GITLAB_NS}}
+spec:
+  selector: {app: gitlab}
+  ports: [{name: http, port: 80, targetPort: 80}]
+---
+# The operator route: the whole GitLab for the operator on its own listener, no route_id and no rewrite. GitLab has no
+# route on A-int: sandboxes reach it through the catch-all /i/ route (the gateway component).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: gitlab, namespace: ${GITLAB_NS}}
+spec:
+  parentRefs: [{name: ${GATEWAY_NAME}, namespace: ${GATEWAY_NS}, sectionName: operator}]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: ${GITLAB_PATH}}}]
+    backendRefs: [{name: gitlab, port: 80}]

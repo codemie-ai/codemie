@@ -1,0 +1,32 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The stand's predefined LiteLLM budgets (mounted at BUDGETS_CONFIG_DIR). Ids of the stand's own: on a shared
+# LiteLLM the backend binds the session owner's customer to the platform budget and creates it when it is missing,
+# so a generic id such as `default` would create or reuse someone else's budget.
+predefined_budgets:
+  - budget_id: codeminions-s1-test-platform
+    name: CodeMinions S1 test platform budget
+    description: Platform budget of the CodeMinions test stand's users.
+    soft_budget: 20.0
+    max_budget: 50.0
+    budget_duration: 30d
+    budget_category: platform
+  - budget_id: codeminions-s1-test-premium
+    name: CodeMinions S1 test premium budget
+    description: Premium-model budget of the CodeMinions test stand's users.
+    soft_budget: 1.0
+    max_budget: 2.0
+    budget_duration: 30d
+    budget_category: premium_models

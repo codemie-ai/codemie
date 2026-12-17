@@ -1,0 +1,170 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The real CodeMie backend (stand only), ported from deploy/stand/backend/backend.yaml of codeminions-runtime. The env
+# set is the old stand's as is, except CODEMINIONS_USER_LIVE_MAX. Rendered by component.sh: BACKEND_IMAGE_REF (the
+# pushed image by digest), CODEMINIONS_USER_LIVE_MAX_VALUE and CONFIG_SHA256 (a hash of the Secrets and the budgets the
+# pod reads, so a changed one rolls the pod) come from there, every other name from names.env and defaults.env.
+# The Secrets are the pki component's (database, superadmin, JWT pair, E5 listener) and the LLM component's
+# (${SECRET_BACKEND_LITELLM}); the ServiceAccount carries the backend's SPIFFE id (${BACKEND_SPIFFE_ID}), which the
+# router allowlist admits.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${BACKEND_NS}
+  labels: {ate.dev/api-access: "true"} # the ate-api-server NetworkPolicy admits only labelled namespaces
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ${BACKEND_SA}, namespace: ${BACKEND_NS}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ${BACKEND_SA}, namespace: ${BACKEND_NS}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate} # one owner of the channel leases at a time on the stand
+  selector: {matchLabels: {app: ${BACKEND_SA}}}
+  template:
+    # ROUTER_CLIENT_LABEL is what the router NetworkPolicy (deploy/substrate/networkpolicy-router.yaml) admits.
+    metadata:
+      labels: {app: ${BACKEND_SA}, ${ROUTER_CLIENT_LABEL}: "true"}
+      annotations: {codemie.dev/config-sha256: "${CONFIG_SHA256}"}
+    spec:
+      serviceAccountName: ${BACKEND_SA}
+      enableServiceLinks: false # Service postgres would inject POSTGRES_PORT=tcp://..., which the backend's config reads
+      terminationGracePeriodSeconds: 40 # above CODEMINIONS_SHUTDOWN_DRAIN_S
+      containers:
+      - name: backend
+        image: ${BACKEND_IMAGE_REF}
+        command: [uvicorn, codemie.rest_api.main:app, --host=0.0.0.0, --port=8080]
+        # the rest of the backend dotenv file; the entries of env below win over it
+        envFrom:
+        - secretRef: {name: ${SECRET_BACKEND_ENV}, optional: true}
+        env:
+        - {name: ENV, value: dev}
+        - {name: WORKERS, value: "1"}
+        - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_DB}, key: password}}}
+        - {name: PASSWORD_MIN_LENGTH, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_ADMIN}, key: min_length}}}
+        - {name: POSTGRES_HOST, value: postgres.${BACKEND_NS}.svc}
+        - {name: POSTGRES_PORT, value: "5432"}
+        - {name: POSTGRES_DB, value: codemie}
+        - {name: POSTGRES_USER, value: codemie}
+        - {name: RETRIEVAL_BACKEND, value: none}
+        - {name: IDP_PROVIDER, value: local}
+        # every up and status probe logs the superadmin in from 127.0.0.1 (the forward), and so does the UI; the
+        # default 5/15minutes answers 429 after a few runs
+        - {name: RATE_LIMIT_LOGIN, value: 1000/minute}
+        - {name: SUPERADMIN_EMAIL, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_ADMIN}, key: email}}}
+        - {name: SUPERADMIN_PASSWORD, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_ADMIN}, key: password}}}
+        - {name: JWT_PRIVATE_KEY_PATH, value: /run/backend-jwt/private.pem}
+        - {name: JWT_PUBLIC_KEY_PATH, value: /run/backend-jwt/public.pem}
+        - {name: FEATURE_CODEMINIONS, value: "true"}
+        # S1's per-user cap of live sessions (default 3): the pool's workers minus one (at least 1), computed by
+        # component.sh from STAND_WORKERS
+        - {name: CODEMINIONS_USER_LIVE_MAX, value: "${CODEMINIONS_USER_LIVE_MAX_VALUE}"}
+        # one database per stand: orphaned sandboxes and snapshots are deleted, or they fill the snapshot store's disk
+        - {name: CODEMINIONS_ORPHAN_DELETE, value: "true"}
+        # the stand keeps a stopped session's snapshots 1 day (product default 7): acceptance runs would fill its disk
+        - {name: CODEMINIONS_RETENTION_S, value: "86400"}
+        # S1 idle sleep, short on the stand: A8 waits for a session to fall asleep (default 900 s, reconcile 60 s)
+        - {name: CODEMINIONS_IDLE_S, value: "${BACKEND_IDLE_S}"}
+        - {name: CODEMINIONS_RECONCILE_INTERVAL_S, value: "${BACKEND_RECONCILE_S}"}
+        - {name: CODEMINIONS_SANDBOX_PROVIDER, value: substrate}
+        - {name: CODEMINIONS_SUBSTRATE_ENDPOINT, value: "api.ate-system.svc:443"}
+        - {name: CODEMINIONS_SUBSTRATE_ATESPACE, value: ${ATESPACE}}
+        - {name: CODEMINIONS_SUBSTRATE_TEMPLATE, value: ${TEMPLATE_NAME}}
+        - {name: CODEMINIONS_SUBSTRATE_CA_PATH, value: /run/servicedns/ca.crt}
+        - {name: CODEMINIONS_SUBSTRATE_BUNDLE_PATH, value: /run/podidentity/credential-bundle.pem}
+        - {name: CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME, value: api.ate-system.svc}
+        - {name: CODEMINIONS_SUBSTRATE_VERSION, value: ${BACKEND_SUBSTRATE_DECLARED}}
+        - {name: CODEMINIONS_ROUTER_BASE_URL, value: "https://atenet-router.ate-system.svc:443"}
+        - {name: CODEMINIONS_ROUTER_CA_PATH, value: /run/servicedns/ca.crt}
+        - {name: CODEMINIONS_ROUTER_BUNDLE_PATH, value: /run/podidentity/credential-bundle.pem}
+        - {name: CODEMINIONS_ROUTER_TLS_SERVER_NAME, value: atenet-router.ate-system.svc}
+        - {name: CODEMINIONS_GATEWAY_BASE_URL, value: "http://${GW_HOST}:${AINT_PORT}"}
+        - {name: CODEMINIONS_LLM_BASE_URL, value: "http://${GW_HOST}:${ALLM_PORT}/llm"}
+        - {name: CODEMINIONS_ALLOW_HTTP_EGRESS, value: "true"}
+        # The internal LLM listener forwards requests to the configured LiteLLM endpoint.
+        - {name: LLM_PROXY_ENABLED, value: "true"}
+        - {name: LLM_PROXY_BUDGET_CHECK_ENABLED, value: "false"}
+        - {name: LLM_PROXY_BUDGET_RECONCILIATION_ENABLED, value: "false"}
+        - {name: LITELLM_BUDGET_RESET_RECONCILIATION_ENABLED, value: "false"}
+        - {name: LITELLM_SPEND_UPLOADER_ENABLED, value: "false"}
+        - {name: LLM_PROXY_MODE, value: "lite_llm"}
+        - {name: BUDGETS_CONFIG_DIR, value: /run/budgets}
+        - {name: LITE_LLM_URL, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_LITELLM}, key: url}}}
+        - {name: LITE_LLM_APP_KEY, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_LITELLM}, key: app_key}}}
+        - {name: LITE_LLM_PROXY_APP_KEY, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_LITELLM}, key: proxy_app_key}}}
+        # the backend starts its LiteLLM service only with a master key; it reads the model list with it
+        - {name: LITE_LLM_MASTER_KEY, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_LITELLM}, key: master_key}}}
+        - {name: LITE_LLM_TAGS_HEADER_VALUE, valueFrom: {secretKeyRef: {name: ${SECRET_BACKEND_LITELLM}, key: tags}}}
+        - {name: INTEGRATION_GATEWAY_LISTENER_HOST, value: 0.0.0.0}
+        - {name: INTEGRATION_GATEWAY_LISTENER_PORT, value: "${BACKEND_E5_PORT}"}
+        - {name: INTEGRATION_GATEWAY_TLS_BUNDLE_PATH, value: /run/e5-listener/bundle.pem}
+        - {name: INTEGRATION_GATEWAY_CLIENT_CA_PATH, value: /run/e5-listener/client-ca.crt}
+        - name: INTEGRATION_GATEWAY_CALLER_ISSUERS
+          value: '[{"kind":"sandbox","issuer":"https://${ATE_IDP_HOST}","jwks_uri":"https://${ATE_IDP_HOST}/openid/v1/jwks"}]'
+        # the ate-idp JWKS is served under the servicedns CA: certifi's roots plus that CA (made by an init container)
+        - {name: SSL_CERT_FILE, value: /run/trust/ca-bundle.pem}
+        - {name: REQUESTS_CA_BUNDLE, value: /run/trust/ca-bundle.pem}
+        ports:
+        - {name: http, containerPort: 8080}
+        - {name: e5, containerPort: ${BACKEND_E5_PORT}}
+        readinessProbe:
+          tcpSocket: {port: 8080}
+          periodSeconds: 5
+          failureThreshold: 60
+        resources:
+          requests: {cpu: 200m, memory: 1Gi}
+          limits: {memory: 4Gi}
+        volumeMounts:
+        - {name: podidentity, mountPath: /run/podidentity, readOnly: true}
+        - {name: servicedns, mountPath: /run/servicedns, readOnly: true}
+        - {name: backend-jwt, mountPath: /run/backend-jwt, readOnly: true}
+        - {name: e5-listener, mountPath: /run/e5-listener, readOnly: true}
+        - {name: trust, mountPath: /run/trust, readOnly: true}
+        - {name: budgets, mountPath: /run/budgets, readOnly: true}
+      initContainers:
+      - name: trust
+        image: ${BACKEND_IMAGE_REF}
+        command: [sh, -c, 'cat "$(python -c "import certifi; print(certifi.where())")" /run/servicedns/ca.crt > /run/trust/ca-bundle.pem']
+        volumeMounts:
+        - {name: servicedns, mountPath: /run/servicedns, readOnly: true}
+        - {name: trust, mountPath: /run/trust}
+      volumes:
+      - name: podidentity
+        projected:
+          sources:
+          - podCertificate: {signerName: podidentity.podcert.ate.dev/identity, keyType: ECDSAP256, credentialBundlePath: credential-bundle.pem}
+      - name: servicedns
+        projected:
+          sources:
+          - clusterTrustBundle: {signerName: servicedns.podcert.ate.dev/identity, labelSelector: {matchLabels: {podcert.ate.dev/canarying: live}}, path: ca.crt}
+      - {name: backend-jwt, secret: {secretName: ${SECRET_BACKEND_JWT}, defaultMode: 0440}}
+      - {name: e5-listener, secret: {secretName: ${SECRET_BACKEND_E5_LISTENER}, defaultMode: 0440}}
+      - {name: trust, emptyDir: {}}
+      - {name: budgets, configMap: {name: ${BACKEND_BUDGETS_CONFIGMAP}}}
+      securityContext: {fsGroup: 1001}
+---
+# One Service for both listeners: http is what the stand forwards to the host (BACKEND_SERVICE:BACKEND_SERVICE_PORT),
+# e5 is the internal listener the gateway dials (${E5_HOST}).
+apiVersion: v1
+kind: Service
+metadata: {name: ${BACKEND_SERVICE}, namespace: ${BACKEND_NS}}
+spec:
+  selector: {app: ${BACKEND_SA}}
+  ports:
+  - {name: http, port: ${BACKEND_SERVICE_PORT}, targetPort: http}
+  - {name: e5, port: ${BACKEND_E5_PORT}, targetPort: ${BACKEND_E5_PORT}}

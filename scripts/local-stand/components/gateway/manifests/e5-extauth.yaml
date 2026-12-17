@@ -1,0 +1,74 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+# E5 on A-int: HTTP extAuth to the backend's internal listener at phase PreRouting on listener a-int, so routing sees
+# the headers E5's allow sets. It joins a-int-jwt (route-policies.yaml) at PreRouting; agentgateway runs jwt before
+# extAuth there, so the caller token E5 gets (jwt.rawToken) is one the gateway verified.
+# Secret ${SECRET_E5_GATEWAY_CLIENT} (tls.crt, tls.key: the gateway's client certificate; ca.crt: the CA of the
+# listener's server certificate) is made by the pki component in the gateway namespace and in the LLM namespace.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: codemie-e5, namespace: ${GATEWAY_NS}}
+spec:
+  static: {host: ${E5_HOST}, port: ${BACKEND_E5_PORT}}
+  policies:
+    http: {requestTimeout: 5s} # the 2 s default is too short for an OAuth refresh
+    tls:
+      caCertificateRefs: [{kind: Secret, name: ${SECRET_E5_GATEWAY_CLIENT}, key: ca.crt}]
+      mtlsCertificateRef: [{kind: Secret, name: ${SECRET_E5_GATEWAY_CLIENT}}]
+      sni: ${E5_HOST}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: a-int-e5, namespace: ${GATEWAY_NS}}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: ${GATEWAY_NAME}, sectionName: a-int}
+  traffic:
+    phase: PreRouting
+    extAuth:
+      backendRef: {group: agentgateway.dev, kind: AgentgatewayBackend, name: codemie-e5}
+      failureMode: FailClosed
+      forwardBody: {maxSize: 8192}
+      http:
+        path: '"/v1/integration-gateway/authz"'
+        addRequestHeaders:
+          x-codemie-caller-token: jwt.rawToken.unredacted()
+          x-codemie-route: '"i"'
+          x-codemie-orig-path: request.pathAndQuery
+          x-codemie-orig-method: request.method
+        allowedRequestHeaders:
+        - x-request-id
+        - traceparent
+        - content-type
+        - x-http-method-override
+        - x-http-method
+        - x-method-override
+        - x-tool-call-id
+        allowedResponseHeaders: [authorization, x-codemie-upstream, x-codemie-tls, x-codemie-path]
+---
+# The A-llm route's upstream: the backend's internal listener, under the same mTLS client certificate (a copy of the
+# Secret in the LLM namespace). The route llm (route-policies.yaml) points here and rewrites /llm/ to
+# /v1/integration-gateway/llm/; the route keeps its JWT policy (llm-jwt, token preserved for the backend).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: codemie-llm, namespace: ${LLM_ROUTE_NS}}
+spec:
+  static: {host: ${E5_HOST}, port: ${BACKEND_E5_PORT}}
+  policies:
+    tls:
+      caCertificateRefs: [{kind: Secret, name: ${SECRET_E5_GATEWAY_CLIENT}, key: ca.crt}]
+      mtlsCertificateRef: [{kind: Secret, name: ${SECRET_E5_GATEWAY_CLIENT}}]
+      sni: ${E5_HOST}

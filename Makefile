@@ -145,5 +145,9 @@ multipod-up:
 multipod-down:
 	docker compose -f docker-compose.multipod.yml -p codemie-mp down
 
+# Local stand (Lima + kind): make codeminion-stand ARGS=up | doctor | status | down. See scripts/local-stand/README.md
+codeminion-stand:
+	@scripts/local-stand/codeminion-stand $(ARGS)
+
 test-harness:
 	uvx codemie-test-harness --sanity-api

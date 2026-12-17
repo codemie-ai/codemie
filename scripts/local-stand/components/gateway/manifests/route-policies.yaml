@@ -1,0 +1,128 @@
+# Copyright 2026 EPAM Systems, Inc. ("EPAM")
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+# The gateway's configuration (agentgateway CRDs). Both listeners verify the ate-idp actor JWT (mode Strict: a
+# request without a valid token is refused):
+#   - A-int (listener a-int, every route on it): audience ${AINT_AUDIENCE}, the token removed before the upstream
+#     (preserveToken false). The policy targets the listener at phase PreRouting, so it runs before route selection;
+#     E5's extAuth (e5-extauth.yaml) joins it at PreRouting and runs after it.
+#   - A-llm (route llm): audience ${ALLM_AUDIENCE}, the token kept in its header for the upstream (preserveToken true).
+#     The route goes to the backend's LLM route on its internal listener (AgentgatewayBackend codemie-llm in
+#     e5-extauth.yaml): the backend resolves the caller (a revoked session gets 401) and calls its LLM upstream.
+# The JWKS is fetched from the ate-idp over TLS through an AgentgatewayBackend in each policy namespace, on the CA
+# ConfigMap ${CA_CONFIGMAP} the component copies from the live ClusterTrustBundle (policy references are local).
+# The A-int catch-all route /i/<host>[:port]/<path> and its backends are written by the component itself (the match
+# list is one exact x-codemie-upstream match per allowed upstream); this file holds the rest.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: ate-idp-jwks, namespace: ${GATEWAY_NS}}
+spec:
+  static: {host: ${ATE_IDP_HOST}, port: 443}
+  policies:
+    tls:
+      caCertificateRefs: [{name: ${CA_CONFIGMAP}}]
+      sni: ${ATE_IDP_HOST}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: a-int-jwt, namespace: ${GATEWAY_NS}}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: ${GATEWAY_NAME}, sectionName: a-int}
+  traffic:
+    phase: PreRouting
+    jwtAuthentication:
+      mode: Strict
+      preserveToken: false
+      providers:
+      - issuer: https://${ATE_IDP_HOST}
+        audiences: [${AINT_AUDIENCE}]
+        jwks:
+          remote:
+            backendRef: {group: agentgateway.dev, kind: AgentgatewayBackend, name: ate-idp-jwks}
+            jwksPath: /openid/v1/jwks
+---
+# The two dynamic backends of the catch-all: the target is the request's :authority when the backend is called.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: integration-plain, namespace: ${GITLAB_NS}}
+spec:
+  dynamicForwardProxy: {}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: integration-tls, namespace: ${GITLAB_NS}}
+spec:
+  dynamicForwardProxy: {}
+  policies:
+    tls: {} # system roots; SNI and the verified name are the x-codemie-upstream host
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: integration-upstream, namespace: ${GITLAB_NS}}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: integration}
+  traffic:
+    transformation:
+      request:
+        set:
+        - {name: ":authority", value: 'request.headers["x-codemie-upstream"]'}
+        - {name: ":scheme", value: 'request.headers["x-codemie-tls"] == "true" ? "https" : "http"'}
+        - {name: ":path", value: 'request.headers["x-codemie-path"]'}
+        # The caller's own credential headers go too. Never Authorization here: route policies run after extAuth, so
+        # it would drop the credential the answer injects; the caller's Authorization is already removed by the JWT
+        # policy (preserveToken false), which runs before extAuth.
+        remove: [x-codemie-upstream, x-codemie-tls, x-codemie-path, x-tool-call-id, private-token, job-token, cookie,
+                 proxy-authorization]
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata: {name: ate-idp-jwks, namespace: ${LLM_ROUTE_NS}}
+spec:
+  static: {host: ${ATE_IDP_HOST}, port: 443}
+  policies:
+    tls:
+      caCertificateRefs: [{name: ${CA_CONFIGMAP}}]
+      sni: ${ATE_IDP_HOST}
+---
+# The A-llm route: /llm/ on listener a-llm (which admits routes from this namespace) to the backend's LLM route.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: llm, namespace: ${LLM_ROUTE_NS}}
+spec:
+  parentRefs: [{name: ${GATEWAY_NAME}, namespace: ${GATEWAY_NS}, sectionName: a-llm}]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /llm/}}]
+    filters: [{type: URLRewrite, urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /v1/integration-gateway/llm/}}}]
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: codemie-llm}]
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: llm-jwt, namespace: ${LLM_ROUTE_NS}}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: llm}
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      preserveToken: true
+      providers:
+      - issuer: https://${ATE_IDP_HOST}
+        audiences: [${ALLM_AUDIENCE}]
+        jwks:
+          remote:
+            backendRef: {group: agentgateway.dev, kind: AgentgatewayBackend, name: ate-idp-jwks}
+            jwksPath: /openid/v1/jwks
