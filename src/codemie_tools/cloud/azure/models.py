@@ -25,15 +25,19 @@ class AzureConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.AZURE, exclude=True, frozen=True)
 
     subscription_id: str = RequiredField(
-        description="Azure Subscription ID", json_schema_extra={"placeholder": "12345678-1234-1234-1234-123456789012"}
+        title="Subscription ID",
+        description="Azure Subscription ID",
+        json_schema_extra={"placeholder": "12345678-1234-1234-1234-123456789012"},
     )
 
     tenant_id: str = RequiredField(
+        title="Tenant ID",
         description="Azure Tenant ID (Directory ID)",
         json_schema_extra={"placeholder": "12345678-1234-1234-1234-123456789012"},
     )
 
     client_id: str = RequiredField(
+        title="Client ID",
         description="Azure Client ID (Application ID)",
         json_schema_extra={
             "placeholder": "12345678-1234-1234-1234-123456789012",
@@ -42,6 +46,7 @@ class AzureConfig(CodeMieToolConfig):
     )
 
     client_secret: str = RequiredField(
+        title="Client secret",
         description="Azure Client Secret",
         json_schema_extra={
             "placeholder": "your_client_secret",

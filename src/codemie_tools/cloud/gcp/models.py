@@ -25,6 +25,7 @@ class GCPConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.GCP, exclude=True, frozen=True)
 
     service_account_key: str = RequiredField(
+        title="Service account key",
         description="GCP Service Account Key in JSON format",
         json_schema_extra={
             "placeholder": '{"type": "service_account", "project_id": "...", "private_key_id": "...", ...}',

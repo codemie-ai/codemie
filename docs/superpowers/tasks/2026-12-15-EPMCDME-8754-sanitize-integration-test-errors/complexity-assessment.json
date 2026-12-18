@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Replace raw Pydantic validation error output and unsanitised exception text in the integration settings test step (user_settings.py / settings_tester.py, backend only) with user-friendly, credential-safe messages for 15 integration handlers.",
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the REST test endpoint (user_settings.py catch block), the SettingsTester dispatcher with 15 handler branches (settings_tester.py), and the shared humanize_error formatter in src/codemie_tools/base/utils.py used by 34 healthcheck callers. Shared utility touch bumps scope from L to XL." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are defined, but open design decisions remain: whether to extend humanize_error or add a separate helper (humanize_error does not cover the constructor path), the source of field labels (no label map exists; 14 config classes), and whether server-side logging of the original exception is added. Scored L for design gaps." },
+    { "dimension": "technical_risk", "reason": "Credential-safety requirement: constructor input is the full decrypted credential dict, so pydantic input_value can leak secrets. Security red flag bumps L to XL. Acceptance criteria enumerate 15 handlers and valid/invalid cases, and no parametrized constructor-ValidationError test template exists (only the MS Exchange sanitisation test at test_settings_tester.py:686-697), so the edge-case bump applies, capped at XXL." },
+    { "dimension": "file_change_estimate", "reason": "Likely modifications to user_settings.py, settings_tester.py, base/utils.py, and per-handler or per-config label handling across src/codemie_tools models, plus new tests in tests/codemie/service/settings, tests/codemie/rest_api/routers, and tests/codemie_tools. Estimated 8-10 modified and 2-4 new across 3+ directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: security-sensitive requirement (credential-safe error output, decrypted secrets in constructor input)",
+    "Technical Risk bumped from XL to XXL: enumerated edge cases across 15 handlers with no existing parametrized constructor-ValidationError test template",
+    "Component Scope bumped from L to XL: touches shared utility humanize_error (34 callers) if extended"
+  ],
+  "split_recommendation": null
+}

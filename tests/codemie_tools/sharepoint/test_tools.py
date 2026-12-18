@@ -49,9 +49,9 @@ class TestValidateConfig:
             tool._validate_config()
 
         message = str(e.value)
-        assert "tenant id" in message
-        assert "client id" in message
-        assert "client secret" in message
+        assert "Tenant ID" in message
+        assert "Client ID" in message
+        assert "Client secret" in message
 
     @pytest.mark.parametrize("auth_type", ["oauth", "oauth_codemie", "oauth_custom"])
     def test_delegated_config_without_tokens_asks_user_to_sign_in(self, auth_type):

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 5,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Router user_settings.py, SettingsTester (settings_tester.py) and the new shared settings_validation.py helper module touched. Scored L (bumped from M) because settings_validation.py is shared by every integration test handler (about 17 _test_* methods), which is the core-shared-utility red flag." },
+    { "dimension": "technical_risk", "reason": "Credential-safety work on the test path: validation and unexpected-error messages must not echo admin values, and server logs carry type and frame names only. Scored L (bumped from M) for the security-sensitive red flag. The sanitization floor of L also applies and is met. The parametrized HANDLER_CASES table and error-path assertions in the new tests cover the edge cases, so no extra bump is taken." },
+    { "dimension": "file_change_estimate", "reason": "5 files changed per diffstat (3 modified, 2 new per path heuristic: settings_validation.py and test_settings_tester_validation.py), across api/router, service/settings and tests directories." },
+    { "dimension": "affected_layers", "reason": "API (router error mapping and logging) and Service (tester, validation helper) layers. Calls into existing codemie_tools healthchecks are not new. No schema change, no migration, no new external integration." },
+    { "dimension": "dependencies", "reason": "No dependency manifest in changed_files. Only existing codemie_tools config classes and the existing build_config helper are imported." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: touches core shared utility settings_validation.py used by all integration test handlers",
+    "Technical Risk bumped from M to L: security-sensitive error and log redaction on the credential test path"
+  ],
+  "split_recommendation": null
+}

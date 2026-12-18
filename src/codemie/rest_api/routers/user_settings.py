@@ -13,23 +13,26 @@
 # limitations under the License.
 
 import json
+import traceback
 from contextlib import nullcontext
 from typing import List, Optional
 from fastapi import APIRouter, status, Request, Depends
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from codemie.clients.postgres import transactional_session
 from codemie.configs.customer_config import customer_config
 from codemie.core.ability import Ability, Action
+from codemie.configs import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import BaseResponse
 from codemie.rest_api.routers.utils import raise_access_denied, raise_forbidden
 from codemie.rest_api.security.authentication import project_access_check
 from codemie.service.aws_bedrock.bedrock_orchestration_service import BedrockOrchestratorService
 from codemie.service.settings.settings import SettingsService
-from codemie.service.settings.settings_tester import SettingsTester
 from codemie.service.settings.settings_index_service import SettingsIndexService
+from codemie.service.settings.settings_tester import SettingsTester
 from codemie.service.settings.settings_transfer_service import SettingsTransferService
 from codemie.rest_api.security.authentication import authenticate, User
 from codemie.rest_api.models.settings import (
@@ -42,6 +45,7 @@ from codemie.rest_api.models.settings import (
 )
 from codemie.rest_api.models.settings_transfer import TransferMode
 from codemie_tools.base.models import CredentialTypes
+from codemie_tools.base.utils import humanize_error, sanitize_string
 from codemie.service.settings.settings_request_validator import (
     validate_git_request,
     validate_litellm_request,
@@ -54,6 +58,13 @@ router = APIRouter(
     tags=["User Settings"],
     prefix="/v1",
     dependencies=[],
+)
+
+# Test-path details carry no internal text: validation names fields, anything else gets this fixed sentence.
+TEST_CANNOT_TEST_MESSAGE = "Cannot test specified setting"
+TEST_VALIDATION_HELP = "Fill in the fields named above, then test again. If the problem persists, contact support."
+TEST_UNEXPECTED_DETAILS = (
+    "An unexpected error occurred while testing this integration. Try again; if the problem persists, contact support."
 )
 
 INVALID_SETTING_DATA_MSG = (
@@ -334,7 +345,7 @@ def test_setting(request: TestSettingRequest, user: User = Depends(authenticate)
         if request.credential_type != setting.credential_type:
             raise ExtendedHTTPException(
                 code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                message="Cannot test specified setting",
+                message=TEST_CANNOT_TEST_MESSAGE,
                 details="The requested credential type does not match the stored setting's credential type.",
                 help=INVALID_SETTING_DATA_MSG,
             )
@@ -343,12 +354,29 @@ def test_setting(request: TestSettingRequest, user: User = Depends(authenticate)
         success, message = SettingsTester(request).test()
     except ExtendedHTTPException:
         raise
-    except Exception as e:
+    except ValidationError as e:
+        # Log field names and error types only: str(e) and the error "input" carry the admin's values.
+        errors = [(".".join(str(part) for part in err["loc"]), err["type"]) for err in e.errors()]
+        logger.warning(f"Integration test rejected settings: config={e.title} errors={errors}")
         raise ExtendedHTTPException(
             code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            message="Cannot test specified setting",
-            details=f"An error occurred while trying to test the setting: {str(e)}",
-            help=INVALID_SETTING_DATA_MSG,
+            message=TEST_CANNOT_TEST_MESSAGE,
+            details=humanize_error(e),
+            help=TEST_VALIDATION_HELP,
+        ) from None
+    except Exception as e:
+        # Exception type, message (sanitized: tool-raised text can carry credentials) and frame locations go to the
+        # server log only; the client gets the fixed TEST_UNEXPECTED_DETAILS sentence.
+        frames = [f"{frame.filename}:{frame.lineno}:{frame.name}" for frame in traceback.extract_tb(e.__traceback__)]
+        logger.error(
+            f"Integration test failed unexpectedly: setting_type={request.credential_type} "
+            f"exception_type={type(e).__name__} error={sanitize_string(str(e))!r} frames={frames}"
+        )
+        raise ExtendedHTTPException(
+            code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            message=TEST_CANNOT_TEST_MESSAGE,
+            details=TEST_UNEXPECTED_DETAILS,
+            help="",
         ) from e
 
     if not success:

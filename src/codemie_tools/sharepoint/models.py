@@ -37,6 +37,7 @@ class SharePointConfig(CodeMieToolConfig, FileConfigMixin):
 
     credential_type: CredentialTypes = Field(default=CredentialTypes.SHAREPOINT, exclude=True, frozen=True)
     url: str = RequiredField(
+        title="URL",
         default=get_tool_default(TOOL_NAME, "url") or "",
         description="SharePoint tenant root URL",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "url_placeholder") or ""},
@@ -57,14 +58,17 @@ class SharePointConfig(CodeMieToolConfig, FileConfigMixin):
 
     # App ('app') credentials.
     tenant_id: str = RequiredField(
+        title="Tenant ID",
         description="Azure AD tenant ID",
         json_schema_extra={"placeholder": "12345678-1234-1234-1234-123456789012"},
     )
     client_id: str = RequiredField(
+        title="Client ID",
         description="Azure AD application (client) ID",
         json_schema_extra={"placeholder": "12345678-1234-1234-1234-123456789012"},
     )
     client_secret: str = RequiredField(
+        title="Client secret",
         description="Azure AD application client secret",
         json_schema_extra={"placeholder": "client secret", "sensitive": True},
     )

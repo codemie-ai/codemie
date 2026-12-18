@@ -36,7 +36,7 @@ from codemie_tools.base.execution_timing import (
 )
 from codemie_tools.base.models import ToolOutputFormat
 from codemie_tools.base.script_result import JsonValue, ScriptResult, ScriptResultSource
-from codemie_tools.base.utils import get_encoding, sanitize_string, humanize_error
+from codemie_tools.base.utils import get_encoding, sanitize_string, healthcheck_error_message
 
 
 def _to_json_safe(value: object) -> JsonValue:
@@ -258,9 +258,10 @@ class CodeMieTool(BaseTool):
 
     def healthcheck(self):
         try:
+            self._validate_config()
             self._healthcheck()
         except Exception as e:
-            return False, humanize_error(e)
+            return False, healthcheck_error_message(e)
         return True, ""
 
     def _healthcheck(self):

@@ -32,12 +32,14 @@ class KubernetesConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.KUBERNETES, exclude=True, frozen=True)
 
     url: str = RequiredField(
+        title="URL",
         default=get_tool_default(TOOL_NAME, "url") or "",
         description="Kubernetes API Server URL",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "url_placeholder") or ""},
     )
 
     token: str = RequiredField(
+        title="Token",
         description="Kubernetes Bearer Token for authentication",
         json_schema_extra={
             "placeholder": "your_bearer_token",

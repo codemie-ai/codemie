@@ -190,17 +190,60 @@ def humanize_error(error: Exception) -> str:
         return str(error)
 
     try:
-        return ", ".join(
-            [f"{_format_pydantic_validation_loc(item['loc'])}: {item['msg'].lower()}" for item in error.errors()]
-        ).capitalize()
+        return ", ".join(_format_pydantic_validation_item(item) for item in error.errors()).capitalize()
     except Exception:
         logger.error("Error formatting Pydantic ValidationError", exc_info=True)
         return str(error)
 
 
+def _format_pydantic_validation_item(item) -> str:
+    """One error as "<loc>: <msg>"; a model-level error has no location, so it is just "<msg>"."""
+    message = item['msg'].lower()
+    loc = _format_pydantic_validation_loc(item['loc'])
+    return f"{loc}: {message}" if loc else message
+
+
 def _format_pydantic_validation_loc(items):
     """Humanize the location field of a Pydantic validation error"""
     return ".".join(str(loc) for loc in items)
+
+
+HEALTHCHECK_ERROR_MAX_CHARS = 300
+
+# user:password@ inside a connection string (postgresql://user:pass@host/db)
+_URL_USERINFO_PATTERN = re.compile(r'(\b[a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@', re.IGNORECASE)
+# the standard PostgreSQL phrase; sanitize_string would read "authentication" as a password value
+_AUTH_FAILED_PHRASE_PATTERN = re.compile(r'\bpassword authentication failed\b', re.IGNORECASE)
+_AUTH_FAILED_PLACEHOLDER = "\x00AUTH_FAILED\x00"
+# secret-named keys in key/value or JSON-shaped text, e.g. "token": "abc" or secret=abc
+_SECRET_KEY_VALUE_PATTERN = re.compile(
+    r'(["\']?\b(?:password|passwd|pwd|secret|client[_-]?secret|token|api[_-]?key|authorization)\b["\']?\s*[:=]\s*)'
+    r'(["\']?)[^"\'\s,;}&]+',
+    re.IGNORECASE,
+)
+
+
+def healthcheck_error_message(error: Exception) -> str:
+    """
+    Message returned to the admin when a healthcheck fails.
+
+    Pydantic validation errors are humanized, since they name fields only. Any other error is raw text
+    (driver messages, HTTP response bodies, ...), so it is redacted, flattened to one line and bounded.
+    A handler's own short message, such as a plain AssertionError text, passes through unchanged.
+    """
+    if isinstance(error, ValidationError):
+        return humanize_error(error)
+
+    text = _URL_USERINFO_PATTERN.sub(r'\1***:***@', str(error))
+    text = _SECRET_KEY_VALUE_PATTERN.sub(r'\1\2***', text)
+    phrases = _AUTH_FAILED_PHRASE_PATTERN.findall(text)
+    text = _AUTH_FAILED_PHRASE_PATTERN.sub(_AUTH_FAILED_PLACEHOLDER, text)
+    text = " ".join(sanitize_string(text).split())
+    for phrase in phrases:
+        text = text.replace(_AUTH_FAILED_PLACEHOLDER, phrase, 1)
+    if len(text) > HEALTHCHECK_ERROR_MAX_CHARS:
+        text = text[:HEALTHCHECK_ERROR_MAX_CHARS].rstrip() + "..."
+    return text
 
 
 def parse_and_escape_args(query: Union[str, Dict[str, Any]], item_type: str = None) -> Dict[str, Any]:

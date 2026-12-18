@@ -25,10 +25,13 @@ class AWSConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.AWS, exclude=True, frozen=True)
 
     region: str = RequiredField(
-        description="AWS region (e.g., us-east-1, eu-west-1)", json_schema_extra={"placeholder": "us-east-1"}
+        title="Region",
+        description="AWS region (e.g., us-east-1, eu-west-1)",
+        json_schema_extra={"placeholder": "us-east-1"},
     )
 
     access_key_id: str = RequiredField(
+        title="Access key ID",
         description="AWS Access Key ID for authentication",
         json_schema_extra={
             "placeholder": "your-aws-access-key-id",
@@ -38,6 +41,7 @@ class AWSConfig(CodeMieToolConfig):
     )
 
     secret_access_key: str = RequiredField(
+        title="Secret access key",
         description="AWS Secret Access Key for authentication",
         json_schema_extra={
             "placeholder": "your-aws-secret-access-key",

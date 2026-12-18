@@ -48,6 +48,7 @@ class EmailToolConfig(CodeMieToolConfig):
 
     # Common field
     url: str = RequiredField(
+        title="URL",
         default=get_tool_default(TOOL_NAME, "smtp_url") or "",
         description="SMTP server URL including port, e.g. smtp.gmail.com:587 or smtp.office365.com:587",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "smtp_url_placeholder") or ""},

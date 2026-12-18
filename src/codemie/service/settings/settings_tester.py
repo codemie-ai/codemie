@@ -165,7 +165,7 @@ class SettingsTester(SettingsService):
         return True, "Connection and Inbox access verified."
 
     def _test_xwiki(self) -> Tuple[bool, str]:
-        ok, message = ListWikisTool(config=XWikiConfig(**self.credential_values)).healthcheck()
+        ok, message = ListWikisTool(config=build_config(XWikiConfig, self.credential_values)).healthcheck()
         if not ok:
             return ok, message
         # xWiki grants guest read by default and its REST API exposes no "current user"
@@ -177,37 +177,37 @@ class SettingsTester(SettingsService):
         )
 
     def _test_snow(self) -> Tuple[bool, str]:
-        return ServiceNowTableTool(config=ServiceNowConfig(**self.credential_values)).healthcheck()
+        return ServiceNowTableTool(config=build_config(ServiceNowConfig, self.credential_values)).healthcheck()
 
     def _test_sharepoint(self) -> Tuple[bool, str]:
-        return SharePointTool(config=SharePointConfig(**self.credential_values)).healthcheck()
+        return SharePointTool(config=build_config(SharePointConfig, self.credential_values)).healthcheck()
 
     def _test_jira(self) -> Tuple[bool, str]:
         return GenericJiraIssueTool(config=build_config(JiraConfig, self.credential_values)).healthcheck()
 
     def _test_confluence(self) -> Tuple[bool, str]:
-        return GenericConfluenceTool(config=ConfluenceConfig(**self.credential_values)).healthcheck()
+        return GenericConfluenceTool(config=build_config(ConfluenceConfig, self.credential_values)).healthcheck()
 
     def _test_kubernetes(self) -> Tuple[bool, str]:
-        return GenericKubernetesTool(config=KubernetesConfig(**self.credential_values)).healthcheck()
+        return GenericKubernetesTool(config=build_config(KubernetesConfig, self.credential_values)).healthcheck()
 
     def _test_aws(self) -> Tuple[bool, str]:
-        return GenericAWSTool(config=AWSConfig(**self.credential_values)).healthcheck()
+        return GenericAWSTool(config=build_config(AWSConfig, self.credential_values)).healthcheck()
 
     def _test_gcp(self) -> Tuple[bool, str]:
-        return GenericGCPTool(config=GCPConfig(**self.credential_values)).healthcheck()
+        return GenericGCPTool(config=build_config(GCPConfig, self.credential_values)).healthcheck()
 
     def _test_azure(self) -> Tuple[bool, str]:
-        return GenericAzureTool(config=AzureConfig(**self.credential_values)).healthcheck()
+        return GenericAzureTool(config=build_config(AzureConfig, self.credential_values)).healthcheck()
 
     def _test_email(self) -> Tuple[bool, str]:
-        return EmailTool(config=EmailToolConfig(**self.credential_values)).healthcheck()
+        return EmailTool(config=build_config(EmailToolConfig, self.credential_values)).healthcheck()
 
     def _test_zephyr(self) -> Tuple[bool, str]:
-        return ZephyrGenericTool(config=ZephyrConfig(**self.credential_values)).healthcheck()
+        return ZephyrGenericTool(config=build_config(ZephyrConfig, self.credential_values)).healthcheck()
 
     def _test_xray(self) -> Tuple[bool, str]:
-        return XrayGetTestsTool(config=XrayConfig(**self.credential_values)).healthcheck()
+        return XrayGetTestsTool(config=build_config(XrayConfig, self.credential_values)).healthcheck()
 
     def _test_git(self) -> Tuple[bool, str]:
         default_branch = "main"
@@ -229,13 +229,13 @@ class SettingsTester(SettingsService):
 
     def _test_sonar(self) -> Tuple[bool, str]:
         """Test Sonar integration using SonarTool instance."""
-        return SonarTool(config=SonarConfig(**self.credential_values)).healthcheck()
+        return SonarTool(config=build_config(SonarConfig, self.credential_values)).healthcheck()
 
     def _test_report_portal(self) -> Tuple[bool, str]:
-        return GetAllLaunchesTool(config=ReportPortalConfig(**self.credential_values)).healthcheck()
+        return GetAllLaunchesTool(config=build_config(ReportPortalConfig, self.credential_values)).healthcheck()
 
     def _test_sql(self) -> Tuple[bool, str]:
-        return SQLTool(config=SQLConfig(**self.credential_values)).healthcheck()
+        return SQLTool(config=build_config(SQLConfig, self.credential_values)).healthcheck()
 
     @staticmethod
     def _is_blank(value: Any) -> bool:

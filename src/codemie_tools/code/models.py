@@ -37,14 +37,18 @@ class SonarConfig(CodeMieToolConfig):
 
     credential_type: CredentialTypes = Field(default=CredentialTypes.SONAR, exclude=True, frozen=True)
     url: str = RequiredField(
+        title="URL",
         default=get_tool_default(TOOL_NAME, "url") or "",
         description="SonarQube server URL",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "url_placeholder") or ""},
     )
     token: str = RequiredField(
+        title="Token",
         description="SonarQube authentication token",
         json_schema_extra={"sensitive": True, "help": "https://docs.sonarqube.org/latest/user-guide/user-token/"},
     )
     sonar_project_name: str = RequiredField(
-        description="SonarQube project key", json_schema_extra={"placeholder": "my-project-key"}
+        title="Sonar project name",
+        description="SonarQube project key",
+        json_schema_extra={"placeholder": "my-project-key"},
     )

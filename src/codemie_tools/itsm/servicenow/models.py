@@ -29,11 +29,13 @@ class ServiceNowConfig(CodeMieToolConfig):
 
     credential_type: CredentialTypes = Field(default=CredentialTypes.SERVICENOW, exclude=True, frozen=True)
     url: str = RequiredField(
+        title="URL",
         default=get_tool_default(TOOL_NAME, "url") or "",
         description="ServiceNow instance URL",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "url_placeholder") or ""},
     )
     api_key: str = RequiredField(
+        title="API key",
         description="ServiceNow API key for authentication",
         json_schema_extra={
             "sensitive": True,

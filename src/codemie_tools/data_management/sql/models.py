@@ -48,6 +48,7 @@ class SQLConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.SQL, exclude=True, frozen=True)
     # Common fields
     dialect: str = RequiredField(
+        title="Dialect",
         default=get_tool_default(TOOL_NAME, "dialect") or "",
         description="Database dialect",
     )

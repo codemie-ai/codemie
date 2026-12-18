@@ -26,6 +26,7 @@ Covers the following endpoints from user_settings.py:
 Target >= 80% coverage for user_settings.py router.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +37,8 @@ from httpx import ASGITransport, AsyncClient
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.settings import CredentialTypes, Settings, SettingType
 from codemie.rest_api.routers.user_settings import router
+from codemie.configs.logger import logger
+from codemie.service.settings.settings_tester import SettingsTesterHandlerNotFound
 from codemie.rest_api.security.authentication import User
 
 
@@ -813,3 +816,158 @@ async def test_test_credentials_exception(mock_authenticate, mock_tester_class, 
 
     assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert "Cannot test specified setting" in exc_info.value.message
+
+
+SECRET = "sek-TEST-7781"
+TEST_VALIDATION_HELP = "Fill in the fields named above, then test again. If the problem persists, contact support."
+TEST_UNEXPECTED_DETAILS = (
+    "An unexpected error occurred while testing this integration. "
+    "Try again; if the problem persists, contact support."
+)
+
+
+@pytest.fixture
+def codemie_log(caplog):
+    """caplog wired to the project logger, which does not propagate to root."""
+    caplog.handler.setLevel(logging.DEBUG)
+    logger.addHandler(caplog.handler)
+    level = logger.level
+    logger.setLevel(logging.DEBUG)
+    yield caplog
+    logger.removeHandler(caplog.handler)
+    logger.setLevel(level)
+
+
+async def _post_test_expecting_error(request_data: dict):
+    """POST to the test endpoint and return the ExtendedHTTPException it raises."""
+    transport = ASGITransport(app=app)
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            await ac.post("/v1/settings/test/", headers={"user-id": "user123"}, json=request_data)
+    return exc_info.value
+
+
+@pytest.mark.anyio
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_validation_failure_returns_labels_only(mock_authenticate, mock_user):
+    """A config that cannot be built is named by its fields, with the fix-it help and no values or pydantic text."""
+    mock_authenticate.return_value = mock_user
+    request_data = {
+        "credential_type": CredentialTypes.ZEPHYR_SCALE.value,
+        "credential_values": [{"key": "url", "value": "https://zephyr.example"}],
+    }
+
+    exc = await _post_test_expecting_error(request_data)
+
+    assert exc.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert exc.message == "Cannot test specified setting"
+    assert exc.details == "Token: field required"
+    assert exc.help == TEST_VALIDATION_HELP
+    assert "pydantic" not in exc.details
+
+
+@pytest.mark.anyio
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_validation_warning_has_no_value_or_secret(mock_authenticate, mock_user, codemie_log):
+    """The server log gets one WARNING with the config name, loc and type, and never a value or secret."""
+    mock_authenticate.return_value = mock_user
+    codemie_log.set_level(logging.WARNING)
+    request_data = {
+        "credential_type": CredentialTypes.ZEPHYR_SCALE.value,
+        "credential_values": [{"key": "url", "value": SECRET}],
+    }
+
+    await _post_test_expecting_error(request_data)
+
+    warnings = [r for r in codemie_log.records if r.levelno == logging.WARNING and "ZephyrConfig" in r.getMessage()]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "token" in message
+    assert "missing" in message
+    assert "input_value" not in message
+    assert SECRET not in codemie_log.text
+
+
+@pytest.mark.anyio
+@patch("codemie.rest_api.routers.user_settings.SettingsTester")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_unexpected_exception_fixed_sentence(mock_authenticate, mock_tester_class, mock_user, codemie_log):
+    """An unexpected error gets the fixed sentence; the server log keeps the sanitized message, type and frames."""
+    mock_authenticate.return_value = mock_user
+    codemie_log.set_level(logging.ERROR)
+    mock_tester_class.return_value.test.side_effect = Exception("connection refused at 10.0.0.5, password=hunter2")
+    request_data = {
+        "credential_type": CredentialTypes.AWS.value,
+        "credential_values": [{"key": "aws_access_key", "value": "AKIA123"}],
+    }
+
+    exc = await _post_test_expecting_error(request_data)
+
+    assert exc.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert exc.details == TEST_UNEXPECTED_DETAILS
+    assert not exc.help
+    assert exc.help != TEST_VALIDATION_HELP
+    assert "connection refused" not in exc.details
+    errors = [r for r in codemie_log.records if r.levelno == logging.ERROR]
+    assert errors
+    message = errors[0].getMessage()
+    assert "exception_type=Exception" in message
+    assert "frames=[" in message
+    assert "Traceback" not in message
+    assert "AWS" in message
+    # The sanitized exception message is logged; credential-shaped values inside it are redacted.
+    assert "connection refused at [IP_ADDRESS], password=***" in message
+    assert "10.0.0.5" not in codemie_log.text
+    assert "hunter2" not in codemie_log.text
+
+
+@pytest.mark.anyio
+@patch("codemie.rest_api.routers.user_settings.Ability")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_stored_secret_on_setting_id_path(mock_authenticate, mock_ability, mock_user, codemie_log):
+    """A validation failure on a stored setting never names or logs the stored secret."""
+    mock_authenticate.return_value = mock_user
+    mock_ability.return_value.can.return_value = True
+    codemie_log.set_level(logging.WARNING)
+    setting = Settings(
+        id="setting123",
+        user_id="user123",
+        project_name="test_project",
+        alias="stored_rp",
+        setting_type=SettingType.USER,
+        credential_type=CredentialTypes.REPORT_PORTAL,
+        credential_values=[
+            {"key": "url", "value": "https://rp.example"},
+            {"key": "api_key", "value": SECRET},
+            {"key": "project", "value": ""},
+        ],
+    )
+    request_data = {"credential_type": CredentialTypes.REPORT_PORTAL.value, "setting_id": "setting123"}
+
+    with patch.object(Settings, "get_by_id", return_value=setting):
+        exc = await _post_test_expecting_error(request_data)
+
+    # The empty field is caught by the tool's own config check before any call to Report Portal is made.
+    assert exc.code == status.HTTP_400_BAD_REQUEST
+    assert exc.details == "Tool config is not set. Please provide Project before using the tool."
+    assert SECRET not in exc.details
+    assert SECRET not in codemie_log.text
+
+
+@pytest.mark.anyio
+@patch("codemie.rest_api.routers.user_settings.SettingsTester")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_handler_not_found_generic(mock_authenticate, mock_tester_class, mock_user):
+    """An unsupported type gets the generic sentence, not the handler's internal message."""
+    mock_authenticate.return_value = mock_user
+    mock_tester_class.return_value.test.side_effect = SettingsTesterHandlerNotFound("Unsupported setting type: X")
+    request_data = {
+        "credential_type": CredentialTypes.AWS.value,
+        "credential_values": [{"key": "aws_access_key", "value": "AKIA123"}],
+    }
+
+    exc = await _post_test_expecting_error(request_data)
+
+    assert exc.details == TEST_UNEXPECTED_DETAILS
+    assert not exc.help
+    assert "Unsupported" not in exc.details

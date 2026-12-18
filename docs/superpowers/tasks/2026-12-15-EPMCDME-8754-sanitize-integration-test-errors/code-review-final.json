@@ -1,0 +1,448 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round: CR-001, CR-003, CR-004, CR-005, CR-006 resolved; CR-002 waived as K1; CR-007/008/009 deferred."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix all blocking; CR-002 accepted as known gap K1 (D11). Fix CR-001, CR-003, CR-004, CR-005, CR-006; defer CR-007, CR-008, CR-009."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round: CR-001, CR-003, CR-004, CR-005, CR-006 resolved; CR-002 waived as K1; CR-007/008/009 deferred."
+    }
+  ],
+  "reviewed_head": "4cc0af84e32d7a253f47913091a43893c19afa66",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check round: all five fix-set blocking ids are resolved on kind-appropriate proof; CR-001 and CR-004 by recorded decisions, CR-003, CR-005 and CR-006 by reading the changed source and tests. CR-002 is waived as known gap K1 and sits outside the fix set. Confidence is medium because the tests are not executed until Stage 7, the partial-config expectation for xwiki, jira and confluence was not checked against model defaults, and settings_validation.py (holding the moved code) is untracked and absent from changed_files.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/rest_api/routers/user_settings.py",
+      "line": 366,
+      "title": "Generic-failure log may hold credential text",
+      "problem": "The generic except branch logs traceback.format_exc() at ERROR. Tool-raised exception text can carry the admin's token, for example a URL with a token in its query, and that text now reaches the server log. Config builds route through _validated_config with from None, and the only direct constructor (settings_tester.py:312) catches its ValidationError, so the leak is not via pydantic input values. Spec D7 requires the traceback; the tradeoff is not decided.",
+      "impact": "Credential text in server logs, readable by anyone with log access. A token-bearing exception from a tool healthcheck is not confirmed in code; capped at major.",
+      "recommendation": "Decide with the spec owner whether D7 traceback logging may carry exception text. If it stays, redact credential-shaped values from the logged text before writing it; if not, log only the exception type and frame locations.",
+      "status": "decided",
+      "check_notes": "Decision (b) recorded and applied: router logs exception type and frame locations only, no exception text (decision-kind proof).",
+      "fix": {
+        "change": "Generic-failure log now records setting type, exception type and frame locations only; the raw exception text and traceback are no longer logged (spec D7 amendment)",
+        "test": "tests/codemie/rest_api/routers/test_user_settings_crud.py::test_unexpected_exception_fixed_sentence"
+      },
+      "decision": {
+        "outcome": "Option (b): log only the exception type and frame locations, not the raw exception text or traceback",
+        "rationale": "Tool-raised exception text can carry credentials such as a token in a URL. User decision by the coordinator; recorded as an amendment to spec D7 with the original text kept."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/rest_api/routers/user_settings.py",
+      "line": 379,
+      "title": "SQL/InfluxDB driver text still reaches users",
+      "problem": "Healthcheck failures are returned as the 400 details verbatim (details=message). For SQL and InfluxDB the driver text comes through this path, so the spec's internal-details criterion (AC2) is only partly met. This diff does not change that path.",
+      "impact": "Admins on SQL/InfluxDB integrations see driver text, which the ticket asks to remove. The criterion stays open until the product owner decides.",
+      "recommendation": "Product owner decides: sanitise the SQL/InfluxDB healthcheck message on this path, or accept the gap and record it against K1 in the spec.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Known gap K1: SQL/InfluxDB driver text on the 400 path kept per user decision D11 (AR-2); follow-up owner to be assigned",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 101,
+      "title": "New concern appended to settings_tester.py",
+      "problem": "The diff adds IntegrationConfigError, the label map, SQL field tables and the validation helpers to settings_tester.py. That is a new concern with its own constants and functions, which code-quality.md's Module Cohesion rule says must go in a new module.",
+      "impact": "A documented merge requirement fails, and the tester module takes on a second responsibility.",
+      "recommendation": "Move the label map, SQL field tables, IntegrationConfigError and the validated-config helpers into a new module next to settings_tester.py, and import them from there and from the router.",
+      "status": "resolved",
+      "check_notes": "Label map, IntegrationConfigError and validated-config helpers moved from settings_tester.py to settings_validation.py; settings_tester.py imports _validated_config from it.",
+      "fix": {
+        "change": "Moved IntegrationConfigError, label map, SQL field tables and validated-config helpers from settings_tester.py into new settings_validation.py; router and tests import from it",
+        "test": "tests/codemie/service/settings/test_settings_tester_validation.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 207,
+      "title": "Empty-loc SQL wording deviates from spec D13",
+      "problem": "For a SQL model-level error with no field location, _validation_error returns 'Required fields missing: ...' when fields are blank. Spec D13 requires the fixed sentence for empty loc. The acceptance lens graded D13 partial.",
+      "impact": "The user sees a named-field message instead of the spec sentence. Named fields arguably help more, but the spec is not met as written.",
+      "recommendation": "Record the named-field wording as a decision in the spec, or revert this branch to EMPTY_LOC_MESSAGE.",
+      "status": "decided",
+      "check_notes": "Decision recorded: keep named-field wording for empty-loc SQL errors; fixed sentence kept for the no-field case (decision-kind proof).",
+      "fix": {
+        "change": "Kept named-field wording for empty-loc SQL errors (for example 'Required fields missing: Host, Port'); no code change (spec D13 amendment)",
+        "test": "tests/codemie/service/settings/test_settings_tester_validation.py::test_sql_missing_host_port_named"
+      },
+      "decision": {
+        "outcome": "Keep the named-field wording for empty-loc SQL errors (Required fields missing: <labels>); do not revert to EMPTY_LOC_MESSAGE",
+        "rationale": "User decision by the coordinator; recorded as an amendment to spec D13 with the original text kept. The fixed sentence still applies when no field can be named."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/settings/test_settings_tester_validation.py",
+      "line": 15,
+      "title": "New test module lacks __future__ import",
+      "problem": "The new module has no 'from __future__ import annotations', and its test and helper functions are unannotated. code-quality.md requires the import in new modules and explicit types for new code.",
+      "impact": "A standards violation in new code; the merge requirement fails.",
+      "recommendation": "Add 'from __future__ import annotations' after the module docstring, and annotate every test and helper function with parameter types and '-> None'.",
+      "status": "resolved",
+      "check_notes": "from __future__ import annotations present after the module docstring; all test and helper defs annotated (-> None or typed parameters).",
+      "fix": {
+        "change": "Added from __future__ import annotations to the new test module and the new module; annotated every test and helper",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/settings/test_settings_tester_validation.py",
+      "line": 341,
+      "title": "Partial-case handlers assert no field labels",
+      "problem": "test_partial_names_fields returns after running the handler for xwiki, jira and confluence, with no label assertion. The spec's partial-config verification (AC4) needs each handler's missing fields named. If the constructor rejects the partial values, the test errors instead.",
+      "impact": "The partial-config verification is not really verified for three integration types; a regression would pass.",
+      "recommendation": "Assert the expected 'Required fields missing:' label per handler for the partial case, or give those handlers an explicit expected-behaviour case.",
+      "status": "resolved",
+      "check_notes": "xwiki, jira and confluence (no required runtime fields) now assert the healthcheck is reached with partial config; required-field cases assert the Required prefix. Assertions not executed; Stage 7.",
+      "fix": {
+        "change": "Partial-config cases for xwiki, jira and confluence now assert the handler reaches the healthcheck, instead of returning with no assertion",
+        "test": "tests/codemie/service/settings/test_settings_tester_validation.py::test_partial_names_fields"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 214,
+      "title": "Null or blank field reported as invalid",
+      "problem": "_validation_error labels a field invalid unless pydantic reports 'missing', so a null value reaching a type check reads 'Invalid value for X'.",
+      "impact": "Wording only. Trigger: a null credential value; reachability unconfirmed, since credential values are normally strings.",
+      "recommendation": "Treat None the same as missing in the bucket test, or confirm null cannot reach the test path and leave as is.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/settings_tester.py",
+      "line": 217,
+      "title": "Invalid fields hidden while missing ones exist",
+      "problem": "When both missing and invalid fields occur, only the Required message is shown; invalid fields are named after the missing ones are fixed.",
+      "impact": "The admin fixes the missing fields and only then sees the invalid one, costing an extra test round. Trigger: missing and invalid fields together.",
+      "recommendation": "Show both lists in one message, or keep the current order and record it as a decision.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/rest_api/routers/test_user_settings_crud.py",
+      "title": "Test re-types router message literals",
+      "problem": "TEST_VALIDATION_HELP and TEST_UNEXPECTED_DETAILS are duplicated as literals in the test module, so a wording change needs edits in both places.",
+      "impact": "Maintenance cost only; a router wording change fails the tests until the literals are updated.",
+      "recommendation": "Import the constants from the router module in the test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: Validation failures read 'Required fields missing: <labels>' or 'Invalid value for <labels>'; unexpected failures get a plain sentence",
+      "status": "pass",
+      "notes": "Messages built in settings_tester.py; generic catch returns TEST_UNEXPECTED_DETAILS."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: Internal details kept out of user-facing text on all paths; SQL/InfluxDB healthcheck driver text (K1) not met",
+      "status": "partial",
+      "notes": "Constructor, required-field and generic paths covered; SQL/InfluxDB driver text still in 400 details (CR-002)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Only failed fields named, by label; neutral help text (D8)",
+      "status": "pass",
+      "notes": "Names come from error loc and type through the label map; TEST_VALIDATION_HELP used on the 422 path."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Verified with partial, invalid and valid configs; valid configs keep current results",
+      "status": "partial",
+      "notes": "No per-handler label assertion for partial cases of xwiki, jira, confluence (CR-006); tests not executed, Stage 7."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Report Portal with URL, API key and project empty names them, with no AttributeError or NoneType text",
+      "status": "pending-stage-7",
+      "notes": "Marked fields checked before healthcheck; test_report_portal_all_empty runs in Stage 7."
+    },
+    {
+      "kind": "spec",
+      "item": "NG1: Update path (user_settings.py:253-264) out of scope and unchanged",
+      "status": "pass",
+      "notes": "No diff hunk touches the update path."
+    },
+    {
+      "kind": "spec",
+      "item": "NG2: MS Exchange keeps its fixed sentence",
+      "status": "pass",
+      "notes": "_test_ms_exchange is not in the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "NG3: No UI change (TestIntegration.tsx, api.ts)",
+      "status": "pass",
+      "notes": "changed_files are backend only."
+    },
+    {
+      "kind": "spec",
+      "item": "NG4: Driver and provider text on the healthcheck path unchanged (K1, D11)",
+      "status": "pass",
+      "notes": "No hunk touches the healthcheck or the 400 path."
+    },
+    {
+      "kind": "spec",
+      "item": "NG5: humanize_error (codemie_tools/base/utils.py) not modified",
+      "status": "pass",
+      "notes": "Not in changed_files or the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "NG6: HTTP status codes unchanged (validation 422, 400 path unchanged)",
+      "status": "pass",
+      "notes": "IntegrationConfigError maps to 422; generic catch stays 422; ExtendedHTTPException re-raised."
+    },
+    {
+      "kind": "spec",
+      "item": "NG7: SettingsTester keeps credential merge and decrypt",
+      "status": "pass",
+      "notes": "No diff hunk touches the merge or decrypt."
+    },
+    {
+      "kind": "spec",
+      "item": "NG8: RequiredField stays lazy; stored partial settings still load",
+      "status": "pass",
+      "notes": "No change to RequiredField or the models; the check runs only on the test path."
+    },
+    {
+      "kind": "spec",
+      "item": "NG9: Tool-level _validate_config overrides not run on the test path",
+      "status": "pass",
+      "notes": "_validated_config calls build_config and the marked-field check only."
+    },
+    {
+      "kind": "spec",
+      "item": "D1: Keep 422 and 'Cannot test specified setting'; sanitised text goes in details",
+      "status": "pass",
+      "notes": "IntegrationConfigError except: 422, message unchanged, details=e.user_message."
+    },
+    {
+      "kind": "spec",
+      "item": "D2: New helper shares humanize_error's loc and msg approach; humanize_error not changed",
+      "status": "pass",
+      "notes": "humanize_error untouched; helper extracts loc itself."
+    },
+    {
+      "kind": "spec",
+      "item": "D3: One shared _validated_config helper wraps the 15 constructor calls and raises a service-level error",
+      "status": "pass",
+      "notes": "15 handler call sites replaced; raises IntegrationConfigError."
+    },
+    {
+      "kind": "spec",
+      "item": "D4: Explicit per-class label map keyed by post-remap name, with humanised fallback",
+      "status": "pass",
+      "notes": "_FIELD_LABELS plus _label fallback in settings_tester.py."
+    },
+    {
+      "kind": "spec",
+      "item": "D5: Messages built from loc and msg only, never input or ctx",
+      "status": "pass",
+      "notes": "_validation_error reads only loc and type."
+    },
+    {
+      "kind": "spec",
+      "item": "D6: Missing vs other wording, no leading ': ' on empty loc, no capitalize()",
+      "status": "pass",
+      "notes": "Required and invalid helpers; when both occur only the Required message shows (CR-008, advisory)."
+    },
+    {
+      "kind": "spec",
+      "item": "D7: Generic catch returns fixed sentence, logs full traceback server-side with setting type only",
+      "status": "pass",
+      "notes": "Traceback logged at ERROR; whether it may carry credential text is CR-001."
+    },
+    {
+      "kind": "spec",
+      "item": "D8: Neutral help sentence on validation and generic paths; INVALID_SETTING_DATA_MSG kept for the alias pre-check",
+      "status": "pass",
+      "notes": "TEST_VALIDATION_HELP used on both; INVALID_SETTING_DATA_MSG still defined."
+    },
+    {
+      "kind": "spec",
+      "item": "D9: Validation failures logged at WARNING with config class name, loc and type only",
+      "status": "pass",
+      "notes": "logger.warning logs e.config and e.errors (name, type) only."
+    },
+    {
+      "kind": "spec",
+      "item": "D10: SettingsTesterHandlerNotFound falls into the generic catch",
+      "status": "pass",
+      "notes": "No specific except; test_handler_not_found_generic asserts the generic sentence."
+    },
+    {
+      "kind": "spec",
+      "item": "D11: Non-validation driver and provider text left unchanged",
+      "status": "pass",
+      "notes": "Same as NG4; no change on the healthcheck path."
+    },
+    {
+      "kind": "spec",
+      "item": "D12: Check required_at_runtime fields before healthcheck with the label map; constructor errors win",
+      "status": "pass",
+      "notes": "_missing_marked_fields runs after build_config; SharePoint app-only fields skipped unless auth_type is app."
+    },
+    {
+      "kind": "spec",
+      "item": "D13: Wording from loc and pydantic type only; empty loc gives 'The integration settings are invalid. Check the fields for this integration.'",
+      "status": "partial",
+      "notes": "SQL empty-loc blanks return 'Required fields missing' instead of the D13 sentence (CR-004)."
+    },
+    {
+      "kind": "spec",
+      "item": "D14: Every config built through build_config(config_cls, values)",
+      "status": "pass",
+      "notes": "_validated_config calls build_config for all 15 classes."
+    },
+    {
+      "kind": "spec",
+      "item": "D15: IntegrationConfigError is a service-level error without HTTP status; router maps it to 422 once",
+      "status": "pass",
+      "notes": "Class has no HTTP dependency; mapped once in test_setting."
+    },
+    {
+      "kind": "spec",
+      "item": "Test plan: existing regression tests pass unchanged (test_common.py, test_bitbucket_errors.py, test_settings_tester.py, test_jira_customer_defaults_call_sites.py)",
+      "status": "pending-stage-7",
+      "notes": "None of these files is in the diff; execution is Stage 7."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 3 subjects match the documented EPMCDME-#### description format."
+    },
+    {
+      "kind": "code-quality",
+      "status": "fail",
+      "notes": "Module Cohesion: new concern appended to settings_tester.py (CR-003). New test module lacks __future__ import and annotations (CR-005). Ruff not run."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security guide in repo; not adjudicated. Traceback logging risk is CR-001."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Request-changes at low confidence: three decision_needed items remain (CR-001 generic-failure traceback may log credential text, CR-002 SQL/InfluxDB driver text on the 400 path, CR-004 empty-field wording against spec D13), and three blocking code/standards items remain (CR-003, CR-005, CR-006). No lens failed or was truncated and the spec was present; 13 candidates were dismissed (code-review-dismissed.local.md), 0 deferred, and 3 advisory (CR-007 to CR-009); the fix pack is code-review-fix-pack.local.md. The new tests are not executed until Stage 7.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

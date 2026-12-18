@@ -20,7 +20,7 @@ from langchain_core.tools import BaseTool, ToolException
 
 from codemie_tools.base.base_toolkit import BaseToolkit
 from codemie_tools.base.models import ToolKit, Tool, ToolSet
-from codemie_tools.base.utils import humanize_error
+from codemie_tools.base.utils import healthcheck_error_message
 from codemie_tools.git.azure_devops.toolkit import AzureDevOpsToolkit
 from codemie_tools.git.bitbucket.bitbucket_toolkit import CustomBitbucketToolkit
 from codemie_tools.git.github.github_toolkit import CustomGitHubToolkit
@@ -152,6 +152,6 @@ class GitToolkit(BaseToolkit):
         except IndexError:
             return False, "Testing the connection requires the full repository URL"
         except Exception as e:
-            return False, humanize_error(e)
+            return False, healthcheck_error_message(e)
 
         return True, ""

@@ -35,12 +35,14 @@ class XrayConfig(CodeMieToolConfig):
     credential_type: CredentialTypes = Field(default=CredentialTypes.XRAY, exclude=True, frozen=True)
 
     base_url: str = RequiredField(
+        title="Base URL",
         default=get_tool_default(TOOL_NAME, "base_url") or "",
         description="Xray Cloud base URL",
         json_schema_extra={"placeholder": get_tool_default(TOOL_NAME, "base_url_placeholder") or ""},
     )
 
     client_id: str = RequiredField(
+        title="Client ID",
         description="Xray API client ID for authentication",
         json_schema_extra={
             "placeholder": "your_client_id",
@@ -49,6 +51,7 @@ class XrayConfig(CodeMieToolConfig):
     )
 
     client_secret: str = RequiredField(
+        title="Client secret",
         description="Xray API client secret for authentication",
         json_schema_extra={
             "placeholder": "your_client_secret",

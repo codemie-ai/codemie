@@ -15,8 +15,12 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
+from langchain_core.tools import ToolException
+
 from codemie_tools.core.project_management.confluence.tools import GenericConfluenceTool
-from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+from codemie_tools.core.project_management.jira.tools import JIRA_ERROR_MSG, GenericJiraIssueTool
+from codemie_tools.data_management.sql.tools import SQLTool
+from codemie_tools.itsm.servicenow.tools import ServiceNowTableTool
 from codemie_tools.notification.email.tools import EmailTool
 from codemie_tools.git.toolkit import GitToolkit
 from codemie_tools.ms_exchange import errors as exchange_errors
@@ -1238,3 +1242,66 @@ def test_aws_gcp_azure_have_no_endpoint_and_merge_as_today(credential_type, stor
     instance, _ = _build_by_id(request, _cv(**stored_values))
 
     assert instance.credential_values[secret_key] == 'stored-secret'
+
+
+# Healthcheck failure text: raw driver/HTTP text is redacted and bounded before the admin sees it,
+# while handler-authored short messages pass through unchanged.
+
+_SQL_REQUEST_VALUES = [
+    CredentialValues(key='dialect', value='postgres'),
+    CredentialValues(key='url', value='localhost'),
+    CredentialValues(key='port', value='5432'),
+    CredentialValues(key='database_name', value='mydb'),
+    CredentialValues(key='username', value='user'),
+    CredentialValues(key='password', value='pass'),
+]
+
+
+def test_healthcheck_sql_driver_text_is_redacted_on_settings_path():
+    request = TestSettingRequest(credential_type=CredentialTypes.SQL, credential_values=_SQL_REQUEST_VALUES)
+    raw = ConnectionError(
+        'Cannot connect to database: FATAL postgresql://admin:s3cret@10.0.0.5:5432/mydb authentication failed'
+    )
+
+    with patch.object(SQLTool, '_healthcheck', side_effect=raw):
+        ok, message = SettingsTester(request)._test_sql()
+
+    assert ok is False
+    assert message == (
+        'Cannot connect to database: FATAL postgresql://***:***@[IP_ADDRESS]:5432/mydb authentication failed'
+    )
+    assert 's3cret' not in message
+    assert '10.0.0.5' not in message
+
+
+def test_healthcheck_servicenow_response_body_secrets_are_redacted_on_settings_path():
+    request = TestSettingRequest(
+        credential_type=CredentialTypes.SERVICENOW,
+        credential_values=[
+            CredentialValues(key='url', value='https://snow.example.com'),
+            CredentialValues(key='api_key', value='key'),
+        ],
+    )
+    body = '{"error": {"message": "Invalid"}, "password": "hunter2", "token": "tok123"}'
+    raw = ToolException(f'ServiceNow tool exception. Status: 401. Response: {body}')
+
+    with patch.object(ServiceNowTableTool, '_healthcheck', side_effect=raw):
+        ok, message = SettingsTester(request)._test_snow()
+
+    assert ok is False
+    assert message == (
+        'ServiceNow tool exception. Status: 401. Response: '
+        '{"error": {"message": "Invalid"}, "password": "***", "token": "***"}'
+    )
+    assert 'hunter2' not in message
+    assert 'tok123' not in message
+
+
+def test_healthcheck_jira_handler_message_is_kept_unchanged():
+    request = TestSettingRequest(
+        credential_type=CredentialTypes.JIRA,
+        credential_values=[CredentialValues(key='url', value='test'), CredentialValues(key='token', value='test')],
+    )
+
+    with patch.object(GenericJiraIssueTool, '_healthcheck', side_effect=AssertionError(JIRA_ERROR_MSG)):
+        assert SettingsTester(request)._test_jira() == (False, JIRA_ERROR_MSG)
