@@ -189,7 +189,9 @@ class FileDatasourceService:
                 help=_CHECK_PERMISSIONS_MESSAGE,
             )
 
-        existing_index = IndexInfo.filter_by_project_and_repo(project_name=new_project_name, repo_name=repo_name)
+        existing_index = IndexInfo.filter_by_project_and_repo_ignore_case(
+            project_name=new_project_name, repo_name=repo_name
+        )
         if existing_index:
             raise ExtendedHTTPException(
                 code=status.HTTP_409_CONFLICT,

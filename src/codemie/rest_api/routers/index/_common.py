@@ -91,7 +91,7 @@ def _update_datasource_scheduler(
 
 
 def _index_unique_check(project_name, repo_name):
-    if IndexInfo.filter_by_project_and_repo(project_name=project_name, repo_name=repo_name):
+    if IndexInfo.filter_by_project_and_repo_ignore_case(project_name=project_name, repo_name=repo_name):
         raise ExtendedHTTPException(
             code=status.HTTP_409_CONFLICT,
             message=INDEX_EXISTS_MESSAGE,
@@ -204,7 +204,9 @@ def _validate_project_change(new_project_name: str, current_project_name: str, r
         )
 
     # Check if there's an existing index with same name in target project
-    existing_index = IndexInfo.filter_by_project_and_repo(project_name=new_project_name, repo_name=repo_name)
+    existing_index = IndexInfo.filter_by_project_and_repo_ignore_case(
+        project_name=new_project_name, repo_name=repo_name
+    )
     if existing_index:
         raise ExtendedHTTPException(
             code=status.HTTP_409_CONFLICT,

@@ -224,7 +224,7 @@ class TestAzureDevOpsWorkItemPostRoute:
     BODY = {**KB_BASE, "description": "d", "wiql_query": "select 1"}
 
     def _patches(self, stack: ExitStack, existing: list):
-        unique = _patch_index(stack, "IndexInfo.filter_by_project_and_repo")
+        unique = _patch_index(stack, "IndexInfo.filter_by_project_and_repo_ignore_case")
         unique.return_value = existing
         _enter_index(stack, "_kb_demo_user_check", "SettingsService")
         return _patch_index(stack, "AzureDevOpsWorkItemDatasourceProcessor")

@@ -1468,6 +1468,24 @@ class IndexInfo(BaseModelWithSQLSupport, Owned, table=True):
             return session.exec(statement).all()
 
     @classmethod
+    def filter_by_project_and_repo_ignore_case(cls, project_name: str, repo_name: str) -> Sequence["IndexInfo"]:
+        """
+        Find records by project and repo name, ignoring letter case of the repo name.
+
+        For uniqueness checks only. `filter_by_project_and_repo` stays exact because many name-based
+        lookups take the first row, and case-insensitive matching could resolve them to the wrong row.
+        `project_name` is compared exactly so its btree index stays usable. Both sides of the repo_name
+        comparison are folded by the database, so Python and Postgres case rules cannot disagree.
+        """
+        with Session(cls.get_engine()) as session:
+            statement = (
+                select(cls)
+                .where(and_(cls.project_name == project_name, func.lower(cls.repo_name) == func.lower(repo_name)))
+                .order_by(cls.date.desc())
+            )
+            return session.exec(statement).all()
+
+    @classmethod
     def find_by_name_and_type(
         cls, name: str, index_type: str, project_name: str | None = None
     ) -> Optional["IndexInfo"]:

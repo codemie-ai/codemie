@@ -1,0 +1,90 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after fix-up cda775e35 closed CR-001; fix set empty"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix all: CR-001 fix-now (fold lower() in SQL on both sides)"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after fix-up cda775e35 closed CR-001; fix set empty"
+    }
+  ],
+  "reviewed_head": "cda775e3512eeabb278f07fb5f69eaa9647d39aa",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Compact profile with no spec: acceptance skipped and standards not run, so confidence is low. One advisory (non-ASCII lower() mismatch between Python and Postgres); 0 deferred; 2 dismissed (platform get-or-create out of task scope, check-then-insert race pre-existing) listed in code-review-dismissed.local.md.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/index.py",
+      "line": 1482,
+      "title": "Python lower() and Postgres lower() may disagree",
+      "problem": "The new lookup compares func.lower(cls.repo_name) in the database with repo_name.lower() computed in Python. For non-ASCII or locale-sensitive characters (e.g. 'İ', 'ß') the two can fold differently, so even an identical existing name may fail to match.",
+      "impact": "Narrow trigger: only names containing such characters. A duplicate could slip past the 409 check, or a valid name could get a false conflict. Reachability of such names was not confirmed.",
+      "recommendation": "Fold both sides in the database: func.lower(cls.repo_name) == func.lower(repo_name).",
+      "status": "fixed",
+      "fix": {
+        "change": "Fold both sides of the repo_name comparison in SQL: func.lower(cls.repo_name) == func.lower(repo_name)",
+        "test": "tests/codemie/rest_api/models/test_index_info.py::TestFilterByProjectAndRepoIgnoreCase::test_filter_by_project_and_repo_ignore_case_sql"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Compact profile with no spec: acceptance skipped and standards not run, so confidence is low. One advisory (non-ASCII lower() mismatch between Python and Postgres); 0 deferred; 2 dismissed (platform get-or-create out of task scope, check-then-insert race pre-existing) listed in code-review-dismissed.local.md.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

@@ -321,7 +321,12 @@ async def test_index_application_link_with_spaces(
     link: str,
     auth_headers: dict,
     mock_app_repo: MagicMock,
+    mocker,
 ) -> None:
+    # The create path checks name uniqueness through the case-insensitive lookup
+    mocker.patch(
+        'codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case', return_value=[]
+    )
     # Mock git credentials validation
     mock_get_creds.return_value = MagicMock(token="test_token")
     # No git integration is selected in the payload, so the router probes public access

@@ -236,7 +236,7 @@ class TestValidateProjectChange:
         with (
             patch("codemie.service.datasource.file_datasource_service.Application.get_by_id"),
             patch(
-                "codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo",
+                "codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo_ignore_case",
                 return_value=[MagicMock()],
             ),
         ):
@@ -244,12 +244,32 @@ class TestValidateProjectChange:
                 FileDatasourceService.validate_project_change("new_project", "old_project", "repo", mock_user)
         assert exc_info.value.code == status.HTTP_409_CONFLICT
 
+    def test_raises_409_when_only_case_differs(self, mock_user):
+        mock_user.has_access_to_application.return_value = True
+
+        def _lookup(project_name, repo_name):
+            return [MagicMock()] if repo_name.lower() == "myrepo" else []
+
+        with (
+            patch("codemie.service.datasource.file_datasource_service.Application.get_by_id"),
+            patch(
+                "codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo_ignore_case",
+                side_effect=_lookup,
+            ),
+            patch("codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo") as exact,
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                FileDatasourceService.validate_project_change("new_project", "old_project", "MyRepo", mock_user)
+        assert exc_info.value.code == status.HTTP_409_CONFLICT
+        assert exc_info.value.details == "An index with the name 'MyRepo' already exists in the project 'new_project'."
+        exact.assert_not_called()
+
     def test_succeeds_when_all_checks_pass(self, mock_user):
         mock_user.has_access_to_application.return_value = True
         with (
             patch("codemie.service.datasource.file_datasource_service.Application.get_by_id"),
             patch(
-                "codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo",
+                "codemie.service.datasource.file_datasource_service.IndexInfo.filter_by_project_and_repo_ignore_case",
                 return_value=[],
             ),
         ):

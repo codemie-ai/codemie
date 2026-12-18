@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-12093_case-insensitive-index-name",
+  "head": "cda775e3512eeabb278f07fb5f69eaa9647d39aa",
+  "runner": "poetry",
+  "started_at": "2026-12-08T11:09:43Z",
+  "completed_at": "2026-12-08T11:16:30Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3000,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "lint-imports: 1 contract kept, 0 broken; ruff format left 4360 files unchanged; ruff check clean; no working-tree changes"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4900,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1200,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 4011 files, 0 missing license headers"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 21000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "no leaks found"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 286700,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "31 failed, 45050 passed, 1173 skipped, 6 xfailed, 14 errors (down from 77 failed / 15 errors). None in files touched by this branch. Remaining by file: tests/codemie/datasource/loader/test_svn_loader.py (5 errors) - pytest ScopeMismatch, function-scoped fixture base_url requested by session-scoped pytest_base_url plugin; tests/codemie/external/alembic/test_env_model_imports.py (1 error) and tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py (3 errors) - alembic subprocess fails with ModuleNotFoundError: No module named 'codemie.configs'; tests/codemie/service/marketplace_management/test_config_validation.py (1) - subprocess probe fails with ModuleNotFoundError (codemie.*); tests/codemie/workflows/validation/test_contract_linker.py (6), tests/codemie/service/permission/test_named_grant_types.py (1), tests/codemie/service/permission/test_share_link_service.py (1), tests/codemie/service/headroom/compressors/test_sdk_compressor.py (2), tests/codemie/service/script_tool_calls/test_authorizer.py (2), tests/codemie/triggers/test_job_lock.py (1), tests/enterprise/mcp_auth/test_discovery_probe_bridge.py (1) and tests/enterprise/mcp_auth/test_client_metadata_bridge.py (5 errors) - fresh-subprocess import checks fail with ModuleNotFoundError: No module named 'codemie.service'/'codemie.workflows'/'codemie.configs'; the installed codemie-plugins package puts a 'codemie' package in .venv site-packages that shadows src/codemie in subprocesses that do not get pytest's pythonpath=src; tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py (8) - TypeError: LocalAnalyticsFilter.__init__() missing required keyword-only argument 'scope'; tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py (1) - ValueError: too many values to unpack (expected 1); tests/codemie/rest_api/routers/test_conversation_pagination.py (7, pdf export cases) - re.error: missing ), unterminated subpattern at position 3 raised in the export request path. Not verified against the merge base; the environmental ones (ModuleNotFoundError, ScopeMismatch) are not code-related to this branch."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "notes": "Guide Skip-if: credentials unavailable. SONAR_TOKEN is unset and sonar-scanner is not on PATH (script logs 'Skipping Sonar scan because SONAR_TOKEN is not set.'). Enable by exporting SONAR_TOKEN and installing sonar-scanner; only CI/server-side can settle it."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1400,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "pre-push hook step; 236 + 15 version files OK. Pre-push pytest/sonar steps are opt-in (CODEMIE_PREPUSH_ENABLED) and covered by unit/sonar gates. .gitlab-ci.yml only runs pre-ci-guard templates; no extra local checks."
+    }
+  ],
+  "failures": {
+    "unit": "=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/service/marketplace_management/test_config_validation.py::test_credential_gate_is_bounded_at_match_time\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\nFAILED tests/codemie/service/permission/test_named_grant_types.py::test_descriptor_import_is_lazy\nFAILED tests/codemie/service/permission/test_share_link_service.py::test_descriptor_import_is_lazy\nFAILED tests/codemie/service/script_tool_calls/test_authorizer.py::TestAuthorizeToolCall::test_the_policy_modules_do_not_pull_in_the_kubernetes_stack[codemie.service.script_tool_calls.authorizer]\nFAILED tests/codemie/service/script_tool_calls/test_authorizer.py::TestAuthorizeToolCall::test_the_policy_modules_do_not_pull_in_the_kubernetes_stack[codemie.service.script_tool_calls.handler]\nFAILED tests/codemie/service/headroom/compressors/test_sdk_compressor.py::test_sidecar_mode_never_imports_headroom\nFAILED tests/codemie/service/headroom/compressors/test_sdk_compressor.py::test_importing_module_does_not_import_headroom_or_create_a_runtime\nFAILED tests/codemie/triggers/test_job_lock.py::test_lock_key_is_stable_across_processes\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_imports_succeed_in_either_order[import codemie.core.workflow_models; import codemie.workflows.validation]\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_imports_succeed_in_either_order[import codemie.workflows.validation; import codemie.core.workflow_models]\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_imports_succeed_in_either_order[import codemie.workflows.validation]\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_imports_succeed_in_either_order[import codemie.core.workflow_models]\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_imports_succeed_in_either_order[from codemie.workflows.validation import link_workflow_contracts]\nFAILED tests/codemie/workflows/validation/test_contract_linker.py::test_fresh_interpreter_importing_the_linker_loads_no_runtime_module\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_dependencies_module_does_not_import_discovery_probe_facade_at_module_load\nERROR tests/codemie/datasource/loader/test_svn_loader.py::test_build_branch_url[https://svn.example.com/repos/myproject-trunk-https://svn.example.com/repos/myproject/trunk]\nERROR tests/codemie/datasource/loader/test_svn_loader.py::test_build_branch_url[https://svn.example.com/repos/myproject/-trunk-https://svn.example.com/repos/myproject/trunk]\nERROR tests/codemie/datasource/loader/test_svn_loader.py::test_build_branch_url[https://svn.example.com/repos-branches/feature-x-https://svn.example.com/repos/branches/feature-x]\nERROR tests/codemie/datasource/loader/test_svn_loader.py::test_build_branch_url[https://svn.example.com/repos-custom-https://svn.example.com/repos/custom]\nERROR tests/codemie/datasource/loader/test_svn_loader.py::test_build_branch_url[https://svn.example.com/repos-/trunk/-https://svn.example.com/repos/trunk]\nERROR tests/codemie/external/alembic/test_env_model_imports.py::test_the_runtime_contract_findings_table_is_in_the_autogenerate_metadata\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_by_an_actor_without_a_users_row_commits_with_a_null_id\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_by_an_actor_with_a_users_row_keeps_the_id\nERROR tests/codemie/service/marketplace_management/test_withdraw_without_users_row_pg.py::test_withdraw_without_a_users_row_or_email_records_the_actor_string\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_discovered_flow_config_client_metadata_document_url_includes_api_root_path[https://codemie.example.com-/code-assistant-api-https://codemie.example.com/code-assistant-api/oauth/client-metadata.json]\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_discovered_flow_config_client_metadata_document_url_includes_api_root_path[https://codemie.example.com/-/code-assistant-api-https://codemie.example.com/code-assistant-api/oauth/client-metadata.json]\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_discovered_flow_config_client_metadata_document_url_includes_api_root_path[https://codemie.example.com-code-assistant-api/-https://codemie.example.com/code-assistant-api/oauth/client-metadata.json]\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_discovered_flow_config_client_metadata_document_url_includes_api_root_path[https://codemie.example.com/--https://codemie.example.com/oauth/client-metadata.json]\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py::test_discovered_flow_config_client_metadata_document_url_includes_api_root_path[https://codemie.example.com-/-https://codemie.example.com/oauth/client-metadata.json]\n= 31 failed, 45050 passed, 1173 skipped, 6 xfailed, 789 warnings, 14 errors in 283.05s (0:04:43) =\nmake: *** [test] Error 1\nmake test  376.57s user 74.33s system 157% cpu 4:46.70 total\nexit=2"
+  }
+}

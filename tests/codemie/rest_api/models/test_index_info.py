@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import re
 from datetime import datetime
 from uuid import uuid4
 
@@ -1175,3 +1176,32 @@ class TestPreservingRunState:
 
         assert session.merge.call_args[0][0].sharepoint.access_token == "old-enc"
         assert index_info.error is True  # fixture value, not the row's
+
+
+class TestFilterByProjectAndRepoIgnoreCase:
+    """EPMCDME-12093: uniqueness lookup matches repo_name case-insensitively, project_name exactly."""
+
+    def test_filter_by_project_and_repo_ignore_case_sql(self, mocker):
+        session = _mock_session(mocker)
+        session.exec.return_value.all.return_value = []
+
+        IndexInfo.filter_by_project_and_repo_ignore_case("Proj", "MyRepo")
+
+        stmt = session.exec.call_args[0][0]
+        sql = " ".join(str(stmt.compile(dialect=postgresql.dialect())).split())
+        params = stmt.compile().params.values()
+        assert re.search(r"lower\(index_info\.repo_name\) = lower\(%\(lower_\d+\)s\)", sql)
+        assert re.search(r"index_info\.project_name = %\(project_name_\d+\)s", sql)
+        assert "lower(index_info.project_name" not in sql
+        assert "ORDER BY index_info.date DESC" in sql
+        # Both sides are folded by the database, so the input is bound unchanged.
+        assert "MyRepo" in params
+        assert "myrepo" not in params
+        assert "Proj" in params
+
+    def test_returns_rows_from_the_session(self, mocker):
+        session = _mock_session(mocker)
+        rows = [MagicMock(), MagicMock()]
+        session.exec.return_value.all.return_value = rows
+
+        assert IndexInfo.filter_by_project_and_repo_ignore_case("proj", "repo") == rows

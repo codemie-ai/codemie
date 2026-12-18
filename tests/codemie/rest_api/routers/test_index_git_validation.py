@@ -31,7 +31,7 @@ class TestCreateDatasourceValidation:
     @patch('codemie.rest_api.routers.index.code_repositories.index_code_datasource_in_background')
     @patch('codemie.rest_api.routers.index._common.SettingsService.get_git_creds')
     @patch('codemie.rest_api.routers.index.code_repositories.Application.get_by_id')
-    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo')
+    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case')
     @patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary')
     def test_create_datasource_validates_credentials(
         self, mock_summary, mock_index_filter, mock_get_app, mock_get_creds, mock_index_bg, mock_ensure_app
@@ -88,7 +88,7 @@ class TestCreateDatasourceValidation:
     @patch('codemie.rest_api.routers.index.code_repositories.ensure_application_exists')
     @patch('codemie.rest_api.routers.index._common.SettingsService.get_git_creds')
     @patch('codemie.rest_api.routers.index.code_repositories.Application.get_by_id')
-    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo')
+    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case')
     @patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary')
     def test_create_datasource_fails_with_missing_token(
         self, mock_summary, mock_index_filter, mock_get_app, mock_get_creds, mock_ensure_app
@@ -144,7 +144,7 @@ class TestCreateDatasourceValidation:
     @patch('codemie.rest_api.routers.index.code_repositories.ensure_application_exists')
     @patch('codemie.rest_api.routers.index.code_repositories.index_code_datasource_in_background')
     @patch('codemie.rest_api.routers.index.code_repositories.Application.get_by_id')
-    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo')
+    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case')
     @patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary')
     def test_create_datasource_without_setting_id_probes_public_access(
         self,
@@ -196,7 +196,7 @@ class TestCreateDatasourceValidation:
     @patch('codemie.rest_api.routers.index._common.GitBatchLoader.test_public_access')
     @patch('codemie.rest_api.routers.index.code_repositories.ensure_application_exists')
     @patch('codemie.rest_api.routers.index.code_repositories.Application.get_by_id')
-    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo')
+    @patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case')
     @patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary')
     def test_create_datasource_public_repo_inaccessible(
         self,
@@ -590,3 +590,102 @@ class TestReindexValidation:
             setting_id="setting123",
         )
         assert mock_get_creds.call_count >= 1
+
+
+class TestCaseInsensitiveUniqueness:
+    """EPMCDME-12093: datasource names differing only by letter case collide within a project."""
+
+    @staticmethod
+    def _existing_rows(rows):
+        """Side effect emulating IndexInfo.filter_by_project_and_repo_ignore_case over (project, repo) rows."""
+
+        def _lookup(project_name, repo_name):
+            return [row for row in rows if row[0] == project_name and row[1].lower() == repo_name.lower()]
+
+        return _lookup
+
+    @staticmethod
+    def _create(name):
+        from codemie.rest_api.routers.index.code_repositories import create_index_application
+
+        mock_request = Mock()
+        mock_request.state.uuid = "uuid123"
+        mock_request.state.user.is_demo_user = False
+        mock_user = Mock()
+        mock_user.id = "user123"
+        create_request = CreateIndexRequest(
+            name=name,
+            link="https://gitlab.com/repo",
+            branch="main",
+            setting_id="setting123",
+            description="Test repo",
+            index_type="code",
+            guardrail_assignments=None,
+        )
+        return create_index_application(
+            app_name="proj",
+            create_git_repo_request=create_request,
+            request=mock_request,
+            tasks=Mock(),
+            user=mock_user,
+        )
+
+    @pytest.mark.parametrize("requested_name", ["MyRepo", "myrepo"])
+    def test_create_rejects_name_differing_only_by_case(self, requested_name):
+        with (
+            patch('codemie.rest_api.routers.index.code_repositories.ensure_application_exists'),
+            patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo') as exact,
+            patch(
+                'codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case',
+                side_effect=self._existing_rows([("proj", "myrepo")]),
+            ),
+            patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary'),
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                self._create(requested_name)
+
+        assert exc_info.value.code == 409
+        assert exc_info.value.details == (
+            f"An index with the name '{requested_name}' already exists in the project 'proj'."
+        )
+        exact.assert_not_called()
+
+    def test_create_accepts_same_name_in_another_project(self):
+        with (
+            patch('codemie.rest_api.routers.index.code_repositories.ensure_application_exists'),
+            patch('codemie.rest_api.routers.index.code_repositories.index_code_datasource_in_background'),
+            patch('codemie.rest_api.routers.index._common.SettingsService.get_git_creds') as get_creds,
+            patch('codemie.rest_api.routers.index.code_repositories.Application.get_by_id') as get_app,
+            patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo') as exact,
+            patch(
+                'codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case',
+                side_effect=self._existing_rows([("other", "myrepo")]),
+            ),
+            patch('codemie.rest_api.routers.index.code_repositories.request_summary_manager.create_request_summary'),
+        ):
+            get_creds.return_value = Mock(token="valid-token")
+            get_app.return_value.name = "proj"
+
+            self._create("MyRepo")
+
+        exact.assert_not_called()
+
+    def test_project_move_rejects_name_differing_only_by_case(self):
+        from codemie.rest_api.routers.index._common import _validate_project_change
+
+        user = Mock()
+        user.has_access_to_application.return_value = True
+        with (
+            patch('codemie.rest_api.routers.index._common.Application.get_by_id'),
+            patch('codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo') as exact,
+            patch(
+                'codemie.rest_api.routers.index._common.IndexInfo.filter_by_project_and_repo_ignore_case',
+                side_effect=self._existing_rows([("proj", "myrepo")]),
+            ),
+        ):
+            with pytest.raises(ExtendedHTTPException) as exc_info:
+                _validate_project_change("proj", "old", "MyRepo", user)
+
+        assert exc_info.value.code == 409
+        assert exc_info.value.details == "An index with the name 'MyRepo' already exists in the project 'proj'."
+        exact.assert_not_called()
