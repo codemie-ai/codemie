@@ -529,9 +529,10 @@ def test_tc_imr_009_nested_iterations(mock_wf_exec_service, mock_user, mock_thou
         assert send_action.arg[OUTER_ITERATION_NODE_NUMBER_KEY] == 2
         assert send_action.arg[OUTER_TOTAL_ITERATIONS_KEY] == 5
 
-    # messages are always copied (CR-003 fix); context_store is still shared
+    # messages are always copied (CR-003 fix); each Send gets its own copy of the context_store
     for send_action in send_actions:
-        assert send_action.arg[CONTEXT_STORE_VARIABLE] is state_schema_nested[CONTEXT_STORE_VARIABLE]
+        assert send_action.arg[CONTEXT_STORE_VARIABLE] == state_schema_nested[CONTEXT_STORE_VARIABLE]
+        assert send_action.arg[CONTEXT_STORE_VARIABLE] is not state_schema_nested[CONTEXT_STORE_VARIABLE]
         assert send_action.arg[MESSAGES_VARIABLE] is not state_schema_nested[MESSAGES_VARIABLE]
         assert send_action.arg[MESSAGES_VARIABLE] == state_schema_nested[MESSAGES_VARIABLE]
 

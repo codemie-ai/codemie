@@ -284,12 +284,16 @@ def _resolve_single_key(key: str, dynamic_values: dict[str, Any], context: Resol
         context.finish_resolving(key, dynamic_values[key])
 
 
-def _resolve_dynamic_values_recursively(dynamic_values: dict[str, Any]) -> dict[str, Any]:
+def _resolve_dynamic_values_recursively(
+    dynamic_values: dict[str, Any], literals: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Resolve dynamic values recursively in dependency order.
 
     Args:
         dynamic_values: dictionary of dynamic values to resolve
+        literals: values that are data, not templates. They are visible to every template while it renders, win over
+            a `dynamic_values` entry with the same key, and are never rendered themselves.
 
     Returns:
         dictionary with all expressions resolved
@@ -298,14 +302,17 @@ def _resolve_dynamic_values_recursively(dynamic_values: dict[str, Any]) -> dict[
         CircularDependencyError: If circular dependencies are detected
         DependencyResolutionError: If resolution fails
     """
-    if not dynamic_values:
+    if not dynamic_values and not literals:
         return {}
 
-    resolution_order = _prepare_resolution_order(dynamic_values)
+    literals = literals or {}
+    templates = {k: v for k, v in dynamic_values.items() if k not in literals}
+    resolution_order = _prepare_resolution_order(templates)
     context = ResolutionContext(max_depth=MAX_RECURSION_DEPTH)
+    context.resolved_values.update(literals)
 
     for key in resolution_order:
-        _resolve_single_key(key, dynamic_values, context)
+        _resolve_single_key(key, templates, context)
 
     return context.resolved_values
 
@@ -379,13 +386,13 @@ def _serialize_complex_objects(dynamic_values: dict) -> None:
             dynamic_values[msg_key] = json.dumps(msg_value, ensure_ascii=False)
 
 
-def _recursively_resolve_values(dynamic_values: dict, use_recursive: bool) -> dict:
-    """Recursively resolve dynamic values if enabled."""
+def _recursively_resolve_values(dynamic_values: dict, use_recursive: bool, literals: dict | None = None) -> dict:
+    """Recursively resolve dynamic values if enabled; `literals` are visible to the templates, never rendered."""
     if not use_recursive:
         return dynamic_values
 
     try:
-        return _resolve_dynamic_values_recursively(dynamic_values)
+        return _resolve_dynamic_values_recursively(dynamic_values, literals)
     except (CircularDependencyError, DependencyResolutionError) as e:
         logger.warning(f"Dynamic value resolution failed: {e}")
     except Exception as e:
@@ -442,6 +449,41 @@ def process_values(
     resolved_dynamic_values = _recursively_resolve_values(dynamic_values, use_recursive)
 
     return _resolve_source_values(source_values, resolved_dynamic_values)
+
+
+def process_values_with_overlay(
+    source_values: dict,
+    context: list[Any] | dict[str, str] | None,
+    overlay: dict | None = None,
+    enable_recursive_resolution: bool | None = None,
+) -> dict:
+    """
+    Like `process_values`, for a context plus values that are data, not templates.
+
+    The context is resolved as `process_values` does, with the `overlay` visible to its templates, so a saved value
+    may read a field of the overlay. The `overlay` wins over the context and its values are never rendered as
+    templates, whatever they contain. A key of `source_values` is never
+    read from the context or the overlay: `_resolve_dynamic_values` would return that entry instead of rendering the
+    source.
+
+    Args:
+        source_values: dictionary of values to process (may contain templates)
+        context: Context to resolve, in either format `process_values` accepts
+        overlay: Values rendered into the sources as they are, over the resolved context
+        enable_recursive_resolution: Override for recursive resolution feature flag
+
+    Returns:
+        dictionary with resolved values
+    """
+    if not context and not overlay:
+        return copy.deepcopy(source_values)
+
+    use_recursive = (
+        enable_recursive_resolution if enable_recursive_resolution is not None else ENABLE_RECURSIVE_RESOLUTION
+    )
+    overlay = overlay or {}
+    resolved = {**_recursively_resolve_values(_consolidate_context(context), use_recursive, overlay), **overlay}
+    return _resolve_source_values(source_values, {k: v for k, v in resolved.items() if k not in source_values})
 
 
 def _resolve_dynamic_values(key: str, value: Any, dynamic_values: dict) -> Any:

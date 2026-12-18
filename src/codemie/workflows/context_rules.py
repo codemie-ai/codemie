@@ -116,8 +116,11 @@ def iteration_filter_keys(include_keys: list[str], *, nested: bool) -> list[str]
 def iteration_branch_context(
     context_store: Mapping[str, _Value], include_keys: list[str], *, nested: bool
 ) -> Mapping[str, _Value]:
-    """The `context_store` an iteration branch receives: the parent's own store when nested, otherwise a copy,
-    filtered by `include_in_iterator_context`."""
+    """The `context_store` an iteration branch starts from: the parent's own store when nested, otherwise a copy,
+    filtered by `include_in_iterator_context`.
+
+    The caller still hands each branch its own shallow copy of this (`WorkflowExecutor.continue_iteration`), so
+    nothing may rely on a branch's writes reaching the parent or its siblings."""
     if nested:
         return context_store
     allowed = iteration_filter_keys(include_keys, nested=False)

@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Mapping
 from typing import Type, Optional, Any
+
 from codemie.configs import logger
 
 from codemie.agents.assistant_agent import AIToolsAgent, TaskResult
@@ -20,7 +22,7 @@ from codemie.enterprise.observability import get_observability_provider
 from codemie.core.exceptions import RUN_STOP_EXCEPTIONS, TaskException
 from codemie.core.thought_queue import ThoughtQueue
 from codemie.rest_api.security.user import User
-from codemie.service.tools.dynamic_value_utils import process_string
+from codemie.service.tools.dynamic_value_utils import process_string, process_values_with_overlay
 from codemie.service.workflow_execution import WorkflowExecutionService
 from codemie.workflows.callbacks.base_callback import BaseCallback
 from codemie.workflows.constants import (
@@ -32,6 +34,13 @@ from codemie.workflows.constants import (
 )
 from codemie.workflows.models import AgentMessages
 from codemie.workflows.nodes.base_node import BaseNode, StateSchemaType
+from codemie.workflows.nodes.context_resolution_log import (
+    TASK_KEY,
+    TemplateNames,
+    analyze_template,
+    log_context_resolution,
+    placeholder_sources,
+)
 from codemie.workflows.utils import (
     get_context_store_from_state_schema,
     get_messages_from_state_schema,
@@ -129,21 +138,60 @@ class AgentNode(BaseNode[AgentMessages]):
 
         task = task or "-"
         current_task = None
+        # Item and file text is appended after rendering: only the task template is a template
+        suffix = ""
         if self.current_task_key:
             current_task = state_schema.get(self.current_task_key, "")
-            task += f"\nCurrent task: {current_task}"
+            suffix = f"\nCurrent task: {current_task}"
         elif self.file_names:
             for fn in self.file_names:
                 decoded_file = FileObject.from_encoded_url(fn)
-                task += f"\nFile attached: {decoded_file.name}"
+                suffix += f"\nFile attached: {decoded_file.name}"
 
-        if self.workflow_state.resolve_dynamic_values_in_prompt and task != "-":
-            dynamic_vals_context = get_context_store_from_state_schema(state_schema)
-            if isinstance(current_task, dict):
-                dynamic_vals_context.update(current_task)
-            task = process_string(source=task, context=dynamic_vals_context)
+        if self.workflow_state.resolve_dynamic_values_in_prompt and (task != "-" or suffix):
+            if task != "-":
+                task = self._render_task(state_schema, task, current_task, has_suffix=bool(suffix))
+            # One trailing newline of the whole prompt is dropped, as the single render used to do
+            if suffix.endswith("\n"):
+                suffix = suffix[:-1]
 
-        return task
+        return task + suffix
+
+    def _render_task(self, state_schema: Type[StateSchemaType], task: str, current_task: Any, has_suffix: bool) -> str:
+        store = get_context_store_from_state_schema(state_schema)
+        # The item's fields are data: they go over the resolved store, so their text is never rendered as a template.
+        # Nothing is written to the store, which every parallel iteration shares.
+        item = current_task if isinstance(current_task, dict) else {}
+        analysis = analyze_template(task)
+        known = {*store, *item}
+        # One render for the task and for the placeholders the log reads, so the context is resolved once
+        sources = {TASK_KEY: task, **placeholder_sources(name for name in analysis.names if name in known)}
+        result = process_values_with_overlay(sources, store, overlay=item)
+        self._log_context_resolution(state_schema, analysis, result)
+        rendered = result[TASK_KEY]
+        # Jinja drops one trailing newline of the template; the suffix used to follow it. A fallback to the raw
+        # string (invalid Jinja) drops nothing, so the newline is already there.
+        if has_suffix and task.endswith("\n") and rendered != task:
+            rendered += "\n"
+        return rendered
+
+    def _log_context_resolution(
+        self,
+        state_schema: Type[StateSchemaType],
+        analysis: TemplateNames,
+        rendered: Mapping[str, Any],
+    ) -> None:
+        try:
+            node_name = self.get_node_name(state_schema)
+        except TypeError:  # a None iteration total must not break prompt building
+            node_name = self.node_name or self.__class__.__name__
+        log_context_resolution(
+            analysis,
+            rendered,
+            node_name,
+            iteration=state_schema.get(ITERATION_NODE_NUMBER_KEY),
+            total=state_schema.get(TOTAL_ITERATIONS_KEY),
+        )
 
     def _readable_input_context(self, state_schema: Type[StateSchemaType]) -> dict:
         context = dict(get_context_store_from_state_schema(state_schema))
@@ -219,7 +267,7 @@ class AgentNode(BaseNode[AgentMessages]):
         """
         super().after_execution(state_schema, result, *args, **kwargs)
 
-    def generate_execution_context(self, state_schema: Type[StateSchemaType]) -> dict:
+    def generate_execution_context(self, state_schema: type[StateSchemaType]) -> dict:
         """Generate execution context with initialized assistant.
 
         Creates the execution context dictionary containing all necessary components
@@ -314,7 +362,7 @@ class AgentNode(BaseNode[AgentMessages]):
             return workflow_assistant.model_copy(update={"model": resolved_model})
         return workflow_assistant
 
-    def get_node_name(self, state_schema: Type[AgentMessages]):
+    def get_node_name(self, state_schema: type[AgentMessages]):
         """Get the display name for this agent node.
 
         Returns the node name with optional iteration information for map-reduce

@@ -1291,6 +1291,86 @@ def test_tc_tnc_013_input_key_resolves_args_from_sub_namespace(
     assert isinstance(result["arg1"], dict)
 
 
+def test_input_key_namespace_is_not_mutated_by_the_iteration_item(
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_user,
+    mock_workflow_config,
+    mock_tool_config,
+):
+    """Parallel iteratee branches share the namespace object: each call gets its own item and leaves it untouched."""
+    mock_tool_config.input_key = "tool1_args"
+    namespace = {"shared": "S"}
+    workflow_state = WorkflowState(
+        id="tool_node",
+        task="Execute tool",
+        next=WorkflowNextState(state_id="next"),
+        tool_id="tool_1",
+    )
+    node = ToolNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=workflow_state,
+        workflow_config=mock_workflow_config,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+
+    results = []
+    for item in ({"record": "first"}, {"record": "second"}):
+        state_schema = {
+            CONTEXT_STORE_VARIABLE: {"tool1_args": namespace},
+            MESSAGES_VARIABLE: [],
+            FIRST_STATE_IN_ITERATION: True,
+            TASK_KEY: item,
+        }
+        results.append(node._get_tool_args(tool_args={"record": None, "shared": None}, state_schema=state_schema))
+
+    assert [r["record"] for r in results] == ["first", "second"]
+    assert all(r["shared"] == "S" for r in results)
+    assert namespace == {"shared": "S"}
+
+
+@pytest.mark.parametrize("namespace", [{}, {"record": "stale"}])
+def test_response_renders_the_current_item_from_the_input_key_namespace(
+    namespace,
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_user,
+    mock_workflow_config,
+    mock_tool_config,
+):
+    """The response sees the item in the input_key namespace, missing or conflicting, and the store is untouched."""
+    mock_tool_config.input_key = "tool_inputs"
+    mock_tool_config.resolve_dynamic_values_in_response = True
+    store = {"tool_inputs": dict(namespace)}
+    state_schema = {
+        CONTEXT_STORE_VARIABLE: store,
+        MESSAGES_VARIABLE: [],
+        FIRST_STATE_IN_ITERATION: True,
+        TASK_KEY: {"record": "current"},
+    }
+    node = ToolNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=WorkflowState(
+            id="tool_node", task="Execute tool", next=WorkflowNextState(state_id="next"), tool_id="tool_1"
+        ),
+        workflow_config=mock_workflow_config,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+
+    result = node.post_process_output(state_schema, "task", "Result for {{ tool_inputs.record }}")
+
+    assert result == "Result for current"
+    assert store == {"tool_inputs": namespace}
+
+
 def test_tc_tnc_014_input_key_with_nested_dot_path(
     mock_workflow_execution_service,
     mock_thought_queue,
@@ -1645,3 +1725,41 @@ def test_tc_tnc_019_regular_tool_forwards_execution_id_to_find_tool_from_config(
     # Assert — execution_id forwarded as the workspace-sharing correlation id
     _, find_kwargs = mock_tools_service.find_tool_from_config.call_args
     assert find_kwargs["execution_id"] == "exec_123"
+
+
+def test_input_key_nested_values_are_isolated_from_the_shared_namespace(
+    mock_workflow_execution_service,
+    mock_thought_queue,
+    mock_callbacks,
+    mock_user,
+    mock_workflow_config,
+    mock_tool_config,
+):
+    """Nested objects of the namespace are copied too: an in-place write in one branch never reaches the others."""
+    mock_tool_config.input_key = "tool1_args"
+    namespace = {"nested": {"count": 1}}
+    workflow_state = WorkflowState(
+        id="tool_node",
+        task="Execute tool",
+        next=WorkflowNextState(state_id="next"),
+        tool_id="tool_1",
+    )
+    node = ToolNode(
+        callbacks=mock_callbacks,
+        workflow_execution_service=mock_workflow_execution_service,
+        thought_queue=mock_thought_queue,
+        workflow_state=workflow_state,
+        workflow_config=mock_workflow_config,
+        user=mock_user,
+        execution_id="exec_123",
+    )
+    state_schema = {CONTEXT_STORE_VARIABLE: {"tool1_args": namespace}, MESSAGES_VARIABLE: []}
+
+    def mutate_nested(tool_args, context):
+        context["nested"]["count"] += 1
+        return tool_args
+
+    with patch("codemie.workflows.nodes.tool_node.process_values", side_effect=mutate_nested):
+        node._get_tool_args(tool_args={"a": None}, state_schema=state_schema)
+
+    assert namespace == {"nested": {"count": 1}}

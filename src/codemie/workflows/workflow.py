@@ -878,11 +878,14 @@ class WorkflowExecutor:
     def _build_parallel_context(
         cls, context_store: dict[str, Any], workflow_state: WorkflowState, is_in_iteration: bool
     ) -> dict[str, Any]:
-        """Return the context_store copy for a parallel branch.
+        """Return the context_store a parallel branch starts from.
 
-        For nested iterations (is_in_iteration=True) the original reference is reused.
-        For first-level parallelization a copy is made, filtered by include_in_iterator_context.
+        For nested iterations (is_in_iteration=True) this is the parent branch's own store, unfiltered.
+        For first-level parallelization it is a copy, filtered by include_in_iterator_context.
         ["*"] (default) copies the entire store; any other list whitelists specific keys.
+
+        `continue_iteration` then gives every `Send` its own shallow copy of the result, nested or not: a branch's
+        writes to its store are not seen by its siblings or by the parent branch.
         """
         return iteration_branch_context(
             context_store, workflow_state.next.include_in_iterator_context, nested=is_in_iteration
@@ -954,7 +957,7 @@ class WorkflowExecutor:
                 {
                     TASK_KEY: item,
                     MESSAGES_VARIABLE: messages.copy(),
-                    CONTEXT_STORE_VARIABLE: parallel_context,
+                    CONTEXT_STORE_VARIABLE: dict(parallel_context),
                     ITERATION_NODE_NUMBER_KEY: index + 1,
                     TOTAL_ITERATIONS_KEY: total_iterations,
                     OUTER_ITERATION_NODE_NUMBER_KEY: outer_iter_number,

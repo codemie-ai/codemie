@@ -24,6 +24,7 @@ from unittest.mock import patch
 from codemie.service.tools.dynamic_value_utils import (
     process_string,
     process_values,
+    process_values_with_overlay,
     _resolve_dynamic_values,
 )
 
@@ -445,3 +446,96 @@ class TestDependencyAnalysis:
         # a should come before b, b should come before c
         assert order.index("a") < order.index("b")
         assert order.index("b") < order.index("c")
+
+
+class TestProcessValuesWithOverlay:
+    """Tests for process_values_with_overlay: a context to resolve plus values that are never rendered."""
+
+    def test_overlay_values_are_not_rendered(self):
+        result = process_values_with_overlay({"t": "{{ a }}"}, {"b": "B"}, overlay={"a": "{{b}} {{Applied}} {{ x"})
+
+        assert result == {"t": "{{b}} {{Applied}} {{ x"}
+
+    def test_context_is_resolved_before_the_overlay_is_added(self):
+        context = {"name": "Ann", "greeting": "Hi {{name}}"}
+
+        result = process_values_with_overlay(
+            {"t": "{{ greeting }} {{ field }}"}, context, overlay={"field": "{{name}}"}
+        )
+
+        assert result == {"t": "Hi Ann {{name}}"}
+
+    def test_saved_value_can_read_an_overlay_field(self):
+        context = {"prompt": "Hello {{ record_name }}", "unrelated": "x"}
+
+        result = process_values_with_overlay({"t": "{{ prompt }}"}, context, overlay={"record_name": "Ann"})
+
+        assert result == {"t": "Hello Ann"}
+
+    def test_saved_value_reads_the_overlay_field_over_the_context_one(self):
+        context = {"prompt": "Hello {{ record_name }}", "record_name": "stale"}
+
+        result = process_values_with_overlay({"t": "{{ prompt }}"}, context, overlay={"record_name": "{{raw}}"})
+
+        assert result == {"t": "Hello {{raw}}"}
+
+    def test_overlay_wins_over_the_context(self):
+        result = process_values_with_overlay({"t": "{{ a }}"}, {"a": "context"}, overlay={"a": "overlay"})
+
+        assert result == {"t": "overlay"}
+
+    def test_a_context_or_overlay_entry_named_like_a_source_does_not_replace_it(self):
+        result = process_values_with_overlay(
+            {"string_value": "{{ a }}"}, {"string_value": "from context", "a": "A"}, overlay={"string_value": "x"}
+        )
+
+        assert result == {"string_value": "A"}
+
+    def test_overlay_without_context(self):
+        assert process_values_with_overlay({"t": "{{ a }}"}, None, overlay={"a": "A"}) == {"t": "A"}
+
+    def test_nothing_to_resolve_returns_a_copy_of_the_sources(self):
+        source = {"t": "{{ a }}"}
+
+        result = process_values_with_overlay(source, [], overlay={})
+
+        assert result == source and result is not source
+
+    def test_overlay_is_not_written_back_to_the_context(self):
+        context = {"a": "A"}
+
+        process_values_with_overlay({"t": "{{ b }}"}, context, overlay={"b": "B"})
+
+        assert context == {"a": "A"}
+
+    def test_recursive_resolution_can_be_turned_off(self):
+        context = {"name": "Ann", "greeting": "Hi {{name}}"}
+
+        result = process_values_with_overlay({"t": "{{ greeting }}"}, context, enable_recursive_resolution=False)
+
+        assert result == {"t": "Hi {{name}}"}
+
+    def test_matches_process_values_for_an_empty_context_with_a_templated_source(self):
+        source = {"t": "{{ a }}"}
+
+        assert process_values_with_overlay(source, {}) == process_values(source, {})
+
+    def test_matches_process_values_with_recursive_resolution_off(self):
+        context = {"name": "Ann", "greeting": "Hi {{name}}"}
+        source = {"t": "{{ greeting }} {{ name }}"}
+
+        assert process_values_with_overlay(source, context, enable_recursive_resolution=False) == process_values(
+            source, context, enable_recursive_resolution=False
+        )
+
+    def test_matches_process_values_for_a_plain_context(self):
+        context = {"name": "Ann", "greeting": "Hi {{name}}"}
+        source = {"t": "{{ greeting }}", "n": 5}
+
+        assert process_values_with_overlay(source, context) == process_values(source, context)
+
+    def test_non_string_context_values_render_like_process_values(self):
+        context = {"data": {"k": 1}, "items": [1, 2]}
+        source = {"t": "{{ data }} {{ items }}"}
+
+        assert process_values_with_overlay(source, context) == process_values(source, context)

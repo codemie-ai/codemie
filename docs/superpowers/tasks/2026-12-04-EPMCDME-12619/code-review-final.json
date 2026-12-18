@@ -1,0 +1,176 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approve, CR-001 and CR-002 resolved."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001 and CR-002 fix-now."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approve, CR-001 and CR-002 resolved."
+    }
+  ],
+  "reviewed_head": "245e9348675b8538d17603d7360af0fc2d47e5b9",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check: no blocking findings in prior verdict; both fix-set advisories (CR-001, CR-002) are resolved at HEAD in _log_context_resolution (analysis_capped warning, TemplateSyntaxError-only parse_failed, analysis_error flag) with a covering test.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/nodes/agent_node.py",
+      "line": 166,
+      "title": "Analysis cap logs empty name lists at INFO",
+      "problem": "When extract_context_names raises TemplateAnalysisCapReached, names stays empty and parse_failed False, so the log reports no variables used.",
+      "impact": "Diagnostic only; trigger is a template needing over 10,000 scope walks, which is rare. Rendering is unaffected.",
+      "recommendation": "Log a warning with analysis_capped=True in the TemplateAnalysisCapReached branch.",
+      "status": "resolved",
+      "check_notes": "agent_node.py:167-168 TemplateAnalysisCapReached sets analysis_capped=True; line 184 escalates to warning; test added.",
+      "fix": {
+        "change": "TemplateAnalysisCapReached branch now logs a warning with analysis_capped=True",
+        "test": "test_non_syntax_analysis_failure_warns_without_parse_failed"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/workflows/nodes/agent_node.py",
+      "line": 168,
+      "title": "Non-syntax errors reported as parse_failed",
+      "problem": "except Exception sets parse_failed=True for any error in Template() or extract_context_names, not only syntax errors.",
+      "impact": "Misleading diagnostics for an unexpected internal error; rendering unaffected. Narrow trigger.",
+      "recommendation": "Catch TemplateSyntaxError for parse_failed and log other exceptions separately.",
+      "status": "resolved",
+      "check_notes": "agent_node.py:169-172 parse_failed only on TemplateSyntaxError; other errors flagged analysis_error=True.",
+      "fix": {
+        "change": "parse_failed only for TemplateSyntaxError; other errors log analysis_error=True",
+        "test": "test_non_syntax_analysis_failure_warns_without_parse_failed"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: with item containing {{TI: In Progress}}, get_task resolves every context placeholder in the task template",
+      "status": "pass",
+      "notes": "get_task renders only task; covered by item text tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: item text appears verbatim after Current task:, including {{Applied}}, {{TI: In Progress}}, {% x %}, {# x",
+      "status": "pass",
+      "notes": "suffix appended post-render; hostile text parametrization"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: regression test drives AgentNode.get_task with dict item containing invalid Jinja",
+      "status": "pass",
+      "notes": "test_item_dict_text_does_not_affect_rendering"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: log line per resolution with node, iteration, resolved and missing names",
+      "status": "pass",
+      "notes": "_log_context_resolution; info and warning tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: template parse failure logs warning naming node and iteration; prompt stays unrendered",
+      "status": "pass",
+      "notes": "parse_failed branch tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: output for items/files without markup unchanged; existing suites pass without edits",
+      "status": "pending-stage-7",
+      "notes": "needs suite execution"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3 / NG2: no change to dynamic_value_utils semantics",
+      "status": "pass",
+      "notes": "diff touches only agent_node.py and its test"
+    },
+    {
+      "kind": "spec",
+      "item": "NG3/NG1: tool_node.py, MCP/hedging callers and parallel_context race untouched",
+      "status": "pass",
+      "notes": "no changes outside agent_node.py and test file"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: item-key merge into render context kept",
+      "status": "pass",
+      "notes": "test_dict_item_fields_still_resolve_in_task"
+    },
+    {
+      "kind": "spec",
+      "item": "Logging: warning when any name missing or parse fails, info otherwise; values never logged",
+      "status": "pass",
+      "notes": "test_log_never_contains_values"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects in range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "agent_node.py and its test changes use typed signatures and modern generics; no documented rule broken in the changed hunks"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide .ai-run/guides/security/security-practices.md is absent from the repo and no ref was passed; no concrete security issue seen (new log line records only variable names, never values)"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran (balanced profile; blind/verification-gap not in roster); AC6 is pending-stage-7. 2 advisory log-diagnostic findings, 0 deferred, 2 dismissed as noise.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

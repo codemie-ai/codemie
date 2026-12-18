@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import inspect
 import json
 from typing import Type, Any
@@ -504,7 +505,8 @@ class ToolNode(BaseNode[AgentMessages]):
 
         if self._tool_config.input_key:
             namespace = extract_with_array_indices(context_store, self._tool_config.input_key)
-            dynamic_vals_context = namespace if isinstance(namespace, dict) else {}
+            # Deep copy: the item fields are added below, and parallel branches share the namespace object.
+            dynamic_vals_context = copy.deepcopy(namespace) if isinstance(namespace, dict) else {}
         else:
             dynamic_vals_context = dict(context_store)
 
@@ -515,7 +517,24 @@ class ToolNode(BaseNode[AgentMessages]):
 
         return process_values(tool_args, dynamic_vals_context)
 
-    def post_process_output(self, state_schema: Type[StateSchemaType], task, output) -> str:
+    def _response_context(self, state_schema: Type[StateSchemaType]) -> dict:
+        """The context the tool response is rendered against.
+
+        On the first state of an iteration, with `input_key` set, the item fields are visible in the `input_key`
+        namespace, as they are to the arguments. They are added to a private copy of the store, never to the shared one.
+        """
+        context_store = get_context_store_from_state_schema(state_schema)
+        task = state_schema.get(TASK_KEY)
+        if not (self._tool_config.input_key and state_schema.get(FIRST_STATE_IN_ITERATION) and isinstance(task, dict)):
+            return context_store
+
+        private_store = copy.deepcopy(context_store)
+        namespace = extract_with_array_indices(private_store, self._tool_config.input_key)
+        if isinstance(namespace, dict):
+            namespace.update(task)
+        return private_store
+
+    def post_process_output(self, state_schema: type[StateSchemaType], task, output) -> str:
         """Post-process the tool execution output into string format.
 
         This method converts the tool output into a string format suitable for
@@ -546,7 +565,7 @@ class ToolNode(BaseNode[AgentMessages]):
             )
 
         if self._tool_config.resolve_dynamic_values_in_response:
-            dynamic_vals_context = get_context_store_from_state_schema(state_schema)
+            dynamic_vals_context = self._response_context(state_schema)
             result = process_string(source=result, context=dynamic_vals_context)
 
         return result
