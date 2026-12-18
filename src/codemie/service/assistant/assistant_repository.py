@@ -691,7 +691,8 @@ class AssistantRepository:
         Returns:
             SQLModel query with combined conditions and sorting
         """
-        project = filters.get("project") if filters else None
+        filters = filters or {}
+        project = filters.get("project")
 
         # Remove project filter for marketplace condition (global assistants ignore project)
         marketplace_filters = {k: v for k, v in filters.items() if k != 'project'}
