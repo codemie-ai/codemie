@@ -1,0 +1,264 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round: CR-001..CR-004 resolved; DF-001 deferred (follow-up)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: send all 4 blocking findings (CR-001..CR-004) to the fix-up implementer; CR-001 handled without rewriting git history."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round: CR-001..CR-004 resolved; DF-001 deferred (follow-up)."
+    }
+  ],
+  "reviewed_head": "ddda9c47504575ae7076de1c7d9f0f95c78430b9",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four prior blocking findings are resolved against current source: doctor.json restored to the base content, AST violation recording capped at 100 with a per-line byte table, typing fixed in the new modules, and CRLF/CR plus PEP 701 and t-string tests added. CR-001's commit-format fix completes when the revert is committed with the ticket prefix; the 3.13-only test was met by 3.12 nested-f-string and 3.14-skipif t-string tests.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": ".ai-run/sdlc-factory/doctor.json",
+      "title": "Machine-local doctor.json committed without ticket prefix",
+      "problem": "Commit f891bdc6db 'Update doctor cache from preflight check.' sits in the review range with no 'EPMCDME-####:' prefix. It commits a machine-local environment stamp (Windows git version, node version, plugin versions) unrelated to this security change.",
+      "impact": "Breaks the documented commit-format rule and Jira traceability, and leaks accidental local state into an unrelated security change.",
+      "recommendation": "Drop the doctor.json change (commit f891bdc6db) from the branch, or reword its subject to 'EPMCDME-15108: Update doctor cache from preflight check' if it must stay.",
+      "status": "resolved",
+      "check_notes": "doctor.json now holds the earlier base content (checked_at 2026-11-05, superpowers 7.0.0); the machine-local stamp is gone. The revert is to be committed with the EPMCDME-15108 prefix per the user's chosen revert-in-new-commit path; f891bdc6db stays in history."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/ast_security_checker.py",
+      "line": 149,
+      "title": "Per-violation line re-encode is quadratic on non-ASCII lines",
+      "problem": "_offset re-encodes the whole source line to UTF-8 on every call, and _locate calls it up to twice per violation. A single non-ASCII line up to the 4M-character cap holding many eval(/exec( calls records one violation each, with no cap on violations.",
+      "impact": "Validation can burn minutes to hours of CPU on code that is going to be denied anyway, which defeats the performance guard (S3) this change adds. Reachability confirmed by reading the visitor path: every flagged node calls _add_violation then _locate.",
+      "recommendation": "Compute the byte-to-char mapping once per line (cache by lineno) and cap the number of recorded violations, stopping the visit once the cap is reached.",
+      "status": "resolved",
+      "check_notes": "ast_security_checker.py: _line_byte_ends builds the byte table once per line and _offset uses bisect_right; MAX_VIOLATIONS=100 raises _ViolationLimitReached, caught in check_code_with_ast. TestViolationCap covers the cap and exact non-ASCII columns.",
+      "fix": {
+        "change": "AST locator caches a per-line cumulative UTF-8 byte table and bisects it; recording stops at MAX_VIOLATIONS=100",
+        "test": "test_ast_security_checker.py::TestViolationCap"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/code_executor/code_masker.py",
+      "line": 59,
+      "title": "New modules miss code-quality typing rules",
+      "problem": "code_masker.py and security_violation.py use typing.Optional/List/Tuple and have no 'from __future__ import annotations'. format_violation(violation), format_policy_denial(violations: Iterable) and code_executor_tool._violation_log_detail(violation) are unannotated. The untyped duck-typed branches also let a located violation lose its location if it is copied into a plain SecurityPattern.",
+      "impact": "Violates .ai-run/guides/standards/code-quality.md (X | None unions, parameterized generics, __future__ import, no unannotated duck-typed params) in newly added modules.",
+      "recommendation": "Add 'from __future__ import annotations' to both modules. Replace Optional/List/Tuple with X | None, list[...] and tuple[...]. Annotate format_violation (LocatedViolation), format_policy_denial (Iterable[LocatedViolation]) and _violation_log_detail.",
+      "status": "resolved",
+      "check_notes": "code_masker.py and security_violation.py use __future__ annotations with X | None, list[...] and tuple[...]; format_violation, format_policy_denial and _violation_log_detail are annotated.",
+      "fix": {
+        "change": "from __future__ import annotations, builtin generics and X | None in code_masker.py and security_violation.py; format_violation, format_policy_denial and _violation_log_detail annotated with SecurityPattern",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_tools/data_management/code_executor/test_validation_acceptance.py",
+      "title": "Missing CRLF/CR and 3.13-only masking tests (AC8)",
+      "problem": "The spec requires masking cases for \\r\\n and lone \\r where data inside a string literal passes and a following real call blocks, plus 3.13-only constructs. test_code_masker.py feeds mask_code canonical text only, and the CR tests in test_security_config.py check only the position of a real call. No test runs check_security_policy on CRLF/CR code with restricted-looking data in a literal, and no 3.13-only construct is exercised.",
+      "impact": "A required spec criterion (AC8) is only partially met, so a regression in canonicalization before masking could blank real code or flag data without any test failing.",
+      "recommendation": "Add check_security_policy tests for CRLF and lone-CR code with restricted-looking data inside a string literal (must pass) followed by a real restricted call (must block). Add a 3.13-only construct test, skipped where the interpreter lacks it.",
+      "status": "resolved",
+      "check_notes": "TestLineEndingsAndPythonVersions runs check_security_policy on CRLF and lone-CR data-in-literal (passes) followed by a real call (blocks, located). Version coverage is a 3.12+ PEP 701 nested f-string test and a skipif<3.14 t-string test; no separate 3.13-only construct exists.",
+      "fix": {
+        "change": "check_security_policy tests for CRLF and lone CR data-in-literal then real call, multiline literals, comments, PEP 701 f-strings, and a 3.14 t-string case skipped on older interpreters",
+        "test": "test_validation_acceptance.py::TestLineEndingsAndPythonVersions"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie_tools/data_management/code_executor/security_policies.py",
+      "line": 414,
+      "title": "Whitespace run in code position can stall import regexes",
+      "problem": "Whitespace outside strings and comments stays in regex_view and the upstream import regexes are quadratic on whitespace. The 4 Mi cap does not bound it, re cannot be interrupted, and no performance test covers the shape.",
+      "preexisting": "The old path ran the same regexes on the same whitespace; masking only reduced the exposure."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "S1 Canonical text and positions: CRLF/CR normalized, 1-based line, character column",
+      "status": "pass",
+      "notes": "security_violation.py helpers and tests cover it."
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Code view: U+0001 filler, f-string expressions stay code, all policy regexes on regex view",
+      "status": "pass",
+      "notes": "code_masker.py and check_security_policy; filter_comments dropped as specified."
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Fail-closed contract: fall back to unmasked text with WARNING on any doubt",
+      "status": "pass",
+      "notes": "mask_code fallback tests in test_code_masker.py and TestMaskingFallback."
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Performance guard: 4 Mi cap, HIGH 'Code too large to validate'",
+      "status": "pass",
+      "notes": "Cap implemented and tested; whitespace-in-code regex stall remains (deferred)."
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Structural layer: AST rules kept, f-string expressions visited, syntax error HIGH with location",
+      "status": "pass",
+      "notes": "ast_security_checker.py visit_Constant, _syntax_failure, _resource_failure."
+    },
+    {
+      "kind": "spec",
+      "item": "S5 Violation type and message: fragment, line, column, 80-char fragment",
+      "status": "pass",
+      "notes": "LocatedViolation, clip_fragment, format_violation, format_policy_denial."
+    },
+    {
+      "kind": "spec",
+      "item": "S6 SHARED unchanged: _validate_code_security and session.is_safe untouched",
+      "status": "pass",
+      "notes": "test_shared_mode_unchanged.py pins is_safe use."
+    },
+    {
+      "kind": "spec",
+      "item": "S7 Custom YAML warning at load; docs state JOBS default and SHARED known limitation",
+      "status": "pass",
+      "notes": "Warning, README, models.py and YAML header updated; JOBS default confirmed in models.py."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1 JOBS at LOW/MEDIUM/HIGH: tojson-injected data runs",
+      "status": "pass",
+      "notes": "TestTicketNodeRender and test_ticket_text_inside_json_literal_is_safe."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2 Real restricted code stays blocked at every threshold that blocked it before",
+      "status": "pass",
+      "notes": "TestRealRestrictedCodeMatrix."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3 JOBS blocks exec/eval of string payload, f-string expression call, literal breakout",
+      "status": "pass",
+      "notes": "Covered by dedicated tests and TestLiteralBreakout."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4 Every default, restricted-module and custom pattern evaluated on the regex view",
+      "status": "pass",
+      "notes": "_expand_patterns feeds one loop over regex_view."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5 Every JOBS violation carries fragment, line and column",
+      "status": "pass",
+      "notes": "Regex, AST, syntax-error, resource and too-large paths produce LocatedViolation."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6 SHARED behavior unchanged; regression test pins is_safe",
+      "status": "pass",
+      "notes": "test_shared_mode_unchanged.py."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7 JOBS at NONE unchanged; docs state SHARED is not default",
+      "status": "pass",
+      "notes": "NONE tests and doc updates present."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8 Masking never leaves real code blanked (CRLF, lone CR, 3.12 and 3.13 constructs, failure paths)",
+      "status": "partial",
+      "notes": "No check_security_policy test with CRLF/CR data-in-literal; no 3.13-only construct test. See CR-004."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9 Performance: 100 KB and 1 MB literal and space run validate within bounds",
+      "status": "pass",
+      "notes": "TestPerformance; in-string whitespace only."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10 Regression tests with real policy across thresholds, None policy and SHARED",
+      "status": "pass",
+      "notes": "test_validation_acceptance.py, test_security_config.py, test_jobs_validation_message.py."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals respected: SHARED, upstream llm_sandbox, default YAML contents unchanged",
+      "status": "pass",
+      "notes": "Only the YAML header comment changed."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "git-workflow.md requires 'EPMCDME-####: Description'. Commit f891bdc6db 'Update doctor cache from preflight check.' has no ticket prefix (touches .ai-run/sdlc-factory/doctor.json)."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "New modules code_masker.py and security_violation.py use Optional/List/Tuple, lack 'from __future__ import annotations'; format_violation, format_policy_denial and _violation_log_detail have unannotated params."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Masking falls back to unmasked text on doubt, AST fails closed, oversize is a HIGH violation, logs exclude user code. No concrete security defect found."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Core JOBS masking, AST and located-violation behavior is sound, but AC8 is only partially tested (no CRLF/CR data-in-literal or 3.13-only case), the AST locator is quadratic on huge non-ASCII lines, and standards fail on typing and one non-ticketed doctor.json commit. The edge-case lens spent its budget, so edge coverage is partial. 1 deferred (code-position whitespace regex stall, pre-existing; see code-review-deferred.local.md), 13 dismissed.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

@@ -76,9 +76,38 @@ order to get strict enforcement, change it to `HIGH`. Left at `LOW` it now selec
 non-disabled setting and will stop blocking `LOW` and `MEDIUM` severity patterns.
 
 Sandbox-escape techniques detected by the AST layer (`exec`, `eval`, `__import__`, `__builtins__`
-access) are blocked at every threshold, including `NONE` and `LOW`, and are unaffected by this change —
-**but only on the `check_security_policy` path** (used by `SandboxMode.JOBS`, the only execution path,
-and any other caller of `check_code_with_ast`).
+access) are blocked at every threshold, including `NONE` and `LOW`, and are unaffected by this change.
+Every execution (`sandbox-jobs`, the only execution path) validates code through
+`check_security_policy` (`_validate_code_security_policy` in `code_executor_tool.py`).
+
+#### How code is validated
+
+Before execution, `check_security_policy` runs the AST layer, then the policy
+regexes on a masked view of the code:
+
+- String and comment content is blanked before the regexes run, so data inside a string (for example
+  JSON injected with `tojson`) is not mistaken for code.
+- Every violation reports the fragment, line and column, marked "(rendered code)".
+- Code that does not parse is rejected (fail closed).
+
+Details:
+
+- `x = "#"; os.system("ls")` is now blocked: the `#` inside the string no longer hides the rest of
+  the line.
+- `import os, subprocess` remains a known miss: the upstream restricted-module import regex only sees
+  the first module of a comma-separated import.
+- Line and column refer to the rendered code (after template rendering), not to the stored template.
+- Custom YAML patterns (`CODE_EXECUTOR_YAML_POLICY_PATH`) are matched on the raw code, string and
+  comment content included, so a rule on a literal argument (for example a protected file name)
+  keeps blocking. The flip side is that data inside a string that contains a pattern's text is
+  rejected, as before. Restricted-module rules in a custom YAML are still matched on the masked code.
+  Loading a custom YAML logs one warning saying so.
+- Masking tokenizes the code with Python's `tokenize`. If masking cannot be done reliably the
+  validator falls back to the unmasked regexes, which is stricter, never looser.
+- Image precondition: the executor image is expected to run at least the backend's Python (3.12).
+  The masker relies on `tokenize` behaviour (f-string tokens, character columns) measured identical
+  on CPython 3.12, 3.13 and 3.14. Whether the pinned executor image meets this is unverified (no
+  Docker was available for the probe); it is assumed.
 
 ## Configuration
 

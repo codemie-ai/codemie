@@ -14,15 +14,21 @@
 
 """Tests for CodeExecutor security configuration."""
 
+import logging
 import os
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pytest
-from llm_sandbox.security import SecurityIssueSeverity
+from llm_sandbox.security import SecurityIssueSeverity, SecurityPattern, SecurityPolicy
 
+from codemie_tools.data_management.code_executor.code_masker import MAX_VALIDATED_CODE_CHARS
 from codemie_tools.data_management.code_executor.models import CodeExecutorConfig, ExecutionMode
-from codemie_tools.data_management.code_executor.security_policies import get_codemie_security_policy
+from codemie_tools.data_management.code_executor.security_policies import (
+    check_security_policy,
+    get_codemie_security_policy,
+)
+from codemie_tools.data_management.code_executor.security_violation import LocatedViolation
 
 
 class TestSecurityThresholdConfig(unittest.TestCase):
@@ -450,6 +456,314 @@ class TestSecurityPolicyLoaderSeverityMap(unittest.TestCase):
         with pytest.raises(ValueError) as exc_info:
             _SecurityPolicyLoader._parse_severity(99)
         assert "0 (NONE)" in str(exc_info.value)
+
+
+_LOW = SecurityIssueSeverity.LOW
+_MEDIUM = SecurityIssueSeverity.MEDIUM
+_HIGH = SecurityIssueSeverity.HIGH
+_NONE = SecurityIssueSeverity.SAFE
+_ALL_ENFORCING = [_LOW, _MEDIUM, _HIGH]
+
+
+def _check(code: str, threshold: SecurityIssueSeverity):
+    return check_security_policy(get_codemie_security_policy(threshold), code)
+
+
+class TestMaskedPolicyCheck:
+    """check_security_policy (JOBS) runs regex rules on code with string/comment content masked."""
+
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            'subprocess.run("ls")',
+            "eval(",
+            "exec(",
+            "os.environ[",
+            "requests.get",
+        ],
+    )
+    def test_ticket_text_inside_json_literal_is_safe(self, payload, threshold):
+        code = f'import json\ndata = json.loads(r"""{{"v": "{payload} tail"}}""")\n'
+
+        is_safe, violations = _check(code, threshold)
+
+        assert is_safe is True
+        assert violations == []
+
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    def test_builtins_text_inside_json_literal_is_safe(self, threshold):
+        code = 'import json\ndata = json.loads(r"""{"v": "__builtins__ tail"}""")\n'
+
+        is_safe, violations = _check(code, threshold)
+
+        assert is_safe is True
+        assert violations == []
+
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    def test_whole_ticket_json_with_all_payloads_is_safe(self, threshold):
+        payloads = ['subprocess.run(\\"ls\\")', "eval(", "exec(", "os.environ[", "requests.get"]
+        blob = '{"v": "' + " | ".join(payloads) + '"}'
+        code = f'import json\ndata = json.loads(r"""{blob}""")\n'
+
+        is_safe, violations = _check(code, threshold)
+
+        assert is_safe is True
+        assert violations == []
+
+    @pytest.mark.parametrize(
+        "code, blocking",
+        [
+            ('import os\nsubprocess.run("ls")\n', _ALL_ENFORCING),
+            ("import subprocess\n", _ALL_ENFORCING),
+            ('import os\nos.system("ls")\n', _ALL_ENFORCING),
+            ('import os\nx = os.environ["A"]\n', _ALL_ENFORCING),
+            ("import glob\n", [_MEDIUM, _HIGH]),
+            ('import requests\nrequests.get("u")\n', [_MEDIUM, _HIGH]),
+        ],
+        ids=["subprocess.run", "import-subprocess", "os.system", "os.environ", "import-glob", "requests.get"],
+    )
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    def test_real_restricted_code_blocked_at_the_same_thresholds_as_before(self, code, blocking, threshold):
+        is_safe, violations = _check(code, threshold)
+
+        assert is_safe is (threshold not in blocking)
+        if threshold in blocking:
+            assert violations
+            assert all(isinstance(v, LocatedViolation) for v in violations)
+
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    def test_hash_inside_string_does_not_hide_following_call(self, threshold):
+        is_safe, violations = _check('x = "#"; os.system("ls")\n', threshold)
+
+        assert is_safe is False
+        assert [v.line for v in violations] == [1]
+
+    def test_threshold_none_still_rejects_exec_through_ast_layer(self):
+        is_safe, violations = _check('exec("print(1)")\n', _NONE)
+
+        assert is_safe is False
+        assert violations[0].severity == SecurityIssueSeverity.HIGH
+
+    def test_threshold_none_still_rejects_syntax_error(self):
+        is_safe, violations = _check("def broken(:\n", _NONE)
+
+        assert is_safe is False
+        assert violations[0].line == 1
+
+    def test_threshold_none_reports_but_does_not_block_regex_matches(self):
+        is_safe, violations = _check('x = 1\nos.system("ls")\n', _NONE)
+
+        assert is_safe is True
+        assert [(v.line, v.column) for v in violations] == [(2, 1)]
+
+    def test_violation_has_exact_line_column_and_fragment(self):
+        is_safe, violations = _check('import os\nx = 1\nos.system("ls")\n', _HIGH)
+
+        assert is_safe is False
+        assert len(violations) == 1
+        violation = violations[0]
+        assert isinstance(violation, LocatedViolation)
+        assert (violation.line, violation.column, violation.fragment) == (3, 1, "os.system(")
+        assert violation.severity == SecurityIssueSeverity.HIGH
+
+    def test_position_follows_canonical_text_for_crlf_and_lone_cr(self):
+        is_safe, violations = _check('import os\r\nx = 1\ros.system("ls")\r\n', _HIGH)
+
+        assert is_safe is False
+        assert (violations[0].line, violations[0].column) == (3, 1)
+
+    @pytest.mark.parametrize(
+        "code, line, column",
+        [
+            ("x = 1\nimport subprocess\n", 2, 1),
+            ("if True:\n    import subprocess\n", 2, 5),
+            ("a = 1\r\nimport subprocess\r\n", 2, 1),
+        ],
+        ids=["plain", "indented", "crlf"],
+    )
+    def test_import_violation_points_at_first_visible_character(self, code, line, column):
+        is_safe, violations = _check(code, _HIGH)
+
+        assert is_safe is False
+        import_violations = [v for v in violations if "subprocess" in v.pattern]
+        assert import_violations
+        violation = import_violations[0]
+        assert (violation.line, violation.column, violation.fragment) == (line, column, "import subprocess")
+
+    def test_column_counts_characters_not_bytes(self):
+        is_safe, violations = _check('x = "é\U0001f600"; os.system("ls")\n', _HIGH)
+
+        assert is_safe is False
+        assert (violations[0].line, violations[0].column) == (1, 11)
+
+    def test_first_match_per_pattern_only(self):
+        is_safe, violations = _check('os.system("a")\nos.system("b")\n', _HIGH)
+
+        assert is_safe is False
+        assert len(violations) == 1
+        assert (violations[0].line, violations[0].column) == (1, 1)
+
+    def test_custom_spanning_pattern_fragment_is_clipped_to_the_match(self):
+        policy = SecurityPolicy(
+            patterns=[SecurityPattern(pattern=r".*token.*", description="token", severity=_HIGH)],
+            restricted_modules=[],
+            severity_threshold=_LOW,
+        )
+        code = "x = 1\n" + "a" * 100 + "token" + "b" * 100 + "\ny = 2\n"
+
+        is_safe, violations = check_security_policy(policy, code)
+
+        assert is_safe is False
+        assert (violations[0].line, violations[0].column) == (2, 1)
+        assert violations[0].fragment == "a" * 80
+
+    def test_custom_pattern_does_not_match_inside_string_content(self):
+        policy = SecurityPolicy(
+            patterns=[SecurityPattern(pattern=r"token", description="token", severity=_HIGH)],
+            restricted_modules=[],
+            severity_threshold=_LOW,
+        )
+
+        is_safe, violations = check_security_policy(policy, 'x = "token"  # token\n')
+
+        assert is_safe is True
+        assert violations == []
+
+    @pytest.mark.parametrize("threshold", [_NONE, *_ALL_ENFORCING], ids=lambda t: t.name)
+    def test_exec_of_string_payload_is_blocked(self, threshold):
+        is_safe, _ = _check('import json\nexec("print(1)")\n', threshold)
+
+        assert is_safe is False
+
+    @pytest.mark.parametrize("threshold", _ALL_ENFORCING, ids=lambda t: t.name)
+    def test_restricted_call_inside_fstring_expression_is_blocked(self, threshold):
+        is_safe, violations = _check("import os\nprint(f\"hi {os.system('ls')} done\")\n", threshold)
+
+        assert is_safe is False
+        assert (violations[0].line, violations[0].column) == (2, 13)
+
+    @pytest.mark.parametrize("threshold", [_NONE, *_ALL_ENFORCING], ids=lambda t: t.name)
+    def test_oversized_code_is_rejected_with_high_violation(self, threshold):
+        is_safe, violations = _check("#" * (MAX_VALIDATED_CODE_CHARS + 1), threshold)
+
+        assert is_safe is False
+        assert len(violations) == 1
+        assert violations[0].severity == SecurityIssueSeverity.HIGH
+        assert violations[0].description == "Code too large to validate"
+
+    def test_policy_patterns_are_not_mutated_by_repeated_calls(self):
+        policy = get_codemie_security_policy(_HIGH)
+        before = len(policy.patterns)
+
+        for _ in range(3):
+            check_security_policy(policy, 'import subprocess\nos.system("ls")\n')
+
+        assert len(policy.patterns) == before
+
+
+class TestCustomYamlMaskingWarning:
+    """Custom YAML patterns are matched on raw code, string and comment content included; loading says so once."""
+
+    _CUSTOM_YAML = (
+        'version: "1.0"\n'
+        "patterns:\n"
+        "  - pattern: 'forbidden_word'\n"
+        "    description: custom rule\n"
+        "    severity: HIGH\n"
+    )
+
+    @pytest.fixture(autouse=True)
+    def _capture_policy_logger(self, caplog):
+        """The codemie_tools logger does not propagate to root, so attach caplog's handler to it."""
+        policy_logger = logging.getLogger("codemie_tools.data_management.code_executor.security_policies")
+        policy_logger.addHandler(caplog.handler)
+        yield
+        policy_logger.removeHandler(caplog.handler)
+
+    @staticmethod
+    def _warnings(caplog):
+        return [r for r in caplog.records if r.levelno == logging.WARNING]
+
+    def test_custom_yaml_logs_one_warning_about_raw_content(self, tmp_path, caplog):
+        yaml_path = tmp_path / "custom.yaml"
+        yaml_path.write_text(self._CUSTOM_YAML, encoding="utf-8")
+
+        with caplog.at_level(logging.WARNING):
+            get_codemie_security_policy(SecurityIssueSeverity.HIGH, yaml_config_path=yaml_path)
+
+        warnings = self._warnings(caplog)
+        assert len(warnings) == 1
+        message = warnings[0].getMessage().lower()
+        assert "string" in message
+        assert "comment" in message
+        assert "raw" in message
+
+    @pytest.mark.parametrize(
+        "threshold", [SecurityIssueSeverity.LOW, SecurityIssueSeverity.MEDIUM, SecurityIssueSeverity.HIGH]
+    )
+    @pytest.mark.parametrize(
+        "code",
+        [
+            'open("protected.txt", "w").write("x")\n',
+            "open('protected.txt')\n",
+            "path = 'protected.txt'  # report\n",
+        ],
+    )
+    def test_custom_rule_on_literal_argument_still_blocks(self, tmp_path, threshold, code):
+        yaml_path = tmp_path / "custom.yaml"
+        yaml_path.write_text(
+            'version: "1.0"\n'
+            "patterns:\n"
+            "  - pattern: 'protected\\.txt'\n"
+            "    description: no access to protected.txt\n"
+            "    severity: HIGH\n",
+            encoding="utf-8",
+        )
+        policy = get_codemie_security_policy(threshold, yaml_config_path=yaml_path)
+
+        is_safe, violations = check_security_policy(policy, code)
+
+        assert is_safe is False
+        assert violations[0].description == "no access to protected.txt"
+        assert violations[0].fragment == "protected.txt"
+
+    def test_custom_yaml_without_patterns_loads(self, tmp_path):
+        yaml_path = tmp_path / "custom.yaml"
+        yaml_path.write_text(
+            'version: "1.0"\nrestricted_modules:\n  - name: subprocess\n    description: no subprocess\n    severity: HIGH\n',
+            encoding="utf-8",
+        )
+
+        policy = get_codemie_security_policy(SecurityIssueSeverity.LOW, yaml_config_path=yaml_path)
+
+        assert check_security_policy(policy, "import subprocess\n")[0] is False
+        assert check_security_policy(policy, "note = 'import subprocess'\n")[0] is True
+
+    def test_restricted_modules_in_custom_yaml_stay_masked(self, tmp_path):
+        yaml_path = tmp_path / "custom.yaml"
+        yaml_path.write_text(
+            'version: "1.0"\n'
+            "restricted_modules:\n"
+            "  - name: subprocess\n"
+            "    description: no subprocess\n"
+            "    severity: HIGH\n"
+            "patterns:\n"
+            "  - pattern: 'forbidden_word'\n"
+            "    description: custom rule\n"
+            "    severity: HIGH\n",
+            encoding="utf-8",
+        )
+        policy = get_codemie_security_policy(SecurityIssueSeverity.LOW, yaml_config_path=yaml_path)
+
+        assert check_security_policy(policy, "note = 'import subprocess'\n")[0] is True
+        assert check_security_policy(policy, "import subprocess\n")[0] is False
+
+    def test_default_policy_logs_no_warning(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            get_codemie_security_policy(SecurityIssueSeverity.HIGH)
+
+        assert self._warnings(caplog) == []
 
 
 if __name__ == '__main__':

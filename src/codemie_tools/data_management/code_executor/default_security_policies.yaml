@@ -17,6 +17,9 @@
 # So a higher threshold blocks more. Separately from this threshold (including at NONE), the
 # AST layer's hardcoded sandbox-escape detections (exec, eval, __import__, __builtins__) are
 # always on, on the check_security_policy path used by SandboxMode.JOBS, the only execution path.
+# check_security_policy matches the regexes below on code with string and comment content masked,
+# and reports the fragment, line and column of a violation. Patterns in a custom YAML are the
+# exception: they are matched on the raw code, so a rule on a literal argument keeps blocking.
 
 version: "1.0"
 
@@ -114,6 +117,30 @@ restricted_modules:
   - name: importlib
     description: "Dynamic import system - restricted"
     severity: MEDIUM
+
+  # Modules that run code given as a string or as bytes. String content is masked before the
+  # regexes run, so the payload is invisible; blocking the import is the only static check left.
+  # HIGH, like the process-execution patterns they stand in for: at threshold LOW (which blocks
+  # HIGH only) a payload wrapped in a string must not run when the same code written directly is blocked.
+  - name: timeit
+    description: "Runs code given as a string - restricted"
+    severity: HIGH
+
+  - name: runpy
+    description: "Runs a module or script by name or path - restricted"
+    severity: HIGH
+
+  - name: pickle
+    description: "Deserialization can run arbitrary code - restricted"
+    severity: HIGH
+
+  - name: marshal
+    description: "Deserialization of code objects - restricted"
+    severity: HIGH
+
+  - name: code
+    description: "Interactive interpreter that runs code given as a string - restricted"
+    severity: HIGH
 
 # Security patterns - regex patterns to detect dangerous code
 # constructs

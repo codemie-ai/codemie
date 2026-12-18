@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-11-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two new leaf modules (code_masker, security_violation) plus changes to security_policies, ast_security_checker, code_executor_tool and models, all inside the single code_executor package; shared validation utilities touched." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive validation gate. The new tokenize-based masking has no exact precedent. It must stay fail-closed across CPython 3.12-3.14 f-string tokenization quirks (doubled braces, unknown token types) and avoid quadratic regex behaviour. Regression and acceptance edge-case tables were added." },
+    { "dimension": "file_change_estimate", "reason": "15 files per diffstat (8 source/config/docs, 7 test files), 2247 insertions and 96 deletions; most of the volume is tests." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to XL: security/validation work whose closest pattern (existing regex policy checks) does not cover string/comment masking or fail-closed fallback",
+    "Technical Risk: acceptance criteria enumerate edge/error variants (parameterized acceptance matrix added)"
+  ],
+  "split_recommendation": null
+}

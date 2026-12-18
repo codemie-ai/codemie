@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Make code_executor pre-execution security validation ignore Jinja-injected JSON string literals across all default policy patterns and restricted-module rules, keep blocking real restricted calls/imports, and report matched fragment plus line/column in every violation (EPMCDME-15108).",
+  "generated": "2026-11-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Validation spans security_policies (check_security_policy regex layer), ast_security_checker, code_executor_tool (two duplicated violation-format blocks for JOBS and SHARED paths), workspace_script_runner (shares the validators) and the default_security_policies.yaml rule set. A new violation abstraction carrying fragment and line/column is implied because SecurityPattern has no location fields. Core shared validators are touched, so scope was bumped from L to XL." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are concrete, but the design is open. The ticket allows either validating stored pre-rendered code (not reachable inside CodeExecutorTool) or AST-aware validation. It is undecided how regex patterns, restricted-module import regexes and custom YAML patterns should treat string literals. The SHARED path uses upstream is_safe, which cannot be changed from this repo. Rework risk is real." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing AST visitor in ast_security_checker, which is limited to 4 hardcoded checks. It does not cover applying free-form regex or module rules outside string literals, so this diverges from the precedent. Security-sensitive: excluding string content risks creating bypasses (exec of string payloads, f-strings, triple-quote breakout in tojson output), and the SHARED regex-only path may stay inconsistent. The AC enumerates specific edge cases (eval(, exec(, os.environ[, requests.get, __builtins__) with no existing parameterized template for string-literal false positives. Bumped to XL." },
+    { "dimension": "file_change_estimate", "reason": "About 4-6 source files modified (security_policies.py, ast_security_checker.py, code_executor_tool.py, possibly workspace_script_runner.py, YAML, README), plus several existing test modules updated for the new violation shape and new regression tests. Roughly 8-10 modified and 1-2 new files across 3 directories." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared security validators also used by workspace_script_runner and both sandbox execution modes",
+    "Technical Risk bumped from L to XL: security-sensitive validation change; existing AST pattern does not cover the string-literal-aware regex/module rules",
+    "Requirements Clarity held at L: open design decisions (stored pre-rendered code vs AST-aware, SHARED upstream path, custom regex policies)"
+  ],
+  "split_recommendation": null
+}

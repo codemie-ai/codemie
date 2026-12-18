@@ -21,7 +21,7 @@ from typing import Type, Optional, Any, List
 
 from codemie.repository.base_file_repository import FileRepository
 from langchain_core.tools import ToolException
-from llm_sandbox.security import SecurityPolicy
+from llm_sandbox.security import SecurityPattern, SecurityPolicy
 from pydantic import BaseModel, Field
 
 from codemie_tools.base.artifact_publishing import ArtifactPublisher, PublishContext
@@ -51,6 +51,7 @@ from codemie_tools.data_management.code_executor.security_policies import (
     get_codemie_security_policy,
     get_restricted_module_names,
 )
+from codemie_tools.data_management.code_executor.security_violation import LocatedViolation, format_policy_denial
 from codemie_tools.data_management.code_executor.tools_vars import (
     CODE_EXECUTOR_TOOL,
     COMMON_SANDBOX_LIBRARIES,
@@ -438,18 +439,21 @@ class CodeExecutorTool(CodeMieTool):
             return
         is_safe, violations = check_security_policy(self.security_policy, code)
         if not is_safe:
-            violation_details = [f"  • [{v.severity.name}] {v.description}" for v in violations]
-            error_msg = (
-                f"Code failed security validation ({len(violations)} violation(s) detected):\n"
-                + "\n".join(violation_details)
-                + "\n\nPlease review your code and remove any restricted operations."
-            )
+            error_msg = format_policy_denial(violations)
+            # Log description and position only: the fragment is user code and stays out of the log.
+            details = ", ".join(self._violation_log_detail(v) for v in violations[:3])
             logger.warning(
                 f"code_execution_blocked: user_id={self.user_id}, reason=security_policy, "
-                f"violations={len(violations)}, details={', '.join([v.description for v in violations[:3]])}, "
+                f"violations={len(violations)}, details={details}, "
                 f"created_by_env={self.config.creator_env}, domain=code_executor"
             )
             raise SandboxFailure(error_msg, RunOutcome.POLICY_DENIED)
+
+    @staticmethod
+    def _violation_log_detail(violation: SecurityPattern) -> str:
+        if isinstance(violation, LocatedViolation):
+            return f"{violation.description} at {violation.line}:{violation.column}"
+        return violation.description
 
     @staticmethod
     def _validate_export_paths(export_files: Optional[List[str]], workdir: str) -> None:

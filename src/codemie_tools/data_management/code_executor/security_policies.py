@@ -29,8 +29,25 @@ from llm_sandbox.language_handlers.python_handler import PythonHandler
 from llm_sandbox.security import SecurityPolicy, SecurityPattern, RestrictedModule, SecurityIssueSeverity
 
 from codemie_tools.data_management.code_executor.ast_security_checker import check_code_with_ast
+from codemie_tools.data_management.code_executor.code_masker import (
+    MAX_VALIDATED_CODE_CHARS,
+    compact_whitespace,
+    mask_code,
+)
+from codemie_tools.data_management.code_executor.security_violation import (
+    MAX_FRAGMENT_CHARS,
+    LocatedViolation,
+    canonicalize,
+    clip_fragment,
+    line_starts,
+    offset_to_line_col,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class _RawTextPattern(SecurityPattern):
+    """A custom-YAML pattern, matched on the canonical code with string and comment content intact."""
 
 
 class _SecurityPolicyLoader:
@@ -86,7 +103,7 @@ class _SecurityPolicyLoader:
             policy.add_pattern(cls._parse_security_pattern(pattern_config))
 
         logger.debug(
-            f"Loaded policy from YAML: modules={len(policy.restricted_modules)}, patterns={len(policy.patterns)}"
+            f"Loaded policy from YAML: modules={len(policy.restricted_modules)}, patterns={len(policy.patterns or [])}"
         )
 
         return policy
@@ -234,7 +251,14 @@ def get_codemie_security_policy(
         if not yaml_config_path.exists():
             raise FileNotFoundError(f"Security policy file not found: {yaml_config_path}")
         logger.debug(f"Loading custom security policy: {yaml_config_path}")
+        logger.warning(
+            "Custom security policy %s: its patterns are matched on the raw code, including the "
+            "content of strings and comments, unlike the default policy whose patterns run on masked "
+            "code. Data inside a string that contains a pattern's text is therefore rejected.",
+            yaml_config_path.name,
+        )
         policy = _SecurityPolicyLoader.load_from_yaml(yaml_config_path)
+        policy.patterns = [_RawTextPattern(**pattern.model_dump()) for pattern in policy.patterns or []]
 
     # Set severity threshold from config (YAML doesn't contain threshold).
     # `severity_threshold` here is CodeMie's user-facing strictness value (LOW=permissive ..
@@ -302,67 +326,128 @@ def get_restricted_module_names(
     return sorted(restricted_names)
 
 
+def _too_large_violation() -> LocatedViolation:
+    return LocatedViolation(
+        pattern="<code-too-large>",
+        description="Code too large to validate",
+        severity=SecurityIssueSeverity.HIGH,
+        fragment="",
+        line=1,
+        column=1,
+    )
+
+
+def _expand_patterns(policy: SecurityPolicy) -> list[SecurityPattern]:
+    """Default and custom patterns plus one import regex per restricted module (policy is not mutated)."""
+    patterns: list[SecurityPattern] = list(policy.patterns or [])
+    if policy.restricted_modules:
+        handler = PythonHandler(logger=logger)
+        for module in policy.restricted_modules:
+            patterns.append(
+                SecurityPattern(
+                    pattern=handler.get_import_patterns(module.name),
+                    description=module.description,
+                    severity=module.severity,
+                )
+            )
+    return patterns
+
+
+def _visible_span(canonical: str, start: int, end: int) -> tuple[int, int]:
+    """Trim whitespace off both ends of a match span so it points at the visible text.
+
+    Whitespace is decided on the canonical text (the masked view blanks content with a
+    non-whitespace placeholder, and both texts have equal length). A span that is empty or
+    entirely whitespace keeps its original start and end.
+    """
+    visible_start = start
+    while visible_start < end and canonical[visible_start].isspace():
+        visible_start += 1
+    if visible_start == end:
+        return start, end
+    visible_end = end
+    while visible_end > visible_start and canonical[visible_end - 1].isspace():
+        visible_end -= 1
+    return visible_start, visible_end
+
+
 def check_security_policy(policy: SecurityPolicy, code: str) -> tuple[bool, list[SecurityPattern]]:
-    """Run the security policy check against Python code.
+    """Run the security policy check against rendered Python code (JOBS mode).
 
-    Uses a two-layer approach:
-    1. AST-based analysis (NEW) - detects bypass techniques like __import__,
-       string concatenation, chr() construction
-    2. Regex-based analysis (EXISTING) - detects patterns in filtered code
+    Two layers, both on the canonical text (``\r\n`` and lone ``\r`` become ``\n``):
 
-    The AST layer catches techniques that evade regex detection.
+    1. AST-based analysis: detects bypass techniques like ``__import__``, ``exec``/``eval``,
+       ``__builtins__`` access, and rejects code that does not parse (fail closed).
+    2. Regex analysis. Default and restricted-module patterns run on a masked view of the code in
+       which string and comment content is blanked, so data such as a ``tojson`` literal is not
+       scanned as code. Masking falls back to the unmasked text on any doubt. Each whitespace run
+       of that view is cut to one character first (the import regexes are quadratic on a long
+       run) and match offsets are mapped back to the canonical text. Patterns from a custom YAML
+       run on the canonical text, so a rule on a literal argument keeps blocking.
+
+    Code longer than ``MAX_VALIDATED_CODE_CHARS`` is a HIGH violation (``re`` cannot be interrupted).
 
     Args:
         policy: The :class:`SecurityPolicy` to evaluate.
-        code: Raw Python source code to check.
+        code: Rendered Python source code to check.
 
     Returns:
-        A ``(is_safe, violations)`` tuple consistent with
-        ``SandboxSession.is_safe()``.
+        A ``(is_safe, violations)`` tuple consistent with ``SandboxSession.is_safe()``. Violations
+        are :class:`LocatedViolation` items carrying fragment, line and column of the first match
+        of each pattern in the canonical code.
     """
-
+    canonical = canonicalize(code)
     threshold = policy.severity_threshold or SecurityIssueSeverity.SAFE
 
+    if len(canonical) > MAX_VALIDATED_CODE_CHARS:
+        logger.warning(f"Code too large to validate: {len(canonical)} characters")
+        return False, [_too_large_violation()]
+
     # Layer 1: AST-based check (catches bypasses)
-    ast_is_safe, ast_violations = check_code_with_ast(code, threshold)
+    ast_is_safe, ast_violations = check_code_with_ast(canonical, threshold)
     if not ast_is_safe:
         logger.info(f"AST security check failed: {len(ast_violations)} violation(s)")
         return False, ast_violations
 
-    # Layer 2: Regex-based check (existing logic)
-    handler = PythonHandler(logger=logger)
-
-    # Expand restricted modules into regex patterns (same as _add_restricted_module_patterns)
-    patterns: list[SecurityPattern] = list(policy.patterns or [])
-    for module in policy.restricted_modules or []:
-        patterns.append(
-            SecurityPattern(
-                pattern=handler.get_import_patterns(module.name),
-                description=module.description,
-                severity=module.severity,
-            )
-        )
-
+    # Layer 2: regex rules on the masked view
+    patterns = _expand_patterns(policy)
     if not patterns:
         return True, []
 
-    # Filter comments before pattern matching (same as filter_comments in language handler)
-    filtered_code = handler.filter_comments(code)
+    compact_view = compact_whitespace(mask_code(canonical).regex_view)
+    starts = line_starts(canonical)
 
-    # Check each pattern (same as _check_pattern_violations)
     violations: list[SecurityPattern] = []
 
     for pattern_obj in patterns:
         if not pattern_obj.pattern:
             continue
+        is_raw = isinstance(pattern_obj, _RawTextPattern)
+        subject = canonical if is_raw else compact_view.text
         try:
-            matched = bool(re.search(pattern_obj.pattern, filtered_code))
+            match = re.search(pattern_obj.pattern, subject)
         except re.error as exc:
             logger.error(f"Invalid regex pattern '{pattern_obj.pattern}': {exc}")
             continue
 
-        if matched:
-            violations.append(pattern_obj)
+        if match:
+            match_start, match_end = match.span()
+            if not is_raw:
+                match_start, match_end = compact_view.source_offset(match_start), compact_view.source_offset(match_end)
+            span_start, span_end = _visible_span(canonical, match_start, match_end)
+            line, column = offset_to_line_col(starts, span_start)
+            fragment_end = min(span_end, span_start + MAX_FRAGMENT_CHARS)
+            violations.append(
+                LocatedViolation(
+                    pattern=pattern_obj.pattern,
+                    description=pattern_obj.description,
+                    severity=pattern_obj.severity,
+                    fragment=clip_fragment(canonical[span_start:fragment_end]),
+                    line=line,
+                    column=column,
+                )
+            )
+            logger.debug(f"Security pattern matched: {pattern_obj.description} at {line}:{column}")
             # Early exit on critical violation (same as _should_fail_on_violation)
             if SecurityIssueSeverity.SAFE < threshold <= pattern_obj.severity:
                 return False, violations

@@ -209,8 +209,9 @@ class CodeExecutorConfig(CodeMieToolConfig):
         "MEDIUM: moderate, blocks MEDIUM and HIGH severity patterns. "
         "HIGH: strict, blocks LOW, MEDIUM and HIGH severity patterns. "
         "Separately from this threshold (including at NONE), the AST layer's hardcoded "
-        "sandbox-escape detections (exec, eval, __import__, __builtins__) are always on — "
-        "on the check_security_policy path used for every execution.",
+        "sandbox-escape detections (exec, eval, __import__, __builtins__) are always on, "
+        "on the check_security_policy path used for every execution. It masks string and comment "
+        "content before matching regexes and reports the fragment, line and column of a violation.",
     )
 
     yaml_policy_path: str = Field(
