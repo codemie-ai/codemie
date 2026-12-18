@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 24,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the shared FileObject in codemie_tools (core utility), the plain text converter, the CSV tool and toolkit, plus new SharedFileText and decoded_csv services, markdown cache, subagent build, assistant service and toolkit service wiring. New abstraction (request-scoped shared text holder) used across subagent children." },
+    { "dimension": "technical_risk", "reason": "New decode ladder (BOM, NUL parity, bounded detection) replaces whole-buffer chardet in a core shared utility, so a correctness regression affects every file read. Per-key locking and success-only caching add concurrency risk. A benchmark script and many encoding edge-case tests were needed because no exact precedent exists." },
+    { "dimension": "file_change_estimate", "reason": "24 files changed (2376 insertions, 61 deletions): 12 source or script files and 12 test files, across src/codemie, src/codemie_tools, scripts and tests. Diffstat count of 16 or more maps to XXL, although about half the files are tests." }
+  ],
+  "red_flags_applied": [
+    "Component Scope kept at XL: touches core shared utility FileObject and affects multiple subagent workflows"
+  ],
+  "split_recommendation": null
+}

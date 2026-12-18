@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import base64
+import logging
+import re
 from typing import Any, Optional
 
 import chardet
@@ -20,7 +22,152 @@ from pydantic import BaseModel
 
 from codemie_tools.base.string_serializer import StringSerializer
 
+logger = logging.getLogger(__name__)
+
 UTF_8 = "utf-8"
+
+# The detector never reads more than this many bytes, taken as _DETECT_SAMPLES slices spread over the file.
+_DETECT_WINDOW = 1 << 20
+_DETECT_SAMPLES = 8
+_SAMPLE_SIZE = _DETECT_WINDOW // _DETECT_SAMPLES
+_NON_ASCII = re.compile(rb"[\x80-\xff]")
+# ISO-2022 text is 7-bit ASCII on the wire: only its ESC $ designation marks the multibyte set.
+_ISO_2022_MARKER = b"\x1b$"
+_ISO_2022_PREFIX = "ISO-2022"
+# Head sample (in bytes) for the alternating-NUL check of BOM-less UTF-16.
+_NUL_SAMPLE = 8192
+_UTF16_UNIT = 2  # bytes per UTF-16 code unit
+
+# (BOM, codec, bytes to skip before decoding). The utf-8-sig codec removes its own BOM.
+# UTF-32 BOMs come first: the UTF-32 LE BOM starts with the UTF-16 LE BOM.
+_BOM_CODECS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le", 4),
+    (b"\x00\x00\xfe\xff", "utf-32-be", 4),
+    (b"\xef\xbb\xbf", "utf-8-sig", 0),
+    (b"\xff\xfe", "utf-16-le", 2),
+    (b"\xfe\xff", "utf-16-be", 2),
+)
+
+
+def _decode_bom_marked(data: bytes | bytearray) -> str | None:
+    """Decode data that starts with a BOM, without the BOM. Return None if no BOM or decode fails."""
+    for bom, codec, skip in _BOM_CODECS:
+        if data.startswith(bom):
+            try:
+                return data[skip:].decode(codec)
+            except UnicodeDecodeError:
+                return None
+    return None
+
+
+def _decode_nul_parity(data: bytes | bytearray) -> str | None:
+    """Decode BOM-less UTF-16 when NUL bytes of the head sample sit on one byte parity only."""
+    sample_len = min(len(data), _NUL_SAMPLE) // _UTF16_UNIT * _UTF16_UNIT
+    if sample_len < _UTF16_UNIT:
+        return None
+    sample = data[:sample_len]
+    even_nuls = sample[0::2].count(0)
+    odd_nuls = sample[1::2].count(0)
+    threshold = max(2, sample_len // 40)
+    if odd_nuls >= threshold and even_nuls <= odd_nuls // 10:
+        codec = "utf-16-le"
+    elif even_nuls >= threshold and odd_nuls <= even_nuls // 10:
+        codec = "utf-16-be"
+    else:
+        return None
+    try:
+        return data.decode(codec)
+    except UnicodeDecodeError:
+        return None
+
+
+def _detection_sample(data: bytes | bytearray, start: int) -> bytes:
+    """Up to _DETECT_WINDOW bytes of data[start:], as slices that each begin at a non-ASCII byte, spread evenly."""
+    if len(data) - start <= _DETECT_WINDOW:
+        return bytes(data[start:])
+    step = (len(data) - start) // _DETECT_SAMPLES
+    parts = []
+    end = start
+    for index in range(_DETECT_SAMPLES):
+        found = _NON_ASCII.search(data, max(start + index * step, end))
+        if found is None:
+            break
+        end = found.start() + _SAMPLE_SIZE
+        parts.append(bytes(data[found.start() : end]))
+    return b"".join(parts)
+
+
+def _decode_detected(data: bytes | bytearray, encoding: str, confidence: float | None) -> str | None:
+    """Decode with the detected codec; bytes it cannot map become U+FFFD. None if the codec is unknown."""
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError:
+        logger.warning(
+            "Text decoded with replacement characters: encoding=%s confidence=%s bytes=%d",
+            encoding,
+            confidence,
+            len(data),
+        )
+        return data.decode(encoding, errors="replace")
+    except LookupError:
+        return None
+
+
+def _decode_iso_2022(data: bytes | bytearray) -> str | None:
+    """Decode ISO-2022 text (JP, KR, CN). Its bytes are valid UTF-8, so UTF-8 would accept the escapes."""
+    marker = data.find(_ISO_2022_MARKER)
+    if marker < 0:
+        return None
+    try:
+        data.decode("ascii")
+    except UnicodeDecodeError:
+        return None  # Not 7-bit: not ISO-2022, and the main detector call keeps the one 1 MiB budget.
+    info = chardet.detect(bytes(data[marker : marker + _DETECT_WINDOW]))
+    encoding = info.get("encoding") if info else None
+    if not encoding or not encoding.upper().startswith(_ISO_2022_PREFIX):
+        return None
+    return _decode_detected(data, encoding, info.get("confidence"))
+
+
+def decode_text_bytes(data: bytes | bytearray) -> str:
+    """
+    Decode text bytes of unknown encoding. Never raises.
+
+    Steps, in order: BOM, alternating-NUL signal (BOM-less UTF-16), ISO-2022 escapes, strict UTF-8, then the
+    detector on at most 1 MiB sampled from the first non-ASCII byte onwards, and last UTF-8 with replacement
+    characters. A byte the detected codec cannot map is replaced and logged, not a reason to drop the codec.
+    """
+    text = _decode_bom_marked(data)
+    if text is not None:
+        return text
+    text = _decode_nul_parity(data)
+    if text is not None:
+        return text
+    text = _decode_iso_2022(data)
+    if text is not None:
+        return text
+    try:
+        return data.decode(UTF_8)
+    except UnicodeDecodeError:
+        pass
+    try:
+        data.decode("ascii")
+        start = 0
+    except UnicodeDecodeError as error:
+        start = error.start
+    encoding_info = chardet.detect(_detection_sample(data, start))
+    encoding = encoding_info.get("encoding") if encoding_info else None
+    if encoding:
+        text = _decode_detected(data, encoding, encoding_info.get("confidence"))
+        if text is not None:
+            return text
+    logger.warning(
+        "Text decoded as UTF-8 with replacement characters: detected=%s confidence=%s bytes=%d",
+        encoding,
+        (encoding_info or {}).get("confidence"),
+        len(data),
+    )
+    return data.decode(UTF_8, errors="replace")
 
 
 def normalise_mime(mime: str) -> str:
@@ -135,14 +282,7 @@ class FileObject(BaseModel):
         """
         if isinstance(file_content, str):
             return file_content
-        else:
-            encoding_info = chardet.detect(file_content)
-            encoding = encoding_info.get('encoding') if encoding_info and encoding_info.get('encoding') else UTF_8
-            try:
-                data = file_content.decode(encoding)
-            except UnicodeDecodeError:
-                data = file_content.decode(UTF_8, errors='replace')
-            return data
+        return decode_text_bytes(file_content)
 
     def to_encoded_url(self) -> str:
         """

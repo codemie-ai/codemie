@@ -29,6 +29,15 @@ from codemie_tools.file_analysis.tool_vars import CSV_TOOL
 
 logger = logging.getLogger(__name__)
 
+CSV_MIME_TYPES = ['text/csv']
+CSV_EXTENSIONS = ['.csv']
+
+
+def is_csv_file(file_object: FileObject) -> bool:
+    """True for the files CSVTool accepts: a CSV mime type, or a CSV extension when the mime type differs."""
+    return file_object.mime_type in CSV_MIME_TYPES or file_object.name.lower().endswith(tuple(CSV_EXTENSIONS))
+
+
 # Pandas DataFrame/Series methods the LLM is allowed to invoke.
 # Excludes eval, query, pipe, apply, applymap, map, transform, agg and any
 # file-writing methods — all of which execute arbitrary Python or write to disk.
@@ -138,7 +147,7 @@ class CSVTool(CodeMieTool, FileToolMixin):
         Returns:
             List of CSV mime types
         """
-        return ['text/csv']
+        return CSV_MIME_TYPES
 
     def _get_supported_extensions(self) -> Optional[List[str]]:
         """
@@ -147,11 +156,15 @@ class CSVTool(CodeMieTool, FileToolMixin):
         Returns:
             List of CSV file extensions
         """
-        return ['.csv']
+        return CSV_EXTENSIONS
 
     @staticmethod
     def _process_single_csv(
-        file_object: FileObject, method_name: str, method_args: Dict[str, Any], column: Optional[str] = None
+        file_object: FileObject,
+        method_name: str,
+        method_args: Dict[str, Any],
+        column: Optional[str] = None,
+        data: str | None = None,
     ) -> Tuple[str, Union[str, pd.DataFrame]]:
         """Process a single CSV file and return its processed content"""
         if method_name not in SAFE_PANDAS_METHODS:
@@ -162,7 +175,8 @@ class CSVTool(CodeMieTool, FileToolMixin):
             )
 
         try:
-            data = file_object.string_content()
+            if data is None:
+                data = file_object.string_content()
             df = pd.read_csv(StringIO(data), sep=get_csv_delimiter(data, 128), on_bad_lines='skip')
             logger.debug(
                 f"Processing CSV file '{file_object.name}'. "
@@ -200,7 +214,13 @@ class CSVTool(CodeMieTool, FileToolMixin):
         # Process multiple files with formatted output for each
         result = []
         for file_object in files:
-            _, file_content = self._process_single_csv(file_object, method_name, method_args, column)
+            _, file_content = self._process_single_csv(
+                file_object,
+                method_name,
+                method_args,
+                column,
+                data=self.config.decoded_content.get(file_object.name),
+            )
             result.append(f"\n{SOURCE_DOCUMENT_KEY}\n")
             result.append(f"{SOURCE_FIELD_KEY} {file_object.name}\n")
             result.append(f"{FILE_CONTENT_FIELD_KEY} \n{file_content}\n")

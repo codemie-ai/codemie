@@ -19,18 +19,22 @@ UTF-8 file starts with pure ASCII bytes, charset_normalizer may return 'ascii'.
 PlainTextConverter then calls decode('ascii') on the full content, which raises
 UnicodeDecodeError for any non-ASCII bytes (e.g. Cyrillic at position >4096).
 
-This subclass catches that error and falls back to UTF-8 → full-content
-charset detection → replacement decoding so Cyrillic and other multibyte UTF-8
-content never causes a 500.
+This subclass keeps the charset step. When that step fails, it calls
+``decode_text_bytes`` from ``codemie_tools.base.file_object``. That helper holds the one
+decode ladder of the project: BOM, BOM-less UTF-16, strict UTF-8, a detector run on a
+window of at most 1 MiB, and replacement decoding. A BOM never appears in the result.
 """
 
 from __future__ import annotations
 
 from typing import Any, BinaryIO
 
-from charset_normalizer import from_bytes
 from markitdown import DocumentConverterResult, StreamInfo
 from markitdown.converters import PlainTextConverter
+
+from codemie_tools.base.file_object import decode_text_bytes
+
+_BOM_CHAR = "\ufeff"
 
 
 class Utf8SafePlainTextConverter(PlainTextConverter):
@@ -46,20 +50,11 @@ class Utf8SafePlainTextConverter(PlainTextConverter):
 
         if stream_info.charset:
             try:
-                return DocumentConverterResult(markdown=data.decode(stream_info.charset))
-            except UnicodeDecodeError:
-                pass  # Fall through to UTF-8 and full-content detection
+                text = data.decode(stream_info.charset)
+            except (UnicodeDecodeError, LookupError):
+                pass  # Fall through to the shared decode ladder
+            else:
+                # A "utf-8" charset hint keeps the BOM as U+FEFF. Strip one.
+                return DocumentConverterResult(markdown=text.removeprefix(_BOM_CHAR))
 
-        # UTF-8 handles the majority of modern files including Cyrillic
-        try:
-            return DocumentConverterResult(markdown=data.decode("utf-8"))
-        except UnicodeDecodeError:
-            pass
-
-        # Run charset_normalizer on the full content (not just the first 4 KiB)
-        result = from_bytes(data).best()
-        if result is not None:
-            return DocumentConverterResult(markdown=str(result))
-
-        # Last resort: replace undecodable bytes rather than raising
-        return DocumentConverterResult(markdown=data.decode("utf-8", errors="replace"))
+        return DocumentConverterResult(markdown=decode_text_bytes(data))

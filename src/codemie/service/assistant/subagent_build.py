@@ -20,11 +20,12 @@ sub-assistant and the handle a build returns. ``assistant_engine_builder`` build
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 from codemie.core.models import ToolCallPolicy
+from codemie.service.file_service.shared_file_text import SharedFileText
 
 
 class BuildChannel(str, Enum):
@@ -59,20 +60,31 @@ class SubagentBuildContext:
 
     ``can_resume_pause`` says whether the run can be resumed (a resumable channel with history on). Where it
     cannot, every gate of the tree answers the calls needing confirmation as unavailable instead of pausing.
+
+    ``shared_file_text`` is the request-scoped holder of converted file text. Only ``root()`` creates it and
+    ``child()`` passes the same object down, so the children of one request convert a file once. A bare context
+    has none and its builds convert per call. The root build runs on a worker thread: ``build_agent_handle``
+    is called from synchronous handlers (FastAPI runs those in its thread pool) and the child builds run in the
+    ``subagent-build`` pool. The holder uses ``threading.Lock``, so a root build on an event-loop thread would
+    block the loop while another thread converts the same file.
     """
 
     can_resume_pause: bool = False
+    shared_file_text: SharedFileText | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def root(cls, channel: BuildChannel | None = None, save_history: bool = True) -> SubagentBuildContext:
         """Root context of a build for ``channel``; a run without a channel or with history off cannot resume."""
         if channel is None:
-            return cls()
-        return cls(can_resume_pause=channel.can_resume_pause and save_history)
+            return cls(shared_file_text=SharedFileText())
+        return cls(
+            can_resume_pause=channel.can_resume_pause and save_history,
+            shared_file_text=SharedFileText(),
+        )
 
     def child(self) -> SubagentBuildContext:
         """Context for a sub-assistant of this one."""
-        return SubagentBuildContext(can_resume_pause=self.can_resume_pause)
+        return SubagentBuildContext(can_resume_pause=self.can_resume_pause, shared_file_text=self.shared_file_text)
 
 
 @dataclass(frozen=True)

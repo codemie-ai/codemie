@@ -63,6 +63,7 @@ class FileAnalysisToolkit(BaseToolkit):
     chat_model: Optional[BaseChatModel] = None
     warnings_length_limit: int = 30
     preconverted_content: dict[str, str] = Field(default_factory=dict)
+    decoded_content: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
     def get_tools_ui_info(cls, *args, **kwargs):
@@ -98,7 +99,9 @@ class FileAnalysisToolkit(BaseToolkit):
             logger.debug(f"Initializing PythonAstREPLTool. Locals: {dataframes}.")
 
             # Create config for CSV tool
-            csv_config = FileAnalysisConfig(input_files=csv_files, chat_model=self.chat_model)
+            csv_config = FileAnalysisConfig(
+                input_files=csv_files, chat_model=self.chat_model, decoded_content=self.decoded_content
+            )
             tools.extend([CSVTool(config=csv_config)])
 
         return tools
@@ -122,6 +125,7 @@ class FileAnalysisToolkit(BaseToolkit):
             input_files=self.files,
             chat_model=self.chat_model,
             preconverted_content=self.preconverted_content,
+            decoded_content=self.decoded_content,
         )
 
         # Use the module-level specialized tool classes + FileAnalysisTool
@@ -148,8 +152,14 @@ class FileAnalysisToolkit(BaseToolkit):
         files: List[FileObject],
         chat_model: Optional[BaseChatModel] = None,
         preconverted_content: dict[str, str] | None = None,
+        decoded_content: dict[str, str] | None = None,
     ):
-        return cls(files=files, chat_model=chat_model, preconverted_content=preconverted_content or {})
+        return cls(
+            files=files,
+            chat_model=chat_model,
+            preconverted_content=preconverted_content or {},
+            decoded_content=decoded_content or {},
+        )
 
     def _pre_process_csv_files(self, csv_files):
         """Process CSV files and return dataframes and tool description.
@@ -166,7 +176,9 @@ class FileAnalysisToolkit(BaseToolkit):
 
         for file_obj in csv_files:
             with warnings.catch_warnings(record=True) as wlist:
-                data = FileObject.to_string_content(file_obj.content)
+                data = self.decoded_content.get(file_obj.name)
+                if data is None:
+                    data = FileObject.to_string_content(file_obj.content)
                 try:
                     dataframe = pd.read_csv(
                         io.StringIO(data), delimiter=get_csv_delimiter(data, 128), on_bad_lines="warn"

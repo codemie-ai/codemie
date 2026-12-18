@@ -13,10 +13,12 @@
 # limitations under the License.
 
 from codemie_tools.base.file_object import FileObject
+from codemie_tools.file_analysis.csv.tools import is_csv_file
 from codemie_tools.file_analysis.workers.markdown_workers import convert_file_to_markdown
 
 from codemie.configs.logger import logger
 from codemie.repository.repository_factory import FileRepositoryFactory
+from codemie.service.file_service.shared_file_text import SharedFileText
 
 _CACHE_SUFFIX = "-md-cache.md"
 _CACHE_MIME_TYPE = "text/markdown"
@@ -25,40 +27,59 @@ _CACHE_ENCODING = "utf-8"
 # only for text/*). The service then decodes once, strictly. The write keeps _CACHE_MIME_TYPE.
 _CACHE_READ_MIME_TYPE = "application/octet-stream"
 
-# These tools never read preconverted_content — CSVTool uses pandas, EmailAnalysisTool its own parser.
+# These tools never read preconverted_content — CSVTool uses pandas (see is_csv_file), EmailAnalysisTool its own parser.
 _SKIP_PRECONVERT_MIME_TYPES: frozenset[str] = frozenset(
     {
-        "text/csv",
         "message/rfc822",
         "application/vnd.ms-outlook",
     }
 )
-_SKIP_PRECONVERT_EXTENSIONS: tuple[str, ...] = (".csv", ".eml", ".msg")
+_SKIP_PRECONVERT_EXTENSIONS: tuple[str, ...] = (".eml", ".msg")
 
 
 class MarkdownCacheService:
-    def get_preconverted(self, file_objects: list[FileObject]) -> dict[str, str]:
+    def get_preconverted(self, file_objects: list[FileObject], shared: SharedFileText | None = None) -> dict[str, str]:
         """Return {filename: markdown_text} for all files, reading from cache where available.
 
         Callers are expected to provide files that share a single owner (i.e. all fo.owner values
         are equal). The dict is keyed by filename only, so two entries with the same name but
         different owners would silently collide — the second would overwrite the first.
+
+        With a shared holder, each file is read or converted once for all callers of that holder.
         """
         repo = FileRepositoryFactory().get_current_repository()
-        return {fo.name: self.get_or_convert(fo, repo=repo) for fo in file_objects if not self._skip_preconvert(fo)}
+        return {
+            fo.name: self.get_or_convert(fo, repo=repo, shared=shared)
+            for fo in file_objects
+            if not self._skip_preconvert(fo)
+        }
 
     @staticmethod
     def _skip_preconvert(fo: FileObject) -> bool:
+        if is_csv_file(fo):
+            return True
         if fo.mime_type in _SKIP_PRECONVERT_MIME_TYPES:
             return True
         name_lower = fo.name.lower()
         return any(name_lower.endswith(ext) for ext in _SKIP_PRECONVERT_EXTENSIONS)
 
-    def get_or_convert(self, file_obj: FileObject, repo=None) -> str:
-        """Check storage for cached markdown; compute and store on miss."""
-        cache_name = f"{file_obj.name}{_CACHE_SUFFIX}"
+    def get_or_convert(self, file_obj: FileObject, repo=None, shared: SharedFileText | None = None) -> str:
+        """Check storage for cached markdown; compute and store on miss.
+
+        With a shared holder, concurrent callers of the same (owner, name) wait for one result.
+        A failed conversion returns a placeholder, which is not written to the cache but is kept in the holder.
+        """
         if repo is None:
             repo = FileRepositoryFactory().get_current_repository()
+        if shared is None:
+            return self._get_or_convert_uncached(file_obj, repo)
+        return shared.get_or_compute(
+            (file_obj.owner, file_obj.name), lambda: self._get_or_convert_uncached(file_obj, repo)
+        )
+
+    def _get_or_convert_uncached(self, file_obj: FileObject, repo) -> str:
+        """Return the cached text or convert. A failed conversion returns a placeholder and writes nothing."""
+        cache_name = f"{file_obj.name}{_CACHE_SUFFIX}"
 
         logger.debug("MarkdownCache: reading cache %s/%s", file_obj.owner, cache_name)
         try:
@@ -79,7 +100,6 @@ class MarkdownCacheService:
         try:
             markdown = convert_file_to_markdown(raw_bytes, file_obj.name)
         except Exception as e:
-            markdown = f"[Conversion failed for {file_obj.name}: {type(e).__name__}]"
             logger.warning(
                 "MarkdownCache: conversion failed for %s/%s (%s, %d bytes): %s",
                 file_obj.owner,
@@ -88,6 +108,7 @@ class MarkdownCacheService:
                 len(raw_bytes or b""),
                 e,
             )
+            return f"[Conversion failed for {file_obj.name}: {type(e).__name__}]"
 
         try:
             repo.write_file(

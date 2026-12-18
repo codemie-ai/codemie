@@ -729,6 +729,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             file_objects=list(file_objects.values()),
             smart_tool_selection_enabled=smart_tool_selection_enabled,
             request_headers=request_headers,
+            shared_file_text=build_context.shared_file_text if build_context else None,
         )
         tools = agent_tools.tools
 
@@ -1045,6 +1046,9 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         # Same preparation as the chat path: skill files first, notices go to the prompt below.
         workspace_notices = prepare_skill_workspace(assistant, request, user)
 
+        # One root context per node build: its holder serves this node's tools and its sub-assistants alike.
+        build_context = SubagentBuildContext.root(BuildChannel.WORKFLOW)
+
         # Get tools for workflow execution
         try:
             agent_tools = ToolkitService.collect_agent_tools(
@@ -1060,6 +1064,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
                 file_objects=file_objects,
                 request_headers=request_headers,
                 owner_user_id=owner_user_id,
+                shared_file_text=build_context.shared_file_text,
             )
         except ToolException as exc:
             raise ValueError(exc)
@@ -1130,7 +1135,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
                 resolved_policy=LangGraphAssistantBuilder.resolve_tool_policy(
                     assistant, request, allow_tool_confirmation=False
                 ),
-                build_context=SubagentBuildContext.root(BuildChannel.WORKFLOW),
+                build_context=build_context,
             )
             # The agent re-applies the LLM context on every invocation; keep it on the saved assistant.
             agent_kwargs["billing_assistant"] = billing_asset

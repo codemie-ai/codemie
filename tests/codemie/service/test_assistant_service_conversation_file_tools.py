@@ -89,6 +89,10 @@ def test_add_conversation_file_tools():
     # Mock file object creation from encoded URL
     mock_historical_file_object = MagicMock(spec=FileObject)
     mock_historical_file_object.name = "historical_file.pdf"
+    # pydantic fields are not class attributes, so a spec mock needs them set for get_decoded_csv
+    mock_historical_file_object.mime_type = "application/pdf"
+    mock_historical_file_object.owner = "test_user_id"
+    mock_historical_file_object.content = b"%PDF"
     mock_historical_file_object.is_image = lambda: False
 
     mock_unmentioned_file_object = MagicMock(spec=FileObject)
@@ -278,6 +282,10 @@ def test_add_conversation_file_tools_no_mentions_in_request():
 
     mock_historical_file_object = MagicMock(spec=FileObject)
     mock_historical_file_object.name = historical_file_name
+    # pydantic fields are not class attributes, so a spec mock needs them set for get_decoded_csv
+    mock_historical_file_object.mime_type = "application/pdf"
+    mock_historical_file_object.owner = "test_user_id"
+    mock_historical_file_object.content = b"%PDF"
     mock_historical_file_object.is_image = lambda: False
 
     current_file_tools = ["file_analysis_tool_1"]
@@ -339,6 +347,10 @@ def test_add_conversation_file_tools_duplicate_mentions():
 
     mock_historical_file_object = MagicMock(spec=FileObject)
     mock_historical_file_object.name = historical_file_name
+    # pydantic fields are not class attributes, so a spec mock needs them set for get_decoded_csv
+    mock_historical_file_object.mime_type = "application/pdf"
+    mock_historical_file_object.owner = "test_user_id"
+    mock_historical_file_object.content = b"%PDF"
     mock_historical_file_object.is_image = lambda: False
 
     current_file_tools = ["file_analysis_tool_1"]

@@ -56,7 +56,9 @@ from codemie.core.dependecies import get_llm_by_credentials
 from codemie.core.exceptions import ModelNotWhitelistedException
 from codemie.core.models import AssistantChatRequest, CodeFields, IdeChatRequest, ToolConfig
 from codemie.core.thread import MessageQueue
+from codemie.service.file_service.decoded_csv import get_decoded_csv
 from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
+from codemie.service.file_service.shared_file_text import SharedFileText
 from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
 from codemie.service.provider.provider_header_context import ProviderHeaderContext
 from codemie.core.utils import build_unique_file_objects_list
@@ -593,8 +595,8 @@ class ToolkitService:
         ).tools
 
     @classmethod
-    def collect_agent_tools(
-        cls,
+    def collect_agent_tools(  # noqa: PLR0913 - assembly parameters threaded through the toolkit build chain
+        cls,  # NOSONAR(S107)
         assistant: Assistant,
         request: AssistantChatRequest,
         user: User,
@@ -608,6 +610,7 @@ class ToolkitService:
         smart_tool_selection_enabled: Optional[bool] = False,
         request_headers: dict[str, str] | None = None,
         owner_user_id: str | None = None,
+        shared_file_text: SharedFileText | None = None,
     ) -> AgentToolsResult:
         """Main method to collect all tools for an assistant, with the MCP instructions for the prompt.
 
@@ -633,6 +636,7 @@ class ToolkitService:
             file_objects: List of file objects to process
             mcp_server_args_preprocessor: Optional function to preprocess MCP server arguments
             smart_tool_selection_enabled: Whether to enable smart tool lookup (defaults to TOOL_SELECTION_ENABLED)
+            shared_file_text: Request-scoped holder, so subagent children convert one file once; None converts per call
 
         Returns:
             AgentToolsResult: The assistant's tools, and the instructions of the MCP servers whose tools are kept
@@ -730,7 +734,11 @@ class ToolkitService:
         # File tools
         file_analysis_configured = any(tk.toolkit == ToolSet.FILE_ANALYSIS for tk in selected_toolkits)
         if file_objects or file_analysis_configured:
-            tools.extend(cls.add_file_tools(assistant, file_objects, request_uuid, llm_model=llm_model))
+            tools.extend(
+                cls.add_file_tools(
+                    assistant, file_objects, request_uuid, llm_model=llm_model, shared_file_text=shared_file_text
+                )
+            )
             logger.debug(f"Initialized file tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
 
         loaded_tools, mcp_instructions = cls._get_tools(
@@ -1659,7 +1667,12 @@ class ToolkitService:
 
     @classmethod
     def add_file_tools(
-        cls, assistant: Assistant, file_objects: list[FileObject], request_uuid: str, llm_model: str | None = None
+        cls,
+        assistant: Assistant,
+        file_objects: list[FileObject],
+        request_uuid: str,
+        llm_model: str | None = None,
+        shared_file_text: SharedFileText | None = None,
     ):
         """Add file processing tools for images and documents.
 
@@ -1668,6 +1681,7 @@ class ToolkitService:
             file_objects: List of file objects to process
             request_uuid: Unique request identifier
             llm_model: The model the agent runs on; defaults to the assistant's own model
+            shared_file_text: Request-scoped holder of converted text; None converts per call
 
         Returns:
             List of file analysis tools
@@ -1689,12 +1703,14 @@ class ToolkitService:
             # Eagerly warm the cache for all non-image files before the LLM is invoked.
             # On a cache hit this is cheap (one storage read); on a miss we pay the conversion
             # cost upfront so any subsequent tool call for the same file is instant.
-            preconverted = cache_service.get_preconverted(non_image_files)
+            preconverted = cache_service.get_preconverted(non_image_files, shared=shared_file_text)
+            decoded_csv = get_decoded_csv(non_image_files, shared=shared_file_text)
             tools.extend(
                 FileAnalysisToolkit.get_toolkit(
                     files=non_image_files,
                     chat_model=llm,
                     preconverted_content=preconverted,
+                    decoded_content=decoded_csv,
                 ).get_tools()
             )
 

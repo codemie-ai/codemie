@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -251,8 +252,8 @@ class TestMarkdownCacheService:
         assert "UnsupportedFormatException" in result
         mock_convert.assert_called_once()
 
-    def test_get_or_convert_unsupported_format_writes_fallback_to_cache(self, file_obj, mock_repo):
-        """Fallback error string is written to cache to prevent re-conversion on history files."""
+    def test_get_or_convert_unsupported_format_does_not_write_fallback_to_cache(self, file_obj, mock_repo):
+        """The failure placeholder is never written to the cache, so the next call retries (EPMCDME-16938)."""
         from markitdown import UnsupportedFormatException
 
         mock_repo.read_file.side_effect = Exception("not found")
@@ -267,14 +268,10 @@ class TestMarkdownCacheService:
             from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
 
             svc = MarkdownCacheService()
-            svc.get_or_convert(file_obj)
+            result = svc.get_or_convert(file_obj)
 
-        # Verify fallback string is written to cache
-        mock_repo.write_file.assert_called_once()
-        call_args = mock_repo.write_file.call_args
-        assert call_args.kwargs["name"] == "report.pdf-md-cache.md"
-        assert call_args.kwargs["owner"] == "user1"
-        assert b"[Conversion failed for report.pdf:" in call_args.kwargs["content"]
+        assert result.startswith("[Conversion failed for report.pdf:")
+        mock_repo.write_file.assert_not_called()
 
     def test_get_preconverted_partial_failure_continues_processing(self, mock_repo):
         """One file fails conversion, others succeed — processing continues."""
@@ -468,3 +465,142 @@ class TestMarkdownCacheUtf8Decoding:
         second = svc.get_preconverted([file_obj])
 
         assert first == second == {"report.pdf": _TICKET_TEXT}
+
+
+class _CountingRepo:
+    """Repository double that counts calls; read_file returns the preset cached file or raises a miss."""
+
+    def __init__(self, cached=None):
+        self.cached = cached
+        self.reads = 0
+        self.writes = []
+        self._lock = threading.Lock()
+
+    def read_file(self, file_name, owner, mime_type):
+        with self._lock:
+            self.reads += 1
+        if self.cached is None:
+            raise FileNotFoundError(file_name)
+        return self.cached
+
+    def write_file(self, name, mime_type, owner, content):
+        with self._lock:
+            self.writes.append((name, owner, content))
+
+
+def _run_threads(count, target):
+    barrier = threading.Barrier(count)
+    results = [None] * count
+    errors = []
+
+    def worker(index):
+        barrier.wait()
+        try:
+            results[index] = target()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    return results, errors
+
+
+class TestMarkdownCacheSharedText:
+    @pytest.fixture
+    def service(self):
+        from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
+
+        return MarkdownCacheService()
+
+    @pytest.fixture
+    def shared(self):
+        from codemie.service.file_service.shared_file_text import SharedFileText
+
+        return SharedFileText()
+
+    def test_warm_cache_reads_once_for_four_threads(self, service, shared, file_obj):
+        repo = _CountingRepo(cached=_cached("# cached"))
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown") as convert:
+            results, errors = _run_threads(4, lambda: service.get_or_convert(file_obj, repo=repo, shared=shared))
+
+        assert errors == []
+        assert results == ["# cached"] * 4
+        assert repo.reads == 1
+        convert.assert_not_called()
+
+    def test_cold_cache_converts_and_writes_once_for_four_threads(self, service, shared, file_obj):
+        repo = _CountingRepo()
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown", return_value="# md") as convert:
+            results, errors = _run_threads(4, lambda: service.get_or_convert(file_obj, repo=repo, shared=shared))
+
+        assert errors == []
+        assert results == ["# md"] * 4
+        assert convert.call_count == 1
+        assert len(repo.writes) == 1
+
+    def test_no_holder_keeps_one_conversion_per_call(self, service, file_obj):
+        repo = _CountingRepo()
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown", return_value="# md") as convert:
+            service.get_or_convert(file_obj, repo=repo)
+            service.get_or_convert(file_obj, repo=repo)
+
+        assert convert.call_count == 2
+        assert repo.reads == 2
+        assert len(repo.writes) == 2
+
+    def test_same_name_two_owners_are_converted_separately(self, service, shared):
+        repo = _CountingRepo()
+        one = FileObject(name="a.pdf", content=b"1", mime_type="application/pdf", owner="u1")
+        two = FileObject(name="a.pdf", content=b"2", mime_type="application/pdf", owner="u2")
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown", side_effect=lambda raw, name: f"md-{raw!r}") as convert:
+            first = service.get_or_convert(one, repo=repo, shared=shared)
+            second = service.get_or_convert(two, repo=repo, shared=shared)
+
+        assert first != second
+        assert convert.call_count == 2
+
+    def test_failed_conversion_is_not_cached_and_converts_once_per_request(self, service, shared, file_obj):
+        repo = _CountingRepo()
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown", side_effect=RuntimeError("bad")) as convert:
+            results, errors = _run_threads(5, lambda: service.get_or_convert(file_obj, repo=repo, shared=shared))
+
+        assert errors == []
+        assert all(r.startswith("[Conversion failed for report.pdf:") for r in results)
+        assert convert.call_count == 1
+        assert repo.writes == []
+
+    def test_failed_conversion_without_holder_is_retried_and_never_written(self, service, file_obj):
+        repo = _CountingRepo()
+
+        with patch(f"{_SVC_PATH}.convert_file_to_markdown") as convert:
+            convert.side_effect = [RuntimeError("bad"), "# fixed"]
+            first = service.get_or_convert(file_obj, repo=repo)
+            assert first.startswith("[Conversion failed for report.pdf:")
+            assert repo.writes == []
+            second = service.get_or_convert(file_obj, repo=repo)
+
+        assert second == "# fixed"
+        assert convert.call_count == 2
+        assert len(repo.writes) == 1
+
+    def test_get_preconverted_passes_the_holder_through(self, service, shared, file_obj):
+        repo = _CountingRepo()
+
+        with (
+            patch(f"{_SVC_PATH}.FileRepositoryFactory") as factory,
+            patch(f"{_SVC_PATH}.convert_file_to_markdown", return_value="# md") as convert,
+        ):
+            factory.return_value.get_current_repository.return_value = repo
+            first = service.get_preconverted([file_obj], shared=shared)
+            second = service.get_preconverted([file_obj], shared=shared)
+
+        assert first == second == {"report.pdf": "# md"}
+        assert convert.call_count == 1

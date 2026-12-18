@@ -37,7 +37,9 @@ class FileAnalysisConfig(CodeMieToolConfig, FileConfigMixin):
         input_files: List of FileObject instances (inherited from FileConfigMixin)
         chat_model: Optional language model for AI-powered operations (OCR, analysis, etc.)
         preconverted_content: Pre-computed markitdown output keyed by filename; bypasses markitdown in FileAnalysisTool
+        decoded_content: Already decoded CSV text keyed by filename; CSV tools skip decoding the bytes again
     """
 
     chat_model: SkipJsonSchema[Optional[BaseChatModel]] = Field(default=None, exclude=True)
     preconverted_content: dict[str, str] = Field(default_factory=dict)
+    decoded_content: dict[str, str] = Field(default_factory=dict)

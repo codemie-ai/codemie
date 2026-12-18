@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Replace whole-buffer chardet detection in FileObject.to_string_content with a bounded, correct approach, and share one converted copy of a large file across subagent children.",
+  "generated": "2026-12-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Decode helper in FileObject.to_string_content (tool library) with four live callers (CSV toolkit, CSV tool, file_analysis_tool fallback, workspace_script_runner), plus request-scoped sharing across toolkit_service, assistant_service, assistant_factory, SubagentBuildContext and MarkdownCacheService. The shared-copy holder is a new abstraction, but the work stays in one repository." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are broad ('algorithm, library, sampling strategy and reuse design left to the team'). Open design decisions: where the shared text lives, when it is released, memory ceiling, reuse of the Utf8SafePlainTextConverter decode, BOM handling ('equals the original'). Several ticket premises are out of date (cache hit path already UTF-8 after EPMCDME-16937; EPMCDME-15952 already on main)." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the UTF-8-first decode in Utf8SafePlainTextConverter, but it is a stream converter, not a reusable helper, and its fallback is also a whole-buffer detector. Sharing converted text across up to 4 concurrent child builds has no precedent (thread safety, memory of about 67 MB, cache-miss race with no lock). Encoding correctness (BOM, UTF-16, Windows-1251 vs Latin-1) with a detector input bound is subtle. The ticket enumerates encoding edge cases and no test template exists for them, so Technical Risk is bumped from L to XL." },
+    { "dimension": "file_change_estimate", "reason": "About 6-8 modified files (file_object.py, markdown_cache_service.py, toolkit_service.py, assistant_service.py or assistant_factory.py, subagent_build.py, possibly the converter and callers) plus 3-4 new test files and fixtures across src/codemie_tools, src/codemie/service and tests." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: acceptance criteria enumerate encoding edge cases (UTF-8, UTF-8 BOM, UTF-16 BOM, Windows-1251, Latin-1) and no parameterized encoding test template exists; to_string_content has no tests today.",
+    "Performance as primary concern: large-file detection cost and shared-copy memory are the reason for the task (already reflected in Technical Risk, not bumped twice)."
+  ],
+  "split_recommendation": null
+}

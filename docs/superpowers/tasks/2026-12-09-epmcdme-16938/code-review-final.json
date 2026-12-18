@@ -1,0 +1,305 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round: CR-001..CR-005 resolved, 0 blocking open."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-005 fix-now."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round: CR-001..CR-005 resolved, 0 blocking open."
+    }
+  ],
+  "reviewed_head": "f6a74c41c293b8e3bbe4ce4b16cfb59b9948df1c",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check: all 4 blocking findings (CR-001 to CR-004) are resolved at HEAD in the working tree; get_decoded_csv now lives in decoded_csv.py, accepts .csv names with any mime, and has a test. Advisory CR-005 is resolved (unknown-charset test added). The AC8 benchmark run stays pending-stage-7.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/file_service/markdown_cache_service.py",
+      "line": 57,
+      "title": "CSV decoding placed in markdown cache service",
+      "problem": "code-quality.md Module Cohesion says a new concern must not be appended to a module that owns another concern. get_decoded_csv (CSV text decoding with the shared holder) is added to MarkdownCacheService, which owns the markdown cache only.",
+      "impact": "Documented module-cohesion rule is broken and no automated gate enforces it. The method has no relation to markdown cache state, so future CSV changes land in the wrong module.",
+      "recommendation": "Move get_decoded_csv into its own file-service module (or next to SharedFileText) and update the toolkit_service.py call site and tests.",
+      "status": "resolved",
+      "check_notes": "get_decoded_csv now in file_service/decoded_csv.py; no reference left in markdown_cache_service.py; toolkit_service.py:59,1646 imports it from the new module and tests patch it there.",
+      "fix": {
+        "change": "Moved get_decoded_csv out of MarkdownCacheService into new module service/file_service/decoded_csv.py; toolkit_service.py calls the function",
+        "test": "tests/codemie/service/file_service/test_decoded_csv.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/file_service/markdown_cache_service.py",
+      "line": 61,
+      "title": "CSV files with non-text/csv mime skip sharing",
+      "problem": "get_decoded_csv selects files by MimeType(fo.mime_type).is_csv (exact text/csv), but CSVTool selects files by the .csv extension (csv/tools.py) and _skip_preconvert also skips by extension. A file named x.csv with another mime (for example application/vnd.ms-excel) is not decoded or shared.",
+      "impact": "Every child falls back to FileObject.to_string_content for that file (toolkit.py:179), so the per-child decode cost that the ticket removes remains for those files. Reachability depends on the mime the upload stores for .csv files and was not confirmed.",
+      "recommendation": "if not (MimeType(fo.mime_type).is_csv or fo.name.lower().endswith('.csv')): continue",
+      "status": "resolved",
+      "check_notes": "decoded_csv.py:29 selects by is_csv or .csv extension (case-insensitive); test_csv_extension_with_another_mime_is_decoded_and_shared covers application/vnd.ms-excel.",
+      "fix": {
+        "change": "get_decoded_csv also selects files whose name ends with .csv, whatever the mime type",
+        "test": "tests/codemie/service/file_service/test_decoded_csv.py::TestGetDecodedCsv::test_csv_extension_with_another_mime_is_decoded_and_shared"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/file_service/shared_file_text.py",
+      "line": 15,
+      "title": "New module lacks future annotations import",
+      "problem": "code-quality.md Types And Imports says to add `from __future__ import annotations` in new modules. This new module has none.",
+      "impact": "Documented code-quality standard is not met by a new module and no automated gate enforces it (ruff select has no FA/UP rule).",
+      "recommendation": "Add `from __future__ import annotations` after the license header.",
+      "status": "resolved",
+      "check_notes": "shared_file_text.py:15 has `from __future__ import annotations` after the license header.",
+      "fix": {
+        "change": "Added from __future__ import annotations to shared_file_text.py",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/file_analysis/csv/tools.py",
+      "line": 158,
+      "title": "New parameter uses typing.Optional",
+      "problem": "code-quality.md prefers `X | None` over `typing.Optional[X]`. The new parameter `data: Optional[str]` in _process_single_csv uses Optional.",
+      "impact": "New code breaks the documented type-hint rule; no automated gate enforces it.",
+      "recommendation": "Annotate the new parameter as `data: str | None`.",
+      "status": "resolved",
+      "check_notes": "csv/tools.py:158 now annotates data: str | None.",
+      "fix": {
+        "change": "_process_single_csv parameter annotated data: str | None",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/file_analysis/workers/utf8_safe_plain_text_converter.py",
+      "line": 54,
+      "title": "LookupError branch has no test",
+      "problem": "The charset step now catches (UnicodeDecodeError, LookupError). No converter test supplies a charset name Python does not know; all use 'ascii', 'utf-8' or None. Gap shape: regression-gap.",
+      "impact": "If LookupError is dropped from the except tuple, a file with an unknown charset hint makes conversion raise and get_or_convert returns the failure placeholder, with no test failing. Trigger is narrow: an unknown codec name from the hint.",
+      "recommendation": "Add a test in tests/codemie_tools/file_analysis/workers/test_utf8_safe_plain_text_converter.py: text, data = samples.utf8_russian(); assert _convert(data, charset='no-such-codec') == text",
+      "status": "resolved",
+      "check_notes": "test_unknown_charset_hint_falls_through_to_the_decode_ladder uses charset='no-such-codec'; converter still catches LookupError at line 54.",
+      "fix": {
+        "change": "Added converter test with an unknown charset hint",
+        "test": "tests/codemie_tools/file_analysis/workers/test_utf8_safe_plain_text_converter.py::test_unknown_charset_hint_falls_through_to_the_decode_ladder"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Decode helper: BOM check (UTF-32 first), BOM removed from result",
+      "status": "pass",
+      "notes": "_BOM_CODECS and _decode_bom_marked in file_object.py; BOM tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "Decode helper: alternating-NUL check on head sample before strict UTF-8",
+      "status": "pass",
+      "notes": "_decode_nul_parity; stray-NUL and invalid-UTF-16 tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "Decode helper: strict UTF-8, first non-ASCII offset, detector window of at most 1 MiB, replacement fallback",
+      "status": "pass",
+      "notes": "decode_text_bytes; window and fallback tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "to_string_content keeps signature, str passthrough, never raises; chardet import stays in file_object.py",
+      "status": "pass",
+      "notes": "to_string_content returns decode_text_bytes"
+    },
+    {
+      "kind": "spec",
+      "item": "Converter calls the helper after charset step; no whole-buffer detector call",
+      "status": "pass",
+      "notes": "from_bytes import removed; module test present"
+    },
+    {
+      "kind": "spec",
+      "item": "Request-scoped SharedFileText holder created only in SubagentBuildContext.root()",
+      "status": "pass",
+      "notes": "shared_file_text.py; subagent_build.py root()/child()"
+    },
+    {
+      "kind": "spec",
+      "item": "Optional keyword through collect_agent_tools, add_file_tools and assistant_service call site",
+      "status": "pass",
+      "notes": "shared_file_text=None default; wiring tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "One str per file, per-key lock, cache read, decode and cold convert/write once per request",
+      "status": "pass",
+      "notes": "get_or_convert wraps _get_or_convert_checked in get_or_compute"
+    },
+    {
+      "kind": "spec",
+      "item": "CSV decoded text shared and handed to codemie_tools as a plain mapping",
+      "status": "pass",
+      "notes": "get_decoded_csv; decoded_content dict used by toolkit and CSVTool (see CR-002 for mime gap)"
+    },
+    {
+      "kind": "spec",
+      "item": "Failed conversion: placeholder returned, not cached, not held; next child retries",
+      "status": "pass",
+      "notes": "_get_or_convert_checked returns (placeholder, False)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no cache format change, no new setting or memory cap, no timing assertion in pytest",
+      "status": "pass",
+      "notes": "no such changes in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: UTF-8, UTF-8 BOM, UTF-16 BOM, Windows-1251, Latin-1 convert correctly, BOMs removed",
+      "status": "pass",
+      "notes": "PASSING_ENCODINGS tests; converter BOM tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: tens of MB Windows-1251/UTF-16 and ASCII-over-1MiB-then-1251 convert correctly on both paths",
+      "status": "pass",
+      "notes": "24 MiB fixture and ascii_over_1mib fixture tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: detector input at most 1 MiB; not called for valid UTF-8 or BOM input",
+      "status": "pass",
+      "notes": "detect_calls fixtures in both test modules"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: BOM-less UTF-16 LE/BE equals original on both paths",
+      "status": "pass",
+      "notes": "NO_DETECTOR_CASES; converter test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: N concurrent children, same file: cache read and decode once; cold also converts and writes once",
+      "status": "pass",
+      "notes": "four-thread tests for warm, cold and decoded CSV"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: cache-hit path never calls the detector",
+      "status": "pass",
+      "notes": "strict UTF-8 cache decode unchanged; warm-cache tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: characterization tests per encoding; five fixtures on chardet 5.2.0 recorded",
+      "status": "pass",
+      "notes": "docstring records table; commit order not visible in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: benchmark script reports detection and setup time, peak memory, Python 3.12 re-measurement",
+      "status": "pending-stage-7",
+      "notes": "script implemented; the 3.12 run and MR numbers are execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: failed conversion writes no placeholder to cache or holder; next child retries; test covers it",
+      "status": "pass",
+      "notes": "three tests cover the failed path"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "7 subjects in diff_base..HEAD all match the documented EPMCDME-####: Description format (EPMCDME-16938 prefix, capitalised sentence)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Gaps: shared_file_text.py lacks `from __future__ import annotations`; csv/tools.py _process_single_csv uses Optional[str]; decode ladder added to file_object.py and get_decoded_csv to markdown cache service."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Guide security-patterns.md used. No auth, secret or logging violation; new warning log has file name, mime, byte count and exception text only. Detector input bounded to 1 MiB."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All lenses and the standards audit ran. 4 blocking findings: one CSV-sharing gap for .csv files with a non-text/csv mime (reachability of that mime unconfirmed) and three documented code-quality violations. 1 advisory (untested LookupError branch), 0 deferred, 17 dismissed as noise; AC8 benchmark run is pending-stage-7. Backlog and dismissals: code-review-dismissed.local.md.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}
