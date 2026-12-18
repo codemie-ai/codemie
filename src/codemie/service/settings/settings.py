@@ -891,7 +891,17 @@ class SettingsService(BaseSettingsService):
         return values
 
     @classmethod
-    def _find_setting(cls, credential_type, project_name, user_id, assistant_id, integration_id, repo_link=None):
+    def _find_setting(
+        cls,
+        credential_type,
+        project_name,
+        user_id,
+        assistant_id,
+        integration_id,
+        repo_link=None,
+        *,
+        tool_name: str | None = None,
+    ):
         """Retrieve a single Setting by credential type / project / owner, optionally matched to a
         git repo link. Returns the Setting or None."""
         search_fields_dict = {
@@ -907,10 +917,12 @@ class SettingsService(BaseSettingsService):
             search_fields_dict[SearchFields.CREDENTIAL_VALUES_KEY] = cls.URL
             search_fields_dict[SearchFields.CREDENTIAL_VALUES_VALUE] = repo_link
             logger.debug(f"Retrieve git creds for {repo_link}. Search fields: {search_fields_dict}")
-        return cls.retrieve_setting(search_fields_dict, assistant_id, integration_id)
+        return cls.retrieve_setting(search_fields_dict, assistant_id, integration_id, tool_name=tool_name)
 
     @classmethod
-    def _find_oauth_setting(cls, base_type, project_name, user_id, assistant_id, integration_id):
+    def _find_oauth_setting(
+        cls, base_type, project_name, user_id, assistant_id, integration_id, *, tool_name: str | None = None
+    ):
         """Retrieve a folded per-user OAuth setting: the base credential type (Jira/Confluence/Git)
         carrying an auth_type=oauth credential value. OAuth settings are not repo-scoped, so no
         repo_link is applied."""
@@ -924,7 +936,7 @@ class SettingsService(BaseSettingsService):
             search_fields_dict[SearchFields.USER_ID] = user_id
         else:  # No user_id => resolve the project-scoped setting.
             search_fields_dict[SearchFields.SETTING_TYPE] = SettingType.PROJECT.value
-        return cls.retrieve_setting(search_fields_dict, assistant_id, integration_id)
+        return cls.retrieve_setting(search_fields_dict, assistant_id, integration_id, tool_name=tool_name)
 
     # EPMCDME-14586/14587: base credential type an OAuth-capable tool config folds into. GitLab OAuth
     # reuses the shared Git type; only GitLab has OAuth on Git (GitHub has none).
@@ -945,8 +957,17 @@ class SettingsService(BaseSettingsService):
     }
 
     @classmethod
-    def _lookup_setting(
-        cls, config_class, credential_type, user_id, project_name, assistant_id, integration_id, repo_link
+    def _lookup_setting(  # noqa: PLR0913  # mirrors the _find_setting lookup keys; bundling them would obscure the call sites
+        cls,
+        config_class,
+        credential_type,
+        user_id,
+        project_name,
+        assistant_id,
+        integration_id,
+        repo_link,
+        *,
+        tool_name: str | None = None,
     ):
         """Prefer an OAuth-backed setting over a (possibly empty/stale) PAT one for the same provider.
 
@@ -959,11 +980,21 @@ class SettingsService(BaseSettingsService):
         # 1. Prefer a folded OAuth setting (base type + auth_type=oauth).
         oauth_base_type = cls._OAUTH_BASE_TYPE_BY_CONFIG.get(config_class)
         if oauth_base_type is not None:
-            setting = cls._find_oauth_setting(oauth_base_type, project_name, user_id, assistant_id, integration_id)
+            setting = cls._find_oauth_setting(
+                oauth_base_type, project_name, user_id, assistant_id, integration_id, tool_name=tool_name
+            )
         # 2. Base type (PAT). Only accept an OAuth-marked row whose provider is the one this config
         #    expects; e.g. a GitHub config (no expected provider) never resolves a GitLab-OAuth Git row.
         if not setting:
-            setting = cls._find_setting(credential_type, project_name, user_id, assistant_id, integration_id, repo_link)
+            setting = cls._find_setting(
+                credential_type,
+                project_name,
+                user_id,
+                assistant_id,
+                integration_id,
+                repo_link,
+                tool_name=tool_name,
+            )
             if setting is not None:
                 found_provider = cls._oauth_provider(setting)
                 expected_provider = cls._EXPECTED_OAUTH_PROVIDER_BY_CONFIG.get(config_class)
@@ -973,17 +1004,31 @@ class SettingsService(BaseSettingsService):
 
     @classmethod
     def _find_setting_by_repo_root(
-        cls, credential_type, project_name, user_id, assistant_id, integration_id, repo_link
+        cls,
+        credential_type,
+        project_name,
+        user_id,
+        assistant_id,
+        integration_id,
+        repo_link,
+        *,
+        tool_name: str | None = None,
     ):
         """Second-chance git lookup by the repo's root domain when the full link found nothing."""
         if not (repo_link and repo_link.count("/") > 2):
             return None
         return cls._find_setting(
-            credential_type, project_name, user_id, assistant_id, integration_id, get_url_domain(repo_link)
+            credential_type,
+            project_name,
+            user_id,
+            assistant_id,
+            integration_id,
+            get_url_domain(repo_link),
+            tool_name=tool_name,
         )
 
     @classmethod
-    def get_config[T](
+    def get_config[T](  # noqa: PLR0913  # public API with many established call sites; changing the signature is out of scope
         cls,
         config_class: Type[T],
         user_id: str = None,
@@ -992,6 +1037,7 @@ class SettingsService(BaseSettingsService):
         integration_id: Optional[str] = None,
         tool_config: Optional[ToolConfig] = None,
         is_admin: bool = False,
+        tool_name: str | None = None,
         **kwargs,
     ):
         credential_type = cls.__CREDENTIAL_CONFIG_TO_TYPE.get(config_class)
@@ -1010,7 +1056,14 @@ class SettingsService(BaseSettingsService):
 
         repo_link = kwargs.get("repo_link")
         setting = cls._lookup_setting(
-            config_class, credential_type, user_id, project_name, assistant_id, integration_id, repo_link
+            config_class,
+            credential_type,
+            user_id,
+            project_name,
+            assistant_id,
+            integration_id,
+            repo_link,
+            tool_name=tool_name,
         )
         if not setting:
             if is_admin:
@@ -1020,7 +1073,13 @@ class SettingsService(BaseSettingsService):
                     credential_type=credential_type,
                 )
             setting = cls._find_setting_by_repo_root(
-                credential_type, project_name, user_id, assistant_id, integration_id, repo_link
+                credential_type,
+                project_name,
+                user_id,
+                assistant_id,
+                integration_id,
+                repo_link,
+                tool_name=tool_name,
             )
             if not setting:
                 return None
@@ -1984,19 +2043,25 @@ class SettingsService(BaseSettingsService):
         }
 
     @classmethod
-    def retrieve_setting(cls, search_fields, assistant_id: str = None, setting_id: str = None):
+    def retrieve_setting(
+        cls, search_fields, assistant_id: str = None, setting_id: str = None, *, tool_name: str | None = None
+    ):
         """
         Invoke setting search chain
         Args:
             search_fields: Dictionary containing search parameters
             assistant_id: Optional assistant identifier
             setting_id: Optional setting identifier
+            tool_name: Optional name of the tool asking (e.g. "github" / "gitlab"); handed to the handler chain
 
         Returns:
             Settings object or None if no matching settings found
         """
         settings = build_settings_handlers().handle(
-            search_fields=search_fields, assistant_id=assistant_id, setting_id=setting_id
+            search_fields=search_fields,
+            assistant_id=assistant_id,
+            setting_id=setting_id,
+            tool_name=tool_name,
         )
 
         if settings and _require_invoking_user_access.get() and not cls._invoking_user_can_use(settings):

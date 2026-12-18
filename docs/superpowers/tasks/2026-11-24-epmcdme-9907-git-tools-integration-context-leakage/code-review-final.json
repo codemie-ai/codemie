@@ -1,0 +1,389 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved all 8 findings resolved; user then had G3 removed from the fix-up and approved (Remove G3, then approve)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix-now for all 8 findings (CR-001..CR-008)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved all 8 findings resolved; user then had G3 removed from the fix-up and approved (Remove G3, then approve)"
+    }
+  ],
+  "reviewed_head": "b2b0c38f5dcd7ece73bf02f32440aa9315315264",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 blocking findings verified at HEAD: CR-001, CR-003, CR-004 resolved in source (pass 2 warning, casefold matching, tool_name forwarded), CR-002 and CR-005 resolved by id-mapped decisions backed by the repo-host gate in source. Advisory CR-006, CR-007, CR-008 also resolved; no new findings discovered.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "data-contract",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_handler.py",
+      "line": 111,
+      "title": "Mapping fallback logs nothing on name miss",
+      "problem": "Spec Req 5 requires a warning when a tool name is given and the answering entry is not saved under it. get_assistant_settings_id does this, but _resolve_mapped_setting pass 2 returns the first usable entry (for example a generic 'Git' slot) with no log.",
+      "impact": "Legacy or mismatched mapping names silently restore first-match behavior and cannot be counted or detected; the required behavior is only half delivered. Confirmed by reading pass 2.",
+      "recommendation": "In pass 2, when tool_name is set and the answering entry's name differs from it, log a warning (tool name and credential type only, no credential values).",
+      "status": "resolved",
+      "check_notes": "settings_handler.py pass 2 now logs a warning (tool name and credential type only) on a differently named fallback.",
+      "fix": {
+        "change": "Mapping pass 2 logs a warning (tool name and credential type only) when a named tool is answered by a differently named entry",
+        "test": "test_settings_handler.py::test_fallback_to_a_differently_named_slot_is_logged_without_credentials"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/settings/settings_handler.py",
+      "line": 122,
+      "title": "Pinned integration overrides repo link host",
+      "problem": "The assistant-scoped handlers (1, 3, 4) have no repo-URL gate. A pin or mapping for another host still wins over the repo link, and test_pinned_integration_overrides_repo_link records that the pinned token is returned for the other host. Req 3, AC4 and AC9 are partial; the spec makes the gate conditional on a diagnosis the diff leaves open. Same root cause as CR-005.",
+      "impact": "One host's token can be sent to another host (credential leak, 'Bad credentials') for datasource Git access. Reachability confirmed by the characterization test, not by a live repro.",
+      "recommendation": "Decide whether the repo-URL gate is built in this round. If yes, match repo lookups by URL first and return no credentials when only another host's pin/mapping exists; otherwise record the explicit deferral.",
+      "status": "decided",
+      "check_notes": "Decision recorded (build gate now); source confirms _search_assistant_setting uses search_assistant_settings_for_repo and mapped entries pass setting_matches_repo_host.",
+      "fix": {
+        "change": "Repo-URL gate: settings_util.setting_matches_repo_host / search_assistant_settings_for_repo, applied in the mapping, global-assistant and assistant handlers; a pin or mapping for another host is skipped",
+        "test": "test_git_datasource_scenarios.py::TestCredentialLookup, test_tool_name_resolution.py::TestRepoLinkLookupIgnoresMappingsForOtherHosts, test_settings_util.py::test_setting_matches_repo_host_*"
+      },
+      "decision": {
+        "outcome": "Build the repo-URL gate in this round (user: fix all now, after being told it changes behaviour for existing assistants)",
+        "rationale": "Assistant-scoped handlers (mapping, global-assistant, assistant) answer a datasource repo-link lookup only with an integration on the repo's own scheme and host; a pin or mapping for another host is skipped and, with no matching integration, no credentials are returned. Proven by test_git_datasource_scenarios.py and test_tool_name_resolution.py::TestRepoLinkLookupIgnoresMappingsForOtherHosts."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/settings_util.py",
+      "line": 96,
+      "title": "Git tool names matched case-sensitively, unverified",
+      "problem": "classify_entry_name and is_git_tool_name compare exactly against {'github','gitlab'}. The spec decision to verify stored UI/CLI names before building was not done (recorded as NOT AVAILABLE). An entry saved as 'GitLab', or a generic 'Git' slot, classifies as unrelated and the substring scan and mapping pass 2 lend the sibling's integration.",
+      "impact": "The original leak silently returns for any client spelling that differs from the lowercase tool name. Whether such spellings are stored could not be confirmed, so reachability is unconfirmed.",
+      "recommendation": "Compare names case-insensitively in classify_entry_name and is_git_tool_name, and verify the names the UI/CLI store for github/gitlab entries before merge.",
+      "status": "resolved",
+      "check_notes": "classify_entry_name and is_git_tool_name compare via casefold in settings_util.py.",
+      "fix": {
+        "change": "classify_entry_name and is_git_tool_name compare names case-insensitively; stored UI/CLI spellings still NOT verified",
+        "test": "test_settings_util.py::test_classify_entry_name, test_get_assistant_settings_id_matches_entry_names_case_insensitively"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/tool_metadata_service.py",
+      "line": 329,
+      "title": "Credential validator ignores tool_name",
+      "problem": "ToolMetadataService.resolve_config calls SettingsService.get_config with assistant_id but without tool_name, so save-time validation uses the old first-match lookup while _initialize_tool resolves by tool name. test_resolve_config_success pins the old call shape.",
+      "impact": "For an assistant with only gitlab pinned or mapped, the github tool validates as credentialed (borrowing the sibling entry) but is skipped at runtime with 'No config found'. Reachable through credential_validator.py:97, which passes assistant_id.",
+      "recommendation": "Forward tool_name=tool_name in resolve_config, and add a test where only gitlab has a pin/mapping and the github tool reports missing credentials; update test_resolve_config_success.",
+      "status": "resolved",
+      "check_notes": "tool_metadata_service.resolve_config forwards tool_name=tool_name to get_config.",
+      "fix": {
+        "change": "ToolMetadataService.resolve_config forwards tool_name to SettingsService.get_config",
+        "test": "test_tool_name_resolution.py::TestCredentialValidatorResolvesByToolName"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "tests/codemie/service/settings/test_git_datasource_scenarios.py",
+      "title": "Datasource diagnosis incomplete",
+      "problem": "AC10 fails and Req 6 is partial. Scenarios (a), (b), (c) are reproduced from code only, order dependence is not reproduced, the called tool is unconfirmed, and the mechanism is NOT ESTABLISHED. The scenario (a) expectation is strict xfail, and a slashed stored URL still makes the GitLab datasource build raise, which aborts add_context_tools for later datasources. Same root cause as CR-002.",
+      "impact": "The ticket's datasource symptom (GitLab using GitHub's URL, order dependence) is not shown fixed, and one failing datasource still blocks the others.",
+      "recommendation": "Supply the data listed in the test docstring, reproduce (a), (b), (c) with debug logs, name the mechanism, and decide which of G1/G2/G3 to build now, or explicitly accept the gap and track a follow-up.",
+      "status": "decided",
+      "check_notes": "Decision recorded with rationale (G1, G3 built, G2 not built, mechanism for (a)/(b) not established); accepted as human decision, not re-judged.",
+      "fix": {
+        "change": "Scenarios (a), (b), (c) reproduced with the user's urls; mechanism for (a) and (b) remains NOT established. G1 built (the CR-002 repo-host gate). G3 (a failing Git toolkit build must not abort other datasources) deliberately removed at the user's request and deferred to the CR-005 follow-up; it stays a documented known gap. G2 not built",
+        "test": "test_git_datasource_scenarios.py::TestUserScenarios"
+      },
+      "decision": {
+        "outcome": "User data received (urls without trailing slash or path; chat results only, no debug logs). Mechanism for scenarios (a) and (b) remains NOT established from code. G1 built (CR-002 gate); G3 deliberately removed at the user's request and deferred to the CR-005 follow-up; G2 not built",
+        "rationale": "Reproduced (a), (b), (c) with the user's urls: both datasources' tools are built in every order and pin combination. No datasource fix is built before the mechanism is named (spec non-goal), and silently skipping a datasource's Git tools could hide the cause of the missing-tool scenarios. The loop-abort on a failing Git build remains a known gap, tracked for the follow-up. G2 not built because the stored urls carry no slash or path."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/settings.py",
+      "line": 87,
+      "title": "New annotations use Optional and Dict",
+      "problem": "code-quality.md prefers X | None and parameterized builtin generics. The new tool_name parameters and _tool_name_kwargs (settings.py 87, 887, 908, 954, 999, 1024) and the handler helpers (settings_handler.py 76, 88) use Optional/Dict.",
+      "impact": "Style drift only; the surrounding legacy code in these files uses the same style, and the guide says 'prefer'. No runtime effect.",
+      "recommendation": "Annotate the new parameters and returns as str | None, dict[str, str] and SettingsBase | None.",
+      "status": "resolved",
+      "check_notes": "New helpers use str | None and dict[str, str]; no Optional/Dict on new tool_name parameters found.",
+      "fix": {
+        "change": "New annotations use str | None, dict[str, str], SettingsBase | None",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now over the recommended fix-later",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/settings_handler.py",
+      "line": 111,
+      "title": "Cleared own mapping slot falls to generic entry",
+      "problem": "An own entry with an empty integration_id is not treated as own_entry, so pass 2 iterates it (querying Settings with an empty id) and then falls to any other usable entry, though the docstring says an empty id means no integration for that slot.",
+      "impact": "Trigger is narrow: a cleared github/gitlab slot together with another usable entry not named after the sibling Git tool (for example 'Git'). Costs one extra query otherwise.",
+      "recommendation": "Return None for a Git tool whose own entry has an empty integration_id, and skip empty-id entries in pass 2.",
+      "status": "resolved",
+      "check_notes": "Git tool with own entry returns None when unusable or empty id; pass 2 skips empty integration ids.",
+      "fix": {
+        "change": "A Git tool's cleared own mapping slot returns no integration; pass 2 skips entries without an integration id",
+        "test": "test_settings_handler.py::test_empty_own_slot_of_a_git_tool_ends_the_answer_even_with_a_generic_slot"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now over the recommended fix-later",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/settings/test_tool_name_resolution.py",
+      "line": 45,
+      "title": "Dead _git_row shadowed by later definition",
+      "problem": "_git_row(values) at line 45 is redefined at line 245 as _git_row(setting_id, url, token) and the early one is unused.",
+      "impact": "Misleading dead helper in the test module; no behavior effect.",
+      "recommendation": "Remove the unused definition at line 45 and the 'Task 2/Task 5' section labels.",
+      "status": "resolved",
+      "check_notes": "Only one _git_row definition remains in test_tool_name_resolution.py.",
+      "fix": {
+        "change": "Removed unused _git_row and Task labels from the test module",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose fix-now over the recommended fix-later",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Req 1: _initialize_tool passes tool_definition.name as tool_name through the full chain; callers without it unchanged",
+      "status": "pass",
+      "notes": "toolkit_service.py:859; kwarg omitted when None."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 2: name-aware selection for every credential type via one shared helper",
+      "status": "pass",
+      "notes": "classify_entry_name shared by mapping loop, get_assistant_settings_id and global skip."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 2: github/gitlab never take the other Git tool's entry; unknown/legacy names and toolkit-level settings still fall back",
+      "status": "pass",
+      "notes": "other_git_tool skipped in scan and mapping pass 2."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 3: repo lookups match by URL first; pin/mapping for another host skipped (conditional)",
+      "status": "partial",
+      "notes": "No URL gate in handlers 1/3/4; pin overrides repo link (test_pinned_integration_overrides_repo_link)."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 4: OAuth provider guard unchanged",
+      "status": "pass",
+      "notes": "Guard body untouched; only tool_name forwarded."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: warning when a name is given and no entry carries it; info on substring branch",
+      "status": "partial",
+      "notes": "Done in get_assistant_settings_id; mapping pass 2 fallback logs nothing."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: datasource diagnosis first; reproduce (a), (b), (c); name the mechanism",
+      "status": "partial",
+      "notes": "Reproduced from code only; mechanism not established."
+    },
+    {
+      "kind": "spec",
+      "item": "Req 7: candidate datasource fixes built only if diagnosis implicates them",
+      "status": "na",
+      "notes": "Trigger not met; nothing built."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: stored names must equal tool_definition.name, checked before building",
+      "status": "partial",
+      "notes": "UI/CLI stored names recorded as NOT AVAILABLE; check not performed."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: github and gitlab each resolve their own integration in both inclusion orders",
+      "status": "pass",
+      "notes": "Pinned, mapped, request-level, both orders covered in test_toolkit_service.py."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: per-tool entry saved under the tool's name wins over toolkit-level integration",
+      "status": "pass",
+      "notes": "_find_own_entry_settings_id runs before toolkit scan."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: unmatched names resolve as before; existing single-entry tests pass unchanged",
+      "status": "pending-stage-7",
+      "notes": "Needs execution of the existing suite."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: datasource repo link uses the integration whose URL matches even when another host is pinned (conditional)",
+      "status": "partial",
+      "notes": "Not implemented; strict xfail documents it."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: non-Git credential types resolve as before",
+      "status": "pass",
+      "notes": "Jira cases keep first match when no name or no entry carries it."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: automated tests cover all of the above; manual real-integration check recorded in the MR",
+      "status": "partial",
+      "notes": "Datasource gate tests absent; manual MR record is outside the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: through handlers 1, 3, 4 github never receives gitlab's integration and the reverse",
+      "status": "pass",
+      "notes": "test_settings_handler.py and test_tool_name_resolution.py."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: GitLab config with GitHub pinned first and no OAuth row gets the GitLab row",
+      "status": "pass",
+      "notes": "Covered by a dedicated test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: repo link with pin for another host and no matching integration returns no credentials (conditional)",
+      "status": "partial",
+      "notes": "Not implemented; pinned token still returned for the other host."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: scenarios (a), (b), (c) reproduced first; after the fix each passes in either order",
+      "status": "fail",
+      "notes": "Strict xfail for (a); slashed-URL gitlab build still raises and aborts the datasource loop."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: each candidate fix gets its own criterion before it is built",
+      "status": "pass",
+      "notes": "G1, G2, G3 stated; none built."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 commit subjects match the EPMCDME-####: Description format."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "New annotations in settings.py and settings_handler.py use Optional/Dict instead of X | None per code-quality.md; license headers and module cohesion fine. Gates not run."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Access re-check kept for mapped integrations, fails closed; new logs carry no credential values; sibling Git entries skipped."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; the name-aware resolution for the github and gitlab tools is verified in source, but the datasource repo-link gate (Req 3/AC4/AC9) and diagnosis (AC10) are unbuilt, so 2 decision_needed items remain. Also open are the unlogged mapping fallback, case-sensitive Git names, and the validator not forwarding tool_name; 3 advisory (in the 8 findings total), 0 deferred, 8 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "auth",
+      "data-contract",
+      "security"
+    ]
+  }
+}

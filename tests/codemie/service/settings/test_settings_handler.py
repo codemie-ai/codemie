@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from types import SimpleNamespace
+
 import pytest
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -32,7 +34,9 @@ from codemie.rest_api.models.usage.assistant_user_mapping import ToolConfig
 from codemie.rest_api.security.workflow_context import (
     set_current_workflow_id,
 )
+from codemie.rest_api.models.settings import SettingType
 from codemie.service.settings.base_settings import SearchFields
+from codemie_tools.base.models import CredentialTypes
 
 
 @pytest.fixture
@@ -482,3 +486,296 @@ class TestAssistantUserMappingSettingsHandlerAccess:
         # The gate keys off the assistant's project and its marketplace flag, as on save.
         assert mock_can_access.call_args.args[2] == "project-1"
         assert mock_can_access.call_args.kwargs["marketplace"] is True
+
+
+def _git_search_fields():
+    return {SearchFields.USER_ID: "test_user_id", SearchFields.CREDENTIAL_TYPE: CredentialTypes.GIT}
+
+
+def _assistant_pinning(**pins):
+    """Assistant whose tools are pinned to integrations, e.g. ``_assistant_pinning(github="gh-id")``."""
+    tools = [
+        SimpleNamespace(name=name, settings=SimpleNamespace(id=setting_id, credential_type=CredentialTypes.GIT))
+        for name, setting_id in pins.items()
+    ]
+    return SimpleNamespace(
+        is_global=False, project="project-1", toolkits=[SimpleNamespace(toolkit="vcs", tools=tools, settings=None)]
+    )
+
+
+def _row(row_id):
+    return SimpleNamespace(
+        id=row_id, setting_type=SettingType.PROJECT, user_id=None, credential_type=CredentialTypes.GIT
+    )
+
+
+def _row_by_setting_id(setting_id):
+    return _row(setting_id)
+
+
+class _MappingScenario:
+    """Runs the mapping handler on ``tools_config``; mapped rows resolve unless listed in missing or denied."""
+
+    def __init__(self, tools_config, *, assistant=None, missing=(), denied=()):
+        self.tools_config = tools_config
+        self.assistant = assistant or _assistant_pinning()
+        self.missing = set(missing)
+        self.denied = set(denied)
+        self.next_handler = MagicMock(spec=SettingsHandler)
+        self.next_handler.handle.return_value = "from_next_handler"
+        self.looked_up_ids = []
+
+    def _get_by_fields(self, fields):
+        self.looked_up_ids.append(fields["id"])
+        return None if fields["id"] in self.missing else _row(fields["id"])
+
+    def _can_access(self, setting, _user, _project, marketplace=False):
+        return setting.id not in self.denied
+
+    def run(self, **handle_kwargs):
+        handler = AssistantUserMappingSettingsHandler()
+        handler | self.next_handler
+        with (
+            patch("codemie.service.settings.settings_handler.search_assistant", return_value=self.assistant),
+            patch("codemie.service.settings.settings_handler.assistant_user_mapping_service") as mapping_service,
+            patch("codemie.service.settings.settings_handler.get_current_user", return_value=MagicMock()),
+            patch("codemie.service.settings.settings_handler.user_can_access_setting", side_effect=self._can_access),
+            patch("codemie.rest_api.models.settings.Settings.get_by_fields", side_effect=self._get_by_fields),
+        ):
+            mapping_service.get_mapping.return_value = MagicMock(tools_config=self.tools_config)
+            return handler.handle(_git_search_fields(), assistant_id="assistant-1", **handle_kwargs)
+
+
+GITHUB_ENTRY = ToolConfig(name="github", integration_id="gh-id")
+GITLAB_ENTRY = ToolConfig(name="gitlab", integration_id="gl-id")
+
+
+class TestAssistantUserMappingSettingsHandlerToolName:
+    """The mapping entry saved under the requesting tool's name is the only Git entry it may use."""
+
+    @pytest.mark.parametrize("entries", [[GITHUB_ENTRY, GITLAB_ENTRY], [GITLAB_ENTRY, GITHUB_ENTRY]])
+    @pytest.mark.parametrize("tool_name, expected_id", [("github", "gh-id"), ("gitlab", "gl-id")])
+    def test_each_git_tool_gets_its_own_row_in_both_orders(self, entries, tool_name, expected_id):
+        scenario = _MappingScenario(entries)
+
+        result = scenario.run(tool_name=tool_name)
+
+        assert result.id == expected_id
+        scenario.next_handler.handle.assert_not_called()
+
+    def test_tool_without_own_entry_gets_no_answer_when_only_the_other_git_tool_is_mapped(self):
+        scenario = _MappingScenario([GITLAB_ENTRY])
+
+        result = scenario.run(tool_name="github")
+
+        assert result == "from_next_handler"
+        assert scenario.looked_up_ids == []
+
+    def test_other_tool_still_gets_its_own_row_when_only_it_is_mapped(self):
+        scenario = _MappingScenario([GITLAB_ENTRY])
+
+        assert scenario.run(tool_name="gitlab").id == "gl-id"
+
+    def test_tool_name_reaches_the_next_handler(self):
+        scenario = _MappingScenario([GITLAB_ENTRY])
+
+        scenario.run(tool_name="github")
+
+        scenario.next_handler.handle.assert_called_once_with(
+            _git_search_fields(), assistant_id="assistant-1", tool_name="github"
+        )
+
+    @pytest.mark.parametrize("failure", ["missing", "denied"])
+    def test_unusable_own_entry_ends_the_answer_without_scanning_other_entries(self, failure):
+        scenario = _MappingScenario([GITHUB_ENTRY, GITLAB_ENTRY], **{failure: {"gh-id"}})
+
+        result = scenario.run(tool_name="github")
+
+        assert result == "from_next_handler"
+        assert scenario.looked_up_ids == ["gh-id"]
+
+    def test_unusable_own_entry_of_the_other_tool_does_not_hide_this_tools_row(self):
+        scenario = _MappingScenario([GITHUB_ENTRY, GITLAB_ENTRY], missing={"gh-id"})
+
+        assert scenario.run(tool_name="gitlab").id == "gl-id"
+
+    def test_own_entry_with_an_empty_integration_is_not_a_candidate(self):
+        scenario = _MappingScenario([ToolConfig(name="github", integration_id=""), GITLAB_ENTRY], missing={""})
+
+        result = scenario.run(tool_name="github")
+
+        assert result == "from_next_handler"
+        assert "gl-id" not in scenario.looked_up_ids
+
+    def test_empty_own_slot_of_a_git_tool_ends_the_answer_even_with_a_generic_slot(self):
+        entries = [ToolConfig(name="github", integration_id=""), ToolConfig(name="Git", integration_id="shared-id")]
+        scenario = _MappingScenario(entries)
+
+        result = scenario.run(tool_name="github")
+
+        assert result == "from_next_handler"
+        assert scenario.looked_up_ids == []
+
+    def test_entries_without_an_integration_are_never_looked_up_in_the_fallback(self):
+        entries = [ToolConfig(name="other", integration_id=""), ToolConfig(name="more", integration_id="more-id")]
+        scenario = _MappingScenario(entries)
+
+        assert scenario.run(tool_name="jira").id == "more-id"
+        assert scenario.looked_up_ids == ["more-id"]
+
+    def test_slot_names_match_case_insensitively(self):
+        scenario = _MappingScenario([ToolConfig(name="GitLab", integration_id="gl-id"), GITHUB_ENTRY])
+
+        assert scenario.run(tool_name="gitlab").id == "gl-id"
+        assert scenario.run(tool_name="github").id == "gh-id"
+
+    def test_fallback_to_a_differently_named_slot_is_logged_without_credentials(self):
+        scenario = _MappingScenario([ToolConfig(name="Git", integration_id="shared-id")])
+
+        with patch("codemie.service.settings.settings_handler.logger") as mock_logger:
+            assert scenario.run(tool_name="github").id == "shared-id"
+
+        message = mock_logger.warning.call_args.args[0]
+        assert "github" in message and "shared-id" not in message
+
+    def test_no_log_when_the_own_slot_answers(self):
+        scenario = _MappingScenario([GITHUB_ENTRY])
+
+        with patch("codemie.service.settings.settings_handler.logger") as mock_logger:
+            assert scenario.run(tool_name="github").id == "gh-id"
+
+        mock_logger.warning.assert_not_called()
+
+    def test_no_log_without_a_tool_name(self):
+        scenario = _MappingScenario([GITHUB_ENTRY])
+
+        with patch("codemie.service.settings.settings_handler.logger") as mock_logger:
+            assert scenario.run().id == "gh-id"
+
+        mock_logger.warning.assert_not_called()
+
+    def test_unusable_own_entry_of_a_non_git_tool_falls_back_to_the_first_usable_entry(self):
+        entries = [
+            ToolConfig(name="jira", integration_id="jira-id"),
+            ToolConfig(name="other", integration_id="other-id"),
+        ]
+        scenario = _MappingScenario(entries, missing={"jira-id"})
+
+        assert scenario.run(tool_name="jira").id == "other-id"
+
+    def test_slot_named_git_still_serves_a_git_tool(self):
+        scenario = _MappingScenario([ToolConfig(name="Git", integration_id="shared-id")])
+
+        assert scenario.run(tool_name="github").id == "shared-id"
+
+    def test_slot_named_git_is_used_but_the_other_git_tools_slot_is_never_looked_up(self):
+        scenario = _MappingScenario([GITLAB_ENTRY, ToolConfig(name="Git", integration_id="shared-id")])
+
+        result = scenario.run(tool_name="github")
+
+        assert result.id == "shared-id"
+        assert scenario.looked_up_ids == ["shared-id"]
+
+    def test_without_tool_name_the_first_usable_entry_still_wins(self):
+        scenario = _MappingScenario([GITLAB_ENTRY, GITHUB_ENTRY])
+
+        assert scenario.run().id == "gl-id"
+
+    def test_without_tool_name_an_unusable_first_entry_still_falls_to_the_next(self):
+        scenario = _MappingScenario([GITLAB_ENTRY, GITHUB_ENTRY], missing={"gl-id"})
+
+        assert scenario.run().id == "gh-id"
+
+
+class TestAssistantScopedHandlersToolName:
+    """Handlers 1, 3 and 4 forward the tool name; a pin of one Git tool is never read by the other."""
+
+    @pytest.mark.parametrize(
+        "name_kwargs, expected_kwargs", [({}, {}), ({"tool_name": "github"}, {"tool_name": "github"})]
+    )
+    @pytest.mark.parametrize(
+        "handler_class", [AssistantUserMappingSettingsHandler, GlobalAssistantSettingsHandler, AssistantSettingsHandler]
+    )
+    @patch("codemie.service.settings.settings_handler.search_assistant_settings", return_value=None)
+    @patch("codemie.service.settings.settings_handler.search_assistant")
+    def test_forwards_tool_name_to_the_assistant_settings_lookup_only_when_given(
+        self, mock_search_assistant, mock_lookup, handler_class, name_kwargs, expected_kwargs
+    ):
+        assistant = MagicMock(is_global=False)
+        mock_search_assistant.return_value = assistant
+        search_fields = {SearchFields.USER_ID: "test_user_id"}
+        handler = handler_class().set_next(MagicMock(handle=MagicMock(return_value=None)))
+
+        with patch("codemie.service.settings.settings_handler.assistant_user_mapping_service") as mapping_service:
+            mapping_service.get_mapping.return_value = None
+            handler.handle(search_fields, assistant_id="assistant-1", **name_kwargs)
+
+        mock_lookup.assert_called_once_with(assistant, search_fields, None, **expected_kwargs)
+
+    @patch("codemie.service.settings.settings_util.search_settings_by_id")
+    @patch("codemie.service.settings.settings_handler.search_assistant")
+    def test_tool_never_receives_the_pin_of_the_other_git_tool(self, mock_search_assistant, mock_by_id):
+        mock_search_assistant.return_value = _assistant_pinning(github="gh-id")
+        mock_by_id.side_effect = _row_by_setting_id
+        handler = AssistantSettingsHandler().set_next(MagicMock(handle=MagicMock(return_value="from_next_handler")))
+
+        gitlab_result = handler.handle(_git_search_fields(), assistant_id="assistant-1", tool_name="gitlab")
+        github_result = handler.handle(_git_search_fields(), assistant_id="assistant-1", tool_name="github")
+
+        assert gitlab_result == "from_next_handler"
+        assert github_result.id == "gh-id"
+
+    @patch("codemie.service.settings.settings_util.search_settings_by_id")
+    @patch("codemie.service.settings.settings_handler.search_assistant")
+    def test_global_assistant_pin_of_one_git_tool_is_not_served_to_the_other(self, mock_search_assistant, mock_by_id):
+        assistant = _assistant_pinning(github="gh-id")
+        assistant.is_global = True
+        mock_search_assistant.return_value = assistant
+        mock_by_id.side_effect = _row_by_setting_id
+        handler = GlobalAssistantSettingsHandler().set_next(
+            MagicMock(handle=MagicMock(return_value="from_next_handler"))
+        )
+
+        gitlab_result = handler.handle(_git_search_fields(), assistant_id="assistant-1", tool_name="gitlab")
+        github_result = handler.handle(_git_search_fields(), assistant_id="assistant-1", tool_name="github")
+
+        assert gitlab_result == "from_next_handler"
+        assert github_result.id == "gh-id"
+
+    @patch("codemie.service.settings.settings_util.search_settings_by_id")
+    def test_global_assistant_pinned_to_github_leaves_gitlab_its_own_mapping(self, mock_by_id):
+        assistant = _assistant_pinning(github="gh-id")
+        assistant.is_global = True
+        mock_by_id.side_effect = _row_by_setting_id
+        scenario = _MappingScenario([GITHUB_ENTRY, GITLAB_ENTRY], assistant=assistant)
+
+        assert scenario.run(tool_name="gitlab").id == "gl-id"
+
+    @patch("codemie.service.settings.settings_util.search_settings_by_id")
+    def test_global_assistant_pinned_to_github_still_defers_the_github_tool_to_the_pin(self, mock_by_id):
+        assistant = _assistant_pinning(github="gh-id")
+        assistant.is_global = True
+        mock_by_id.side_effect = _row_by_setting_id
+        scenario = _MappingScenario([GITHUB_ENTRY, GITLAB_ENTRY], assistant=assistant)
+
+        assert scenario.run(tool_name="github") == "from_next_handler"
+        assert scenario.looked_up_ids == []
+
+    @patch("codemie.service.settings.settings_handler.search_settings_by_id", side_effect=_row_by_setting_id)
+    def test_mapping_for_one_tool_does_not_override_the_explicit_integration_of_the_other(self, _mock_by_id):
+        scenario = _MappingScenario([GITHUB_ENTRY])
+        by_setting_id = BySettingIDSettingsHandler()
+        by_setting_id.set_next(MagicMock(handle=MagicMock(return_value="end_of_chain")))
+        scenario.next_handler = by_setting_id
+
+        gitlab_result = scenario.run(tool_name="gitlab", setting_id="gl-id")
+
+        assert gitlab_result.id == "gl-id"
+        assert scenario.looked_up_ids == []
+
+    @patch("codemie.service.settings.settings_util.search_settings_by_id", side_effect=_row_by_setting_id)
+    def test_mapped_tool_and_pinned_tool_each_resolve_their_own_integration(self, _mock_by_id):
+        scenario = _MappingScenario([GITHUB_ENTRY], assistant=_assistant_pinning(gitlab="gl-id"))
+
+        assert scenario.run(tool_name="github").id == "gh-id"
+        assert scenario.run(tool_name="gitlab") == "from_next_handler"

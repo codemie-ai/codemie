@@ -3656,3 +3656,48 @@ class TestAgentWorkspaceScriptToolSelection:
         import inspect
 
         assert "selected_toolkits" not in inspect.signature(ToolkitService.get_toolkit_methods).parameters
+
+
+class TestInitializeToolPassesEachVcsToolsOwnNameToTheLookup:
+    """EPMCDME-9907: two VCS tools of one assistant, the settings lookup replaced by a fake keyed by tool name.
+
+    The real tool definitions, config classes and tool classes run; the database-backed resolution itself is
+    exercised with the real handler chain in tests/codemie/service/settings/test_tool_name_resolution.py.
+    """
+
+    GITHUB_VALUES = {"url": "https://github.com", "token": "tk-gh"}
+    GITLAB_VALUES = {"url": "https://git.epam.com", "token": "tk-gl"}
+
+    @classmethod
+    def _fake_get_config(cls, **kwargs):
+        from codemie_tools.core.vcs.github.models import GithubConfig
+        from codemie_tools.core.vcs.gitlab.models import GitlabConfig
+
+        by_name = {
+            "github": (GithubConfig, cls.GITHUB_VALUES),
+            "gitlab": (GitlabConfig, cls.GITLAB_VALUES),
+        }
+        expected_class, values = by_name[kwargs["tool_name"]]
+        assert kwargs["config_class"] is expected_class
+        return expected_class(**values)
+
+    @pytest.mark.parametrize(
+        "order", [["github", "gitlab"], ["gitlab", "github"]], ids=["github_first", "gitlab_first"]
+    )
+    def test_each_tool_is_built_with_the_config_resolved_for_its_own_name(self, order):
+        from codemie_tools.core.vcs.github.models import GithubConfig
+        from codemie_tools.core.vcs.gitlab.models import GitlabConfig
+
+        tools = [ToolDetails(name=name, description=name, label=name) for name in order]
+
+        with patch(
+            "codemie.service.settings.settings.SettingsService.get_config", side_effect=self._fake_get_config
+        ) as get_config:
+            built = ToolkitService._initialize_toolkit_tools("VCS", tools, "u1", "p", "a1", None)
+
+        assert [call.kwargs["tool_name"] for call in get_config.call_args_list] == order
+        configs = {tool.name: tool.config for tool in built}
+        assert isinstance(configs["github"], GithubConfig)
+        assert isinstance(configs["gitlab"], GitlabConfig)
+        assert (configs["github"].url, configs["github"].token) == ("https://github.com", "tk-gh")
+        assert (configs["gitlab"].url, configs["gitlab"].token) == ("https://git.epam.com", "tk-gl")

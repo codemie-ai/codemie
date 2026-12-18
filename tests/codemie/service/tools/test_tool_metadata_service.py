@@ -509,6 +509,7 @@ class TestToolMetadataService:
             project_name="test-project",
             assistant_id=None,
             tool_config=None,
+            tool_name="test_tool",
         )
 
     @patch("codemie.service.tools.tool_metadata_service.SettingsService")
@@ -543,6 +544,7 @@ class TestToolMetadataService:
             project_name="test-project",
             assistant_id=None,
             tool_config=tool_config,
+            tool_name="test_tool",
         )
 
     @patch("codemie.service.tools.tool_metadata_service.SettingsService")
@@ -582,6 +584,7 @@ class TestToolMetadataService:
             project_name="test-project",
             assistant_id=None,
             tool_config=tool_config,
+            tool_name="test_tool",
         )
 
     @patch("codemie.service.tools.tool_metadata_service.SettingsService")

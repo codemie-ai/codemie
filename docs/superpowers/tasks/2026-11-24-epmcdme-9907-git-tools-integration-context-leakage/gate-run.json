@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-9907_git-tools-context-leakage",
+  "head": "b2b0c38f5dcd7ece73bf02f32440aa9315315264",
+  "runner": "poetry",
+  "started_at": "2026-11-24T16:35:39Z",
+  "completed_at": "2026-11-24T17:04:21Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6750,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 22210,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5161,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make gitleaks",
+      "exit_code": null,
+      "notes": "docker: command not found (guide Skip-if: Docker unavailable). Podman is live; an equivalent podman run of the same gitleaks image/config found 2 leaks, both outside this branch's diff: codemie-storage/f26eb21d-.../client_secret_*.json and docs/superpowers/tasks/2026-11-17-epmcdme-15108-.../code-review.local.diff:1043. Enable locally by starting Docker, or run make gitleaks with Docker."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 801000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "333 failed, 216 errors, 36536 passed in 13m10s. Failures cluster in Windows-environment causes (No module named 'fcntl'/'resource', cp1252 UnicodeDecodeError, missing codemie_enterprise, xdist worker crashes) in modules unrelated to this branch's diff. Targeted run of tests/codemie/service/settings + tests/codemie/service/tools (the changed areas): 1233 passed, 1 failed (test_folded_oauth_type.py::test_oauth_settings_service_dispatches_by_provider, ModuleNotFoundError codemie_enterprise). No baseline run on origin/main was made, so pre-existing status is unverified."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1451,
+      "command": "make check-alembic",
+      "exit_code": 0,
+      "notes": "pre-push hook runs this unconditionally"
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "SONAR_TOKEN not set; scripts/sonar/run-local-sonar.js logs 'Skipping Sonar scan because SONAR_TOKEN is not set.' and exits 0. Set SONAR_TOKEN to run locally; also a pre-push hook step, opt-in via CODEMIE_PREPUSH_ENABLED=true."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Needs docker stack and superadmin fixtures; MR-only gate."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Not requested."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "(.gitlab-ci.yml wait-ci-init)",
+      "exit_code": null,
+      "notes": "CI only waits on external contexts ci-pipeline/compliance-report; nothing runnable locally. commit-msg hook (EPMCDME-n: prefix) needs a message file."
+    }
+  ],
+  "failures": {
+    "unit": "ERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestGetCleanup::test_cleanup_rejects_an_out_of_range_page_size\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestGetCleanup::test_get_cleanup_order_by_valid\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestGetCleanup::test_get_cleanup_order_by_unknown_returns_200\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApprovePending::test_pending_approve\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApprovePending::test_pending_approve_derives_the_actor_from_the_token\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApprovePending::test_pending_approve_forwards_the_idempotency_key_and_flags_a_replay\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApprovePending::test_pending_approve_of_a_moved_entity_is_409\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApprovePending::test_pending_approve_of_an_unknown_entity_is_404\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestAssessAssistant::test_assess_with_ai_delegates_to_service\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestAssessAssistant::test_assess_is_501_for_workflows\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestRunAudit::test_audit_run_starts_in_background_and_returns_202\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestAuditStatus::test_status_reports_running_audit\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestAuditStatus::test_status_surfaces_a_failed_run\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_absent_status_calls_service_with_all_statuses\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_all_calls_service_with_all_statuses\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_verified_calls_service_with_approved\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_pending_calls_service_with_pending_review\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_rejected_calls_service_with_rejected\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_response_shape_and_item_fields\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_is_verified_false_for_non_approved\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_page_size_over_100_returns_422\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_pagination_params_forwarded_to_service\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_omitted_page_size_returns_all_rows\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_workflow_kind_returns_empty_page\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_blocked_when_critical_finding_present\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_optional_only_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_no_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_reject_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_force_publish_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_entity_review_detail_serializes_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_review_verdict_returns_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_all_four_entries\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_none_on_config_failure\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestPromptViewedActivityEvent::test_event_carries_the_assistants_project_and_name\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_does_not_leak_prompts_or_credentials\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_masks_sensitive_prompt_variables\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_response_model_declares_the_projection\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_5xx_body_has_no_traceback\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_audit_run_is_rate_limited\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_assess_is_rate_limited\n= 333 failed, 36536 passed, 603 skipped, 5 xfailed, 371 warnings, 216 errors in 790.95s (0:13:10) =\nmake: *** [Makefile:31: test] Error 1"
+  }
+}

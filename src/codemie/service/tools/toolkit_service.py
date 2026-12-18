@@ -971,6 +971,9 @@ class ToolkitService:
         # Use SettingsService.get_config directly (similar to ToolConfigResolver but with is_admin support)
         from codemie.service.settings.settings import SettingsService
 
+        # The integration the author pinned on this tool; plain Tool objects and unpinned slots have none.
+        pinned_setting = getattr(assistant_tool, "settings", None)
+
         # Per-user OAuth connect gating is not done here: tools assemble regardless of connection
         # status, and the caller applies one aggregate connect gate after assembly (oauth_connect_gate)
         # so all unconnected providers are surfaced together before streaming starts.
@@ -982,10 +985,12 @@ class ToolkitService:
                 # integration (EPMCDME-9163, EPMCDME-10972) -- assistant_id=None makes every assistant-scoped
                 # settings_handler short-circuit, falling through to the consuming user's own settings,
                 # same as an unpinned slot. See _initialize_toolkit_tools.
+                integration_id=None if is_skill_contributed or pinned_setting is None else pinned_setting.id,
                 assistant_id=None if is_skill_contributed else assistant_id,
                 tool_config=tool_config,
                 config_class=tool_definition.config_class,
                 is_admin=is_admin,
+                tool_name=tool_definition.name,
             )
 
         if not stored_config:

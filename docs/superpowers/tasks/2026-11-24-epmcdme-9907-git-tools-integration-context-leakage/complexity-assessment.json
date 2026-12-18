@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Fix credential resolution so GitHub and GitLab tools (both CredentialTypes.GIT) in one agent each resolve their own integration URL and token regardless of tool order (EPMCDME-9907).",
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Fix touches the settings handler chain (AssistantUserMappingSettingsHandler, GlobalAssistantSettingsHandler/AssistantSettingsHandler), settings_util.get_assistant_settings_id, SettingsService.get_config/_lookup_setting and possibly ToolkitService._initialize_tool. These are shared by every credential type (Jira, Confluence, AWS, Azure DevOps) and by datasource indexing, so the blast radius is wider than the file count suggests." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are clear on outcome, but the design is open: key selection by tool name, by URL or by provider. The ticket's 'GIT section' is ambiguous between ToolSet.GIT (datasource-bound) and ToolSet.VCS (github/gitlab tools). The root cause was read from code and not reproduced live, and the change could alter results for existing assistants that rely on first-match behaviour." },
+    { "dimension": "technical_risk", "reason": "The closest precedent is the EPMCDME-14587 OAuth provider guard in _lookup_setting. It covers only OAuth-marked GitLab rows, not PAT rows, and not the assistant/mapping handlers that run before it, so it does not cover the security-sensitive aspect (resolving the wrong integration's credentials). Wrong-credential selection is credential-handling logic, which the red flags treat as an auth/authz concern. Existing handler tests are heavily mocked and use a single tools_config entry, and the ticket enumerates order and combination variants that no test template covers (a two-Git-integration, order-parameterized table is needed)." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared settings utilities used by all credential types",
+    "Technical Risk bumped from L to XL: affects credential/integration selection (authentication-adjacent), and the OAuth-guard precedent does not cover the PAT/assistant-mapping surface; enumerated order/combination cases lack an existing test template",
+    "Requirements Clarity held at L: open design decisions (tool name vs URL vs provider keying) and ambiguous GIT toolkit scope"
+  ],
+  "split_recommendation": null
+}

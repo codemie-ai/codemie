@@ -83,7 +83,7 @@ def test_pat_jira_is_not_treated_as_oauth():
 def _retrieve_stub(oauth_setting=None, pat_setting=None):
     """Fake retrieve_setting: return the oauth setting for an auth_type=oauth search, else the PAT one."""
 
-    def _retrieve(cls, search_fields, assistant_id=None, setting_id=None):
+    def _retrieve(cls, search_fields, assistant_id=None, setting_id=None, **kwargs):
         if search_fields.get(SearchFields.CREDENTIAL_VALUES_VALUE) == "oauth":
             return oauth_setting
         return pat_setting
@@ -112,7 +112,7 @@ def test_github_never_resolves_a_gitlab_oauth_git_setting(monkeypatch):
     monkeypatch.setattr(
         SettingsService,
         "retrieve_setting",
-        classmethod(lambda cls, search_fields, assistant_id=None, setting_id=None: gitlab_oauth),
+        classmethod(lambda cls, search_fields, assistant_id=None, setting_id=None, **kwargs: gitlab_oauth),
     )
     result = SettingsService._lookup_setting(GithubConfig, CredentialTypes.GIT, "u1", "p", None, None, None)
     assert result is None

@@ -332,6 +332,7 @@ class ToolMetadataService:
                 project_name=project_name,
                 assistant_id=assistant_id,
                 tool_config=tool_config,
+                tool_name=tool_name,
             )
             return config
         except SQLAlchemyError:
