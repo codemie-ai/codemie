@@ -441,3 +441,24 @@ async def test_handle_threshold_hook_fires_for_new_component_ids(mocker, compone
     mocker.patch("codemie.rest_api.routers.customer_config._write_threshold_event")
     await _handle_threshold_hook(component_id, "updated", "actor-1", {})
     assert mock_update.called
+
+
+def test_get_config_with_password_min_length(mock_resolved_components):
+    """Password minimum length is public and exposed as an integer next to existing runtime ids."""
+    mock_resolved_components.return_value = [
+        Component(id="idpProvider", settings=ComponentSetting(enabled=True, value="local")),
+        Component(id="mcpAuthOrigin", settings=ComponentSetting(enabled=True, value="https://codemie.example.com")),
+        Component(id="passwordMinLength", settings=ComponentSetting(enabled=True, value=14)),
+    ]
+
+    response = client.get("/v1/config")
+
+    assert response.status_code == 200
+    data = response.json()
+    ids = {c["id"] for c in data}
+    assert {"idpProvider", "mcpAuthOrigin", "passwordMinLength"} <= ids
+
+    component = next(c for c in data if c["id"] == "passwordMinLength")
+    assert component["settings"]["enabled"] is True
+    assert component["settings"]["value"] == 14
+    assert isinstance(component["settings"]["value"], int)

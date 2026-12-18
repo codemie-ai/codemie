@@ -33,6 +33,7 @@ CONFIG_IDS = {
     "userManagement": "features:userManagement",
     "idpProvider": "idpProvider",
     "mcpAuthOrigin": "mcpAuthOrigin",
+    "passwordMinLength": "passwordMinLength",
     "chatContextualNaming": "features:chatContextualNaming",
     "budgetSoftLimitNotification": "features:budgetSoftLimitNotification",
     "budgetSoftLimitEmail": "features:budgetSoftLimitEmail",
@@ -218,6 +219,13 @@ class CustomerConfig(BaseModel):
             Component(
                 id=CONFIG_IDS["mcpAuthOrigin"],
                 settings=ComponentSetting(enabled=True, value=config.CALLBACK_API_BASE_URL),
+            )
+        )
+
+        runtime_config.append(
+            Component(
+                id=CONFIG_IDS["passwordMinLength"],
+                settings=ComponentSetting(enabled=True, value=config.PASSWORD_MIN_LENGTH),
             )
         )
 

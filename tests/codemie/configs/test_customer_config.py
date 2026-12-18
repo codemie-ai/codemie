@@ -128,6 +128,7 @@ class TestCustomerConfig(unittest.TestCase):
             mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
             mock_config.WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED = False
             mock_config.IDP_PROVIDER = "local"
+            mock_config.PASSWORD_MIN_LENGTH = 12
             mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
             mock_config.CHAT_CONTEXTUAL_NAMING_ENABLED = False
             mock_config.BUDGET_SOFT_LIMIT_NOTIFICATION_ENABLED = False
@@ -146,14 +147,14 @@ class TestCustomerConfig(unittest.TestCase):
             enabled_components = config.get_enabled_components()
 
             # 1 YAML component + 2 enterprise runtime features (enterpriseEdition, metricsAnalytics)
-            # + 2 runtime values (idpProvider, mcpAuthOrigin)
+            # + 3 runtime values (idpProvider, mcpAuthOrigin, passwordMinLength)
             # + 3 retrieval features (knowledgeBases, datasources, codeIndexing)
             # + 1 mermaid (always available outside standalone)
             # + 1 core (always available outside standalone)
             # + 1 googleOauth (always available outside standalone; sharepointPkce off)
             # + 1 userManagement (always enabled)
             # + 2 LiteLLM-gated analytics features (analyticsInsights, analyticsCLIInsights)
-            self.assertEqual(len(enabled_components), 16)
+            self.assertEqual(len(enabled_components), 17)
 
             yaml_components = [c for c in enabled_components if c.id == "component1"]
             self.assertEqual(len(yaml_components), 1)
@@ -346,6 +347,23 @@ class TestRuntimeFeatures(unittest.TestCase):
         }
 
     @patch("codemie.configs.customer_config.Path.read_text")
+    @patch("codemie.enterprise.has_enterprise", new=lambda: False)
+    @patch("codemie.configs.customer_config.config")
+    def test_runtime_features_password_min_length(self, mock_config, mock_read_text):
+        """passwordMinLength mirrors config.PASSWORD_MIN_LENGTH on every build"""
+        mock_read_text.return_value = yaml.dump(self.valid_yaml)
+        mock_config.STANDALONE = False
+
+        for value in (12, 14):
+            mock_config.PASSWORD_MIN_LENGTH = value
+            components = CustomerConfig().get_enabled_components()
+            found = [c for c in components if c.id == "passwordMinLength"]
+            self.assertEqual(len(found), 1)
+            self.assertTrue(found[0].settings.enabled)
+            self.assertEqual(found[0].settings.value, value)
+            self.assertIsInstance(found[0].settings.value, int)
+
+    @patch("codemie.configs.customer_config.Path.read_text")
     @patch("codemie.enterprise.has_enterprise", new=lambda: True)
     @patch("codemie.enterprise.litellm.is_litellm_enabled", return_value=True)
     @patch("codemie.clients.elasticsearch.ElasticSearchClient.is_configured", return_value=True)
@@ -358,6 +376,7 @@ class TestRuntimeFeatures(unittest.TestCase):
         mock_config.WORKFLOW_CONTRACT_LINKING_ENABLED = False
         mock_config.WORKFLOW_CONTRACT_RUNTIME_CHECKS_ENABLED = False
         mock_config.IDP_PROVIDER = "local"
+        mock_config.PASSWORD_MIN_LENGTH = 12
         mock_config.CALLBACK_API_BASE_URL = "http://localhost:8080"
         mock_config.CHAT_CONTEXTUAL_NAMING_ENABLED = False
         mock_config.BUDGET_SOFT_LIMIT_NOTIFICATION_ENABLED = False
@@ -375,15 +394,15 @@ class TestRuntimeFeatures(unittest.TestCase):
         config = CustomerConfig()
         components = config.get_enabled_components()
 
-        # 2 YAML components + 5 runtime features
-        # (enterpriseEdition, metricsAnalytics, userManagement, idpProvider, mcpAuthOrigin)
+        # 2 YAML components + 6 runtime features
+        # (enterpriseEdition, metricsAnalytics, userManagement, idpProvider, mcpAuthOrigin, passwordMinLength)
         # + 3 retrieval features (knowledgeBases, datasources, codeIndexing)
         # + 1 mermaid (always available outside standalone)
         # + 2 code-execution features (dynamicCodeInterpreter, workspaceScriptRunner)
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
         # + 2 LiteLLM-gated analytics features (analyticsInsights, analyticsCLIInsights)
-        self.assertEqual(len(components), 17)
+        self.assertEqual(len(components), 18)
 
         # Check enterprise edition is enabled
         enterprise_components = [c for c in components if c.id == "features:enterpriseEdition"]
@@ -479,7 +498,7 @@ class TestRuntimeFeatures(unittest.TestCase):
         # + 2 code-execution features (dynamicCodeInterpreter, workspaceScriptRunner)
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
-        self.assertEqual(len(components), 13)
+        self.assertEqual(len(components), 14)
 
         enterprise_components = [c for c in components if c.id == "features:enterpriseEdition"]
         self.assertEqual(len(enterprise_components), 0)
@@ -551,7 +570,7 @@ class TestRuntimeFeatures(unittest.TestCase):
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
         # + 2 LiteLLM-gated analytics features (analyticsInsights, analyticsCLIInsights)
-        self.assertEqual(len(components), 16)
+        self.assertEqual(len(components), 17)
 
         # Runtime features should be True (not False from YAML)
         self.assertTrue(config.is_feature_enabled("enterpriseEdition"))
@@ -720,7 +739,7 @@ class TestRuntimeFeatures(unittest.TestCase):
         # + 2 code-execution features (dynamicCodeInterpreter, workspaceScriptRunner)
         # + 1 core (always available outside standalone)
         # + 1 googleOauth (always available outside standalone; sharepointPkce off)
-        self.assertEqual(len(components), 9)
+        self.assertEqual(len(components), 10)
 
         yaml_components = [c for c in components if c.id == "component1"]
         self.assertEqual(len(yaml_components), 1)

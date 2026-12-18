@@ -1,0 +1,102 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "0 findings, full profile, user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "0 findings, full profile, user approved"
+    }
+  ],
+  "reviewed_head": "f9347e21d694c9312a6f2ddd31c2699dfb2d6336",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and standards ran; 0 findings. 6 blind-lens concerns dismissed as noise: PASSWORD_MIN_LENGTH has int default 12 (config.py:428) and is the same source the validators use; no deferred items.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: unauthenticated GET /v1/config includes passwordMinLength integer",
+      "status": "pass",
+      "notes": "Component added; tests assert it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: changed setting value is reflected",
+      "status": "pass",
+      "notes": "Tests check 12 and 14"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: value read from config.PASSWORD_MIN_LENGTH, no new setting",
+      "status": "pass",
+      "notes": "No config.py change"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: additive, existing components untouched",
+      "status": "pass",
+      "notes": "Counts updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: unit tests cover default and non-default",
+      "status": "pass",
+      "notes": "Covered"
+    },
+    {
+      "kind": "spec",
+      "item": "NG1-NG5 non-goals",
+      "status": "pass",
+      "notes": "Only customer_config.py and two test files touched"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "change adds one config id and one Component in customer_config.py following the existing pattern, plus tests; no guide rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no dedicated application security guide at the default path; exposing the password minimum length publicly discloses a policy value only, no secrets, no injection or logging issues seen"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and standards ran; 0 findings. 6 blind-lens concerns dismissed as noise: PASSWORD_MIN_LENGTH has int default 12 (config.py:428) and is the same source the validators use; no deferred items.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}
