@@ -23,6 +23,7 @@ from .dependencies import (
     get_langfuse_service,
     get_langfuse_callback_handler,
     get_langfuse_trace_context,
+    get_langfuse_propagate_context,
     require_langfuse_client,
     get_langfuse_client_or_none,
 )
@@ -44,6 +45,7 @@ __all__ = [
     "get_langfuse_service",
     "get_langfuse_callback_handler",
     "get_langfuse_trace_context",
+    "get_langfuse_propagate_context",
     "require_langfuse_client",
     "get_langfuse_client_or_none",
     # Workflow traces

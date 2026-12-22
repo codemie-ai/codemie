@@ -25,6 +25,7 @@ All functions gracefully handle cases where LangFuse enterprise package is not a
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -281,6 +282,25 @@ def get_langfuse_trace_context(
         session_id=session_id,
         tags=tags,
     )
+
+
+def get_langfuse_propagate_context(session_id: str, metadata: dict[str, str]) -> contextlib.AbstractContextManager:
+    """
+    Return a context manager that propagates session_id and metadata to every observation in scope.
+
+    Uses the module-level ``langfuse.propagate_attributes`` (the Langfuse client has no such method).
+    Returns ``contextlib.nullcontext()`` when the langfuse package is unavailable. SDK errors propagate.
+
+    Usage:
+        with get_langfuse_propagate_context(session_id=conversation_id, metadata={"assistant_id": a.id}):
+            handler.process_request(...)
+    """
+    if not HAS_LANGFUSE:
+        return contextlib.nullcontext()
+
+    from langfuse import propagate_attributes  # noqa: PLC0415
+
+    return propagate_attributes(session_id=session_id, metadata=metadata)
 
 
 def require_langfuse_client(request: Request):

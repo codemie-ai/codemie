@@ -27,9 +27,10 @@ if TYPE_CHECKING:
 from codemie.configs import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import EvaluationResponse
-from codemie.core.workflow_models import WorkflowConfig
-from codemie.enterprise.langfuse import require_langfuse_client
+from codemie.core.workflow_models import WorkflowConfig, WorkflowExecutionStatusEnum
+from codemie.enterprise.langfuse import get_langfuse_propagate_context, require_langfuse_client
 from codemie.rest_api.security.user import User
+from codemie.service.conversation.history_materializer import get_last_completed_state_output
 from codemie.service.workflow_service import WorkflowService
 from codemie.workflows.workflow import WorkflowExecutor
 
@@ -137,7 +138,7 @@ class WorkflowEvaluationService:
             try:
                 conversation_id = str(uuid.uuid4())
                 user_input = item.input
-                with langfuse.propagate_attributes(
+                with get_langfuse_propagate_context(
                     session_id=conversation_id, metadata={"workflow_id": workflow_config.id}
                 ):
                     execution = WorkflowService.create_workflow_execution(
@@ -156,7 +157,18 @@ class WorkflowEvaluationService:
                     executor.stream()
 
                 completed = WorkflowService.find_workflow_execution_by_id(execution.execution_id)
-                return completed.output
+                if completed.overall_status != WorkflowExecutionStatusEnum.SUCCEEDED:
+                    # The recorded `output` is an error or prompt text, not the workflow's answer.
+                    raise RuntimeError(
+                        f"Workflow execution {execution.execution_id} did not succeed "
+                        f"(status: {getattr(completed.overall_status, 'value', completed.overall_status)}): "
+                        f"{completed.output}"
+                    )
+                # `output` is written only on failure/auth-required; on success the answer is in the state outputs.
+                output = completed.output or get_last_completed_state_output(execution.execution_id)
+                if not output:
+                    raise RuntimeError(f"Workflow execution {execution.execution_id} succeeded but produced no output")
+                return output
             except Exception as e:
                 logger.error(f"Error processing evaluation item for dataset {dataset_id}: {str(e)}")
                 # Reraise the exception to ensure the Langfuse SDK captures it and marks the item as failed.

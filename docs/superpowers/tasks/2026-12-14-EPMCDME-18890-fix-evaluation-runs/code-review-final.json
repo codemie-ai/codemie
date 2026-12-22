@@ -1,0 +1,48 @@
+{
+  "decision": "request-changes",
+  "rationale": "Acceptance AC8 is partial: only FAILED workflow executions fail the item, so ABORTED, INTERRUPTED and AUTHENTICATION_REQUIRED are recorded as completed output (CR-001). 1 advisory (CR-002, None output); 3 dismissed as noise (incl. AC5 importorskip, an accepted deviation); no defers; blind and verification-gap not run under compact profile.",
+  "confidence": "high",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "story-ac", "item": "AC1", "status": "pending-stage-7", "notes": "Manual real-Langfuse check."},
+    {"kind": "story-ac", "item": "AC2", "status": "pending-stage-7", "notes": "Manual real-Langfuse check; state-output fallback added."},
+    {"kind": "story-ac", "item": "AC3", "status": "pass", "notes": "Per-item UUID session_id and assistant_id/workflow_id passed to helper; tests assert it."},
+    {"kind": "story-ac", "item": "AC4", "status": "pending-stage-7", "notes": "Log check on a deployment."},
+    {"kind": "story-ac", "item": "AC5", "status": "na", "notes": "importorskip instead of failing is an accepted deviation agreed with user/PO."},
+    {"kind": "story-ac", "item": "AC6", "status": "pass", "notes": "Helper returns nullcontext without HAS_LANGFUSE; test covers it."},
+    {"kind": "story-ac", "item": "AC7", "status": "pass", "notes": "Phase-1 code untouched."},
+    {"kind": "story-ac", "item": "AC8", "status": "partial", "notes": "FAILED workflow and failed assistant response raise; ABORTED, INTERRUPTED, AUTHENTICATION_REQUIRED do not."}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "na", "notes": "Standards audit not part of the compact profile."},
+    {"kind": "code-quality", "status": "na", "notes": "Standards audit not part of the compact profile."},
+    {"kind": "security", "status": "na", "notes": "Standards audit not part of the compact profile."}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/workflow_evaluation_service.py",
+      "line": 160,
+      "title": "Non-succeeded workflow statuses not failed",
+      "problem": "Only overall_status == FAILED raises; a run ending ABORTED, INTERRUPTED or AUTHENTICATION_REQUIRED falls through to return completed.output or the last state output, so the item is recorded as completed. AC8 is only partly met.",
+      "impact": "Evaluation items that did not finish are scored as successful runs with empty or auth-prompt text as output; reachable since executor.stream() can end in these statuses.",
+      "recommendation": "Raise RuntimeError unless overall_status == SUCCEEDED, including status and output in the message; add tests for ABORTED, INTERRUPTED and AUTHENTICATION_REQUIRED."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/workflow_evaluation_service.py",
+      "line": 164,
+      "title": "Succeeded run with no output returns None",
+      "problem": "completed.output or get_last_completed_state_output(id) can be None (no state output or lookup error), and None is returned as the item output.",
+      "impact": "Narrow trigger: succeeded workflow with empty last state output; item recorded with null output, the same symptom as the original bug.",
+      "recommendation": "Raise RuntimeError('no output') when the result is None, or accept a null output explicitly."
+    }
+  ],
+  "deferred": []
+}

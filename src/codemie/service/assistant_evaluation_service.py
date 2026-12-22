@@ -20,7 +20,7 @@ from typing import Optional
 from fastapi import BackgroundTasks, Request
 
 from codemie.configs import logger
-from codemie.enterprise.langfuse import require_langfuse_client
+from codemie.enterprise.langfuse import get_langfuse_propagate_context, require_langfuse_client
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import AssistantChatRequest, EvaluationResponse
 from codemie.rest_api.handlers.assistant_handlers import get_request_handler
@@ -144,8 +144,14 @@ class AssistantEvaluationService:
                 chat_request = AssistantChatRequest(
                     text=query, llm_model=llm_model, stream=False, conversation_id=conversation_id, **extra
                 )
-                with langfuse.propagate_attributes(session_id=conversation_id, metadata={"assistant_id": assistant.id}):
+                with get_langfuse_propagate_context(
+                    session_id=conversation_id, metadata={"assistant_id": assistant.id}
+                ):
                     response = handler.process_request(chat_request, None, raw_request)
+                if not response.success:
+                    # The handler reports a failed turn as a response, not an exception: fail the item instead of
+                    # recording the error text as the assistant's output.
+                    raise RuntimeError(f"Assistant run failed: {response.agent_error or response.generated}")
                 return response.generated
             except Exception as e:
                 logger.error(f"Error processing evaluation item for dataset {dataset_id}: {str(e)}")

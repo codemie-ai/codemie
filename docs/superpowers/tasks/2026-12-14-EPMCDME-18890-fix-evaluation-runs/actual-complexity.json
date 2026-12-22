@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "8 files changed (5 source, 3 test) across src/codemie/enterprise, src/codemie/service and tests directories." },
+    { "dimension": "technical_risk", "reason": "New propagate_attributes helper in the Langfuse integration layer (dependencies.py) with optional-SDK handling; evaluation items now fail on unsuccessful runs. Closest existing pattern: other helpers in the same module." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -167,3 +167,44 @@ def test_priority_order_documented():
     assert is_langfuse_enabled.__doc__ is not None
     docstring = is_langfuse_enabled.__doc__.lower()
     assert "has_langfuse" in docstring or "priority" in docstring
+
+
+def test_propagate_context_without_langfuse_is_nullcontext_and_does_not_import_sdk():
+    import contextlib
+    import sys
+
+    from codemie.enterprise.langfuse import get_langfuse_propagate_context
+
+    with patch("codemie.enterprise.langfuse.dependencies.HAS_LANGFUSE", False):
+        with patch.dict(sys.modules, {"langfuse": None}):  # any import of langfuse would raise
+            ctx = get_langfuse_propagate_context(session_id="s", metadata={"k": "v"})
+
+    assert isinstance(ctx, contextlib.nullcontext)
+    with ctx:
+        pass
+
+
+def test_propagate_context_with_langfuse_uses_sdk_function():
+    import pytest
+
+    langfuse = pytest.importorskip("langfuse")
+    from codemie.enterprise.langfuse import get_langfuse_propagate_context
+
+    with patch("codemie.enterprise.langfuse.dependencies.HAS_LANGFUSE", True):
+        with patch.object(langfuse, "propagate_attributes", autospec=True) as mock_propagate:
+            ctx = get_langfuse_propagate_context(session_id="s", metadata={"k": "v"})
+
+    mock_propagate.assert_called_once_with(session_id="s", metadata={"k": "v"})
+    assert ctx is mock_propagate.return_value
+
+
+def test_propagate_context_does_not_swallow_sdk_errors():
+    import pytest
+
+    langfuse = pytest.importorskip("langfuse")
+    from codemie.enterprise.langfuse import get_langfuse_propagate_context
+
+    with patch("codemie.enterprise.langfuse.dependencies.HAS_LANGFUSE", True):
+        with patch.object(langfuse, "propagate_attributes", autospec=True, side_effect=ValueError("boom")):
+            with pytest.raises(ValueError, match="boom"):
+                get_langfuse_propagate_context(session_id="s", metadata={"k": "v"})

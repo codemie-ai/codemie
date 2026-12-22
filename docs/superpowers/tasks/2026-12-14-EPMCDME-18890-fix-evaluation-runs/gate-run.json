@@ -1,0 +1,70 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-18890_fix-langfuse-evaluation-propagate-attributes",
+ "head": "33e27a76a6aa2058d0af85f06d7cdebaccb13d0b",
+ "runner": "poetry",
+ "started_at": "2026-12-15T17:00:00Z",
+ "completed_at": "2026-12-15T17:15:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 24064,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 97416,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-check",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 9284,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "gitleaks",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 101790,
+   "command": "make gitleaks",
+   "exit_code": 0,
+   "notes": "Failed first under Git Bash path conversion (config path mangled, exit 2); passed with MSYS_NO_PATHCONV=1 set."
+  },
+  {
+   "id": "test",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 550328,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "Collection errors (Windows PermissionError on pytest-current, UnicodeDecodeError, sandbox/hosted_applications modules) in files unrelated to this diff. The 3 changed test files pass when run alone (33 passed)."
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "SKIPPED",
+   "deferred_to": "feature-verification",
+   "notes": "needs the running app"
+  },
+  {
+   "id": "ci-guards",
+   "source": "ci",
+   "status": "N/A",
+   "notes": "gitlab CI only runs external pre-ci-guard templates; not runnable locally"
+  }
+ ],
+ "failures": {
+  "test": "..\\..\\..\\..\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:2138\n..\\..\\..\\..\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:2138\n  C:\\Users\\Anton_Tomashevskyi\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:2138: PytestCollectionWarning: cannot collect test class 'TestSuite' because it has a __init__ cons\n    class TestSuite(TestSuiteCreateParams):\n\n..\\..\\..\\..\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:815\n..\\..\\..\\..\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:815\n..\\..\\..\\..\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:815\n  C:\\Users\\Anton_Tomashevskyi\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\azure\\devops\\v7_0\\test_plan\\models.py:815: PytestCollectionWarning: cannot collect test class 'TestCase' because it has a __init__ constr\n    class TestCase(Model):\n\ntests\\codemie_tools\\utils\\test_common.py:22\ntests\\codemie_tools\\utils\\test_common.py:22\ntests\\codemie_tools\\utils\\test_common.py:22\n  C:\\Users\\Anton_Tomashevskyi\\source\\epam\\codemie-dev\\codemie\\tests\\codemie_tools\\utils\\test_common.py:22: PytestCollectionWarning: cannot collect test class 'TestModel' because it has a __init__ constructor (from: tests/codemie_tools/utils/test_comm\n    class TestModel(BaseModel):\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ===========================\nERROR tests/codemie/core/hosted_applications/test_parser_sandbox.py\nERROR tests/codemie/core/hosted_applications/test_renderer.py\nERROR tests/codemie/core/hosted_applications/test_renderer_sandbox.py\nERROR tests/codemie/core/hosted_applications/test_validator_server.py\nERROR tests/codemie/datasource/platform_tests/test_base_platform_processor.py\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - Unic...\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - Unic...\nERROR tests/codemie/datasource/platform_tests/test_base_platform_processor.py\nERROR tests/codemie/migrations/test_credentialtypes_enum_migrations.py - Unic...\nERROR tests/codemie/service/codeminions/sandbox/substrate/test_stub_regeneration.py\nERROR tests/codemie/service/usage_attribution/test_framework_wiring.py\nERROR tests/codemie/service/usage_attribution/test_worker.py\nERROR tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\nERROR gw1\nERROR gw0\n=========== 3 skipped, 34 warnings, 16 errors in 486.77s (0:08:06) ============\nException ignored in atexit callback: <function cleanup_numbered_dir at 0x0000022443CF2AC0>\nTraceback (most recent call last):\n  File \"C:\\Users\\Anton_Tomashevskyi\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\_pytest\\pathlib.py\", line 374, in cleanup_numbered_dir\n    cleanup_dead_symlinks(root)\n  File \"C:\\Users\\Anton_Tomashevskyi\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\codemie-lwYMHUsn-py3.12\\Lib\\site-packages\\_pytest\\pathlib.py\", line 359, in cleanup_dead_symlinks\n    if not left_dir.resolve().exists():\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Anton_Tomashevskyi\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none\\Lib\\pathlib.py\", line 860, in exists\n    self.stat(follow_symlinks=follow_symlinks)\n  File \"C:\\Users\\Anton_Tomashevskyi\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none\\Lib\\pathlib.py\", line 840, in stat\n    return os.stat(self, follow_symlinks=follow_symlinks)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [WinError 5] Access is denied: 'C:\\\\Users\\\\Anton_Tomashevskyi\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-AntonTomashevskyi\\\\pytest-current'\nmake: *** [Makefile:43: test] Error 1\n"
+ }
+}

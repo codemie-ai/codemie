@@ -232,6 +232,11 @@ def _get_last_completed_state_output(execution_id: str) -> str | None:
         return None
 
 
+def get_last_completed_state_output(execution_id: str) -> str | None:
+    """Public entry to the last non-empty state output of an execution (None when absent or on lookup error)."""
+    return _get_last_completed_state_output(execution_id)
+
+
 def _get_execution_thoughts(
     execution_id: str,
     history_index: int | None = None,
