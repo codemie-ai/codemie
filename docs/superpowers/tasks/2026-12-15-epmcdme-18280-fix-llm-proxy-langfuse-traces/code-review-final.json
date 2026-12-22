@@ -1,0 +1,147 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 and CR-002 wont-fix (pre-existing on origin/main); fix set empty"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 and CR-002 wont-fix (pre-existing on origin/main); fix set empty"
+    }
+  ],
+  "reviewed_head": "8b2a6ca2add5f77b808c88b1ab2de88e7d9b5b88",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses ran; no blocking findings. 2 minor advisories (span not ended if update raises; early lookups outside try). 1 dismissed: AC5 importorskip deviation, accepted per the task.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/monitoring/llm_proxy_monitoring_service.py",
+      "line": 278,
+      "title": "Early lookups run outside the try block",
+      "problem": "The enterprise import, is_langfuse_enabled() and get_langfuse_client_or_none() run before the try, so an exception from them is not caught and logged as a warning.",
+      "impact": "Only triggers if the enterprise import or client lookup raises, which is rare. The caller is a background task, so the failure is not user-facing.",
+      "recommendation": "Move the import, enabled check and client lookup inside the try block.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Pre-existing on origin/main, not introduced by this change; the added is_langfuse_enabled() call is covered by the outer except in track_proxy_metrics, so AC8 holds",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/monitoring/llm_proxy_monitoring_service.py",
+      "line": 346,
+      "title": "Span not ended if update raises",
+      "problem": "span.update() is followed by span.end() with no finally, so an exception from update (e.g. unserializable request_body) leaves the span unended.",
+      "impact": "Narrow trigger: update must raise after start_observation succeeded. Only a warning is logged and that trace may be lost.",
+      "recommendation": "Use try: span.update(...) finally: span.end().",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Pre-existing on origin/main and unchanged by this fix; restructuring span.update/span.end is outside this ticket",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1",
+      "status": "pass",
+      "notes": "Span created in trace context with user, session and tags."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2",
+      "status": "pass",
+      "notes": "Parametrized over three endpoints, no warnings."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3",
+      "status": "pass",
+      "notes": "session.id, user.id and tags set via propagate_attributes."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4",
+      "status": "pass",
+      "notes": "Input, output, metadata, level, status_message preserved."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5",
+      "status": "pass",
+      "notes": "Real SDK and autospec used; importorskip is an accepted deviation stated in the task."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6",
+      "status": "pass",
+      "notes": "Flag off, no client, LANGFUSE_TRACES off return early."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7",
+      "status": "pass",
+      "notes": "No session id returns before any trace."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8",
+      "status": "pass",
+      "notes": "Exceptions inside try logged as warning."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran; no blocking findings. 2 minor advisories (span not ended if update raises; early lookups outside try). 1 dismissed: AC5 importorskip deviation, accepted per the task.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

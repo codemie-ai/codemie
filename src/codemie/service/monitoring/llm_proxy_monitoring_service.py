@@ -254,10 +254,9 @@ class LLMProxyMonitoringService(BaseMonitoringService):
 
         Performance optimized: Uses singleton Langfuse client, no blocking flush(), simplified trace structure.
 
-        Creates trace with exact same structure as agents:
-        - Same metadata fields: langfuse_session_id, langfuse_user_id, langfuse_tags, run_name, llm_model
-        - Same tag format: "key:value" (e.g., "llm_model:gpt-4")
-        - Session grouping via session_id
+        Trace name, user, session and tags are set through the Langfuse trace context
+        (propagate_attributes), not through metadata keys. Tags use the agents' "key:value"
+        format (e.g., "llm_model:gpt-4"); sessions group traces via session_id.
 
         Args:
             user: Authenticated user
@@ -276,7 +275,15 @@ class LLMProxyMonitoringService(BaseMonitoringService):
 
         # Lazy import breaks the circular dependency:
         # llm_proxy_monitoring_service → enterprise → litellm.proxy_router → llm_proxy_monitoring_service
-        from codemie.enterprise.langfuse import get_langfuse_client_or_none  # noqa: PLC0415
+        from codemie.enterprise.langfuse import (  # noqa: PLC0415
+            get_langfuse_client_or_none,
+            get_langfuse_trace_context,
+            is_langfuse_enabled,
+        )
+
+        # get_langfuse_client_or_none() ignores LANGFUSE_TRACES, so check it here
+        if not is_langfuse_enabled():
+            return
 
         # Get LangFuse client (returns None if not available or disabled)
         langfuse = get_langfuse_client_or_none()
@@ -307,41 +314,43 @@ class LLMProxyMonitoringService(BaseMonitoringService):
             # Create trace name (similar to agent "run_name")
             trace_name = f"llm_proxy{endpoint.replace('/v1/', '_').replace('/', '_')}"
 
-            # Create span using SDK v3 API
-            # start_span() creates a top-level trace span
-            span = langfuse.start_span(
-                name=trace_name,
-                input=request_body,  # LLM request body (messages, model, parameters, etc.)
-                metadata={
-                    # CRITICAL: Use EXACT same field names as agents
-                    "langfuse_session_id": session_id,
-                    "langfuse_user_id": user.username,
-                    "langfuse_tags": langfuse_tags,
-                    "run_name": trace_name,
-                    "llm_model": model,
-                    # Additional proxy-specific metadata
-                    "endpoint": endpoint,
-                    "response_status": response_status,
-                    "duration_ms": int(duration_ms),
-                    "request_id": request_id,
-                    "client_type": client_type,
-                    "user_agent": user_agent,
-                    "start_time": start_time.isoformat(),
-                    "end_time": end_time.isoformat(),
-                    "user_id": user.username,
-                    "session_id": session_id,
-                },
-            )
+            # Trace attributes (name, user, session, tags) are applied to spans created in this context
+            with get_langfuse_trace_context(
+                trace_name=trace_name,
+                user_id=user.username,
+                session_id=session_id,
+                tags=langfuse_tags,
+            ):
+                span = langfuse.start_observation(
+                    name=trace_name,
+                    as_type="span",
+                    input=request_body,  # LLM request body (messages, model, parameters, etc.)
+                    metadata={
+                        "run_name": trace_name,
+                        "llm_model": model,
+                        # Additional proxy-specific metadata
+                        "endpoint": endpoint,
+                        "response_status": response_status,
+                        "duration_ms": int(duration_ms),
+                        "request_id": request_id,
+                        "client_type": client_type,
+                        "user_agent": user_agent,
+                        "start_time": start_time.isoformat(),
+                        "end_time": end_time.isoformat(),
+                        "user_id": user.username,
+                        "session_id": session_id,
+                    },
+                )
 
-            # Update span with output and status
-            span.update(
-                output={"status": response_status, "duration_ms": int(duration_ms)},
-                level="ERROR" if response_status >= 400 else "DEFAULT",
-                status_message=error_message if error_message else "success",
-            )
+                # Update span with output and status
+                span.update(
+                    output={"status": response_status, "duration_ms": int(duration_ms)},
+                    level="ERROR" if response_status >= 400 else "DEFAULT",
+                    status_message=error_message if error_message else "success",
+                )
 
-            # End the span
-            span.end()
+                # End the span
+                span.end()
 
             # NO flush() - let SDK batch and auto-flush in background
             # The SDK will batch traces and flush every 10 seconds or when 1000 traces accumulate

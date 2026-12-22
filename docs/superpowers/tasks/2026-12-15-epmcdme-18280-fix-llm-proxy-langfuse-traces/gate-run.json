@@ -1,0 +1,19 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-18280_fix-llm-proxy-langfuse-start-span",
+ "head": "8b2a6ca2add5f77b808c88b1ab2de88e7d9b5b88",
+ "runner": "poetry",
+ "started_at": "2026-12-16T00:15:00Z",
+ "completed_at": "2026-12-16T00:32:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {"id": "lint", "source": "guide", "status": "PASS", "command": "python -m ruff check + ruff format --check on the 2 changed files; lint-imports.exe --config .importlinter (substitute for make ruff, poetry broken; no auto-fix applied)", "exit_code": 0, "notes": "make ruff not run verbatim (poetry env broken). Substitute: ruff check passed, ruff format --check passed (2 files), lint-imports 3 contracts kept 0 broken. Run fresh on this head."},
+  {"id": "build", "source": "guide", "status": "SKIPPED", "command": "make build", "notes": "poetry unusable in this worktree (user constraint); not run."},
+  {"id": "license-check", "source": "guide", "status": "PASS", "command": "python scripts/license_headers/check_license_headers.py --check --quiet", "exit_code": 0, "notes": "Run via venv python instead of poetry run: 4523 files, 0 missing headers."},
+  {"id": "gitleaks", "source": "guide", "status": "PASS", "duration_ms": 110000, "command": "docker run gitleaks v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace (same as make gitleaks, Windows mount path)", "exit_code": 0, "notes": "no leaks found; existing local image used."},
+  {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 60000, "command": "PYTHONUTF8=1 python -m pytest tests/codemie/service/monitoring -q --basetemp=/tmp/pt-base (scoped; full make test not run, CI runs it on Linux)", "exit_code": 0, "notes": "Two plain attempts aborted with PermissionError (WinError 5) on the Windows pytest-current temp link before running tests; third attempt with --basetemp workaround: 234 passed, 0 failed. No timing flake this run."},
+  {"id": "test-harness", "source": "guide", "status": "SKIPPED", "deferred_to": "feature-verification", "notes": "needs the running app"}
+ ],
+ "failures": {}
+}
