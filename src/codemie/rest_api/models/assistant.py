@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, UTC
 from enum import Enum, StrEnum
-from typing import Annotated, Any, Optional, Self, Dict, List
+from typing import Annotated, Any, Literal, Optional, Self, Dict, List
 
 import yaml
 from codemie_tools.base.models import ToolKit, Tool
@@ -1944,6 +1944,13 @@ class VirtualAssistantChatRequest(FileNamesCountValidatorMixin, BaseModel):
         default=False,
         description='Whether to stream the response as NDJSON.',
     )
+    stream_format: Optional[Literal["sse", "ndjson"]] = Field(
+        default=None,
+        description=(
+            "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), "
+            "'ndjson' (default) otherwise."
+        ),
+    )
     output_schema: Annotated[
         Optional[dict],
         AfterValidator(AssistantChatRequest.validate_structured_output),
@@ -1967,7 +1974,7 @@ class VirtualAssistantChatRequest(FileNamesCountValidatorMixin, BaseModel):
         default=False,
         description='Disable prompt caching for this request.',
     )
-    mcp_server_single_usage: Optional[bool] = Field(
+    mcp_server_single_usage: bool | None = Field(
         default=None,
         description='Override conversation-level MCP single-usage setting.',
     )
@@ -1993,6 +2000,7 @@ class ToolCallResumeRequest(BaseModel):
     decisions: list[ToolCallDecision] | None = None
     action: ToolCallAction | None = None
     stream: bool = True
+    stream_format: Literal["sse", "ndjson"] | None = None
     thought_id: str | None = None
 
     def shape_error(self) -> str | None:

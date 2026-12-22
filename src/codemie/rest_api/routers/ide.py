@@ -195,6 +195,8 @@ async def inference(
     user: User = Depends(authenticate),
 ):
     assistant = get_assistant_by_id_or_raise(assistant_id)
+    # The IDE contract is NDJSON; stream_format wins over an Accept: text/event-stream header.
+    request.stream_format = "ndjson"
     try:
         result = await ask_assistant_by_id(
             raw_request=raw_request,

@@ -31,9 +31,10 @@ stop function, review AR-1). A send while a live assistant turn runs in the conv
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from pydantic import Field
+from pydantic import ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
@@ -61,9 +62,17 @@ NO_ASSISTANT_MSG = "The conversation has no assistant to send to"
 NO_SENDER_MSG = "Sending is not available"
 
 
+def _hide_stream_format(schema: dict[str, Any]) -> None:
+    """The conversation stream is always NDJSON, so the inherited ``stream_format`` is not part of its contract."""
+    for name in ("stream_format", "streamFormat"):
+        schema.get("properties", {}).pop(name, None)
+
+
 class ConversationMessageRequest(AssistantChatRequest):
     """The assistant chat request, plus the assistant it addresses. ``conversation_id`` is the path's; the response
-    always streams."""
+    always streams (NDJSON; ``stream_format`` is ignored)."""
+
+    model_config = ConfigDict(json_schema_extra=_hide_stream_format)
 
     assistant_id: str | None = Field(
         default=None, description="The assistant to send to; the conversation's own assistant when none"
@@ -100,6 +109,8 @@ async def send_conversation_message(  # noqa: PLR0913 - explicit collaborators a
             **body.model_dump(exclude={"assistant_id"}, exclude_unset=True),
             "conversation_id": conversation_id,
             "stream": True,
+            # The conversation stream is NDJSON; stream_format wins over an Accept: text/event-stream header.
+            "stream_format": "ndjson",
             "background_task": False,
         }
     )

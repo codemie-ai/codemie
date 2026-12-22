@@ -150,7 +150,7 @@ def _resume_start(
             detached,
             outcome.item.requested_by.id,
             background,
-            ToolCallResumeRequest(conversation_id=context.conversation_id),
+            ToolCallResumeRequest(conversation_id=context.conversation_id, stream_format="ndjson"),
             context.user,
             recorded=True,
             admitted=True,

@@ -15,7 +15,7 @@
 from datetime import datetime
 from uuid import uuid4
 from enum import Enum
-from typing import Any, ClassVar, List, Optional
+from typing import Any, ClassVar, List, Literal, Optional
 
 from codemie.core.ability import Ability, Action, Owned
 from codemie.configs.logger import logger
@@ -711,6 +711,7 @@ class CreateWorkflowExecutionRequest(FileNamesCountValidatorMixin, RunAttributes
     file_names: Optional[list[str]] = None
     propagate_headers: bool = False
     stream: bool = False
+    stream_format: Optional[Literal["sse", "ndjson"]] = None
     conversation_id: Optional[str] = None  # Continue existing conversation or create new one
     session_id: Optional[str] = Field(
         default=None,
@@ -803,7 +804,7 @@ class WorkflowConversationListItem(BaseModel):
     workflow_id: str
     workflow_name: str
     execution_count: int  # Number of executions in this conversation
-    last_user_input: Optional[str] = None
+    last_user_input: str | None = None
     last_execution_id: str | None = None
     last_execution_status: WorkflowExecutionStatusEnum | None = None
     date: datetime  # Date of first execution

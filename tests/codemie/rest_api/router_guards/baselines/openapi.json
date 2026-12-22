@@ -2999,6 +2999,22 @@
             "default": false,
             "title": "Stream"
           },
+          "streamFormat": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise.",
+            "title": "Streamformat"
+          },
           "subAssistantsVersions": {
             "anyOf": [
               {
@@ -8311,7 +8327,7 @@
         "type": "object"
       },
       "ConversationMessageRequest": {
-        "description": "The assistant chat request, plus the assistant it addresses. ``conversation_id`` is the path's; the response\nalways streams.",
+        "description": "The assistant chat request, plus the assistant it addresses. ``conversation_id`` is the path's; the response\nalways streams (NDJSON; ``stream_format`` is ignored).",
         "properties": {
           "a2uiAction": {
             "anyOf": [
@@ -10349,6 +10365,21 @@
             "default": false,
             "title": "Stream",
             "type": "boolean"
+          },
+          "stream_format": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Format"
           },
           "tags": {
             "anyOf": [
@@ -14835,6 +14866,22 @@
             ],
             "default": true,
             "title": "Stream"
+          },
+          "streamFormat": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise.",
+            "title": "Streamformat"
           },
           "subAssistantsVersions": {
             "anyOf": [
@@ -33478,6 +33525,21 @@
             "title": "Stream",
             "type": "boolean"
           },
+          "stream_format": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Format"
+          },
           "thought_id": {
             "anyOf": [
               {
@@ -38155,6 +38217,22 @@
             "description": "Whether to stream the response as NDJSON.",
             "title": "Stream"
           },
+          "stream_format": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise.",
+            "title": "Stream Format"
+          },
           "system_prompt": {
             "default": "",
             "description": "System prompt for the virtual assistant.",
@@ -38563,6 +38641,22 @@
             ],
             "default": true,
             "title": "Stream"
+          },
+          "streamFormat": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sse",
+                  "ndjson"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise.",
+            "title": "Streamformat"
           },
           "subAssistantsVersions": {
             "anyOf": [
@@ -94017,6 +94111,28 @@
               "description": "Stream execution output back to the client",
               "title": "Stream",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise",
+            "in": "query",
+            "name": "stream_format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sse",
+                    "ndjson"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), 'ndjson' (default) otherwise",
+              "title": "Stream Format"
             }
           }
         ],

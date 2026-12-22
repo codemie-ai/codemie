@@ -65,7 +65,7 @@ from codemie.service.conversation_checkpoint_service import ConsumedPause, Conve
 from codemie.service.conversation import assistant_turns
 from codemie.service.conversation.assistant_turns import StartGeneration
 from codemie.service.conversation_service import ConversationService
-from codemie.service.assistant.tool_output_visibility import strip_response
+from codemie.rest_api.sse_adapter import finalize_stream_response, negotiate
 from codemie.service.external_agent.kinds import RunPath, ensure_runs
 from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error
 from codemie.service.mcp.access_control import MCPAccessControlService
@@ -153,6 +153,7 @@ async def ask_virtual_assistant(
         file_names=request.file_names,
         history=request.history,
         stream=request.stream,
+        stream_format=request.stream_format,
         output_schema=request.output_schema,
         tools_config=tools_config,
         metadata=request.metadata,
@@ -369,7 +370,11 @@ def _ask_assistant_resume(  # noqa: PLR0913 - explicit collaborators and keyword
             response, version = handler.resume_tool_call(request, raw_request, recorded=recorded, consumed=consumed)
         hidden = _effective_hide_tool_outputs(assistant, version)
         _record_hide_decision(request.conversation_id, raw_request.state.uuid, hidden)
-        return strip_response(response) if hidden else response
+        return finalize_stream_response(
+            response,
+            negotiate(request.stream, request.stream_format, raw_request.headers.get("accept")),
+            hidden,
+        )
     except Exception:
         # Everything here runs before the first read of the stream: the hand-off to the response is that read, and a
         # failure after it is the turn's own (``begin_resume`` ends it). A ``CancelledError`` is not an ``Exception``.

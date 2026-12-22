@@ -41,12 +41,8 @@ from codemie.service.request_summary_manager import request_summary_manager
 from codemie.service.spend.origin_context import spend_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.service.assistant.assistant_version_service import AssistantVersionService
-from codemie.service.assistant.tool_output_visibility import (
-    apply_to_response,
-    is_effectively_hidden,
-    is_hidden,
-    strip_response,
-)
+from codemie.rest_api.sse_adapter import finalize_stream_response, negotiate
+from codemie.service.assistant.tool_output_visibility import is_effectively_hidden, is_hidden
 
 
 def _apply_skill_ids_to_assistant(assistant: Assistant, request_skill_ids: list[str]) -> None:
@@ -234,7 +230,12 @@ def _ask_virtual_assistant(
                 include_tool_errors=include_tool_errors,
                 error_detail_level=error_detail_level,
             )
-        return apply_to_response(assistant, response)
+        return finalize_stream_response(
+            response,
+            negotiate(request.stream, request.stream_format, raw_request.headers.get("accept")),
+            is_hidden(assistant),
+            error_detail_level,
+        )
 
     except MCPAuthenticationRequiredException:
         raise
@@ -349,7 +350,12 @@ def _ask_assistant(
             )
         hidden = is_hidden(assistant) if hide_tool_outputs is None else hide_tool_outputs
         _record_hide_decision(request.conversation_id, request_uuid, hidden)
-        return strip_response(response) if hidden else response
+        return finalize_stream_response(
+            response,
+            negotiate(request.stream, request.stream_format, raw_request.headers.get("accept")),
+            hidden,
+            error_detail_level,
+        )
 
     except MCPAuthenticationRequiredException as exc:
         _try_save_error(

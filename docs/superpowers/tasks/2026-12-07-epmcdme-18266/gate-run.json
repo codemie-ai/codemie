@@ -1,0 +1,76 @@
+{
+ "schema": 1,
+ "branch": "feature/EPMCDME-18266-openai-sse-adapter",
+ "head": "91772f22a4e55c24a51174cf0253efe5649afae4",
+ "runner": "poetry",
+ "started_at": "2026-12-08T14:30:00Z",
+ "completed_at": "2026-12-08T14:45:00Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2000,
+   "command": "make ruff",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 4000,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-headers",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "make license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "secret-scan",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 13000,
+   "command": "make gitleaks",
+   "exit_code": 0,
+   "notes": "gitleaks: no leaks found"
+  },
+  {
+   "id": "tests",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 295000,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "9 known failures in tests/codemie/repository/cli_analytics/postgres/ (live-Postgres, also fail on clean main)"
+  },
+  {
+   "id": "static-analysis",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make sonar-local",
+   "exit_code": null,
+   "notes": "Sonar credentials/network not available locally; CI-only"
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "SKIPPED",
+   "deferred_to": "feature-verification",
+   "duration_ms": 0,
+   "command": "make test-harness",
+   "exit_code": null,
+   "notes": "needs the running app"
+  }
+ ],
+ "failures": {
+  "tests": "    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::TestScheduleCredentialValidation::test_validate_schedule_credential_non_string_value\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/tests/codemie/rest_api/routers/test_settings_cron_validation.py:147: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py: 10 warnings\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/tests/codemie/rest_api/routers/test_settings_cron_validation.py:242: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_cron_expression(mock_request)\n\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[UTC+2]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[Bad/Zone]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[not_a_timezone]\ntests/codemie/rest_api/routers/test_settings_cron_validation.py::test_mixin_invalid_timezone_raises_422[]\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/rest_api/models/index.py:136: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    validate_timezone_string(self.timezone)\n\ntests/codemie/rest_api/routers/test_settings_transfer.py::test_transfer_both_flags_false_returns_422\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/rest_api/routers/settings.py:154: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    return SettingsTransferService.transfer(\n\ntests/codemie/service/test_mcp_config_service_auth_crud.py::test_update_rejects_auth_config_id_change_when_credentials_exist\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:655: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    cls._apply_config_field_update(\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:333: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\ntests/codemie/service/test_mcp_config_service_auth_validation.py: 11 warnings\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:726: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(mcp_config.config, config_id=config_id)\n\ntests/codemie/service/test_mcp_config_service_clone.py::test_invalid_auth_config_raises_422\n  /Users/Yauheni_Dzenisenka/Development/codemie-dev/codemie/src/codemie/service/mcp_config_service.py:427: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.\n    _validate_auth_config_for_save(request.config)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\n= 9 failed, 43749 passed, 1060 skipped, 6 xfailed, 780 warnings in 291.61s (0:04:51) =\nmake: *** [test] Error 1"
+ }
+}

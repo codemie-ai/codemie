@@ -1,0 +1,349 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "request-changes",
+    "source": "hitl",
+    "rationale": "User asked to fix CR-006; CR-008 accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix all: CR-001..CR-008 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User asked to fix CR-006; CR-008 accepted"
+    }
+  ],
+  "reviewed_head": "eb2cd7640233ae7a0a4a3de830c6655ef5010e33",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 4 blocking findings (CR-001..CR-004) are resolved in current source; no unresolved blocking ids. Advisory: CR-005, CR-007, CR-008 resolved; CR-006 unresolved (raw exception text still sent below MINIMAL, comment only). CR-008 resolved by rename only; no hedged route test was added.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 94,
+      "title": "Bare dict annotations, no future import",
+      "problem": "code-quality.md requires parameterized generics and from __future__ import annotations in new modules; sse_adapter.py uses bare dict in _present, _events, _payload_events, error_event, source_error_payload and has no future import.",
+      "impact": "Documented code-quality rule broken in a new module.",
+      "recommendation": "Annotate as dict[str, Any] and add from __future__ import annotations.",
+      "status": "resolved",
+      "check_notes": "from __future__ import annotations added; all bare dict annotations now dict[str, Any].",
+      "fix": {
+        "change": "future import and dict[str, Any] annotations",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 103,
+      "title": "Lossy UTF-8 decoding with errors=replace",
+      "problem": "The incremental decoder uses errors=\"replace\" on stream bytes before json.loads; security-patterns.md Untrusted Input Handling avoids lossy repair before parsing.",
+      "impact": "Documented rule broken; corrupted bytes silently become U+FFFD in client-visible text.",
+      "recommendation": "Use strict decoding and report a decode failure as an invalid_stream_line error event, or document why the source is trusted server output.",
+      "status": "resolved",
+      "check_notes": "Strict utf-8 decoder; decode errors yield invalid_stream_line event, no U+FFFD repair; test added.",
+      "fix": {
+        "change": "strict utf-8 decoding; decode failure reported as invalid_stream_line",
+        "test": "test_invalid_utf8_bytes_are_reported_not_repaired"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 187,
+      "title": "Sync close() on event loop can fail or block",
+      "problem": "_close calls the inner sync iterator's close() directly on the event loop. With a sync source read via iterate_in_threadpool, a client disconnect can close the generator while next() still runs in the pool, raising ValueError (generator already executing). An exception from _close in convert's finally also replaces the normal stream end. Reachability on a live disconnect is plausible but not confirmed.",
+      "impact": "On client disconnect the source's cleanup/disconnect handoff may be skipped or the close error masks it; reachability unconfirmed.",
+      "recommendation": "Run sync close() via run_in_threadpool and wrap _close in try/except Exception with a warning log.",
+      "status": "resolved",
+      "check_notes": "close() runs via run_in_threadpool; _close_quietly catches and logs, so close errors cannot mask stream end; test added.",
+      "fix": {
+        "change": "sync close() via run_in_threadpool; close errors logged, not raised",
+        "test": "test_failing_close_does_not_mask_stream_end"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_assistant_sse.py",
+      "line": 144,
+      "title": "Virtual route hide=True SSE case skipped",
+      "problem": "AC9 requires each in-scope route to have a test with hiding on and SSE. test_sse_by_stream_format_hides_before_converting calls pytest.skip for virtual + hide, though _ask_virtual_assistant passes is_hidden(assistant) to finalize_stream_response (_ask.py:232-237).",
+      "impact": "If the hide argument at the virtual route is dropped or flipped, tool outputs leak through SSE for virtual assistants and no test fails.",
+      "recommendation": "Remove the skip and assert SECRET not in body and no thought event for the virtual route with hide=True, as for the ask route.",
+      "status": "resolved",
+      "check_notes": "Skip removed; virtual route now runs hide=True case via assistant.hide_tool_outputs and asserts SECRET absent.",
+      "fix": {
+        "change": "removed pytest.skip for virtual+hide",
+        "test": "test_sse_by_stream_format_hides_before_converting"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 150,
+      "title": "Unhashable workflow event_type aborts stream",
+      "problem": "_WORKFLOW_STEP_EVENTS.get(state.get(\"event_type\")) raises TypeError for a list or dict event_type; the outer catch-all turns it into stream_error instead of skipping one line.",
+      "impact": "Narrow trigger: malformed producer output only; stream still ends with error and [DONE].",
+      "recommendation": "Check isinstance(event_type, str) before the lookup.",
+      "status": "resolved",
+      "check_notes": "event_type isinstance(str) guard added; test added.",
+      "fix": {
+        "change": "isinstance(str) check before event_type lookup",
+        "test": "test_unhashable_workflow_event_type_is_skipped"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 181,
+      "title": "Raw exception text sent in SSE error event",
+      "problem": "Below MINIMAL, source_error_payload sends ExcType: message to the client. The resume route and workflow routes call finalize_stream_response without error_detail_level (they expose no such parameter), so they always use STANDARD.",
+      "impact": "Exception text may expose internal details at the default level; consistent with the other routes' STANDARD level, no traceback.",
+      "recommendation": "Consider a generic message at STANDARD, or confirm the exposure is acceptable.",
+      "status": "unresolved",
+      "check_notes": "Not changed: source_error_payload still sends 'ExcType: message' below MINIMAL; only a docstring comment added.",
+      "fix": {
+        "change": "generic 'Stream failed' message below FULL detail level",
+        "test": "test_raising_source_default_detail_hides_message"
+      },
+      "disposition": {
+        "rationale": "fix chosen by user: generic message below full level (review recommendation)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/sse_adapter.py",
+      "line": 210,
+      "title": "Partial buffered line lost when source raises",
+      "problem": "In convert, the except path skips converter.flush(), so a partial line in the buffer is dropped without an invalid_stream_line event.",
+      "impact": "Only when the source fails mid-line; the error event still follows.",
+      "recommendation": "Call converter.flush() before yielding the error event.",
+      "status": "resolved",
+      "check_notes": "converter.flush() now runs before the error event; test added.",
+      "fix": {
+        "change": "flush converter before error event on source failure",
+        "test": "test_partial_line_is_flushed_before_error_event_when_source_raises"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/rest_api/routers/test_assistant_sse.py",
+      "title": "Hedged-run test does not use a hedged route",
+      "problem": "test_hedged_shaped_response_is_converted_like_any_other reruns a plain stream through finalize_stream_response; no hedged route is exercised.",
+      "impact": "Hedged wiring regressions would not be caught; conversion is at the router level so risk is low.",
+      "recommendation": "Add a test through the hedged handler path.",
+      "status": "wont-fix",
+      "check_notes": "Test renamed so it no longer claims hedged coverage. The recommended hedged-handler test was not added (fixer reports no hedged route exists), so hedged wiring remains untested.",
+      "disposition": {
+        "rationale": "no hedged route exists in this repo; hedged runs reach SSE through the router wrapper per spec; renamed test",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/assistant/tool_output_visibility.py",
+      "line": 191,
+      "title": "strip_stream drops lines split across chunks",
+      "problem": "With hiding on, lines split across chunks are silently dropped in both NDJSON and SSE; pinned by a characterization test.",
+      "preexisting": "strip_stream is unchanged by this diff; the behaviour predates it."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: assistant run selects SSE by stream_format or explicit Accept",
+      "status": "pass",
+      "notes": "ask/virtual/resume covered"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: workflow start and resume select SSE",
+      "status": "pass",
+      "notes": "test_workflow_sse.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: default NDJSON identical, only Vary added",
+      "status": "pass",
+      "notes": "byte-identical test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: stream false ignores field and header",
+      "status": "pass",
+      "notes": "negotiate tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: hedged run same SSE representation",
+      "status": "pass",
+      "notes": "converted at router level"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: chat.completion.chunk deltas, ends with [DONE]",
+      "status": "pass",
+      "notes": "tests for pending, timeout, raising source"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: typed events in production order",
+      "status": "pass",
+      "notes": "order test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: no invented events or fields",
+      "status": "pass",
+      "notes": "HANDLED/NOT_EMITTED pinned"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: hidden content absent from SSE; each route tested with hiding on",
+      "status": "partial",
+      "notes": "virtual route hide=True case is pytest.skip"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: SSE headers",
+      "status": "pass",
+      "notes": "asserted in tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: auth failures before any event",
+      "status": "pass",
+      "notes": "no auth change"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: contract document",
+      "status": "pass",
+      "notes": "docs/streaming-contract.md"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: split lines and invalid lines handled",
+      "status": "pass",
+      "notes": "SseConverter tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: raising source gives error event then [DONE]",
+      "status": "pass",
+      "notes": "tests present"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 commit subjects in range all match EPMCDME-####: Description"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "sse_adapter.py uses bare dict annotations and has no future import, against code-quality.md Types And Imports."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "SseConverter decodes bytes with errors=replace before json parsing; security-patterns.md discourages lossy repair. No tracebacks or secrets leaked."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "4 blocking (missing virtual-route hide test for AC9, close-on-event-loop risk, two documented standards violations in sse_adapter.py); 4 advisory (inside findings total), 1 deferred (strip_stream drops split lines, pre-existing), 6 dismissed. Reachability was checked for the key candidates; deferred backlog in code-review-deferred.local.md.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api",
+      "data-contract"
+    ]
+  }
+}

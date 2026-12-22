@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Add opt-in OpenAI-style SSE output for assistant and workflow streams (incl. hedged runs), keeping NDJSON default, tool-output hiding and auth.",
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New format adapter is a new abstraction spanning three separate chunk loops (_serve_data, hedged _stream_agent_path, _serve_workflow_stream), two request models, router wiring and the tool-output-visibility strip layer." },
+    { "dimension": "requirements_clarity", "reason": "Request parameter name/shape undecided, typed-event schema and OpenAI chunk/done format not specified in-repo, final-chunk rules differ (confirmation-pending vs workflow), workflow resume streaming unresearched." },
+    { "dimension": "technical_risk", "reason": "No SSE emitter precedent for CodeMie streams. Tool-output hiding parses NDJSON and may fail open on a non-NDJSON body (security-sensitive leak). strip_stream and workflow serve have no tests. Story enumerates event variants with no existing test template." },
+    { "dimension": "file_change_estimate", "reason": "About 9-11 modified source files plus 2-4 new (adapter, tests) across rest_api models, handlers, routers, service and core workflow models." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security-sensitive tool-output hiding must hold on a new body format, and edge/variant cases enumerated without existing test template",
+    "Component Scope bumped: affects multiple workflows/handlers (standard, hedged, workflow)",
+    "Requirements Clarity bumped: parameter name and event schema open"
+  ],
+  "split_recommendation": null
+}

@@ -256,6 +256,18 @@ def test_serve_workflow_stream_final_chunk_generated_matches_last_thought(genera
     assert last_chunk["generated"] == expected_text
 
 
+def test_serve_workflow_stream_final_chunk_carries_workflow_execution_id(generator_queue, mock_workflow):
+    """The synthesized final chunk always has last=True and the workflow_execution_id."""
+
+    def _produce():
+        generator_queue.queue.put(_make_thought_json("x"))
+        generator_queue.close()
+
+    last_chunk = json.loads(_run_stream(mock_workflow, generator_queue, _produce)[-1])
+    assert last_chunk["last"] is True
+    assert last_chunk["workflow_execution_id"] == EXECUTION_ID
+
+
 def test_serve_workflow_stream_zero_thoughts_final_chunk_generated_empty(generator_queue, mock_workflow):
     """When no thoughts are emitted before StopIteration (e.g. early failure),
     last=True is still sent and generated is an empty string — no UnboundLocalError."""

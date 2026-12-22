@@ -82,7 +82,7 @@ from codemie.rest_api.handlers.remote_stream_stop import (
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.models.conversation import Conversation
-from codemie.rest_api.routers.utils import run_assistant_in_thread_pool
+from codemie.rest_api.routers.utils import NDJSON_MEDIA_TYPE, run_assistant_in_thread_pool
 from codemie.rest_api.utils.client_context import get_client_source
 from codemie.rest_api.security.user import User
 from codemie.rest_api.utils.request_utils import extract_custom_headers
@@ -103,7 +103,6 @@ from codemie.service.constants import (
 )
 from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.rest_api.handlers.tool_call_resume import (
-    NDJSON_MEDIA_TYPE,
     ConsumedPendingToolCall,
     ToolCallResumeMixin,
     begin_resume,

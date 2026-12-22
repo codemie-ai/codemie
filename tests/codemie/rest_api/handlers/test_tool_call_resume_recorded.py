@@ -259,7 +259,7 @@ def _run_route(*, recorded: bool = True, resume_error: Exception | None = None, 
         "codemie.rest_api.handlers.assistant_handlers.get_request_handler": {"return_value": handler},
         f"{execution.__name__}._effective_hide_tool_outputs": {"return_value": False},
         f"{execution.__name__}._record_hide_decision": {},
-        f"{execution.__name__}.strip_response": {},
+        "codemie.rest_api.sse_adapter.strip_response": {},
         **patches,
     }
     with ExitStack() as stack:
@@ -284,7 +284,8 @@ def test_a_failing_hook_restores_the_pause_and_the_original_error_propagates():
 
 @pytest.mark.parametrize("failing", ["_effective_hide_tool_outputs", "_record_hide_decision", "strip_response"])
 def test_a_failure_after_the_hook_restores_the_pause(failing):
-    target = f"{execution.__name__}.{failing}"
+    module = "codemie.rest_api.sse_adapter" if failing == "strip_response" else execution.__name__
+    target = f"{module}.{failing}"
     patches = {target: {"side_effect": _Fail(failing)}}
     if failing == "strip_response":
         patches[f"{execution.__name__}._effective_hide_tool_outputs"] = {"return_value": True}

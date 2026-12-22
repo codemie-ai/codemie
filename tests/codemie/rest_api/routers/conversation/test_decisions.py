@@ -197,9 +197,11 @@ def sender(monkeypatch) -> FakeSender:
     return found
 
 
-def _post(conversation_id: str, item_id: str, action: str = "allow", **extra):
+def _post(conversation_id: str, item_id: str, action: str = "allow", headers=None, **extra):
     return client.post(
-        f"/v1/conversations/{conversation_id}/decisions", json={"item_id": item_id, "action": action, **extra}
+        f"/v1/conversations/{conversation_id}/decisions",
+        json={"item_id": item_id, "action": action, **extra},
+        headers=headers,
     )
 
 
@@ -759,3 +761,29 @@ def test_an_item_outside_the_current_new_form_pause_group_is_409_and_nothing_is_
 
     assert response.status_code == 409
     assert decisions_router.DecisionService()._repository().get(first).state == "pending"
+
+
+def test_the_resumed_turn_is_requested_as_ndjson_whatever_the_accept_header(as_user, sources, real_sender, monkeypatch):
+    """The resume runs through the shared assistant helper, which would honour ``Accept: text/event-stream``."""
+    from codemie.rest_api.routers.assistant import execution
+    from codemie.rest_api.sse_adapter import negotiate
+
+    seen = []
+    inner = execution.resume_assistant_tool_call
+
+    async def spy(raw_request, assistant_id, background, request, user, **kwargs):
+        seen.append((request, raw_request.headers.get("accept")))
+        return await inner(raw_request, assistant_id, background, request, user, **kwargs)
+
+    monkeypatch.setattr(execution, "resume_assistant_tool_call", spy)
+    assistant, _ = sources
+    assistant.outcome = DecideOutcome(item=_item("a-1"), group_complete=True)
+    as_user(OWNER)
+
+    response = _post(CONV_A, "a-1", headers={"Accept": "text/event-stream"})
+
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert all(line.startswith("{") for line in response.text.splitlines() if line)
+    [(request, accept)] = seen
+    assert request.stream_format == "ndjson"
+    assert negotiate(True, request.stream_format, accept) is False

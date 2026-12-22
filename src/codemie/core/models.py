@@ -17,7 +17,7 @@ import uuid
 from abc import abstractmethod, ABC
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Optional, Any, ClassVar
+from typing import TYPE_CHECKING, Literal, Optional, Any, ClassVar
 from typing_extensions import Annotated
 
 
@@ -731,6 +731,13 @@ class AssistantChatRequest(FileNamesCountValidatorMixin, RunAttributesValidatorM
 
     # Advanced params not generally used:
     stream: Optional[bool] = Field(default=False)
+    stream_format: Optional[Literal["sse", "ndjson"]] = Field(
+        default=None,
+        description=(
+            "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream header), "
+            "'ndjson' (default) otherwise."
+        ),
+    )
     top_k: int = Field(default=10)
     system_prompt: str = Field(default="")
     background_task: Optional[bool] = Field(default=False)
@@ -1060,4 +1067,4 @@ class VirtualIdeChatRequest(IdeChatRequest):
     llm_model: str = Field("")
     temperature: Optional[float] = Field(default=1.0)
     top_p: Optional[float] = None
-    project: Optional[str] = None
+    project: str | None = None

@@ -31,6 +31,7 @@ from codemie.core.exceptions import ExtendedHTTPException, ValidationException
 from codemie.rest_api.models.assistant import Assistant, MCPServerDetails
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.skill import Skill
+from codemie.rest_api.sse_adapter import finalize_stream_response
 from codemie.service.assistant.mcp_secrets import find_masked_fields, masked_secrets_error, restore_masked_secrets
 from codemie.service.filter.mcp_config_ids import normalize_mcp_config_ids
 
@@ -290,7 +291,11 @@ def remove_nulls(obj):
 
 
 def _handle_streaming_execution(
-    workflow: "WorkflowExecutor", raw_request: Request, generator_queue: ThreadedGenerator, execution_id: str
+    workflow: "WorkflowExecutor",
+    raw_request: Request,
+    generator_queue: ThreadedGenerator,
+    execution_id: str,
+    negotiated: bool = False,
 ) -> StreamingResponse:
     """
     Handle synchronous streaming workflow execution.
@@ -300,9 +305,10 @@ def _handle_streaming_execution(
         raw_request: FastAPI request for disconnect handling
         generator_queue: ThreadedGenerator that was passed during workflow creation
         execution_id: Workflow execution ID injected into every streamed chunk
+        negotiated: True to serve Server-Sent Events instead of NDJSON
 
     Returns:
-        StreamingResponse with NDJSON content
+        StreamingResponse with NDJSON content, or SSE content when negotiated
     """
     raw_request.state.on_disconnect(lambda: _handle_client_disconnect(generator_queue))
 
@@ -313,11 +319,13 @@ def _handle_streaming_execution(
         "X-Accel-Buffering": "no",
     }
 
-    return StreamingResponse(
+    response = StreamingResponse(
         content=wrapped_stream,
         media_type=NDJSON_MEDIA_TYPE,
         headers=headers,
     )
+    # Workflow streams are not hidden today (hide=False).
+    return finalize_stream_response(response, negotiated, hide=False)
 
 
 def _handle_client_disconnect(threaded_generator: ThreadedGenerator):

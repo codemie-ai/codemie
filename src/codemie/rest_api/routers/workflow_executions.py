@@ -15,7 +15,7 @@
 import functools
 import json
 from collections.abc import Sequence
-from typing import Annotated, Dict, List, NoReturn, Optional
+from typing import Annotated, Dict, List, Literal, NoReturn, Optional
 
 from elasticsearch import NotFoundError
 from fastapi import APIRouter, Query, status, Depends, BackgroundTasks, Body, Request
@@ -57,6 +57,7 @@ from codemie.rest_api.routers.utils import (
     _handle_streaming_execution,
 )
 from codemie.rest_api.security.authentication import authenticate
+from codemie.rest_api.sse_adapter import negotiate
 from codemie.rest_api.security.user import User
 from codemie.rest_api.utils.request_utils import extract_custom_headers
 from codemie.service.aws_bedrock.bedrock_flow_service import BedrockFlowService
@@ -373,7 +374,13 @@ def create_workflow_execution(
                 manage_recovery=True,
             )
 
-            return _handle_streaming_execution(workflow, raw_request, generator_queue, execution.execution_id)
+            return _handle_streaming_execution(
+                workflow,
+                raw_request,
+                generator_queue,
+                execution.execution_id,
+                negotiated=negotiate(True, request.stream_format, raw_request.headers.get("accept")),
+            )
 
         # Handle background mode (existing behavior) - no queue provided, will create ThoughtQueue
         workflow = WorkflowExecutor.create_executor(
@@ -523,15 +530,24 @@ def _may_resume_without_claim(row, execution_id: str) -> bool:
     response_model=BaseResponse,
     summary="Resume interrupted workflow execution",
 )
-def resume_workflow_execution(
+def resume_workflow_execution(  # noqa: PLR0913
     workflow_id: str,
     execution_id: str,
     background_tasks: BackgroundTasks,
     raw_request: Request,
-    user: User = Depends(authenticate),
-    propagate_headers: bool = Query(default=False, description="Propagate X-* headers to MCP servers"),
-    disable_cache: bool = Query(default=True, description="Disable prompt caching for resumed execution"),
-    stream: bool = Query(default=False, description="Stream execution output back to the client"),
+    user: Annotated[User, Depends(authenticate)],
+    propagate_headers: Annotated[bool, Query(description="Propagate X-* headers to MCP servers")] = False,
+    disable_cache: Annotated[bool, Query(description="Disable prompt caching for resumed execution")] = True,
+    stream: Annotated[bool, Query(description="Stream execution output back to the client")] = False,
+    stream_format: Annotated[
+        Literal["sse", "ndjson"] | None,
+        Query(
+            description=(
+                "Stream encoding: 'sse' for Server-Sent Events (also selected by an Accept: text/event-stream "
+                "header), 'ndjson' (default) otherwise"
+            ),
+        ),
+    ] = None,
     body: Annotated[ResumeWorkflowExecutionRequest | None, Body()] = None,
 ):
     workflow_config = WorkflowService().get_workflow(workflow_id)
@@ -585,7 +601,13 @@ def resume_workflow_execution(
 
     def start(workflow):
         if stream:
-            return _handle_streaming_execution(workflow, raw_request, generator_queue, execution.execution_id)
+            return _handle_streaming_execution(
+                workflow,
+                raw_request,
+                generator_queue,
+                execution.execution_id,
+                negotiated=negotiate(True, stream_format, raw_request.headers.get("accept")),
+            )
         background_tasks.add_task(getattr(workflow, "stream"))
         return BaseResponse(message="Workflow execution has been resumed")
 

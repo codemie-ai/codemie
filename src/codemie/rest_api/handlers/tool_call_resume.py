@@ -59,7 +59,6 @@ if TYPE_CHECKING:
     from codemie.rest_api.handlers.assistant_handlers import StandardAssistantHandler
     from codemie.rest_api.models.assistant import Assistant, ToolCallResumeRequest
 
-NDJSON_MEDIA_TYPE = "application/x-ndjson"
 NO_PENDING_TOOL_CALL_MESSAGE = "No pending tool call found for this conversation."
 OTHER_ROOT_ASSISTANT_MESSAGE = "This tool call is waiting for another assistant of the conversation."
 DECISIONS_MISMATCH_MESSAGE = (

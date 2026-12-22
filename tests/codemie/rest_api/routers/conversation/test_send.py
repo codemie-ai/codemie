@@ -520,3 +520,30 @@ def test_abort_is_the_same_stop_and_reaches_every_sender(as_user, rows, chat, mi
     assert chat.stopped == [("c-minion", OWNER.id)]
     assert minion_sender.stopped == [("c-minion", OWNER.id)]
     assert the_rest.workflows == ["c-minion"]
+
+
+@pytest.mark.parametrize(
+    "body_extra,headers",
+    [({"stream_format": "sse"}, {}), ({}, {"Accept": "text/event-stream"})],
+    ids=["body-field", "accept-header"],
+)
+def test_the_conversation_stream_is_always_ndjson(as_user, rows, chat, body_extra, headers):
+    from codemie.rest_api.sse_adapter import negotiate
+
+    as_user(OWNER)
+
+    response = client.post(URL, json={"text": "hello", **body_extra}, headers=headers)
+
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert _lines(response)
+    [message] = chat.sent
+    assert message.chat.stream_format == "ndjson"
+    assert negotiate(message.chat.stream, message.chat.stream_format, headers.get("Accept")) is False
+
+
+def test_the_conversation_request_schema_hides_stream_format():
+    from codemie.rest_api.routers.conversation.send import ConversationMessageRequest
+
+    properties = ConversationMessageRequest.model_json_schema(by_alias=True)["properties"]
+    assert "streamFormat" not in properties and "stream_format" not in properties
+    assert "text" in properties

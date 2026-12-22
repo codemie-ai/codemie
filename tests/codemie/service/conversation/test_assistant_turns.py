@@ -824,7 +824,10 @@ async def test_continue_after_claims_the_turn_and_streams_the_recorded_resume(co
     assert frames[0]["history_ref"] == {"kind": "assistant", "ref": resumed.request_ids[0]}
     [(assistant_id, request, user, recorded, admitted)] = resumed.calls
     assert (assistant_id, user, recorded, admitted) == ("asst-1", context.user, True, True)  # the sender claimed
-    assert request == ToolCallResumeRequest(conversation_id=CONVERSATION) and request.stream is True
+    assert (
+        request == ToolCallResumeRequest(conversation_id=CONVERSATION, stream_format="ndjson")
+        and request.stream is True
+    )
     [request_id] = resumed.request_ids
     assert columns.log == [
         ("claim", CONVERSATION, request_id, "assistant", None),
