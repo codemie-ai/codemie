@@ -21,6 +21,7 @@ from starlette.responses import Response
 
 from codemie.hosted_apps_gateway.content import ContentGateway
 from codemie.hosted_apps_gateway.dispatch import HostDispatcher
+from tests.codemie.service.hosted_applications.test_launch import queued_site
 from tests.codemie.service.hosted_applications.test_worker import queued
 
 
@@ -122,7 +123,9 @@ async def test_embedded_launch_has_scoped_frame_ancestors_partitioned_cookie_and
 @pytest.mark.parametrize('dest', ['iframe', 'document'])
 async def test_a_launch_with_a_path_opens_that_page(launch, identity, dest):
     handoff, service, worker, _ = launch
-    app, staged = await queued(service, identity(), b'<html>Deck</html>')
+    app, staged = await queued_site(
+        service, identity(), {'index.html': b'<html>Home</html>', 'deck.html': b'<html>Deck</html>'}
+    )
     assert await worker.run_one()
     version_id = UUID(staged['version_id'])
     gateway = ContentGateway(handoff, service.storage)

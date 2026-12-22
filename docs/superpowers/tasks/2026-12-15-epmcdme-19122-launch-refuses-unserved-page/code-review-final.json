@@ -1,0 +1,129 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approve; CR-001, CR-002 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approve; CR-001, CR-002 fix-later"
+    }
+  ],
+  "reviewed_head": "2776a01421c377e26d10b23b81b739868e02a83d",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses ran (compact profile); all 5 acceptance criteria pass and no blocking defects survived. 2 advisory minors kept (root-with-query lookup, unmapped storage error during manifest read); 0 deferred, 0 dismissed. Standards not audited by profile.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/launch.py",
+      "line": 219,
+      "title": "Root path with query skips no lookup",
+      "problem": "The root shortcut compares target_path to '/' exactly, so '/?x=1' or '/#/2' goes through _require_served and a manifest read, and is refused if the root does not resolve.",
+      "impact": "Narrow trigger: only a root launch carrying a query or fragment; costs one extra manifest read, and refusal needs an unresolvable root. Workaround: launch with no path.",
+      "recommendation": "Compare target_path.partition('#')[0].partition('?')[0] != '/'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/launch.py",
+      "line": 290,
+      "title": "Manifest read errors not mapped",
+      "problem": "ImmutableContentCache.manifest is outside the try block in _require_served; a storage failure or missing blob escapes unmapped while the quota row lock is held. Reachability of the error type unconfirmed.",
+      "impact": "Only on storage failure during a launch with a non-root path; the content gateway would fail on the same blob. Reachability unconfirmed.",
+      "recommendation": "Decide whether a manifest read failure should surface as a typed error or be treated as INVALID_LAUNCH; wrap accordingly.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Launch at unserved file/route returns 422 INVALID_LAUNCH",
+      "status": "pass",
+      "notes": "_require_served raises invalid_launch; covered by test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Existing file and spa_history extensionless route succeed",
+      "status": "pass",
+      "notes": "html_navigation=True resolve; tests added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Launch with no path opens /",
+      "status": "pass",
+      "notes": "target_path == '/' skips the lookup; parametrized test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Existing path-shape validation and tests unchanged",
+      "status": "pass",
+      "notes": "launch_target untouched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Tests cover missing page, existing page, SPA route; travel test uses archive page",
+      "status": "pass",
+      "notes": "queued_site fixture adds deck.html"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of this profile"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of this profile"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of this profile"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran (compact profile); all 5 acceptance criteria pass and no blocking defects survived. 2 advisory minors kept (root-with-query lookup, unmapped storage error during manifest read); 0 deferred, 0 dismissed. Standards not audited by profile.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

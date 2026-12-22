@@ -1,0 +1,3 @@
+{"ts":"2026-12-15T13:33:13Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved 3-task plan","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-15T14:27:56Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"Approve; CR-001, CR-002 fix-later","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-15T15:42:10Z","gate_id":"feature.verification","mode":"hitl","verdict":{"decision":"approve","rationale":"gitleaks hit is in untracked local settings (not in diff); make test blocked by fcntl on Windows; tests owed to Linux/CI; user approved carry to CI","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

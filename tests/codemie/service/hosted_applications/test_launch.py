@@ -12,12 +12,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from uuid import UUID
+import io
+import zipfile
+from uuid import UUID, uuid4
 
 import pytest
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
+from codemie.rest_api.models.hosted_application_requests import AppCreate, UploadComplete, VersionCreate
 from tests.codemie.service.hosted_applications.test_worker import queued
+
+
+async def queued_site(service, context, files, routing_mode="static"):
+    """Upload a zip of ``files`` as a new application and queue it for validation; returns ``(app, version)``."""
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+    original = stream.getvalue()
+    app = await service.create_app(context, AppCreate(name="Site", description="Sample", project="demo"), str(uuid4()))
+    version = await service.begin_version(
+        context,
+        app["id"],
+        VersionCreate(filename="site.zip", artifact_kind="zip", byte_size=len(original), routing_mode=routing_mode),
+        app["etag"],
+        str(uuid4()),
+    )
+
+    async def data():
+        yield original
+
+    receipt = await service.transfer(context, app["id"], version["version_id"], 1, version["upload_etag"], data())
+    await service.complete_version(
+        context,
+        app["id"],
+        version["version_id"],
+        UploadComplete(upload_id=version["upload_id"], generation=1, sha256=receipt["sha256"]),
+        receipt["version_etag"],
+        str(uuid4()),
+    )
+    return app, version
 
 
 @pytest.mark.asyncio
@@ -45,7 +79,9 @@ async def test_ticket_is_one_use_bound_to_version_host_and_normal_login(launch, 
 async def test_launch_path_travels_from_ticket_to_view_session(launch, identity):
     handoff, service, worker, _ = launch
     context = identity()
-    app, queued_version = await queued(service, context)
+    app, queued_version = await queued_site(
+        service, context, {"index.html": b"<html>Home</html>", "deck.html": b"<html>Deck</html>"}
+    )
     await worker.run_one()
     version_id = UUID(queued_version["version_id"])
     ticket = await handoff.issue(context, app["id"], purpose="owner_preview", path="/deck.html?presenter=1#/3")
@@ -55,6 +91,88 @@ async def test_launch_path_travels_from_ticket_to_view_session(launch, identity)
     plain = await handoff.issue(context, app["id"], purpose="owner_preview")
     cookie, target = await handoff.consume(plain["ticket"], handoff.host(version_id))
     assert target == "/" and (await handoff.authorize(cookie, version_id))["target"] == "/"
+
+
+@pytest.mark.asyncio
+async def test_require_served_refuses_a_version_without_an_accepted_attempt():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from codemie.service.hosted_applications.launch import HostedApplicationLaunchService
+
+    session = MagicMock()
+    session.get.side_effect = AssertionError("the attempt must not be fetched without an id")
+    service = HostedApplicationLaunchService.__new__(HostedApplicationLaunchService)
+    with pytest.raises(HostedApplicationError) as raised:
+        await service._require_served(
+            SimpleNamespace(session=session), SimpleNamespace(accepted_attempt_id=None), "/deck.html"
+        )
+    assert raised.value.code == "INVALID_LAUNCH"
+
+
+async def credential_count(service):
+    from sqlalchemy import func, select
+
+    from codemie.rest_api.models.hosted_application import HostedApplicationViewSessions as Credential
+
+    async with service.repository.sessions() as session:
+        return (await session.execute(select(func.count()).select_from(Credential))).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_launch_refuses_a_page_the_version_does_not_serve(launch, identity):
+    handoff, service, worker, _ = launch
+    context = identity()
+    app, _ = await queued_site(service, context, {"index.html": b"<html>Home</html>"})
+    await worker.run_one()
+    before = await credential_count(service)
+    for path in ("/missing.html", "/missing.html?x=1#/2"):
+        with pytest.raises(HostedApplicationError) as raised:
+            await handoff.issue(context, app["id"], purpose="owner_preview", path=path)
+        assert (raised.value.code, raised.value.status) == ("INVALID_LAUNCH", 422)
+    assert await credential_count(service) == before
+
+
+@pytest.mark.asyncio
+async def test_launch_opens_a_page_the_version_serves(launch, identity):
+    handoff, service, worker, _ = launch
+    context = identity()
+    app, staged = await queued_site(
+        service, context, {"index.html": b"<html>Home</html>", "deck.html": b"<html>Deck</html>"}
+    )
+    await worker.run_one()
+    ticket = await handoff.issue(context, app["id"], purpose="owner_preview", path="/deck.html?presenter=1#/3")
+    _, target = await handoff.consume(ticket["ticket"], handoff.host(UUID(staged["version_id"])))
+    assert target == "/deck.html?presenter=1#/3"
+
+
+@pytest.mark.asyncio
+async def test_spa_route_launch_is_accepted_only_in_spa_history_mode(launch, identity):
+    handoff, service, worker, _ = launch
+    context = identity()
+    site = {"index.html": b"<html>App</html>"}
+    spa, _ = await queued_site(service, context, site, routing_mode="spa_history")
+    await worker.run_one()
+    static, _ = await queued_site(service, context, site, routing_mode="static")
+    await worker.run_one()
+    assert (await handoff.issue(context, spa["id"], purpose="owner_preview", path="/reports/42"))["ticket"]
+    for app_id, path in ((spa["id"], "/reports/42.json"), (static["id"], "/reports/42")):
+        with pytest.raises(HostedApplicationError) as raised:
+            await handoff.issue(context, app_id, purpose="owner_preview", path=path)
+        assert raised.value.code == "INVALID_LAUNCH"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [None, "/"])
+async def test_launch_without_a_path_or_with_root_opens_root(launch, identity, path):
+    handoff, service, worker, _ = launch
+    context = identity()
+    app, staged = await queued_site(service, context, {"index.html": b"<html>Home</html>"})
+    await worker.run_one()
+    kwargs = {} if path is None else {"path": path}
+    ticket = await handoff.issue(context, app["id"], purpose="owner_preview", **kwargs)
+    _, target = await handoff.consume(ticket["ticket"], handoff.host(UUID(staged["version_id"])))
+    assert target == "/"
 
 
 @pytest.mark.asyncio

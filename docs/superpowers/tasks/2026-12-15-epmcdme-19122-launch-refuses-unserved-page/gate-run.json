@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19122_launch-refuses-unserved-page",
+  "head": "2776a01421c377e26d10b23b81b739868e02a83d",
+  "runner": "poetry",
+  "started_at": "2026-12-15T14:37:40Z",
+  "completed_at": "2026-12-15T15:38:34Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 25190,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 85039,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 20407,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 584729,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "Ran with MSYS_NO_PATHCONV=1 (Git Bash mangles the docker mount path otherwise). 1 leak: curl-auth-header in untracked local file .claude/settings.local.json line 12; not part of the branch diff."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 3181610,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "126 collection errors, 0 passed; ModuleNotFoundError: No module named 'fcntl' (Windows host; src/codemie/repository/hosted_applications/filesystem.py imports fcntl). Environmental, needs Linux/WSL/container. Changed test files test_launch.py and test_embedded_gateway.py also fail to import for the same reason."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-pg",
+      "notes": "No migration or PG-only SQL in diff"
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-acs",
+      "notes": "Skip if: change touches nothing under codemie_acs or migrations"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: coverage not requested"
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "Skip if: Sonar config/credentials unavailable; also run by the pre-push hook, so owed to CI"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "notes": "Composite of ruff, license, gitleaks, test, which ran individually"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    }
+  ],
+  "failures": {
+    "gitleaks": "Finding:     \"Bash(curl -s -o /dev/null -w 'healthcheck %{http_code}\\\\\\\\n' localhost:8080/v1/healthcheck)\",\n      \"Read(//c/tmp/**)\",                                                               \n      \"Bash(curl -s -H 'Authorization: Bearer                                           REDACTED' localhost:8080/v1/h...\nSecret:      REDACTED\nRuleID:      curl-auth-header\nEntropy:     3.007196\nFile:        /workspace/.claude/settings.local.json\nLine:        12\nFingerprint: /workspace/.claude/settings.local.json:curl-auth-header:12\n\n2:53PM INF scanned ~108797621 bytes (108.80 MB) in 9m36s\n2:53PM WRN leaks found: 1\nmake: *** [Makefile:117: gitleaks] Error 1\n0m\n",
+    "test": "ERROR tests/codemie/rest_api/routers/test_system_prompt_validation.py\nERROR tests/codemie/rest_api/routers/test_tool.py\nERROR tests/codemie/rest_api/routers/test_tool_call_resume.py\nERROR tests/codemie/rest_api/routers/test_usage_attribution.py\nERROR tests/codemie/rest_api/routers/test_user_kata_progress.py\nERROR tests/codemie/rest_api/routers/test_user_model_override_endpoints.py\nERROR tests/codemie/rest_api/routers/test_user_model_override_endpoints_review.py\nERROR tests/codemie/rest_api/routers/test_workflow.py\nERROR tests/codemie/rest_api/routers/test_workflow_execution_transitions.py\nERROR tests/codemie/rest_api/routers/test_workflow_executions.py\nERROR tests/codemie/rest_api/routers/test_workflow_executions_marketplace.py\nERROR tests/codemie/rest_api/routers/test_workflow_marketplace_router.py\nERROR tests/codemie/rest_api/routers/test_workflow_selectable.py\nERROR tests/codemie/rest_api/routers/test_workflow_versions.py\nERROR tests/codemie/rest_api/test_codeminions_lifespan.py\nERROR tests/codemie/rest_api/test_core_gating.py\nERROR tests/codemie/rest_api/test_customer_config_warmup.py\nERROR tests/codemie/rest_api/test_event_loop_lag_monitor_scheduling.py\nERROR tests/codemie/rest_api/test_handle_exceptions.py\nERROR tests/codemie/rest_api/test_litellm_model_recovery.py\nERROR tests/codemie/rest_api/test_main_codeminions_shutdown.py\nERROR tests/codemie/rest_api/test_main_exception_handler.py\nERROR tests/codemie/rest_api/test_main_hsts_header.py\nERROR tests/codemie/rest_api/test_main_turn_owner.py\nERROR tests/codemie/rest_api/test_main_user_management_startup.py\nERROR tests/codemie/rest_api/test_main_validation_handler.py\nERROR tests/codemie/rest_api/test_mcp_auth_required_handler.py\nERROR tests/codemie/rest_api/test_sharepoint_fetch_sweep_scheduling.py\nERROR tests/codemie/rest_api/test_standalone_startup.py\nERROR tests/codemie/service/codeminions/sandbox/substrate/test_stub_regeneration.py\nERROR tests/codemie/service/codeminions_chat/test_registration.py\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/hosted_applications - ModuleNotFoundError: No mod...\nERROR tests/codemie/service/test_mcp_config_service_linked_counts.py\nERROR tests/codemie/service/usage_attribution/test_framework_wiring.py\nERROR tests/codemie/service/usage_attribution/test_worker.py\nERROR tests/codemie/workflows/validation/test_contract_parity.py\nERROR tests/codemie_tools/data_management/code_executor/test_filesystem_policy.py\nERROR tests/enterprise/langfuse/test_cost_callback_real_handler.py\nERROR tests/enterprise/langfuse/test_cost_callback_registration.py\nERROR tests/enterprise/mcp_auth/test_client_metadata_bridge.py\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\nERROR tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py\nERROR tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py\nERROR tests/enterprise/mcp_auth/test_saml_initiate_bridge.py\nERROR tests/enterprise/mcp_auth/test_saml_metadata_bridge.py\nERROR gw1\n========== 3 skipped, 34 warnings, 126 errors in 3181.61s (0:53:01) ===========\nmake: *** [Makefile:43: test] Error 1\n"
+  }
+}

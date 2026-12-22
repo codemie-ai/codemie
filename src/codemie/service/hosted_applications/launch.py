@@ -32,7 +32,9 @@ from sqlalchemy.orm import aliased
 from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import ABSOLUTE_AUTH_SECONDS
-from codemie.core.hosted_applications.paths import local_target
+from codemie.core.hosted_applications.manifest import resolve_asset
+from codemie.core.hosted_applications.paths import decode_content_path, local_target
+from codemie.hosted_apps_gateway.cache import ImmutableContentCache
 from codemie.repository.hosted_applications import usage_repository
 from codemie.repository.hosted_applications.repository import as_uuid, not_found
 from codemie.rest_api.models.hosted_application import (
@@ -214,6 +216,8 @@ class HostedApplicationLaunchService:
             version = await self.catalog._eligible_version(tx, app, target)
             if version is None:
                 raise HostedApplicationError("VERSION_NOT_ACCEPTED", "This version is no longer available", 422)
+            if target_path != "/":
+                await self._require_served(tx, version, target_path)
             context = await self._context(tx)
             token = secrets.token_urlsafe(32)
             expiry = min(tx.now + timedelta(seconds=30), context.expires_at)
@@ -272,6 +276,25 @@ class HostedApplicationLaunchService:
         if purpose == "published_view":
             usage_events.emit_open(identity.user, *opened, purpose)
         return launched
+
+    async def _require_served(self, tx, version, target_path):
+        """A launch names only a page the version serves, else ``INVALID_LAUNCH``: the viewer then opens the root.
+
+        The same lookup the content gateway makes for a page navigation, so a launch cannot open a 404.
+        """
+        if version.accepted_attempt_id is None:
+            raise invalid_launch()
+        attempt = await tx.session.get(Attempt, version.accepted_attempt_id)
+        if attempt is None:
+            raise invalid_launch()
+        manifest = await ImmutableContentCache.shared(self.catalog.storage).manifest(
+            version.model_dump(), attempt.model_dump()
+        )
+        raw = target_path.partition("#")[0].partition("?")[0].encode("ascii")
+        try:
+            resolve_asset(manifest, decode_content_path(raw), html_navigation=True)
+        except HostedApplicationError as exc:
+            raise invalid_launch() from exc
 
     @staticmethod
     async def _record_open(tx, app_id, user_id):
