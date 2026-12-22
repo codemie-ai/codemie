@@ -83,11 +83,6 @@ check-alembic:
 check-deps:
 	python scripts/check_poetry_lock.py
 
-# Fails on new strict ruff issues (C901,B,SIM,PL,RET,ARG,PTH,UP,S) in the Python files changed since the merge base
-# with origin/main; tests are skipped and issues the files already had are not counted.
-ruff-changed:
-	poetry run python scripts/check_ruff_changed.py --base origin/main
-
 # Fails when an import breaks a boundary declared in .importlinter (the codemie_integrations core, CodeMinion / assistant).
 lint-imports:
 	poetry run lint-imports --config .importlinter
