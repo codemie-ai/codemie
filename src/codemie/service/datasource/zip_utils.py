@@ -21,9 +21,16 @@ import os
 import struct
 import zipfile
 import zlib
+from collections.abc import Iterable, Sequence
+from typing import BinaryIO, NamedTuple
 
 from codemie.configs import logger
-from codemie.rest_api.models.index import IndexKnowledgeBaseFileTypes
+from codemie.rest_api.models.index import (
+    IndexKnowledgeBaseFileTypes,
+    excluded_extensions_message,
+    excluded_filenames,
+)
+from codemie.service.datasource.zip_entry_text import escape_for_display
 
 _ZIP_MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 _ZIP_MAX_FILE_COUNT = 1000
@@ -72,8 +79,17 @@ def _read_zip_entry(
     return b"".join(chunks), current_total
 
 
-def _flat_name_for_entry(info: zipfile.ZipInfo) -> str | None:
-    """Return the flat basename for a ZIP entry, or None if the entry should be skipped."""
+def is_zip_filename(name: str | None) -> bool:
+    """True when the upload file name ends in ``.zip`` (the whole name when it has no dot)."""
+    return name is not None and name.split(".")[-1].lower() == IndexKnowledgeBaseFileTypes.ZIP.value
+
+
+def _entry_flat_name(info: zipfile.ZipInfo, *, warn_nested: bool = False) -> str | None:
+    """Flat name the worker would store for an entry, or None when a structural skip applies.
+
+    Structural skips: directories, empty/``.``/``..`` names, Apple Double ``._*`` files and nested ZIPs.
+    Duplicate-name skipping and the file-count guard are not structural and stay with the caller.
+    """
     if info.is_dir():
         return None
     normalised = info.filename.replace("\\", "/")  # normalise Windows backslash separators
@@ -82,13 +98,90 @@ def _flat_name_for_entry(info: zipfile.ZipInfo) -> str | None:
         return None
     if flat_name.startswith("._"):  # Apple Double resource forks — metadata, not content
         return None
+    if os.path.splitext(flat_name)[1].lstrip(".").lower() == IndexKnowledgeBaseFileTypes.ZIP.value:
+        if warn_nested:
+            logger.warning(f"Skipping nested ZIP in archive: {escape_for_display(info.filename)}")
+        return None
     return flat_name
 
 
-def expand_zip_file(zip_bytes: bytes) -> list[tuple[str, bytes]]:
+class UnsupportedEntry(NamedTuple):
+    """An in-archive path with an excluded extension; ``archive`` is the upload file name, if known."""
+
+    archive: str | None
+    path: str
+    ext: str
+
+
+def unsupported_entries(infos: Iterable[zipfile.ZipInfo]) -> list[tuple[str, str]]:
+    """``(raw path, extension)`` of every entry whose stored name has an excluded extension.
+
+    The extension test runs on the flat name the worker would store; the path stays raw. Structural skips
+    apply, the duplicate-basename skip does not, and a raw path repeated in one archive counts once.
+    Archive order is kept. Reads names only, never entry content.
+    """
+    found: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
+    for info in infos:
+        flat_name = _entry_flat_name(info)
+        if flat_name is None or info.filename in seen_paths:
+            continue
+        hits = excluded_filenames([flat_name])
+        if hits:
+            seen_paths.add(info.filename)
+            found.append((info.filename, hits[0][1]))
+    return found
+
+
+def unsupported_entries_error(entries: Sequence[UnsupportedEntry]) -> ZipExtractionError:
+    """The one error for archives holding unsupported entries; ``detail`` is a single escaped string."""
+
+    def label(entry: UnsupportedEntry) -> str:
+        path = escape_for_display(entry.path)
+        return path if entry.archive is None else f"{escape_for_display(entry.archive)}: {path}"
+
+    detail = excluded_extensions_message([(label(entry), entry.ext) for entry in entries])
+    return ZipExtractionError(
+        message="ZIP archive contains unsupported files",
+        detail=detail,
+        help_text="Remove the unsupported files from the archive and upload it again.",
+    )
+
+
+def _check_entry_count(infos: Sequence[zipfile.ZipInfo]) -> None:
+    if len(infos) > _ZIP_MAX_ENTRY_COUNT:
+        raise ZipExtractionError(
+            message="ZIP archive contains too many entries",
+            detail=f"Archives are limited to {_ZIP_MAX_ENTRY_COUNT} total entries.",
+            help_text="Reduce the number of files and directories in the archive.",
+        )
+
+
+def unsupported_entries_in_stream(stream: BinaryIO) -> list[tuple[str, str]]:
+    """Offenders of an uploaded ZIP read from its central directory only, no entry content.
+
+    Returns ``[]`` for invalid or unreadable content so the worker raises its usual error. An archive
+    over the entry cap raises ``ZipExtractionError`` here, so the request is rejected before any write.
+    The stream is rewound to the start afterwards. A rewind failure is not caught: the worker would
+    read from the wrong offset, so it propagates as the server-side fault it is.
+    """
+    try:
+        try:
+            with zipfile.ZipFile(stream) as zf:
+                infos = zf.infolist()
+        except (zipfile.BadZipFile, OSError, ValueError, EOFError, struct.error):
+            return []
+        _check_entry_count(infos)
+        return unsupported_entries(infos)
+    finally:
+        stream.seek(0)
+
+
+def expand_zip_file(zip_bytes: bytes, archive_name: str | None = None) -> list[tuple[str, bytes]]:
     """Extract all files from a ZIP archive, returning (filename, content) pairs.
 
-    Raises ZipExtractionError for invalid, oversized, or too-many-files archives.
+    Raises ZipExtractionError for invalid, oversized, too-many-files archives and archives holding
+    entries with an unsupported extension (listed under ``archive_name`` when given).
     Skips directories, nested ZIPs, Apple Double resource forks, and duplicate filenames.
     """
     result: list[tuple[str, bytes]] = []
@@ -106,22 +199,16 @@ def expand_zip_file(zip_bytes: bytes) -> list[tuple[str, bytes]]:
 
     with zf_ctx as zf:
         all_entries = zf.infolist()
-        if len(all_entries) > _ZIP_MAX_ENTRY_COUNT:
-            raise ZipExtractionError(
-                message="ZIP archive contains too many entries",
-                detail=f"Archives are limited to {_ZIP_MAX_ENTRY_COUNT} total entries.",
-                help_text="Reduce the number of files and directories in the archive.",
-            )
+        _check_entry_count(all_entries)
+        offenders = unsupported_entries(all_entries)
+        if offenders:
+            raise unsupported_entries_error([UnsupportedEntry(archive_name, path, ext) for path, ext in offenders])
         for info in all_entries:
-            flat_name = _flat_name_for_entry(info)
+            flat_name = _entry_flat_name(info, warn_nested=True)
             if flat_name is None:
                 continue
-            ext = os.path.splitext(flat_name)[1].lstrip(".").lower()
-            if ext == IndexKnowledgeBaseFileTypes.ZIP.value:
-                logger.warning(f"Skipping nested ZIP in archive: {info.filename}")
-                continue
             if flat_name in seen_names:
-                logger.warning(f"Skipping duplicate filename in ZIP: {info.filename}")
+                logger.warning(f"Skipping duplicate filename in ZIP: {escape_for_display(info.filename)}")
                 continue
             if len(result) >= _ZIP_MAX_FILE_COUNT:
                 raise ZipExtractionError(

@@ -19,6 +19,7 @@ from fastapi import BackgroundTasks, status
 from unittest.mock import MagicMock, patch
 
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.service.datasource.file_datasource_service import FileDatasourceService
 from codemie.rest_api.security.user import User
 from codemie.use_cases.datasource.update_file_datasource_use_case import UpdateFileDatasourceUseCase
 
@@ -272,3 +273,42 @@ class TestExecuteErrorPropagation:
             use_case.execute(mock_request, mock_user, BackgroundTasks(), "req-uuid")
 
         assert exc_info.value.code == status.HTTP_403_FORBIDDEN
+
+
+# ---------------------------------------------------------------------------
+# ZIP with unsupported entries (real service, real ZIP parsing)
+# ---------------------------------------------------------------------------
+
+
+class TestExecuteZipWithUnsupportedEntries:
+    def test_rejected_zip_leaves_record_and_files_unchanged(self, mock_request, mock_user):
+        import io
+        import zipfile
+
+        from fastapi import UploadFile
+
+        from codemie.service.datasource.zip_utils import ZipExtractionError
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("a/clip.mp4", b"v")
+        mock_request.files = [UploadFile(file=io.BytesIO(buf.getvalue()), filename="videos.zip")]
+        stored = MagicMock()
+        stored.uploaded_files = ["doc.pdf"]
+        use_case = UpdateFileDatasourceUseCase(service=FileDatasourceService())
+
+        with (
+            patch.object(FileDatasourceService, "find_or_raise", return_value=stored),
+            patch(
+                "codemie.service.datasource.file_datasource_service.FileRepositoryFactory.get_current_repository"
+            ) as repo_factory,
+            patch(_PROCESSOR_PATH) as processor_cls,
+            pytest.raises(ZipExtractionError) as exc_info,
+        ):
+            use_case.execute(mock_request, mock_user, BackgroundTasks(), "req-uuid")
+
+        assert exc_info.value.detail.endswith("indexed: videos.zip: a/clip.mp4.")
+        repo_factory.return_value.write_file.assert_not_called()
+        processor_cls.assert_not_called()
+        stored.update.assert_not_called()
+        assert stored.uploaded_files == ["doc.pdf"]

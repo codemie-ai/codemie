@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16343-validate-zip-entries",
+  "head": "7ccf5ed4847c41a195649a5263913d6c52d490a8",
+  "runner": "poetry",
+  "started_at": "2026-12-16T15:25:50Z",
+  "completed_at": "2026-12-16T15:30:50Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "resumed_from_head": "42abd5f1e",
+  "status_basis": "new-code gates only (lint-imports, ruff, ruff-changed, build, check-alembic, datasource-tests, license-check, gitleaks); full-suite test failures are pre-existing",
+  "gates": [
+    {
+      "id": "lint-imports",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2526,
+      "command": "make lint-imports (run as first step of make ruff)",
+      "exit_code": 0,
+      "notes": "3 contracts kept, 0 broken"
+    },
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2526,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1035,
+      "command": "make ruff-changed",
+      "exit_code": 0,
+      "notes": "pre-commit hook runs strict ruff on changed files; earlier failure (4 PLR2004) fixed by 7ccf5ed48"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5326,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "check-alembic",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 707,
+      "command": "poetry run make check-alembic",
+      "exit_code": 0,
+      "notes": "pre-push hook check; plain python not on PATH so run under poetry; ran against origin/main"
+    },
+    {
+      "id": "datasource-tests",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 23791,
+      "command": "poetry run pytest tests/codemie/service/datasource tests/codemie/rest_api/models tests/codemie/rest_api/routers/test_index.py tests/codemie/use_cases/datasource -n 0",
+      "exit_code": 0,
+      "notes": "1235 passed, 65 skipped, 0 failed; 65 skips are pytest-marked skips, no skip signal in gate tooling"
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "reused_from_head": "42abd5f1e",
+      "duration_ms": 2016,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 4525 files, 0 missing license headers. Reused: 7ccf5ed48 only renames constants in an existing file."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "reused_from_head": "42abd5f1e",
+      "duration_ms": 759212,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "58 failed, 3 errors, 52251 passed, 1847 skipped. All failures classified pre-existing (caller-asserted, not re-run on base here); none touch files changed by this branch. Reused: 7ccf5ed48 is constants-only in a file covered by the datasource tests re-run at new HEAD. See pre_existing_failures."
+    },
+    {
+      "id": "gitleaks",
+      "source": "user manual run (podman)",
+      "status": "PASS",
+      "duration_ms": 17400,
+      "command": "gitleaks v8.30.1 via podman (manual, by user)",
+      "exit_code": 0,
+      "notes": "User-reported: exit 0, 106.32 MB scanned in 17.4 s, no leaks. Runner did not run it and could not verify it. Discrepancy: gates/gitleaks-podman.local.log in run dir reads 'sudo: a password is required'. make gitleaks itself failed earlier: docker not found."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "N/A",
+      "command": "make sonar-local",
+      "notes": "pre-push hook step; needs Sonar config/credentials and network, not run. Only CI/human can settle it."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-pg",
+      "notes": "no Alembic migration or PostgreSQL-only SQL in diff"
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-acs",
+      "notes": "diff touches nothing under src/codemie_acs, tests/codemie_acs or migrations"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make coverage",
+      "notes": "not requested"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "notes": "components run individually (ruff, license, gitleaks, tests)"
+    }
+  ],
+  "pre_existing_failures": {
+    "note": "Failures in the reused full-suite run (head 42abd5f1e) are pre-existing, not regressions from this branch. Classification supplied by caller; base-commit comparison (ab57cabee) not re-run by this runner.",
+    "groups": [
+      {
+        "files": "tests/enterprise/mcp_auth (8 files)",
+        "count": "53 failed + 1 collection error",
+        "cause": "codemie_enterprise not installed; caller states identical on base ab57cabee. Caller said 54 failures; test.out shows 53 failed in mcp_auth."
+      },
+      {
+        "files": "tests/enterprise/langfuse",
+        "count": "2 collection errors",
+        "cause": "langfuse not installed; identical on base"
+      },
+      {
+        "files": "tests/codemie/rest_api/routers/test_cost_centers_router.py",
+        "count": "3 failed",
+        "cause": "budget feature gate disabled; fail on base"
+      },
+      {
+        "files": "tests/codemie/agents/test_agents_utils.py::TestGetRunConfigLangfuseCostCallback::test_cost_callback_sits_before_langfuse_handler",
+        "count": "1 failed",
+        "cause": "langfuse missing"
+      },
+      {
+        "files": "tests/codemie/repository/test_upload_state_constants.py::test_the_backend_constants_equal_the_uploaders",
+        "count": "1 failed",
+        "cause": "codemie_enterprise missing"
+      }
+    ]
+  },
+  "failures": {
+    "test": "[pre-existing, see pre_existing_failures] = 58 failed, 52251 passed, 1847 skipped, 5 xfailed, 925 warnings, 3 errors in 741.34s (0:12:21) =\nmake: *** [Makefile:43: test] Error 1"
+  }
+}

@@ -1,0 +1,286 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "accept all recommended: CR-001 accept, CR-002 fix-later, CR-003 accept; catch-scope fix committed outside the review loop"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "accept all recommended: CR-001 accept, CR-002 fix-later, CR-003 accept; catch-scope fix committed outside the review loop"
+    }
+  ],
+  "reviewed_head": "42abd5f1ee9392c9333650b0eac2f899e8b82fb5",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and standards ran; no blocking findings. 3 advisory (2 with reachability unconfirmed, 1 process question on codemie-ui f5086eef5 deployment), 2 deferred pre-existing raw-name log sinks (backlog in code-review-deferred.local.md), 14 dismissed as noise.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/datasource/zip_entry_text.py",
+      "line": 25,
+      "title": "Zero-width and format characters stay unescaped",
+      "problem": "escape_for_display escapes control, line-separator and bidi characters only. U+200B, U+2060-2064, U+00AD, U+180E and Unicode tag characters pass through into the 422 details and the warning log; tests pin U+200D and U+FEFF as kept.",
+      "impact": "An entry name can carry invisible text that spoofs or hides part of the listed name in the message and log. Trigger is a crafted archive name; reachability of a harmful case unconfirmed, no newline or bidi effect.",
+      "recommendation": "Is leaving invisible format characters unescaped intended (ZWJ emoji sequences, BOM)? If not, extend _needs_escape to the zero-width and tag ranges, keeping U+200D if emoji names must stay readable.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/datasource/zip_utils.py",
+      "line": 165,
+      "title": "Pre-pass parses central directory before entry cap",
+      "problem": "unsupported_entries_in_stream opens zipfile.ZipFile serially in the request thread for every ZIP; ZipFile.__init__ reads the whole central directory before the len(infos) > _ZIP_MAX_ENTRY_COUNT check, and the worker parses it again.",
+      "impact": "Parse cost for an archive with a very large central directory is paid twice, the first time outside the thread pool. Trigger is an adversarial archive limited by the request size cap; reachability unconfirmed, no realistic user impact today.",
+      "recommendation": "Accept, or have the pre-pass reuse its parsed infolist for the worker, or bound the central-directory size before ZipFile opens it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Frontend deployment of f5086eef5 unconfirmed",
+      "problem": "Story and spec AC5 need codemie-ui f5086eef5 (handleMultipartError reading details) deployed with or before this backend so the upload screen shows the listed names. This diff has no frontend change and the checkout the spec was written against is behind origin/main.",
+      "impact": "Without the frontend change the 422 is returned but the user may not see the file names; reachability of the gap depends on release order.",
+      "recommendation": "Who confirms f5086eef5 ships with or before this change, and when? Name the release owner in the MR description.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/codemie/service/datasource/file_datasource_service.py",
+      "line": 420,
+      "title": "Raw JSON entry name in format-error response and log",
+      "problem": "_validate_json_file puts the unescaped file name in the 422 details and warning log; a ZIP entry like a\\nb.json with invalid JSON or a direct upload with control characters injects a log line.",
+      "preexisting": "Line unchanged by this diff; the direct-upload path predates the ZIP check and the task does not cover it."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/service/datasource/zip_utils.py",
+      "line": 77,
+      "title": "Raw entry name in 'Cannot read entry' error",
+      "problem": "_read_zip_entry embeds info.filename unescaped in the ZipExtractionError message, which reaches the 422 message and main.py logger.warning; an encrypted or corrupt entry with a newline or bidi name injects a log line.",
+      "preexisting": "Line unchanged; this change escaped the sibling messages but not this one, and the task does not cover it."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: create with ZIP holding a/clip.mp4 is rejected, nothing saved, message names a/clip.mp4",
+      "status": "pass",
+      "notes": "pre-pass in process_files_batch raises before any write; route test asserts 422, no write_file, no processor"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: update with the same ZIP is rejected, datasource keeps its files, same message",
+      "status": "pass",
+      "notes": "update path goes through process_files_batch; PUT route test and unchanged-record test cover it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: several unsupported files all listed in the single error text",
+      "status": "pass",
+      "notes": "one details string; spec decision caps names at 10 with ', ... and N more'; later spec wins over story 'lists all'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: valid file plus rejecting ZIP stores nothing",
+      "status": "pass",
+      "notes": "pre-pass runs before ThreadPoolExecutor; service and route tests assert write_file not called"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: rejected upload message is shown on the upload screen with the file names",
+      "status": "na",
+      "notes": "process step: backend sends names in details; display needs codemie-ui f5086eef5 deployed, no frontend change in this diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: extension in capital letters inside a ZIP is rejected",
+      "status": "pass",
+      "notes": "excluded_filenames lowercases extension; route test CLIP.MP4 and unit test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 (negative): ZIP of supported files accepted on create and update, files saved as today",
+      "status": "pass",
+      "notes": "valid-ZIP route tests for POST and PUT; worker reads from position 0 after pre-pass rewind"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 (negative): folders, hidden system entries, nested ZIP ignored as today and cause no rejection",
+      "status": "pass",
+      "notes": "shared _entry_flat_name skips dirs, ._*, nested zip in check and loop; .DS_Store and non-._ __MACOSX stay as today per spec"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: automated tests cover create/update ZIP, several offenders, mixed batch, capitals, valid ZIP, response shape, unchanged update",
+      "status": "pass",
+      "notes": "route, service, use-case and zip_utils tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: create with videos.zip holding a/clip.mp4 returns 422, saves nothing, details contains 'videos.zip: a/clip.mp4'",
+      "status": "pass",
+      "notes": "label() builds '<archive>: <path>'; route test asserts 422 and details"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: update with the same ZIP returns 422 and datasource keeps files and record",
+      "status": "pass",
+      "notes": "PUT route test asserts index.update and write_file not called; use-case test asserts uploaded_files unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: several offenders in one details string; more than 10 lists first 10 then ', ... and N more'; exactly 10 has no suffix",
+      "status": "pass",
+      "notes": "islice cap with MAX_LISTED_UNSUPPORTED_ENTRIES=10; omitted suffix; tests for 10 and 11"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: valid file plus rejecting ZIP stores nothing",
+      "status": "pass",
+      "notes": "pre-pass before the thread pool; service and route tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: details carries listed offenders so the existing upload screen shows them; relies on codemie-ui f5086eef5 deployed",
+      "status": "na",
+      "notes": "process step: details verified by route tests; frontend deployment is outside this diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: CLIP.MP4 inside a ZIP rejected the same way",
+      "status": "pass",
+      "notes": "route test test_capital_letter_extension_is_rejected; unit test reports lowercase ext"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: ZIP of supported files accepted on create and update as today",
+      "status": "pass",
+      "notes": "POST and PUT valid-ZIP route tests; worker reads from the start"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: structural skips never reject; first-wins dedup still decides what is stored; .DS_Store and non-._ __MACOSX not newly skipped",
+      "status": "pass",
+      "notes": "_entry_flat_name shared by check and loop; dedup and file-count guard stay in loop"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: offenders named per archive; repeated basename listed, same path twice once, same path in two archives twice, cap on combined list",
+      "status": "pass",
+      "notes": "per-archive seen_paths, offenders built per upload by position; covered by unit and service tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: required test coverage list, existing expand_zip_file tests green unedited, upload readable by worker after pre-pass (tell()==0)",
+      "status": "pending-stage-7",
+      "notes": "all listed cases have tests; tell()==0 asserted; green run of the existing suite is Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: control characters escaped in archive name and path, no truncation, one-line log, cap by count, long name in full",
+      "status": "pass",
+      "notes": "escape_for_display used by label() and nested/duplicate warnings; unit and route tests"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "7 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New public functions typed, Apache headers present, escaping in its own module, files under 500 lines, tests added per module. Ruff and license-check not run (read-only audit)."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Adjudicated against development/security-patterns.md. Name check fails closed, uses the worker's flat-name derivation, escapes control/bidi chars. Pre-pass parse errors fall to the worker. No concrete issue."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and standards ran; no blocking findings. 3 advisory (2 with reachability unconfirmed, 1 process question on codemie-ui f5086eef5 deployment), 2 deferred pre-existing raw-name log sinks (backlog in code-review-deferred.local.md), 14 dismissed as noise.",
+    "confidence": "medium",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "File datasource upload handling and ZIP expansion",
+        "level": "critical",
+        "why": "the entry-name check is the validation control on attacker-chosen ZIP names at the upload trust boundary, and the pre-pass decides what is written to storage",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "File datasource upload handling and ZIP expansion"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/rest_api/models/index.py",
+      "tests/codemie/rest_api/models/test_index_models.py",
+      "tests/codemie/rest_api/routers/test_index.py",
+      "tests/codemie/service/datasource/test_file_datasource_service.py",
+      "tests/codemie/service/datasource/test_zip_entry_text.py",
+      "tests/codemie/service/datasource/test_zip_utils.py",
+      "tests/codemie/use_cases/datasource/test_update_file_datasource_use_case.py"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "raise: critical area File datasource upload handling and ZIP expansion touched"
+  }
+}

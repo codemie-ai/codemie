@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 10,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four source components: new zip_entry_text.escape_for_display helper, zip_utils (_entry_flat_name refactor, unsupported_entries, unsupported_entries_error, unsupported_entries_in_stream, expand_zip_file check), FileDatasourceService.process_files_batch whole-batch pre-check, and shared excluded_extensions_message in rest_api/models/index.py (new omitted-count parameter, used by other callers)." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive handling of untrusted archive entry names: control, line-separator and bidi characters escaped for logs and messages, central-directory-only pre-pass that must not bypass the zip-bomb and entry-count guards, stream rewind and exception-propagation semantics. Closest pattern is the excluded_filenames upload validator, which does not cover display escaping of untrusted names, so risk is bumped. Enumerated edge cases (control ranges, bidi, duplicates, over-cap, invalid ZIP) need dedicated parameterized tests, which were added." },
+    { "dimension": "file_change_estimate", "reason": "10 files changed per diffstat (4 source, 6 test; zip_entry_text.py and test_zip_entry_text.py new), 963 insertions, 19 deletions, across src/service, src/rest_api and tests directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk floor of L: input escaping and validation of untrusted ZIP entry names with no existing reusable escaping util for the display and log injection surface",
+    "Component Scope kept at L: touches shared helper excluded_extensions_message used by upload validators and update checks"
+  ],
+  "split_recommendation": null
+}

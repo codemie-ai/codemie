@@ -679,7 +679,7 @@ class TestUploadAndPrepareFilesZip:
     def _make_upload_file(self, filename, content=b"data", content_type="text/plain"):
         f = MagicMock()
         f.filename = filename
-        f.file.read.return_value = content
+        f.file = io.BytesIO(content)
         f.headers = {"content-type": content_type}
         return f
 
@@ -802,6 +802,7 @@ class TestProcessFilesBatch:
     def _make_upload_file(self, filename):
         f = MagicMock(spec=UploadFile)
         f.filename = filename
+        f.file = io.BytesIO(b"")
         return f
 
     def test_empty_files_returns_empty_lists(self):
@@ -852,3 +853,159 @@ class TestProcessFilesBatch:
                 FileDatasourceService.process_files_batch(files, "user1", MagicMock())
 
         executor_spy.assert_called_once_with(max_workers=1)
+
+
+class _UnrewindableBytesIO(io.BytesIO):
+    def seek(self, offset, whence=0):
+        if offset == 0 and whence == 0:
+            raise OSError("cannot rewind")
+        return super().seek(offset, whence)
+
+
+class TestProcessFilesBatchZipPrePass:
+    @staticmethod
+    def _upload(filename, content=b"data", file=None):
+        return UploadFile(file=file if file is not None else io.BytesIO(content), filename=filename)
+
+    @staticmethod
+    def _mp4_zip(count, prefix="d"):
+        return _make_zip_bytes(*[(f"{prefix}{i}/clip.mp4", b"v") for i in range(count)])
+
+    @staticmethod
+    def _repo():
+        repo = MagicMock()
+
+        def write_file(name, **kwargs):
+            stored = MagicMock()
+            stored.name = name
+            stored.owner = "user1"
+            return stored
+
+        repo.write_file.side_effect = write_file
+        return repo
+
+    def test_mixed_batch_is_rejected_before_any_write_and_streams_are_rewound(self):
+        repo = self._repo()
+        files = [
+            self._upload("valid.pdf", b"pdf"),
+            self._upload("videos.zip", _make_zip_bytes(("a/clip.mp4", b"v"))),
+        ]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", repo)
+
+        assert exc_info.value.detail.endswith("indexed: videos.zip: a/clip.mp4.")
+        repo.write_file.assert_not_called()
+        assert [f.file.tell() for f in files] == [0, 0]
+
+    def test_offenders_across_zips_keep_request_order_and_archive_names(self):
+        repo = self._repo()
+        files = [
+            self._upload("videos.zip", _make_zip_bytes(("a/clip.mp4", b"v"))),
+            self._upload("ok.zip", _make_zip_bytes(("doc.pdf", b"p"))),
+            self._upload("other.zip", _make_zip_bytes(("a/clip.mp4", b"v"), ("b/x.mp4", b"v"))),
+        ]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", repo)
+
+        assert exc_info.value.detail.endswith(
+            "indexed: videos.zip: a/clip.mp4, other.zip: a/clip.mp4, other.zip: b/x.mp4."
+        )
+        repo.write_file.assert_not_called()
+
+    def test_two_uploads_with_the_same_name_are_separate_archives(self):
+        zip_bytes = _make_zip_bytes(("a/clip.mp4", b"v"))
+        files = [self._upload("videos.zip", zip_bytes), self._upload("videos.zip", zip_bytes)]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", self._repo())
+
+        assert exc_info.value.detail.endswith("indexed: videos.zip: a/clip.mp4, videos.zip: a/clip.mp4.")
+
+    def test_every_offender_across_zips_is_listed_before_any_write(self):
+        repo = self._repo()
+        files = [
+            self._upload("valid.pdf", b"pdf"),
+            self._upload("one.zip", self._mp4_zip(7)),
+            self._upload("two.zip", self._mp4_zip(7, prefix="e")),
+        ]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", repo)
+
+        assert exc_info.value.detail.count(".zip: ") == 14
+        assert "two.zip: e6/clip.mp4" in exc_info.value.detail
+        repo.write_file.assert_not_called()
+
+    def test_over_cap_zip_with_offender_is_rejected_before_any_write(self):
+        repo = self._repo()
+        names = [f"d{i}/" for i in range(10000)] + ["a/clip.mp4"]
+        files = [
+            self._upload("valid.pdf", b"pdf"),
+            self._upload("big.zip", _make_zip_bytes(*[(n, b"") for n in names])),
+        ]
+
+        with pytest.raises(ZipExtractionError, match="too many entries"):
+            FileDatasourceService.process_files_batch(files, "user1", repo)
+
+        repo.write_file.assert_not_called()
+
+    def test_corrupt_zip_before_an_offender_zip_fails_with_the_offender_error(self):
+        files = [
+            self._upload("broken.zip", b"not a zip"),
+            self._upload("videos.zip", _make_zip_bytes(("a/clip.mp4", b"v"))),
+        ]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", self._repo())
+
+        assert str(exc_info.value) == "ZIP archive contains unsupported files"
+
+    def test_corrupt_zip_alone_keeps_the_worker_error(self):
+        files = [self._upload("broken.zip", b"not a zip")]
+
+        with pytest.raises(ZipExtractionError) as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", self._repo())
+
+        assert str(exc_info.value) == "Invalid ZIP archive"
+
+    def test_valid_zip_succeeds_and_worker_reads_from_the_start(self):
+        repo = self._repo()
+        upload = self._upload("bundle.zip", _make_zip_bytes(("doc.pdf", b"pdf content")))
+        positions = []
+        original = FileDatasourceService._process_upload_file
+
+        def spy(file, user_id, file_repo):
+            positions.append(file.file.tell())
+            return original(file, user_id, file_repo)
+
+        with patch.object(FileDatasourceService, "_process_upload_file", side_effect=spy):
+            _, filenames = FileDatasourceService.process_files_batch([upload], "user1", repo)
+
+        assert positions == [0]
+        assert filenames == ["doc.pdf"]
+        assert repo.write_file.call_args.kwargs["content"] == b"pdf content"
+
+    def test_non_zip_and_filename_less_uploads_are_not_opened(self):
+        files = [self._upload("note.txt", b"text"), self._upload(None, b"x")]
+
+        with patch("codemie.service.datasource.file_datasource_service.unsupported_entries_in_stream") as mock_prepass:
+            with pytest.raises(ZipExtractionError) as exc_info:
+                FileDatasourceService.process_files_batch(files, "user1", self._repo())
+
+        assert str(exc_info.value) == "Uploaded file is missing a filename"
+        mock_prepass.assert_not_called()
+
+    def test_unrewindable_stream_aborts_the_request_with_the_raw_error_before_any_write(self):
+        repo = self._repo()
+        files = [
+            self._upload("valid.pdf", b"pdf"),
+            self._upload("bundle.zip", file=_UnrewindableBytesIO(_make_zip_bytes(("doc.pdf", b"p")))),
+        ]
+
+        with pytest.raises(OSError, match="cannot rewind") as exc_info:
+            FileDatasourceService.process_files_batch(files, "user1", repo)
+
+        assert not isinstance(exc_info.value, ZipExtractionError)
+        repo.write_file.assert_not_called()

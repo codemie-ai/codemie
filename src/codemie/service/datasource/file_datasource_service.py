@@ -38,7 +38,14 @@ from codemie.rest_api.models.index import (
     excluded_filenames,
 )
 from codemie.rest_api.security.user import User
-from codemie.service.datasource.zip_utils import ZipExtractionError, expand_zip_file
+from codemie.service.datasource.zip_utils import (
+    UnsupportedEntry,
+    ZipExtractionError,
+    expand_zip_file,
+    is_zip_filename,
+    unsupported_entries_error,
+    unsupported_entries_in_stream,
+)
 
 _INDEX_NOT_FOUND_MESSAGE = "Index not found"
 _INDEX_NOT_FOUND_HELP = (
@@ -292,8 +299,9 @@ class FileDatasourceService:
         paths: list[FILE_PATH_DATA_NT] = []
         filenames: list[str] = []
 
-        if file.filename.split(".")[-1].lower() == IndexKnowledgeBaseFileTypes.ZIP.value:
-            extracted = expand_zip_file(content)  # raises ZipExtractionError on bad/oversized/too-many-files
+        if is_zip_filename(file.filename):
+            # raises ZipExtractionError on bad/oversized/too-many-files/unsupported-entry archives
+            extracted = expand_zip_file(content, archive_name=file.filename)
             if not extracted:
                 raise ZipExtractionError(
                     message="ZIP archive contained no extractable files",
@@ -325,9 +333,21 @@ class FileDatasourceService:
 
         Runs ``_process_upload_file`` over ``files`` using a small bounded thread pool
         and merges the per-file ``(paths, filenames)`` results back in input order.
+
+        Before any write, the entry names of every ZIP in the request are checked and the request is
+        rejected with one ``ZipExtractionError`` when any carries an unsupported extension.
         """
         if not files:
             return [], []
+
+        offenders = [
+            UnsupportedEntry(file.filename, path, ext)
+            for file in files
+            if is_zip_filename(file.filename)
+            for path, ext in unsupported_entries_in_stream(file.file)
+        ]
+        if offenders:
+            raise unsupported_entries_error(offenders)
 
         max_workers = min(config.FILE_DATASOURCE_UPLOAD_MAX_WORKERS, len(files))
         with ThreadPoolExecutor(max_workers=max_workers) as executor:

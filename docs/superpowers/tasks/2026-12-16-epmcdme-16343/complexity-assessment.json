@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Reject ZIP uploads to File datasources (POST and PUT) when any extracted entry has an excluded extension, returning a 422 that names the offending entries and storing no files.",
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is validate_files_not_disallowed / validate_retained_files with excluded_filenames and excluded_extensions_message. It only checks top-level and retained filenames, not names inside archives, so the ZIP-entry input-validation surface is a gap and Technical Risk is bumped from M to L. The comment decision to check every ZIP before any write has no existing pre-pass: process_files_batch writes in parallel with per-ZIP rollback only. Flattened basenames versus full in-archive paths, and the duplicate-basename skip running before any check, add design risk. Rollback is easy (no schema, no data migration)."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: closest existing pattern (top-level and retained-file extension check) does not cover the ZIP-entry validation surface, and batch pre-validation has no precedent",
+    "Requirements Clarity held at M: ticket comments add scope beyond the description (full-path names, pre-check of all ZIPs before any write, single-string details) and leave open hidden-system-entry handling and the UI error contract (unverified, frontend outside this repo)"
+  ],
+  "split_recommendation": null
+}

@@ -12,6 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
+import zipfile
+from types import SimpleNamespace
+
 import pytest
 
 from fastapi import status, FastAPI, Request
@@ -2009,3 +2013,161 @@ def test_knowledge_bases_schema_does_not_advertise_withheld_fields():
     response_schema = app_for_client.openapi()["paths"]["/v1/knowledge_bases"]["get"]["responses"]["200"]
 
     assert "IndexInfo" not in str(response_schema)
+
+
+# ---------------------------------------------------------------------------
+# ZIP uploads holding unsupported entries: POST and PUT /index/knowledge_base/file
+# ---------------------------------------------------------------------------
+
+
+def _zip_bytes(*members: tuple[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in members:
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def _write_file_stub(name, **kwargs):
+    stored = MagicMock()
+    stored.name = name
+    stored.owner = "test_user"
+    return stored
+
+
+_ZIP_REJECTION_MESSAGE = "ZIP archive contains unsupported files"
+_FILE_REPO_FACTORY = "codemie.service.datasource.file_datasource_service.FileRepositoryFactory.get_current_repository"
+
+
+@pytest.fixture
+def post_zip_env():
+    """Real service and real ZIP parsing; only storage, the processor and the unique/demo checks are mocked."""
+    with (
+        patch('codemie.rest_api.routers.index.kb_files._kb_demo_user_check'),
+        patch('codemie.rest_api.routers.index.kb_files._index_unique_check'),
+        patch(_FILE_REPO_FACTORY) as repo_factory,
+        patch('codemie.rest_api.routers.index.kb_files.FileDatasourceProcessor') as processor_cls,
+    ):
+        repo_factory.return_value.write_file.side_effect = _write_file_stub
+        processor_cls.return_value.started_message = "Indexing has started"
+        yield SimpleNamespace(repo=repo_factory.return_value, processor_cls=processor_cls)
+
+
+def _post_files(files, auth_headers):
+    return app_client.post(
+        _FILE_POST_URL,
+        params={"name": _FILE_DS_NAME, "project_name": _FILE_DS_PROJECT, "description": _FILE_DS_DESCRIPTION},
+        files=[("files", (name, content, "application/octet-stream")) for name, content in files],
+        headers=auth_headers,
+    )
+
+
+class TestPostFileDatasourceZipWithUnsupportedEntries:
+    def _assert_rejected(self, response, post_zip_env, expected_detail_part):
+        assert response.status_code == 422
+        error = response.json()["error"]
+        assert error["message"] == _ZIP_REJECTION_MESSAGE
+        assert isinstance(error["details"], str)
+        assert expected_detail_part in error["details"]
+        post_zip_env.processor_cls.assert_not_called()
+        post_zip_env.repo.write_file.assert_not_called()
+        return error
+
+    def test_mp4_entry_is_rejected_with_the_listed_path(self, post_zip_env, auth_headers):
+        response = _post_files([("videos.zip", _zip_bytes(("a/clip.mp4", b"v")))], auth_headers)
+
+        self._assert_rejected(response, post_zip_env, "videos.zip: a/clip.mp4")
+
+    def test_capital_letter_extension_is_rejected(self, post_zip_env, auth_headers):
+        response = _post_files([("videos.zip", _zip_bytes(("CLIP.MP4", b"v")))], auth_headers)
+
+        self._assert_rejected(response, post_zip_env, "videos.zip: CLIP.MP4")
+
+    def test_backslash_path_is_shown_with_doubled_backslash(self, post_zip_env, auth_headers):
+        response = _post_files([("videos.zip", _zip_bytes(("subdir\\clip.mp4", b"v")))], auth_headers)
+
+        self._assert_rejected(response, post_zip_env, "videos.zip: subdir\\\\clip.mp4")
+
+    def test_newline_in_entry_name_is_escaped_in_body_and_log(self, post_zip_env, auth_headers):
+        with patch("codemie.rest_api.main.logger") as main_logger:
+            response = _post_files([("videos.zip", _zip_bytes(("a\nb.mp4", b"v")))], auth_headers)
+
+        error = self._assert_rejected(response, post_zip_env, "videos.zip: a\\x0ab.mp4")
+        assert "\n" not in error["details"]
+        logged = main_logger.warning.call_args.args[0]
+        assert "\n" not in logged
+        assert "a\\x0ab.mp4" in logged
+
+    def test_several_offenders_and_repeated_basename_are_listed_in_one_string(self, post_zip_env, auth_headers):
+        zip_bytes = _zip_bytes(("a/clip.mp4", b"v"), ("b/clip.mp4", b"v"), ("c/song.mp4", b"v"))
+
+        response = _post_files([("videos.zip", zip_bytes)], auth_headers)
+
+        self._assert_rejected(
+            response, post_zip_env, "videos.zip: a/clip.mp4, videos.zip: b/clip.mp4, videos.zip: c/song.mp4"
+        )
+
+    def test_valid_file_plus_rejecting_zip_stores_nothing(self, post_zip_env, auth_headers):
+        response = _post_files(
+            [("valid.pdf", b"pdf"), ("videos.zip", _zip_bytes(("a/clip.mp4", b"v")))],
+            auth_headers,
+        )
+
+        self._assert_rejected(response, post_zip_env, "videos.zip: a/clip.mp4")
+
+    def test_valid_zip_is_accepted_and_entry_is_written(self, post_zip_env, auth_headers):
+        response = _post_files([("bundle.zip", _zip_bytes(("doc.pdf", b"pdf content")))], auth_headers)
+
+        assert response.status_code == 200
+        assert response.json() == {"message": "Indexing has started"}
+        post_zip_env.repo.write_file.assert_called_once()
+        assert post_zip_env.repo.write_file.call_args.kwargs["name"] == "doc.pdf"
+
+
+@pytest.fixture
+def put_zip_env():
+    """Real service and real ZIP parsing; the stored record, ability check, processor and storage are mocked."""
+    index = MagicMock()
+    index.uploaded_files = []
+    index.created_by.id = "test_user"
+    with (
+        patch('codemie.rest_api.routers.index.kb_files.FileDatasourceService.find_or_raise', return_value=index),
+        patch("codemie.use_cases.datasource.update_file_datasource_use_case.Ability"),
+        patch(_FILE_REPO_FACTORY) as repo_factory,
+        patch(
+            "codemie.use_cases.datasource.update_file_datasource_use_case.FileDatasourceUpdateProcessor"
+        ) as processor_cls,
+    ):
+        repo_factory.return_value.write_file.side_effect = _write_file_stub
+        processor_cls.return_value.started_message = "Indexing has started"
+        yield SimpleNamespace(index=index, repo=repo_factory.return_value, processor_cls=processor_cls)
+
+
+def _put_files(files, auth_headers):
+    return app_client.put(
+        _FILE_PUT_URL,
+        params={"name": _FILE_DS_NAME, "project_name": _FILE_DS_PROJECT},
+        files=[("files", (name, content, "application/octet-stream")) for name, content in files],
+        headers=auth_headers,
+    )
+
+
+class TestPutFileDatasourceZipWithUnsupportedEntries:
+    def test_mp4_entry_is_rejected_and_nothing_is_changed(self, put_zip_env, auth_headers):
+        response = _put_files([("videos.zip", _zip_bytes(("a/clip.mp4", b"v")))], auth_headers)
+
+        assert response.status_code == 422
+        error = response.json()["error"]
+        assert error["message"] == _ZIP_REJECTION_MESSAGE
+        assert isinstance(error["details"], str)
+        assert "videos.zip: a/clip.mp4" in error["details"]
+        put_zip_env.processor_cls.assert_not_called()
+        put_zip_env.index.update.assert_not_called()
+        put_zip_env.repo.write_file.assert_not_called()
+
+    def test_valid_zip_is_accepted_and_entry_is_written(self, put_zip_env, auth_headers):
+        response = _put_files([("bundle.zip", _zip_bytes(("doc.pdf", b"pdf content")))], auth_headers)
+
+        assert response.status_code == 200
+        assert response.json() == {"message": "Indexing has started"}
+        assert put_zip_env.repo.write_file.call_args.kwargs["name"] == "doc.pdf"
