@@ -384,7 +384,7 @@ async def test_hello_due_is_sent_by_the_owner_within_one_period(world):
 
 
 async def test_a_lease_taken_by_another_owner_stops_the_poll_task(world):
-    owner = world.owner("pod-a")
+    owner = world.owner("pod-a", dataclasses.replace(PARAMS, ttl_s=30.0))
     await owner.sup.start()
     await _until(lambda: owner.sup.polling() == {world.sid})
 
@@ -392,10 +392,10 @@ async def test_a_lease_taken_by_another_owner_stops_the_poll_task(world):
         db.exec(
             update(CodeMinionsOwnerLease)
             .where(CodeMinionsOwnerLease.session_id == world.sid)
-            .values(owner_id="someone-else")
+            .values(owner_id="someone-else", expires_at=utcnow() + timedelta(seconds=60))
         )
         db.commit()
-    await _until(lambda: owner.sup.polling() == set(), deadline=2 * PARAMS.renew_s + SLACK_S)
+    await _until(lambda: owner.sup.polling() == set(), deadline=DEADLINE_S)
     assert world.lease_owner(world.sid) == "someone-else"
 
 

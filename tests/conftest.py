@@ -53,7 +53,6 @@ from codemie.service.codeminions_chat.registration import register as _register_
 
 _register_codeminions_chat()
 
-
 _ENTERPRISE_TESTS_DIR = Path(__file__).parent / "enterprise"
 
 
@@ -109,6 +108,14 @@ def isolate_run_reporting_state():
         litellm_context.reset(token)
         tool_execution_sinks.restore(saved[0])
         sandbox_run_sinks.restore(saved[1])
+
+
+@pytest.fixture(autouse=True)
+def acs_default_seam():
+    from codemie_acs.testing import acs_seam
+
+    with acs_seam():
+        yield
 
 
 # Plugins the suite structurally depends on. `pytest.ini` declares an `env =`

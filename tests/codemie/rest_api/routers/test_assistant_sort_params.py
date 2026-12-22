@@ -20,6 +20,7 @@ from httpx import AsyncClient, ASGITransport
 
 from codemie.rest_api.main import app
 from codemie.rest_api.security.user import User
+from codemie_acs.testing import authenticate_as
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +28,7 @@ def override_auth():
     from codemie.rest_api.security.authentication import authenticate
 
     user = User(id="123", username="testuser", name="Test User")
-    app.dependency_overrides[authenticate] = lambda: user
+    app.dependency_overrides[authenticate] = authenticate_as(user)
     yield
     app.dependency_overrides = {}
 

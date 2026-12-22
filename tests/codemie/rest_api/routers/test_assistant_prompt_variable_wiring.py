@@ -30,6 +30,8 @@ from codemie.rest_api.models.assistant import Assistant, AssistantRequest, Promp
 from codemie.rest_api.routers.assistant.catalog import get_assistant_by_id
 from codemie.rest_api.routers.assistant.management import create_assistant, update_assistant
 from codemie.rest_api.security.user import User
+from codemie_acs.api import AcsMode, ObjectDecision
+from codemie_acs.vocabulary import Verb
 
 MASK = "********"
 STORED_CIPHERTEXT = "enc(s3cret)"
@@ -126,8 +128,6 @@ def detail_collaborators():
     """Patch the enrichment collaborators of the detail route; prompt variable masking stays real."""
     with ExitStack() as stack:
         for collaborator in (
-            patch(f"{CATALOG}.Ability", return_value=MagicMock(list=MagicMock(return_value=[]))),
-            patch(f"{CATALOG}.check_user_can_access_assistant"),
             patch(f"{CATALOG}._validate_remote_entities_and_raise"),
             patch(f"{CATALOG}.ToolsInfoService.get_tools_info", return_value=[]),
             patch(f"{CATALOG}.Assistant.get_by_ids", return_value=[]),
@@ -198,8 +198,10 @@ def test_update_encrypts_a_new_sensitive_value_once(request_reaching_the_reposit
 def test_detail_route_returns_the_mask_and_no_ciphertext(detail_collaborators):
     stored = _stored_assistant([_variable("api_key", STORED_CIPHERTEXT), _variable("region", "eu-west", False)])
 
-    with patch(f"{CATALOG}.get_assistant_by_id_or_raise", return_value=stored):
-        response = get_assistant_by_id(request=MagicMock(), assistant_id="assistant-123", user=_user())
+    access = ObjectDecision(
+        object=stored, found=True, verbs=frozenset({Verb.VIEW, Verb.USE}), allowed=True, mode=AcsMode.LEGACY
+    )
+    response = get_assistant_by_id(request=MagicMock(), assistant_id="assistant-123", access=access, user=_user())
 
     body = json.loads(response.body)
     returned = {variable["key"]: variable["default_value"] for variable in body["prompt_variables"]}

@@ -13,13 +13,21 @@
 # limitations under the License.
 
 import pytest
+from dataclasses import replace
 from datetime import datetime
 from datetime import timezone as tz
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy import and_
+
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
+from codemie.service.assistant.list_access import (
+    assistant_access_condition,
+    assistant_named_grant_condition,
+    default_list_access,
+)
 
 
 @pytest.fixture
@@ -587,24 +595,28 @@ class TestProjectWithMarketplaceQuery:
         return AssistantRepository()
 
     @pytest.mark.parametrize(
-        "is_external,expected_has_project_filter",
+        "is_external,keeps_limit,expected_has_project_filter",
         [
-            (False, False),  # Internal user: no project filter for global assistants
-            (True, True),  # External user: project filter applied for global assistants
+            (False, True, False),  # Internal user: no project filter for global assistants
+            (True, True, True),  # External user: project filter applied for global assistants
         ],
     )
     @patch('codemie.service.assistant.assistant_repository.config')
     def test_marketplace_condition_project_filtering(
-        self, mock_config, repository, is_external, expected_has_project_filter
+        self, mock_config, repository, is_external, keeps_limit, expected_has_project_filter
     ):
         """Verify that marketplace condition applies project filtering only for external users"""
         mock_config.EXTERNAL_USER_ALLOWED_PROJECTS = ["codemie"]
 
         user = MagicMock()
+        user.is_admin = False
         user.is_external_user = is_external
         user.project_names = ["APP1"]
+        user.admin_project_names = []
+        user.id = "user123"
+        access = replace(default_list_access(user), external_user_limit=keeps_limit)
 
-        condition = repository._get_marketplace_condition(user)
+        condition = repository._get_marketplace_condition(user, access)
         condition_str = str(condition).lower()
 
         # All users should have is_global check
@@ -623,44 +635,57 @@ class TestProjectWithMarketplaceQuery:
             (False, None, True),  # Regular user without project: user guard applies
         ],
     )
-    def test_non_global_base_condition_user_guard(self, repository, is_admin, project, has_user_guard):
-        """Verify non-global condition applies user guard (shared/admin/created_by) for non-admins"""
+    def test_default_access_carries_the_user_guard(self, repository, is_admin, project, has_user_guard):
+        """Verify the default access applies user guard (shared/admin/created_by) for non-admins"""
         user = MagicMock()
         user.is_admin = is_admin
+        user.is_external_user = False
         user.project_names = ["APP1"]
         user.admin_project_names = ["APP2"]
         user.id = "user123"
+        access = default_list_access(user)
 
-        condition = repository._get_non_global_base_condition(user, project=project)
-        condition_str = str(condition).lower()
+        scope_str = str(repository._project_with_marketplace_condition(user, {"project": project}, access)).lower()
+        access_str = str(access.filter).lower()
 
-        # All conditions should check is_global=False
-        assert "is_global" in condition_str
+        assert "is_global" in scope_str
+        assert "shared" not in scope_str
 
         # Check for user guard (shared AND applications OR applications_admin OR created_by)
         # User guard is present if we see visibility checks like "shared" or complex OR conditions
-        has_guard = "shared" in condition_str and " or " in condition_str
+        has_guard = "shared" in access_str and " or " in access_str
         assert has_guard == has_user_guard
 
     @pytest.mark.parametrize(
         "is_admin",
         [False, True],
     )
-    def test_non_global_with_project_includes_project_filter(self, repository, is_admin):
-        """Verify that when project is specified, it's included in the condition for non-admin users"""
+    @pytest.mark.parametrize(
+        "project,expected_term",
+        [
+            ("TARGET_PROJECT", "assistants.project = 'TARGET_PROJECT'"),
+            (["TARGET_PROJECT", "SECOND_PROJECT"], "assistants.project IN ('TARGET_PROJECT', 'SECOND_PROJECT')"),
+        ],
+    )
+    def test_non_global_with_project_includes_project_filter(self, repository, is_admin, project, expected_term):
+        """Verify that the project, a string or a list, is in the non-global part of the scope for every user"""
+        from sqlalchemy.dialects import postgresql
+
         user = MagicMock()
         user.is_admin = is_admin
+        user.is_external_user = False
         user.project_names = ["APP1"]
         user.admin_project_names = ["APP2"]
         user.id = "user123"
 
-        condition = repository._get_non_global_base_condition(user, project="TARGET_PROJECT")
-        condition_str = str(condition).lower()
+        condition = repository._project_with_marketplace_condition(
+            user, {"project": project}, default_list_access(user)
+        )
+        condition_str = str(condition.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
 
-        # For admins: no project filter (they see all non-global)
-        # For regular users: should check project filter
-        if not is_admin:
-            assert "project" in condition_str or "target_project" in condition_str
+        non_global_part = condition_str.split(" OR ", 1)[0]
+        assert "is_global = false" in non_global_part
+        assert expected_term in non_global_part
 
     @patch("codemie.service.assistant.assistant_repository.Session")
     def test_project_with_marketplace_combines_global_and_non_global(self, mock_session_class, repository, mock_user):
@@ -735,12 +760,28 @@ class TestProjectWithMarketplaceQuery:
         assert len(result["data"]) == 1
         assert result["data"][0].is_global is True
 
+    @patch("codemie.service.assistant.assistant_repository.Session")
+    def test_project_with_marketplace_without_filters_queries_as_with_empty_filters(
+        self, mock_session_class, repository, mock_user
+    ):
+        mock_session = MagicMock()
+        mock_session_class.return_value.__enter__.return_value = mock_session
+        mock_session.exec.return_value.all.return_value = []
+        mock_session.exec.return_value.one.return_value = 0
+
+        repository.query(user=mock_user, scope=AssistantScope.PROJECT_WITH_MARKETPLACE)
+        without_filters = [str(call.args[0]) for call in mock_session.exec.call_args_list]
+        mock_session.exec.reset_mock()
+        repository.query(user=mock_user, scope=AssistantScope.PROJECT_WITH_MARKETPLACE, filters={})
+
+        assert [str(call.args[0]) for call in mock_session.exec.call_args_list] == without_filters
+
     def test_build_query_handles_search_filter_for_both_types(self, repository, mock_user):
         """Search filter should be applied to both global and non-global assistants"""
         filters = {"project": "DEMO", "search": "test"}
 
-        query = repository._build_project_with_marketplace_query(mock_user, filters)
-        whereclause_str = str(query.whereclause).lower()
+        condition = repository._project_with_marketplace_condition(mock_user, filters, default_list_access(mock_user))
+        whereclause_str = str(condition).lower()
 
         # Query should have OR condition combining both types
         assert " or " in whereclause_str
@@ -750,14 +791,14 @@ class TestProjectWithMarketplaceQuery:
     def test_build_query_search_filter_matches_description_field(self, repository, mock_user):
         """EPMCDME-13980: search filter must match against description, not only name.
 
-        Bug: _build_project_with_marketplace_query used AssistantNameFilter, which searches
+        Bug: the project_with_marketplace condition used AssistantNameFilter, which searches
         only the name column. Description-matching assistants were entirely excluded from
         the PROJECT_WITH_MARKETPLACE scope search results.
         """
         filters = {"project": "DEMO", "search": "test"}
 
-        query = repository._build_project_with_marketplace_query(mock_user, filters)
-        whereclause_str = str(query.whereclause).lower()
+        condition = repository._project_with_marketplace_condition(mock_user, filters, default_list_access(mock_user))
+        whereclause_str = str(condition).lower()
 
         # Description field must appear in the WHERE clause (as a LIKE search)
         assert "description" in whereclause_str, f"description column must be searched, got: {whereclause_str}"
@@ -807,7 +848,7 @@ def test_query_project_with_marketplace_sorts_by_clone_count_after_unique_users_
 
 
 def test_filter_includes_per_user_grant_path():
-    """Non-global base condition for regular user includes a permissions subquery."""
+    """The access condition for a regular user includes a permissions subquery."""
     user = MagicMock()
     user.is_admin = False
     user.is_external_user = False
@@ -815,18 +856,15 @@ def test_filter_includes_per_user_grant_path():
     user.admin_project_names = []
     user.id = "user-99"
 
-    repo = AssistantRepository()
-    condition = repo._get_non_global_base_condition(user)
+    condition = assistant_access_condition(user)
     sql_str = str(condition).lower()
 
     assert "permissions" in sql_str
     assert "resource_type" in sql_str
 
 
-def test_filter_for_regular_user_visibility_includes_per_user_grant():
-    """_filter_for_regular_user_visibility non-global branch includes a permissions subquery."""
-    from sqlmodel import select
-
+def test_default_access_path_term_is_the_per_user_grant():
+    """The default access's path term is the named-grant permissions subquery."""
     user = MagicMock()
     user.is_admin = False
     user.is_external_user = False
@@ -834,25 +872,22 @@ def test_filter_for_regular_user_visibility_includes_per_user_grant():
     user.admin_project_names = []
     user.id = "user-99"
 
-    repo = AssistantRepository()
-    query = select(Assistant)
-    result_query = repo._filter_for_regular_user_visibility(query, user, include_global=False)
-    sql_str = str(result_query.whereclause).lower()
+    access = default_list_access(user)
+    sql_str = str(access.path_term).lower()
 
     assert "permissions" in sql_str
     assert "resource_type" in sql_str
+    assert str(access.path_term) == str(assistant_named_grant_condition(user))
+    assert str(access.filter) == str(assistant_access_condition(user))
 
 
 def test_external_user_predicates_skip_named_grants(mock_external_user):
     """External users get no named-grant subquery in either list/count predicate (a8)."""
-    from sqlmodel import select
-
-    repo = AssistantRepository()
-    condition = repo._get_non_global_base_condition(mock_external_user)
-    assert "permissions" not in str(condition).lower()
-    for include_global in (False, True):
-        query = repo._filter_for_regular_user_visibility(select(Assistant), mock_external_user, include_global)
-        assert "permissions" not in str(query.whereclause).lower()
+    assert "permissions" not in str(assistant_access_condition(mock_external_user)).lower()
+    assert "permissions" not in str(assistant_named_grant_condition(mock_external_user)).lower()
+    access = default_list_access(mock_external_user)
+    assert "permissions" not in str(access.filter).lower()
+    assert "permissions" not in str(access.path_term).lower()
 
 
 @patch("codemie.service.assistant.assistant_share_service.Session")
@@ -882,7 +917,7 @@ def test_query_preloads_grants_in_one_permission_query(mock_session_class, share
         )
         page.append(asst)
 
-    def _exec(stmt):
+    def _exec(stmt, **kwargs):
         result = MagicMock()
         result.one.return_value = 3
         result.all.return_value = page
@@ -933,11 +968,20 @@ class TestPersonalProjectShowsNamedGrants:
         return str(clause).lower().count("from permissions")
 
     @staticmethod
+    def _personal_part(user, filters):
+        return AssistantRepository()._personal_project_grant_condition(user, filters, default_list_access(user))
+
+    @staticmethod
+    def _marketplace_clause(user, filters):
+        access = default_list_access(user)
+        return and_(AssistantRepository()._project_with_marketplace_condition(user, filters, access), access.filter)
+
+    @staticmethod
     def _visible_query_sql(mock_session_class, user, filters) -> str:
         statements = []
         mock_session = MagicMock()
 
-        def _exec(stmt):
+        def _exec(stmt, **kwargs):
             statements.append(stmt)
             result = MagicMock()
             result.one.return_value = 0
@@ -951,24 +995,22 @@ class TestPersonalProjectShowsNamedGrants:
 
     @pytest.mark.parametrize("project", [EMAIL, [EMAIL, "DEMO_PROJECT"]])
     def test_project_with_marketplace_adds_grant_branch_for_personal_project(self, user, project):
-        repo = AssistantRepository()
-        personal = repo._build_project_with_marketplace_query(user, {"project": project})
-        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+        personal = self._marketplace_clause(user, {"project": project})
+        other = self._marketplace_clause(user, {"project": "DEMO_PROJECT"})
 
-        assert self._grant_subqueries(personal.whereclause) == self._grant_subqueries(other.whereclause) + 1
+        assert self._grant_subqueries(personal) == self._grant_subqueries(other) + 1
 
     def test_project_with_marketplace_grant_branch_keeps_other_filters(self, user):
-        repo = AssistantRepository()
         filters = {"created_by": "Owner Name"}
-        personal = repo._build_project_with_marketplace_query(user, {**filters, "project": self.EMAIL})
-        other = repo._build_project_with_marketplace_query(user, {**filters, "project": "DEMO_PROJECT"})
+        personal = self._marketplace_clause(user, {**filters, "project": self.EMAIL})
+        other = self._marketplace_clause(user, {**filters, "project": "DEMO_PROJECT"})
 
         # The personal-grant branch applies the created_by filter too, but not the project filter
         def created_by_filters(query):
-            return str(query.whereclause).count("(assistants.created_by ->>")
+            return str(query).count("(assistants.created_by ->>")
 
         def project_terms(query):
-            return str(query.whereclause).count("assistants.project = ")
+            return str(query).count("assistants.project = ")
 
         assert created_by_filters(personal) == created_by_filters(other) + 1
         assert project_terms(personal) == project_terms(other)
@@ -983,25 +1025,23 @@ class TestPersonalProjectShowsNamedGrants:
     @patch("codemie.service.assistant.assistant_repository.Session")
     def test_external_user_gets_no_grant_branch(self, mock_session_class, user):
         user.is_external_user = True
-        repo = AssistantRepository()
 
-        assert self._grant_subqueries(repo._build_project_with_marketplace_query(user, {"project": self.EMAIL})) == 0
+        assert self._grant_subqueries(self._marketplace_clause(user, {"project": self.EMAIL})) == 0
         assert self._grant_subqueries(self._visible_query_sql(mock_session_class, user, {"project": self.EMAIL})) == 0
 
     def test_no_grant_branch_without_email(self, user):
         user.email = ""
-        assert AssistantRepository()._personal_project_grant_condition(user, {"project": ""}) is None
+        assert self._personal_part(user, {"project": ""}) is None
 
     MIXED_CASE_EMAIL = "Recipient@Example.com"
 
     @pytest.mark.parametrize("project", [EMAIL, EMAIL.upper(), [EMAIL, "DEMO_PROJECT"]])
     def test_mixed_case_email_adds_grant_branch_in_marketplace_variant(self, user, project):
         user.email = self.MIXED_CASE_EMAIL
-        repo = AssistantRepository()
-        personal = repo._build_project_with_marketplace_query(user, {"project": project})
-        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+        personal = self._marketplace_clause(user, {"project": project})
+        other = self._marketplace_clause(user, {"project": "DEMO_PROJECT"})
 
-        assert self._grant_subqueries(personal.whereclause) == self._grant_subqueries(other.whereclause) + 1
+        assert self._grant_subqueries(personal) == self._grant_subqueries(other) + 1
 
     @pytest.mark.parametrize("project", [EMAIL, EMAIL.upper(), [EMAIL, "DEMO_PROJECT"]])
     @patch("codemie.service.assistant.assistant_repository.Session")
@@ -1015,12 +1055,11 @@ class TestPersonalProjectShowsNamedGrants:
     @patch("codemie.service.assistant.assistant_repository.Session")
     def test_personal_project_assistants_still_listed_with_mixed_case(self, mock_session_class, user):
         user.email = self.MIXED_CASE_EMAIL
-        repo = AssistantRepository()
-        personal = repo._build_project_with_marketplace_query(user, {"project": self.EMAIL})
-        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
+        personal = self._marketplace_clause(user, {"project": self.EMAIL})
+        other = self._marketplace_clause(user, {"project": "DEMO_PROJECT"})
 
         def project_terms(query):
-            return str(query.whereclause).count("assistants.project = ")
+            return str(query).count("assistants.project = ")
 
         assert project_terms(personal) >= project_terms(other)
         visible = self._visible_query_sql(mock_session_class, user, {"project": self.EMAIL})
@@ -1038,27 +1077,24 @@ class TestPersonalProjectShowsNamedGrants:
     @patch("codemie.service.assistant.assistant_repository.Session")
     def test_other_users_personal_project_adds_no_grant_in_any_casing(self, mock_session_class, user, project):
         user.email = self.MIXED_CASE_EMAIL
-        repo = AssistantRepository()
-        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
-        marketplace = repo._build_project_with_marketplace_query(user, {"project": project})
+        other = self._marketplace_clause(user, {"project": "DEMO_PROJECT"})
+        marketplace = self._marketplace_clause(user, {"project": project})
         visible_other = self._visible_query_sql(mock_session_class, user, {"project": "DEMO_PROJECT"})
         visible = self._visible_query_sql(mock_session_class, user, {"project": project})
 
-        assert self._grant_subqueries(marketplace.whereclause) == self._grant_subqueries(other.whereclause)
+        assert self._grant_subqueries(marketplace) == self._grant_subqueries(other)
         assert self._grant_subqueries(visible) == self._grant_subqueries(visible_other)
 
     @pytest.mark.parametrize("project", [5, {"a": 1}, [5], [5, {"a": 1}], ["DEMO_PROJECT", 7], None, 0, ""])
     def test_non_text_project_filter_adds_no_grant_and_raises_nothing(self, user, project):
-        assert AssistantRepository()._personal_project_grant_condition(user, {"project": project}) is None
+        assert self._personal_part(user, {"project": project}) is None
 
     @pytest.mark.parametrize("filters", [{}, None])
     def test_missing_project_key_adds_no_grant(self, user, filters):
-        assert AssistantRepository()._personal_project_grant_condition(user, filters) is None
+        assert self._personal_part(user, filters) is None
 
     def test_mixed_list_matching_str_still_grants(self, user):
-        condition = AssistantRepository()._personal_project_grant_condition(
-            user, {"project": ["RECIPIENT@example.com", 5, {"a": 1}]}
-        )
+        condition = self._personal_part(user, {"project": ["RECIPIENT@example.com", 5, {"a": 1}]})
 
         assert condition is not None
         assert self._grant_subqueries(condition) == 1
@@ -1066,18 +1102,17 @@ class TestPersonalProjectShowsNamedGrants:
     @pytest.mark.parametrize("project", [5, [5]])
     @patch("codemie.service.assistant.assistant_repository.Session")
     def test_non_text_filter_does_not_break_list_variants(self, mock_session_class, user, project):
-        repo = AssistantRepository()
-        other = repo._build_project_with_marketplace_query(user, {"project": "DEMO_PROJECT"})
-        marketplace = repo._build_project_with_marketplace_query(user, {"project": project})
+        other = self._marketplace_clause(user, {"project": "DEMO_PROJECT"})
+        marketplace = self._marketplace_clause(user, {"project": project})
         visible_other = self._visible_query_sql(mock_session_class, user, {"project": "DEMO_PROJECT"})
         visible = self._visible_query_sql(mock_session_class, user, {"project": project})
 
-        assert self._grant_subqueries(marketplace.whereclause) == self._grant_subqueries(other.whereclause)
+        assert self._grant_subqueries(marketplace) == self._grant_subqueries(other)
         assert self._grant_subqueries(visible) == self._grant_subqueries(visible_other)
 
 
 def test_admin_path_unchanged():
-    """Admin _get_non_global_base_condition stays simple (no permissions subquery needed)."""
+    """Admin access stays simple (no permissions subquery needed) around a plain is_global = false scope."""
     user = MagicMock()
     user.is_admin = True
     user.project_names = []
@@ -1085,12 +1120,13 @@ def test_admin_path_unchanged():
     user.id = "admin-1"
 
     repo = AssistantRepository()
-    condition = repo._get_non_global_base_condition(user)
-    sql_str = str(condition).lower()
+    access = default_list_access(user)
+    scope_str = str(repo._scope_condition(user, AssistantScope.VISIBLE_TO_USER, access)).lower()
 
     # Admin path: just a simple is_global = false check
-    assert "is_global" in sql_str
-    assert "permissions" not in sql_str
+    assert scope_str == "assistants.is_global = false"
+    assert str(access.filter) == "true"
+    assert str(assistant_access_condition(user)) == "true"
 
 
 class TestUpdatePrunesMsTeamsOnProjectMove:

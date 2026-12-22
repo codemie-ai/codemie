@@ -24,7 +24,6 @@ from collections.abc import Mapping
 import pytest
 import pytest_asyncio
 from alembic import command
-from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Connection, Engine, make_url
 from sqlalchemy.exc import DBAPIError
@@ -38,7 +37,7 @@ STALE_AFTER_SECONDS = 6 * 3600
 CONNECT_RETRY_SECONDS = 5
 MINIMUM_SERVER_VERSION_NUM = 170000
 CI_VALUES = {"1", "true", "yes"}
-STALE_DATABASE_PATTERN = re.compile(r"acs_t_(\d+)_[0-9a-f]+_(?:tpl|\d+)")
+STALE_DATABASE_PATTERN = re.compile(r"acs_t_(\d+)_[0-9a-f]+_(?:tpl|src|\d+)")
 ASYNCPG_SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
 ASYNCPG_UNSUPPORTED_OPTIONS = frozenset({"requiressl", "gssencmode", "channel_binding", "krbsrvname", "gsslib"})
 
@@ -50,6 +49,11 @@ if ACS_TEST_PG_URL:
 
 from codemie.clients.postgres import PostgresClient
 from codemie.configs import config
+from codemie_acs.bootstrap import install
+from tests.codemie_acs.capture import log_records
+from tests.codemie_acs.migration_steps import alembic_config
+
+install()
 
 _state = {"skipped": 0}
 _clone_counter = itertools.count(1)
@@ -95,12 +99,6 @@ def _dispose_engines_synchronously() -> None:
     PostgresClient.cleanup_engine()
     PostgresClient.cleanup_async_engine()
     PostgresClient.cleanup_ledger_async_engine()
-
-
-def _alembic_config() -> Config:
-    cfg = Config(config.ALEMBIC_INI_PATH)
-    cfg.set_main_option("script_location", str(config.ALEMBIC_MIGRATIONS_DIR))
-    return cfg
 
 
 def _fail_or_skip(reason: str) -> None:
@@ -158,7 +156,7 @@ def acs_template_database():
         try:
             config.PG_URL = _database_url(TEMPLATE_NAME).render_as_string(False)
             _reset_engine_caches()
-            command.upgrade(_alembic_config(), "head")
+            command.upgrade(alembic_config(), "head")
             _dispose_engines_synchronously()
             yield admin
         finally:
@@ -201,6 +199,28 @@ def async_database_url(monkeypatch):
         return _async_database_url(database)
 
     return build
+
+
+@pytest.fixture
+def captured_logs():
+    with log_records() as records:
+        yield records
+
+
+@pytest.fixture
+def contexts(monkeypatch):
+    from codemie_acs import api
+
+    captured = []
+    make_context = api.make_context
+
+    def spy(*args, **kwargs):
+        context = make_context(*args, **kwargs)
+        captured.append(context)
+        return context
+
+    monkeypatch.setattr(api, "make_context", spy)
+    return captured
 
 
 @pytest.fixture

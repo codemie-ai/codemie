@@ -125,18 +125,26 @@ def raise_not_found(resource_id: str, resource_type: str) -> NoReturn:
     )
 
 
+def raise_assistant_not_found(assistant_id: str) -> NoReturn:
+    raise ExtendedHTTPException(
+        code=status.HTTP_404_NOT_FOUND,
+        message="Assistant not found",
+        details=f"No assistant found with the id '{assistant_id}'.",
+        help="Please check the assistant id and ensure it is correct. ",
+    )
+
+
+def raise_assistant_view_denied() -> NoReturn:
+    raise_access_denied("view")
+
+
 def get_assistant_by_id_or_raise(assistant_id: str) -> Assistant:
     """
     Retrieves an assistant by ID or raises a standardized exception if not found
     """
     assistant = Assistant.find_by_id(assistant_id)
     if not assistant:
-        raise ExtendedHTTPException(
-            code=status.HTTP_404_NOT_FOUND,
-            message="Assistant not found",
-            details=f"No assistant found with the id '{assistant_id}'.",
-            help="Please check the assistant id and ensure it is correct. ",
-        )
+        raise_assistant_not_found(assistant_id)
     return assistant
 
 

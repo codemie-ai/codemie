@@ -1324,6 +1324,9 @@ class Config(BaseSettings):
     INACTIVE_COST_CENTER_BUDGET_STOP_SCHEDULE: str = _CRON_DAILY_MIDNIGHT  # Cron schedule (UTC) — daily midnight
     ACTIVE_PROJECT_BUDGET_RESTORE_SCHEDULE: str = "0 1 * * *"  # Cron schedule (UTC) — daily 1 AM
 
+    # Access Control System
+    ACS_REGISTRY_WAIT_SECONDS: int = Field(default=600, ge=1)
+
     # Stale Datasource Detection Configuration
     STALE_DATASOURCE_ENABLED: bool = False  # Enables nightly stale datasource detection job
     STALE_DATASOURCE_SCHEDULE: str = "0 3 * * *"  # Cron schedule (UTC) — 3 AM daily

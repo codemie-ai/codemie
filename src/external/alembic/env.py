@@ -22,6 +22,7 @@ from codemie.configs import config as codemie_config
 from codemie.rest_api.models.base import PydanticListType, PydanticType
 from sqlmodel import SQLModel
 from codemie.clients.postgres import PostgresClient
+from codemie_acs.bootstrap import is_acs_name
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -141,6 +142,10 @@ from codemie.rest_api.models.codeminions import (  # noqa: F401
 
 target_metadata = SQLModel.metadata
 
+alembic_postgresql_enum.set_configuration(
+    alembic_postgresql_enum.Config(include_name=lambda name: not is_acs_name(name))
+)
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
@@ -149,6 +154,8 @@ target_metadata = SQLModel.metadata
 
 def include_object(object, name, type_, reflected, compare_to):
     if type_ == "table" and name == "table_migration_status":
+        return False
+    if name is not None and is_acs_name(name):
         return False
     # Columns left in place and unmapped once the pause moved to its own tables (EPMCDME-16463).
     if type_ == "column" and reflected and object.table.name == "conversations":

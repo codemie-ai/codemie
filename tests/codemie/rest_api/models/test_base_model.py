@@ -218,3 +218,11 @@ def test_table_flag_is_restored_when_validation_fails():
         FlagModel(count="not a number")
 
     assert FlagModel.model_config["table"] is True
+
+
+def test_base_lookup_select_selects_by_the_named_column():
+    statement = TestSQLModel.lookup_select("test", id_column="name")
+
+    compiled = statement.compile()
+    assert "test_sql_model.name = :name_1" in str(compiled)
+    assert list(compiled.params.values()) == ["test"]

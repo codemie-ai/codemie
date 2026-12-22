@@ -30,6 +30,7 @@ from codemie.rest_api.models.permission import Permission, PrincipalType, Resour
 from codemie.rest_api.models.user_management import UserDB
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
+from codemie.service.assistant.list_access import default_list_access
 
 SHARED_ID = "000000000000000000000000000000c1"
 UNRELATED_ID = "000000000000000000000000000000c2"
@@ -121,8 +122,10 @@ def recipient(monkeypatch):
 
 
 def _marketplace_ids(session, user, project):
-    query = AssistantRepository()._build_project_with_marketplace_query(user, {"project": project})
-    return {str(row) for row in session.execute(sa.select(Assistant.id).where(query.whereclause)).scalars()}
+    access = default_list_access(user)
+    condition = AssistantRepository()._project_with_marketplace_condition(user, {"project": project}, access)
+    query = sa.select(Assistant.id).where(condition, access.filter)
+    return {str(row) for row in session.execute(query).scalars()}
 
 
 PERSONAL_VARIANTS = [
@@ -146,8 +149,9 @@ def test_marketplace_scope_hides_the_named_share_under_other_projects(session, r
 
 def _visible_ids(session, user, project):
     repo = AssistantRepository()
-    query = repo._apply_scope_filters(sa.select(Assistant.id), user, AssistantScope.VISIBLE_TO_USER)
-    query = repo._apply_custom_filters(query, user, AssistantScope.VISIBLE_TO_USER, {"project": project})
+    access = default_list_access(user)
+    query = repo._apply_scope_and_access(sa.select(Assistant.id), user, AssistantScope.VISIBLE_TO_USER, access)
+    query = repo._apply_custom_filters(query, user, AssistantScope.VISIBLE_TO_USER, {"project": project}, access)
     return {str(row) for row in session.execute(query).scalars()}
 
 

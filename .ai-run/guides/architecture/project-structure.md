@@ -19,7 +19,8 @@ Evidence: Poetry includes the three packages from `src` at `pyproject.toml:16`.
 
 - `codemie` imports only `codemie_acs/api.py` and `codemie_acs/bootstrap.py`. Tests may also import `codemie_acs/testing.py`.
 - Only `codemie_acs/legacy` imports feature modules of `codemie` (for example `Ability`, and the models and repositories of assistants, integrations and conversations).
-- Other `codemie_acs` modules import only the configuration, `clients/postgres.py`, the exceptions, the `User` model and the logger.
+- Other `codemie_acs` modules import only the configuration, `clients/postgres.py`, the exceptions, the `User` model, the logger and `service/monitoring/base_monitoring_service.py` (alarms).
+- `codemie_acs/rest_api` and `codemie_acs/testing.py` may also import `rest_api/security/authentication.py` (`authenticate`, `finish_authentication`).
 - `codemie_acs/legacy` does not import `codemie_acs/models.py`.
 
 ## Where New Code Belongs

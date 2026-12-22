@@ -177,6 +177,12 @@ def without_mcp_rows(parent_cls: type) -> Any:
     return lazyload(getattr(parent_cls, ROWS_ATTR))
 
 
+def load_mcp_rows(instance: Any) -> None:
+    """Load the rows a `without_mcp_rows` load left unloaded."""
+    _attachment(instance)
+    getattr(instance, ROWS_ATTR)
+
+
 def _changed_rows(session: Session) -> dict[type, list[tuple[Any, Any]]]:
     """New and changed rows of every attached row class, each paired with its parent if known."""
     row_classes = {a.row_cls for a in _ATTACHMENTS.values() if a.on_flush is not None}

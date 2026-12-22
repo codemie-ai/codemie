@@ -13,11 +13,13 @@
 # limitations under the License.
 
 import math
+from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import false
+from sqlalchemy import ColumnElement, false, true
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import Select
 from sqlmodel import select, or_, and_, Session, func, case
 
@@ -28,8 +30,15 @@ from codemie.rest_api.models.assistant import Assistant, AssistantListResponse, 
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.security.user import User, same_project_name
+from codemie.service.assistant.list_access import (
+    ListAccessShape,
+    assistant_created_by_condition,
+    default_list_access,
+)
 from codemie.service.filter.filter_services import AssistantFilter
 from codemie.service.mcp.link_predicate import count_assets_using_config
+
+PAGE_POSITION = "page_position"
 
 
 class AssistantScope(str, Enum):
@@ -145,7 +154,7 @@ class AssistantRepository:
             )
         return query.order_by(Assistant.update_date.desc().nullslast(), Assistant.id.asc())
 
-    def query(
+    def query(  # noqa: PLR0913 - keyword options of one list call with no natural parameter object
         self,
         user: User,
         scope: AssistantScope = AssistantScope.VISIBLE_TO_USER,
@@ -157,6 +166,7 @@ class AssistantRepository:
         sort_by: Optional[AssistantSortBy] = None,
         sort_order: SortOrder = SortOrder.DESC,
         group_by_is_global: bool = True,
+        access: ListAccessShape | None = None,
     ) -> Dict[str, Any]:
         """
         Query assistants based on specified criteria.
@@ -168,27 +178,17 @@ class AssistantRepository:
             page: Page number for pagination
             per_page: Number of items per page
             minimal_response: Whether to return minimal response data
-            apply_scope: Whether to apply scope filter, default is True
+            apply_scope: Whether to apply the scope and the access, default is True.
+                project_with_marketplace always applies both
+            access: The access to compose with the scope; the repository builds today's rule when absent
 
         Returns:
             Dictionary containing assistants data and pagination metadata
         """
+        if access is None:
+            access = default_list_access(user)
         with Session(Assistant.get_engine()) as session:
-            if scope == AssistantScope.PROJECT_WITH_MARKETPLACE:
-                # Special handling for project + marketplace scope
-                # Note: filters are already applied inside _build_project_with_marketplace_query
-                # because it needs to apply different filters to non-global vs global assistants
-                query = self._build_project_with_marketplace_query(user, filters)
-            else:
-                query = select(Assistant)
-
-                # Apply scope-based filters
-                if apply_scope:
-                    query = self._apply_scope_filters(query, user, scope)
-
-                # Apply custom filters if any
-                if filters:
-                    query = self._apply_custom_filters(query, user, scope, filters)
+            query = self._scoped_query(user, scope, filters, apply_scope, access)
 
             # EPMCDME-13980: The multi-field wildcard search filter injects an ORDER BY
             # priority_case (title matches before description matches). Explicit metric
@@ -203,11 +203,16 @@ class AssistantRepository:
             query = self._apply_sort_to_query(query, scope, sort_by, sort_order, group_by_is_global)
 
             # Apply pagination
-            total = session.exec(select(func.count()).select_from(query.subquery())).one()
-            query = query.offset(page * per_page).limit(per_page)
+            total = session.exec(select(func.count()).select_from(query.subquery()), params=access.params).one()
 
             # Execute query
-            assistants = session.exec(query).all()
+            row_verbs = None
+            if access.verbs is None:
+                assistants = session.exec(query.offset(page * per_page).limit(per_page), params=access.params).all()
+            else:
+                rows = session.exec(self._page_with_verbs(query, page, per_page, access), params=access.params).all()
+                assistants = [row[0] for row in rows]
+                row_verbs = [row[1] for row in rows]
 
             # One Ability for the page: it reads the user's named grants once, not once per row
             ability = Ability(user)
@@ -225,7 +230,37 @@ class AssistantRepository:
         if response_wrapper != Assistant:
             assistants = [response_wrapper(**entry.model_dump()) for entry in assistants]
 
+        if row_verbs is not None:
+            for item, verbs in zip(assistants, row_verbs, strict=True):
+                setattr(item, access.row_attribute, verbs)
+
         return {"data": assistants, "pagination": meta}
+
+    def _scoped_query(
+        self,
+        user: User,
+        scope: AssistantScope,
+        filters: dict[str, Any] | None,
+        apply_scope: bool,
+        access: ListAccessShape,
+    ) -> Select:
+        if scope == AssistantScope.PROJECT_WITH_MARKETPLACE:
+            return select(Assistant).where(
+                self._project_with_marketplace_condition(user, filters, access), access.filter
+            )
+        query = select(Assistant)
+        if apply_scope:
+            query = self._apply_scope_and_access(query, user, scope, access)
+        if filters:
+            query = self._apply_custom_filters(query, user, scope, filters, access)
+        return query
+
+    @staticmethod
+    def _page_with_verbs(query: Select[tuple[Assistant]], page: int, per_page: int, access: ListAccessShape) -> Select:
+        """Select one page of assistants with the verbs of each row."""
+        position = func.row_number().over(order_by=query._order_by_clauses).label(PAGE_POSITION)
+        inner = query.add_columns(position).offset(page * per_page).limit(per_page).subquery(access.page_alias)
+        return select(aliased(Assistant, inner), access.verbs).order_by(inner.c[PAGE_POSITION])
 
     @staticmethod
     def update(assistant: Assistant, assistant_request: AssistantRequest, user: User) -> Optional[Assistant]:
@@ -421,7 +456,11 @@ class AssistantRepository:
             )
             session.commit()
 
-    def get_users(self, user: User, scope: AssistantScope = AssistantScope.VISIBLE_TO_USER) -> list[CreatedByUser]:
+    def get_users(
+        self,
+        user: User,
+        scope: AssistantScope = AssistantScope.VISIBLE_TO_USER,
+    ) -> list[CreatedByUser]:
         """
         Get list of users who created assistants
 
@@ -436,12 +475,15 @@ class AssistantRepository:
         with Session(Assistant.get_engine()) as session:
             # Use select expression with distinct to get unique created_by values
             query = select(Assistant.created_by).distinct()
+            params: Mapping[str, Any] = {}
 
-            # Apply scope-based filters
-            query = self._apply_scope_filters(query, user, scope)
+            if scope != AssistantScope.PROJECT_WITH_MARKETPLACE:
+                access = default_list_access(user)
+                query = self._apply_scope_and_access(query, user, scope, access)
+                params = access.params
 
             # Execute the query and get results
-            result = session.exec(query).all()
+            result = session.exec(query, params=params).all()
 
             # Filter out None values and users with empty names
             return [user for user in result if user and user.name]
@@ -462,29 +504,27 @@ class AssistantRepository:
         # Sort by update_date in descending order
         return sorted(all_assistants, key=lambda x: x.update_date if x.update_date else datetime.min, reverse=True)
 
-    def _apply_scope_filters(self, query, user: User, scope: AssistantScope):
+    def _scope_condition(
+        self, user: User, scope: AssistantScope, access: ListAccessShape
+    ) -> ColumnElement[bool] | None:
         """
-        Apply filters based on scope and user permissions.
+        The condition a scope adds by itself, with no access rule in it.
 
         Args:
-            query: The base query to modify
             user: The user making the request
             scope: The scope of assistants to retrieve
+            access: The access the scope is composed with
 
         Returns:
-            Modified query with scope filters applied
+            SQL condition of the scope, or None when the scope adds nothing
         """
-        scope_filter_map = {
-            AssistantScope.VISIBLE_TO_USER: self._apply_visible_to_user_filter,
-            AssistantScope.ALL: self._apply_all_available_filter,
-            AssistantScope.CREATED_BY_USER: self._apply_created_by_user_filter,
-            AssistantScope.MARKETPLACE: self._apply_marketplace_filter,
-        }
-
-        filter_func = scope_filter_map.get(scope)
-        if filter_func:
-            return filter_func(query, user)
-        return query
+        if scope == AssistantScope.VISIBLE_TO_USER:
+            return Assistant.is_global == false()
+        if scope == AssistantScope.CREATED_BY_USER:
+            return self._created_by_user_condition(user)
+        if scope == AssistantScope.MARKETPLACE:
+            return self._get_marketplace_condition(user, access)
+        return None
 
     def count_linked_by_mcp_config(self, session: Session, config_ids: list[str]) -> dict[str, int]:
         """
@@ -499,116 +539,56 @@ class AssistantRepository:
         """
         return count_assets_using_config(session, AssistantMcpServer, AssistantMcpServer.assistant_id, config_ids)
 
-    def _apply_visible_to_user_filter(self, query, user: User):
+    def _apply_scope_and_access(
+        self, query: Select, user: User, scope: AssistantScope, access: ListAccessShape
+    ) -> Select:
         """
-        Apply filters for assistants visible to a user.
+        Apply the scope's own condition AND the access filter, once.
 
         Args:
             query: The base query to modify
             user: The user making the request
+            scope: The scope of assistants to retrieve
+            access: The access to compose with the scope
 
         Returns:
-            Modified query with visibility filters applied
+            Modified query with the scope and the access applied
         """
-        if user.is_admin:
-            # Admins see every private assistant here, pending included --
-            # no pending-specific carve-out for them.
-            return query.where(Assistant.is_global == False)  # noqa
-        else:
-            # For regular users: show assistants they can access
-            return self._filter_for_regular_user_visibility(query, user)
+        scope_condition = self._scope_condition(user, scope, access)
+        if scope_condition is None:
+            return query.where(access.filter)
+        return query.where(scope_condition, access.filter)
 
-    def _apply_all_available_filter(self, query, user: User):
+    def _get_marketplace_condition(self, user: User, access: ListAccessShape) -> ColumnElement[bool]:
         """
-        Apply filters for all available assistants.
+        Get the marketplace scope condition (reusable helper).
 
-        For external users: Show marketplace assistants from allowed projects + user's own applications
-        For internal users (admins): Show all assistants
-        For internal users (regular): Show assistants they have access to including all marketplace
-
-        Args:
-            query: The base query to modify
-            user: The user making the request
-
-        Returns:
-            Modified query with filters applied
-        """
-        if user.is_admin:
-            return query
-        else:
-            # For regular users: show assistants they can access
-            return self._filter_for_regular_user_visibility(query, user, include_global=True)
-
-    def _apply_created_by_user_filter(self, query, user: User):
-        """
-        Apply filters for assistants created by a user.
-
-        Args:
-            query: The base query to modify
-            user: The user making the request
-
-        Returns:
-            Modified query with creator filters applied
-        """
-        return self._filter_for_user_created(query, user)
-
-    def _get_marketplace_condition(self, user: User):
-        """
-        Get the marketplace filter condition (reusable helper).
-
-        For external users: Global assistants from allowed projects + user's own applications
-        For internal users: All global assistants
+        For external users, when the access keeps the limit: global assistants from allowed projects
+        and the user's own applications
+        For everyone else: all global assistants
 
         Args:
             user: The user making the request
+            access: The access the scope is composed with
 
         Returns:
             SQL condition for marketplace assistants
         """
-        # Base filter: only global assistants
-        base_filter = Assistant.is_global == True  # noqa
+        base_filter = Assistant.is_global == true()
 
-        # Additional filter for external users
-        if user.is_external_user:
-            # External users can see marketplace assistants from allowed projects + their own applications
+        if access.external_user_limit and user.is_external_user:
             allowed_projects = list(set(config.EXTERNAL_USER_ALLOWED_PROJECTS + user.project_names))
             return and_(base_filter, Assistant.project.in_(allowed_projects))
 
-        # Internal users see all marketplace assistants
         return base_filter
 
-    def _apply_marketplace_filter(self, query, user: User):
-        """
-        Apply filters for marketplace assistants.
-
-        TODO: need to clarify
-        For external users: Show global assistants from allowed projects (codemie, epm-cdme) + user's own applications
-        For internal users: Show all global assistants
-
-        Args:
-            query: The base query to modify
-            user: The user making the request
-
-        Returns:
-            Modified query with marketplace filters applied
-        """
-        return query.where(self._get_marketplace_condition(user))
-
-    @staticmethod
-    def _per_user_grant_condition(user: User):
-        """Assistants live-granted to the user by name (the shared ``live_grants`` rule, ids compared as text)."""
-        from sqlalchemy import literal
-
-        from codemie.rest_api.models.permission import ResourceType
-        from codemie.service.permission.named_grant_service import granted_ids_statement
-
-        if user.is_external_user:
-            return false()
-        return Assistant.id.in_(granted_ids_statement(ResourceType.ASSISTANT, literal(user.id)))
-
-    def _apply_custom_filters(self, query, user: User, scope: AssistantScope, filters: Dict[str, Any]):
+    def _apply_custom_filters(
+        self, query: Select, user: User, scope: AssistantScope, filters: dict[str, Any], access: ListAccessShape
+    ) -> Select:
         personal_grant = (
-            self._personal_project_grant_condition(user, filters) if scope == AssistantScope.VISIBLE_TO_USER else None
+            self._personal_project_grant_condition(user, filters, access)
+            if scope == AssistantScope.VISIBLE_TO_USER
+            else None
         )
         if personal_grant is not None:
             # Assistants shared by name also show under the recipient's personal project
@@ -623,8 +603,10 @@ class AssistantRepository:
         project = (filters or {}).get("project")
         return project if isinstance(project, list) else [project]
 
-    def _personal_project_grant_condition(self, user: User, filters: Dict[str, Any] | None):
-        """Non-global named grants when the project filter targets the user's personal project, else None.
+    def _personal_project_grant_condition(
+        self, user: User, filters: dict[str, Any] | None, access: ListAccessShape
+    ) -> ColumnElement[bool] | None:
+        """Not global AND the access's path term when the project filter targets the user's personal project, else None.
 
         The personal project is named after the user's email; assistants shared with the user by name
         belong there regardless of the project they were created in.
@@ -634,159 +616,46 @@ class AssistantRepository:
             for value in self._project_filter_values(filters)
         ):
             return None
-        return and_(Assistant.is_global == False, self._per_user_grant_condition(user))  # noqa
+        return and_(Assistant.is_global == false(), access.path_term)
 
-    def _get_non_global_base_condition(self, user: User, project: str | list | None = None):
+    @staticmethod
+    def _with_filters(condition: ColumnElement[bool], user: User, filters: dict[str, Any]) -> ColumnElement[bool]:
+        return AssistantFilter.add_sql_filters(
+            select(Assistant).where(condition), model_class=Assistant, raw_filters=filters, is_admin=user.is_admin
+        ).whereclause
+
+    def _project_with_marketplace_condition(
+        self, user: User, filters: dict[str, Any] | None, access: ListAccessShape
+    ) -> ColumnElement[bool]:
         """
-        Get base condition for non-global assistants based on user permissions.
-
-        Args:
-            user: The user making the request
-
-        Returns:
-            SQL condition for non-global assistants
-        """
-        if user.is_admin:
-            # Admins see all non-global assistants from the project (no visibility restrictions)
-            return Assistant.is_global == False  # noqa
-
-        per_user_grant_condition = self._per_user_grant_condition(user)
-        user_guard_expr = or_(
-            # Shared assistants in user's applications
-            and_(Assistant.project.in_(user.project_names), Assistant.shared == True),  # noqa
-            # Assistants in projects user administers
-            Assistant.project.in_(user.admin_project_names),
-            # Assistants created by user
-            self._created_by_user_condition(user),
-            # Per-user grant via Permission table
-            per_user_grant_condition,
-        )
-
-        if project:
-            # If project is specified, include it in the base condition
-            return and_(
-                Assistant.is_global == False,  # noqa
-                Assistant.project.in_(project) if isinstance(project, list) else Assistant.project == project,
-                user_guard_expr,
-            )
-
-        # Regular users see only non-global assistants they have access to
-        return and_(
-            Assistant.is_global == False,  # noqa
-            user_guard_expr,
-        )
-
-    def _build_project_with_marketplace_query(self, user: User, filters: Dict[str, Any] = None):
-        """
-        Build query for project assistants combined with marketplace assistants.
+        The scope condition of project assistants combined with marketplace assistants, with no access rule in it.
 
         Shows:
         - Non-global assistants from the specified project (with project filtering)
         - All global assistants (without project filtering)
+        - Non-global assistants on the access's path term, under the user's personal project
 
         Args:
             user: The user making the request
-            filters: Filters to apply, must include 'project' key
+            filters: Filters to apply; without a 'project' key the non-global part is not narrowed to a project
+            access: The access the scope is composed with
 
         Returns:
-            SQLModel query with combined conditions and sorting
+            SQL condition: (non-global with all filters) OR (global with filters except project) [OR personal part]
         """
         filters = filters or {}
-        project = filters.get("project")
-
-        # Remove project filter for marketplace condition (global assistants ignore project)
         marketplace_filters = {k: v for k, v in filters.items() if k != 'project'}
 
-        # Build base condition for non-global assistants
-        non_global_base_condition = self._get_non_global_base_condition(user, project=project)
+        conditions = [
+            self._with_filters(Assistant.is_global == false(), user, filters),
+            self._with_filters(self._get_marketplace_condition(user, access), user, marketplace_filters),
+        ]
 
-        # Build non-global query: apply ALL filters (including project)
-        non_global_query = select(Assistant).where(non_global_base_condition)
-        non_global_query = AssistantFilter.add_sql_filters(
-            non_global_query, model_class=Assistant, raw_filters=filters, is_admin=user.is_admin
-        )
-        non_global_condition = non_global_query.whereclause  # Extract WHERE clause for combining
-
-        # Build marketplace query: apply filters EXCEPT project (global assistants ignore project filter)
-        marketplace_base_condition = self._get_marketplace_condition(user)
-        if marketplace_filters:
-            marketplace_query = select(Assistant).where(marketplace_base_condition)
-            marketplace_query = AssistantFilter.add_sql_filters(
-                marketplace_query, model_class=Assistant, raw_filters=marketplace_filters, is_admin=user.is_admin
-            )
-            marketplace_condition = marketplace_query.whereclause  # Extract WHERE clause for combining
-        else:
-            marketplace_condition = marketplace_base_condition
-
-        conditions = [non_global_condition, marketplace_condition]
-
-        # Assistants shared by name show under the recipient's personal project, whatever their own project
-        personal_grant = self._personal_project_grant_condition(user, filters)
+        personal_grant = self._personal_project_grant_condition(user, filters, access)
         if personal_grant is not None:
-            shared_query = AssistantFilter.add_sql_filters(
-                select(Assistant).where(personal_grant),
-                model_class=Assistant,
-                raw_filters=marketplace_filters,
-                is_admin=user.is_admin,
-            )
-            conditions.append(shared_query.whereclause)
+            conditions.append(self._with_filters(personal_grant, user, marketplace_filters))
 
-        # (non-global with all filters) OR (global with filters except project) [OR personal-project grants]
-        query = select(Assistant).where(or_(*conditions))
-
-        return query
-
-    def _filter_for_regular_user_visibility(self, query, user: User, include_global: bool = False):
-        """
-        Filter assistants visible to a regular user.
-
-        Args:
-            query: The base query to modify
-            user: The user making the request
-
-        Returns:
-            Modified query with regular user visibility filters applied
-        """
-        per_user_grant_condition = self._per_user_grant_condition(user)
-        if include_global:
-            return query.where(
-                or_(
-                    and_(Assistant.project.in_(user.project_names), Assistant.shared),
-                    Assistant.project.in_(user.admin_project_names),
-                    Assistant.creator == user.id,
-                    Assistant.created_by['id'].astext == user.id,
-                    Assistant.is_global,
-                    per_user_grant_condition,
-                )
-            )
-        return query.where(
-            and_(
-                Assistant.is_global == False,  # noqa
-                or_(
-                    # Shared assistants in user's applications
-                    and_(Assistant.project.in_(user.project_names), Assistant.shared),
-                    # Assistants in projects user administers
-                    Assistant.project.in_(user.admin_project_names),
-                    # Assistants created by user
-                    self._created_by_user_condition(user),
-                    # Per-user grant via Permission table
-                    per_user_grant_condition,
-                ),
-            )
-        )
-
-    def _filter_for_user_created(self, query, user: User):
-        """
-        Filter assistants created by a specific user.
-
-        Args:
-            query: The base query to modify
-            user: The user making the request
-
-        Returns:
-            Modified query with creator filters applied
-        """
-        return query.where(self._created_by_user_condition(user))
+        return or_(*conditions)
 
     def _created_by_user_condition(self, user: User):
         """
@@ -798,4 +667,4 @@ class AssistantRepository:
         Returns:
             SQL condition for assistants created by the user
         """
-        return or_(Assistant.creator == user.id, Assistant.created_by['id'].astext == user.id)
+        return assistant_created_by_condition(user)

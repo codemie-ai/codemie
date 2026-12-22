@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
+from collections.abc import Sequence
 from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Dict, Any, ClassVar, Generic, TypeVar, Type, List, get_origin, Union, get_args, Self
@@ -28,6 +29,7 @@ from codemie.rest_api.models.standard import PostResponse
 from sqlmodel import SQLModel, Session, select, Field
 from codemie.clients.postgres import PostgresClient, get_session
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.sql import ColumnElement, Select
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.mutable import MutableList
 from sqlalchemy.orm.attributes import set_committed_value
@@ -413,6 +415,14 @@ class BaseModelWithSQLSupport(CommonBaseModel):
             if not result:
                 raise KeyError(f"No {cls.__tablename__} found with id {id_}")
             return result
+
+    @classmethod
+    def lookup_select(cls, id_: str | ColumnElement[str], *, id_column: str = "id") -> Select:
+        return select(cls).where(cls.__table__.c[id_column] == id_)
+
+    @classmethod
+    def lookup_row(cls, row: Sequence[Any]) -> Self:
+        return row[0]
 
     @classmethod
     def find_by_id(cls, id_: str) -> Self | None:

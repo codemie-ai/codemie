@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, UTC
 from enum import Enum, StrEnum
 from typing import Annotated, Any, Optional, Self, Dict, List
@@ -30,6 +31,7 @@ from pydantic import (
 )
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.sql import ColumnElement, Select
 from sqlmodel import Field as SQLField, Session, select, Column, and_, Index, text
 
 from codemie.core.ability import Owned, Ability, Action, preloaded_grant_covers
@@ -54,7 +56,13 @@ from codemie.rest_api.models.base import (
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem, GuardrailEntity
 from codemie.rest_api.models.hedging import HedgingConfig
 from codemie.rest_api.models.index import IndexInfo, IndexTypeByContextTypeMapping
-from codemie.rest_api.models.mcp_rows import McpRowsMixin, apply_delete_rule, attach_mcp_rows
+from codemie.rest_api.models.mcp_rows import (
+    McpRowsMixin,
+    apply_delete_rule,
+    attach_mcp_rows,
+    load_mcp_rows,
+    without_mcp_rows,
+)
 from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.rest_api.models.standard import PostResponse
@@ -1316,6 +1324,24 @@ class Assistant(BaseModelWithSQLSupport, AssistantBase, McpRowsMixin, table=True
     @mcp_servers.setter
     def mcp_servers(self, entries: list[MCPServerDetails] | list[dict] | None) -> None:
         self._write_mcp_servers(entries)
+
+    @classmethod
+    def lookup_select(cls, id_: str | ColumnElement[str], *, id_column: str = "id") -> Select:
+        from codemie.core.models import Application
+
+        return (
+            select(cls, Application.display_name)
+            .outerjoin(Application, cls.project == Application.name)
+            .where(cls.__table__.c[id_column] == id_)
+            .options(without_mcp_rows(cls))
+        )
+
+    @classmethod
+    def lookup_row(cls, row: Sequence[Any]) -> "Assistant":
+        assistant, display_name = row[0], row[1]
+        assistant.display_name = display_name
+        load_mcp_rows(assistant)
+        return assistant
 
     @classmethod
     def get_by_id(cls, id_: str) -> "Assistant":

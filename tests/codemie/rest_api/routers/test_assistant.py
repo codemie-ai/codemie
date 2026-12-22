@@ -1162,13 +1162,12 @@ class TestAssistantDetailEnrichment:
         from codemie.rest_api.routers.assistant.catalog import _build_assistant_detail_response
 
         patches = self._enrichment_patches() + [
-            patch("codemie.rest_api.routers.assistant.catalog.Ability", **{"return_value.list.return_value": []}),
             patch("codemie.rest_api.routers.assistant.catalog._get_skills_data", return_value=[]),
         ]
         for cm in patches:
             cm.start()
         try:
-            return json.loads(_build_assistant_detail_response(assistant, MagicMock(spec=User, id="user-1")).body)
+            return json.loads(_build_assistant_detail_response(assistant, MagicMock(spec=User, id="user-1"), []).body)
         finally:
             for cm in patches:
                 cm.stop()
@@ -2712,16 +2711,19 @@ def _mcp_user():
     user.is_admin = False
     user.is_external_user = False
     user.project_names = ["demo"]
+    user.client_access_token = None
     return user
 
 
 def _call_index(filters_value, mock_repo_class):
     from codemie.rest_api.routers.assistant.catalog import index_assistants
+    from codemie_acs.testing import seam_list_access
 
     mock_repo = MagicMock()
     mock_repo_class.return_value = mock_repo
     mock_repo.query.return_value = {"data": [], "pagination": {"total": 0}}
-    index_assistants(filters=filters_value, user=_mcp_user())
+    user = _mcp_user()
+    index_assistants(access=seam_list_access(user, Assistant, "assistant.list"), filters=filters_value, user=user)
     return mock_repo
 
 

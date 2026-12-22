@@ -1,0 +1,2305 @@
+{
+  "schema": "sdlc-factory/code-review-final-aggregate@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "aggregate",
+    "rationale": "Every one of the 10 per-ticket final code reviews ended with an approving gate decision and no open findings. This file collects them; no new review round ran on the combined branch."
+  },
+  "reviewed_head": "7341fb1a52b555e0174b241115efdf41c818fd7f",
+  "rationale": "Aggregate of the per-ticket code-review-final.json files. The reviews ran on each ticket before the branch was rebased onto main and squashed to one commit per ticket; the per-ticket commit ids below are the squashed commits. Two follow-up fixes made during that rebase (chaining the ACS migrations after main's newest migration, and listing four routes main added) were not part of any review round.",
+  "risk_flags": [
+    "auth",
+    "breaking-change",
+    "public-api",
+    "security"
+  ],
+  "summary": {
+    "tickets": 10,
+    "open": 0,
+    "findings": 49,
+    "findings_by_status": {
+      "resolved": 27,
+      "wont-fix": 15,
+      "fixed": 7
+    },
+    "deferred": 3
+  },
+  "parts": [
+    {
+      "ticket": "EPMCDME-17997",
+      "title": "Add the ACS facade, request context and the Authorized check on the assistant detail route",
+      "commit": "480d06d8eaafbbd1aa09f5c8ebddf537b5cfc911",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Check round resolved CR-001..CR-003; user approved"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "User chose Fix recommended: CR-001..CR-003 fix-now"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Check round resolved CR-001..CR-003; user approved"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "All four lenses and the standards audit ran on a spec-backed change. 3 blocking findings: main.py's bootstrap.install(app) wiring is untested because both conftests pre-install, and two documented code-quality rules (future annotations in 9 new codemie_acs modules, bare -> dict in 2 test helpers). 0 advisory, 0 deferred; 22 lens candidates dismissed after source checks, mostly ticket/spec-mandated behaviour (code-review-dismissed.local.md); 4 acceptance rows pending-stage-7.",
+        "confidence": "high",
+        "risk_flags": []
+      },
+      "rationale": "Targeted check at c93921b750: all 3 blocking findings (CR-001..CR-003) resolved on current-source inspection. CR-001 is a test-gap finding located at main.py; its fix is the new subprocess probe test tests/codemie/rest_api/test_main_acs_install.py (in changed_files), which bypasses the conftest pre-install. No advisory ids in the fix set; business_review and standards_review carried forward.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [],
+      "open": 0,
+      "closed": {
+        "fixed": 3,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie/rest_api/main.py",
+          "line": 1518,
+          "title": "Production ACS install wiring is untested",
+          "problem": "Regression gap: main.py:1518 bootstrap.install(app) is the only production wiring that registers LegacyAdapter for AcsMode.LEGACY and the 'assistant' finder. Both suites call install() at conftest import (tests/conftest.py:49-51, tests/codemie_acs/conftest.py:53-55) before main is imported, and the only install test (test_install_twice_registers_once) calls install() directly, so no test depends on main.py doing it.",
+          "impact": "If the main.py call is removed, moved, or placed after a failing import, every production GET /v1/assistants/id/{assistant_id} (catalog.py get_assistant_by_id via assistant_read_access -> facade.check) returns 500 'Access check failed', while make test and make test-acs both stay green.",
+          "recommendation": "Add a test that starts from an empty registry (monkeypatch facade._implementations and facade._finders to {} and bootstrap._installed to False), imports or reloads codemie.rest_api.main, and asserts facade.implementation(AcsMode.LEGACY) is a LegacyAdapter and the 'assistant' finder is load_assistant; or let one suite rely on main.py's install instead of pre-installing in conftest.",
+          "status": "resolved",
+          "check_notes": "test_main_acs_install.py runs a fresh interpreter (no conftest install), asserts LEGACY impl and assistant finder are None before importing codemie.rest_api.main and LegacyAdapter/load_assistant after; facade lookups return None when unset (facade.py:63-68).",
+          "fix": {
+            "change": "Added a fresh-interpreter probe test: ACS registries are empty before importing codemie.rest_api.main, and LEGACY->LegacyAdapter plus assistant->load_assistant after it",
+            "test": "tests/codemie/rest_api/test_main_acs_install.py::test_main_import_installs_the_legacy_acs_adapter_and_assistant_finder (RED with main.py's install call removed)"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/api.py",
+          "title": "New ACS modules miss future annotations import",
+          "problem": "code-quality.md (Types And Imports) requires from __future__ import annotations in new modules. Nine new modules omit it: src/codemie_acs/api.py, bootstrap.py, models.py, repository/mode.py, rest_api/schemas.py, rest_api/security.py, service/errors.py, service/tables.py, service/verbs.py, while sibling new modules (context.py, decision.py, facade.py, legacy/assistant.py, testing.py) include it.",
+          "impact": "A documented code-quality rule for new code is only partly met across the new codemie_acs package; the ruff select in pyproject.toml has no FA or required-imports rule, so no automated gate catches it.",
+          "recommendation": "Add from __future__ import annotations as the first import (after the license header) in each of the nine modules.",
+          "status": "resolved",
+          "check_notes": "All nine named modules now have from __future__ import annotations at line 15, the first import after the license header.",
+          "fix": {
+            "change": "Added from __future__ import annotations after the license header in the nine named codemie_acs modules",
+            "test": "n/a"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "tests/codemie_acs/login.py",
+          "line": 62,
+          "title": "Bare dict return annotations in new tests",
+          "problem": "code-quality.md says to avoid bare list/dict annotations and use parameterized generics; _validate_issued_token (tests/codemie_acs/login.py:62) and _snapshot (tests/codemie_acs/test_mode_table.py:82) are annotated -> dict, and _snapshot's engine parameter is untyped.",
+          "impact": "A documented typing rule is broken in newly added code; no ruff rule in the configured select enforces it.",
+          "recommendation": "Annotate the returns with parameterized types, e.g. -> dict[str, object], and type the engine parameter of _snapshot.",
+          "status": "resolved",
+          "check_notes": "login.py:62 _validate_issued_token -> dict[str, str]; test_mode_table.py:82 _snapshot(engine: Engine) -> dict[str, object], Engine imported at line 30.",
+          "fix": {
+            "change": "_validate_issued_token returns dict[str, str]; _snapshot takes engine: Engine and returns dict[str, object]",
+            "test": "n/a"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pending-stage-7": 4,
+          "pass": 40
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "AC1: under make test-acs on PG17 the detail route returns today's verdicts, user_abilities and status codes per detail case",
+            "status": "pending-stage-7",
+            "notes": "14 DETAIL_CASES in parity_cases.py; HTTP run in test_detail_parity.py; run result is Stage 7 evidence"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC3: under make test-acs the list fixtures record today's lists, totals and user_abilities per list case",
+            "status": "pending-stage-7",
+            "notes": "LIST_CASES and test_list_parity.py; run result is Stage 7 evidence"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: no detail-route test patches Ability/check/lookup; new seam HTTP tests pass; root run passes with the autouse fixture",
+            "status": "pending-stage-7",
+            "notes": "patches removed from detail paths; test_assistant_detail_seam.py; root-run result is Stage 7 evidence"
+          },
+          {
+            "kind": "spec",
+            "item": "Spec AC11: test_acs_boundary.py passes unchanged and OpenAPI snapshot passes without a new baseline",
+            "status": "pending-stage-7",
+            "notes": "neither file in the diff; run result is Stage 7 evidence"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 1,
+          "partial": 1,
+          "na": 1
+        },
+        "not_passed": [
+          {
+            "kind": "code-quality",
+            "status": "partial",
+            "notes": "license headers present on every added file and new src modules carry typed public signatures; but code-quality.md Types And Imports requires from __future__ import annotations in new modules and 9 new src modules omit it (src/codemie_acs/api.py, bootstrap.py, models.py, repository/mode.py, rest_api/schemas.py, rest_api/security.py, service/errors.py, service/tables.py, service/verbs.py; src/external migration excluded per the guide's src/external ignore), and the guide's no-bare-dict rule is broken by -> dict at tests/codemie_acs/login.py:62 and tests/codemie_acs/test_mode_table.py:82; module cohesion: catalog.py (503 lines) change is route wiring within its core responsibility, no violation"
+          }
+        ]
+      }
+    },
+    {
+      "ticket": "EPMCDME-17999",
+      "title": "Decide the assistant detail and list natively with the ACS relation tables and builder",
+      "commit": "d8de1047f3c3d068f9721c81a9e0b3fef97aaffb",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Check round approved; all eight fix-set findings resolved, empty remaining fix set"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Fix set CR-001, CR-002, CR-003, CR-004, CR-005, CR-007, CR-010, CR-012; CR-008 and CR-011 fix-later; CR-006, CR-009, CR-013 accepted"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Check round approved; all eight fix-set findings resolved, empty remaining fix set"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "5 blocking findings (four code-quality standard violations: untyped new lookup hooks and repository helpers, a new test module without the future import, the list-access contract appended to the 748-line repository module; plus explanatory comments against the spec Non-goal) and 8 advisory (3 process-step questions); the two other partial rows (Python native verdict, get_users project_with_marketplace) are settled by spec 'user' decisions, and 20 candidates were dismissed (code-review-dismissed.local.md). 3 pre-existing items deferred to code-review-deferred.local.md: GetAssistantsTool lists every assistant, /users ignores access for project_with_marketplace, project_with_marketplace without filters gives 500. Confidence is low because the diff is oversized (~262 KB): the lenses saw hunks and triage read only the code around the 36 candidates, not the rest of the change; all four lenses and the standards audit ran with no coverage gap.",
+        "confidence": "low",
+        "risk_flags": [
+          "security"
+        ]
+      },
+      "rationale": "All 5 blocking findings of code-review-final.json are resolved, checked against the current source: lookup hooks and new repository helpers are typed (CR-001, CR-003), the list-access contract moved to service/assistant/list_access.py with the legacy adapter pointed at it (CR-002), the future import was added (CR-004), and the three explanatory comments were removed (CR-005). Fix-set advisories CR-007, CR-010 and CR-012 are resolved; the 3 deferred items and the 5 advisories outside the fix set were not re-checked, and test results belong to Stage 7.",
+      "confidence": "low",
+      "check_confidence": "high",
+      "risk_flags": [
+        "security"
+      ],
+      "open": 0,
+      "closed": {
+        "fixed": 5,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie/rest_api/models/assistant.py",
+          "line": 1323,
+          "title": "Untyped lookup_select and lookup_row model hooks",
+          "problem": "code-quality.md Types And Imports requires explicit parameter and return types on new public functions. The new classmethods lookup_select(cls, id_: str) declare no return type and lookup_row(cls, session: Session, row) leaves row (indexed as row[0], row[1]) unannotated, in assistant.py:1323/1334 and base.py:418/422, although the Governed protocol (codemie_acs/service/decision.py:34-39) types them as Select and Row.",
+          "impact": "These are the model hooks NativeImplementation.check_object calls through the Governed contract; the documented standard makes the omission blocking, and ruff's selected rules (pyproject.toml:244, no ANN) do not enforce it, so nothing else catches it.",
+          "recommendation": "Annotate lookup_select with its Select return type and type row as the SQLAlchemy Row in both base.py and the Assistant override, matching Governed in src/codemie_acs/service/decision.py.",
+          "status": "resolved",
+          "check_notes": "assistant.py:1325/1336 and base.py:420/424 now declare lookup_select -> Select and type row as Row, matching Governed in decision.py",
+          "fix": {
+            "change": "lookup_select returns Select and lookup_row takes row: Row in base.py and the Assistant override",
+            "test": "n/a (annotation only); tests/codemie_acs/test_lookup_parts.py stays green"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie/service/assistant/assistant_repository.py",
+          "line": 38,
+          "title": "List-access contract appended to repository module",
+          "problem": "code-quality.md Module Cohesion forbids appending a new concern with its own constants and pure functions to an existing module of about 500 lines or more. The change adds DEFAULT_PAGE_ALIAS, DEFAULT_ROW_ATTRIBUTE, the ListAccessShape Protocol, DefaultListAccess, default_list_access and the module-level assistant_access_condition / assistant_named_grant_condition to assistant_repository.py (748 lines after the change), and codemie_acs/legacy/assistants.py now imports the legacy rule from inside the repository module.",
+          "impact": "Breaks a documented blocking code-quality rule: the guide names this pattern as the one to extract first, and the ACS package's legacy adapter is coupled to the repository module rather than to a small contract module.",
+          "recommendation": "Move the list-access contract and the two access-condition functions into their own module next to the repository (for example src/codemie/service/assistant/list_access.py), import it from assistant_repository.py, and point src/codemie_acs/legacy/assistants.py at that module.",
+          "status": "resolved",
+          "check_notes": "list-access contract and both access conditions moved to service/assistant/list_access.py; repository (693 lines) imports it; legacy/assistants.py repointed; no stale importer left",
+          "fix": {
+            "change": "List-access contract, both access conditions and default_list_access moved to src/codemie/service/assistant/list_access.py; repository, legacy/assistants.py and tests import from it",
+            "test": "tests/codemie/service/assistant/test_assistant_repository.py, tests/codemie_acs/test_legacy_adapter.py, tests/codemie_acs/test_list_other_callers.py"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie/service/assistant/assistant_repository.py",
+          "line": 608,
+          "title": "New repository helpers take untyped parameters",
+          "problem": "code-quality.md Types And Imports forbids leaving a duck-typed parameter unannotated in new code. _apply_scope_and_access(self, query, ...) at :608 and the staticmethod _with_filters(condition, ...) at :695 take unannotated query/condition parameters, and these plus the new _scope_condition (:588), _marketplace_condition (:639), _personal_project_condition (:681) and _project_with_marketplace_condition (:700) declare no return type.",
+          "impact": "The documented standard applies to new code and makes the omission blocking; these helpers are new in this change, not carried-over signatures, and no ruff rule in pyproject.toml:244 enforces annotations.",
+          "recommendation": "Type query as Select and condition as ColumnElement[bool], and add the Select / ColumnElement[bool] | None return types to the new helpers.",
+          "status": "resolved",
+          "check_notes": "query typed as Select and condition as ColumnElement[bool]; _scope_condition, _apply_scope_and_access, _marketplace_condition, _personal_project_condition, _with_filters, _project_with_marketplace_condition declare return types",
+          "fix": {
+            "change": "Select / ColumnElement[bool] (| None) annotations on _scope_condition, _apply_scope_and_access, _marketplace_condition, _apply_custom_filters, _personal_project_condition, _with_filters, _project_with_marketplace_condition",
+            "test": "n/a (annotation only)"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "tests/codemie/rest_api/routers/test_assistant_list_seam.py",
+          "line": 1,
+          "title": "New test module lacks future annotations import",
+          "problem": "code-quality.md Types And Imports requires from __future__ import annotations in new modules. This new module has no such line, unlike every other new module in the change outside src/external.",
+          "impact": "Breaks a documented blocking rule for new modules; no ruff rule (pyproject.toml:244 selects no FA) enforces it.",
+          "recommendation": "Add from __future__ import annotations after the license header.",
+          "status": "resolved",
+          "check_notes": "test_assistant_list_seam.py:15 has from __future__ import annotations after the license header",
+          "fix": {
+            "change": "Added from __future__ import annotations to test_assistant_list_seam.py",
+            "test": "tests/codemie/rest_api/routers/test_assistant_list_seam.py"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "tests/codemie/service/assistant/test_assistant_repository.py",
+          "line": 604,
+          "title": "Explanatory comments added against spec Non-goal",
+          "problem": "spec.md:128 rules out explanatory code comments, but the change adds three: test_assistant_repository.py:604 '# External user, access without the limit: no project filter', test_assistant_repository.py:654 '# The scope alone checks is_global and holds no user guard for anyone', and test_assistant_repository_sort.py:184 '# --- Order clauses handed back with the query ---'. The spec Non-goal row is partial.",
+          "impact": "A documented rule for this change is unmet and no automated gate enforces it; the Non-goal row stays partial in business_review until the comments go.",
+          "recommendation": "Remove the three explanatory comments (test_assistant_repository.py:604 and :654, test_assistant_repository_sort.py:184) and let the test names carry the intent.",
+          "status": "resolved",
+          "check_notes": "the three named comments are absent from test_assistant_repository.py and test_assistant_repository_sort.py (grep finds none)",
+          "fix": {
+            "change": "Removed the three explanatory comments in test_assistant_repository.py and test_assistant_repository_sort.py",
+            "test": "n/a"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-006",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "docs/superpowers/tasks/2026-12-10-epmcdme-17999-acs-g1-2-assistant-list/explain-plans.local.md",
+          "title": "Confirm the EXPLAIN plan check is recorded",
+          "problem": "The spec Plan check (spec.md:103) asks for EXPLAIN (ANALYZE, BUFFERS) before and after for the legacy list in visible_to_user, created_by_user, marketplace and project_with_marketplace (regular and external user), for /users and for the conversation search. explain-plans.local.md is in the run dir, but no lens audited it for completeness.",
+          "impact": "Process step, does not block: without a confirmation the before/after comparison for the changed list SQL may be missing a scope or user kind.",
+          "recommendation": "Question: who confirms the plans are complete and recorded for every listed scope and user kind, and when before the MR?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "user confirmed the EXPLAIN plans are complete for all 10 cases on both datasets",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-007",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie/rest_api/models/assistant.py",
+          "line": 1337,
+          "title": "MCP rows loaded by a bare getattr",
+          "problem": "lookup_row loads the MCP rows with a bare getattr(assistant, ROWS_ATTR) used only for its lazy-load side effect, after lookup_select deferred them with without_mcp_rows(cls). The session parameter is unused in both assistant.py:1334 and base.py:422.",
+          "impact": "No behaviour consequence today: native.py:38-45 and get_by_id (assistant.py:1340-1347) call lookup_row inside an open session, and tests/codemie_acs/test_lookup_parts.py covers the parts. Narrow trigger: a refactor or lint fix that deletes the bare expression would return assistants whose MCP rows were never loaded.",
+          "recommendation": "Make the load explicit (a named helper or an assignment that reads the rows) so the side effect cannot be removed as a useless expression.",
+          "status": "resolved",
+          "check_notes": "lookup_row calls the new mcp_rows.load_mcp_rows (assistant.py:1339), which checks the attachment and reads the rows; no bare getattr left",
+          "fix": {
+            "change": "New mcp_rows.load_mcp_rows() helper beside without_mcp_rows; Assistant.lookup_row calls it instead of a bare getattr",
+            "test": "tests/codemie_acs/test_lookup_parts.py::test_assistant_lookup_row_sets_display_name_and_loads_rows_before_the_session_closes, ::test_assistant_get_by_id_still_costs_two_statements"
+          },
+          "disposition": {
+            "rationale": "user chose fix-now over fix-later",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-008",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie/service/assistant/assistant_repository.py",
+          "line": 167,
+          "title": "Order clauses read from private SQLAlchemy attribute",
+          "problem": "_apply_sort_to_query returns tuple(ordered._order_by_clauses), a private Select attribute, so that the row_number() position of the native verbs page keeps any ORDER BY the search filter injected earlier (EPMCDME-13980 priority).",
+          "impact": "No behaviour consequence on the locked SQLAlchemy version. Narrow trigger: an SQLAlchemy upgrade that renames the attribute breaks the native list page in activating/enforce; the page-shape tests would catch it at upgrade time.",
+          "recommendation": "Carry the injected priority clause explicitly (return it from the filter step) and combine it with _sort_clauses, instead of reading Select._order_by_clauses.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-later"
+          }
+        },
+        {
+          "id": "CR-009",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "src/codemie_acs/repository/relation.py",
+          "title": "Platform team review of the relation builder",
+          "problem": "The ticket's Outside check requires the platform team to read the relation builder (src/codemie_acs/repository/relation.py) and its stored SQL texts (src/codemie_acs/repository/relation_sql/) before merge. The story row is na as a process step.",
+          "impact": "Process step, does not block this review: merging without it skips the ticket's outside check.",
+          "recommendation": "Question: who on the platform team reads the builder and the SQL texts, and when before the merge?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "user handles the platform team review later, outside this run; not a code issue",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-010",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/repository/sql/070_acs_object.sql",
+          "line": 18,
+          "title": "Nullable project_key hides objects from every branch",
+          "problem": "acs_object.project_key is nullable (070_acs_object.sql:18 and the models.py table), but every branch inner-joins acs_project on o.project_key with ended_at IS NULL (relation.py:94-96), so an object row with a NULL project_key gets no verb from any principal, its owner and EVERYONE grants included.",
+          "impact": "Reachability unconfirmed: nothing in this change writes acs_object rows (fixtures are hand-written, the translator is G2), so there is no live trigger today. Once a writer exists, a project-less object would vanish from lists and refuse its detail; the sources are append-only, so tightening the column later costs a new source and migration.",
+          "recommendation": "Decide the intent before the translator writes objects: declare project_key NOT NULL in a new numbered source, or let the owner and everyone branches admit objects without a project.",
+          "status": "resolved",
+          "check_notes": "project_key NOT NULL in 070_acs_object.sql, its byte copy in branch-new migration 0b8d43608e19 and models.py; fixtures always set it; test_an_object_needs_a_project added",
+          "fix": {
+            "change": "acs_object.project_key declared NOT NULL in 070_acs_object.sql, its copy in migration 0b8d43608e19 and models.py (edited in place: the migration is unmerged)",
+            "test": "tests/codemie_acs/test_relation_builder.py::test_an_object_needs_a_project"
+          },
+          "disposition": {
+            "rationale": "user chose fix-now over fix-later",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-011",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/repository/sql/080_acs_grant.sql",
+          "line": 15,
+          "title": "acs_grant allows duplicate grants",
+          "problem": "acs_grant has no unique constraint on (object_type, object_id, principal_kind, principal_id), and the acs_grant to acs_object and acs_member to acs_subject foreign keys declare no ON DELETE action.",
+          "impact": "No behaviour consequence today: verdicts use IN/EXISTS, so duplicates change no verb, revocation is out of scope (spec.md:147) and nothing in this change writes grants. Narrow trigger: a future writer that re-sends a grant piles up rows that widen the UNION ALL scans, and deleting an object or subject that still has grants or memberships fails.",
+          "recommendation": "Before the G2 translator writes grants, decide the grant identity (a unique constraint or an upsert key) and the delete behaviour, in a new numbered source.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-later"
+          }
+        },
+        {
+          "id": "CR-012",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/native.py",
+          "line": 48,
+          "title": "Governed protocol omits the __table__ native reads",
+          "problem": "NativeImplementation.list_access reads model.__table__.c.id (native.py:48), but the Governed protocol (decision.py:34-39) declares only find_by_id, lookup_select and lookup_row.",
+          "impact": "No behaviour consequence today: Assistant is the only governed model and is a SQLModel table. Narrow trigger: a Governed model without __table__ passes type checks and fails at runtime on its first list call.",
+          "recommendation": "Add the table (or an id-column accessor) to the Governed protocol, or read the id column through a member the protocol declares.",
+          "status": "resolved",
+          "check_notes": "Governed declares __table__: Table (decision.py:35); test_governed_declares_the_table_the_native_list_reads added",
+          "fix": {
+            "change": "Governed protocol declares __table__: Table, the member NativeImplementation.list_access reads",
+            "test": "tests/codemie_acs/test_service_core.py::test_governed_declares_the_table_the_native_list_reads"
+          },
+          "disposition": {
+            "rationale": "user chose fix-now over fix-later",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-013",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "unknown",
+          "title": "MR description must carry make test-acs result",
+          "problem": "Spec AC1 requires the MR description to give the make test-acs result with test counts and the PostgreSQL version; the spec row is na as a process step.",
+          "impact": "Process step, does not block this review: without it, AC1's evidence is not visible to MR reviewers.",
+          "recommendation": "Question: who adds the make test-acs result (test counts and PostgreSQL version) to the MR description, and at which point before review?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "user handles the MR description test-acs result later, outside this run; not a code issue",
+            "source": "hitl",
+            "action": "accept"
+          }
+        }
+      ],
+      "deferred": [
+        {
+          "id": "DF-001",
+          "severity": "major",
+          "file": "src/codemie/agents/tools/platform/platform_tool.py",
+          "line": 736,
+          "title": "GetAssistantsTool lists assistants with no access",
+          "problem": "GetAssistantsTool calls query(apply_scope=False), which applies no scope and no access; TOOL_CASES in test_list_other_callers.py record that reader X and external user E get every assistant, private ones included.",
+          "preexisting": "apply_scope=False skipped every scope filter before this change; spec.md:77 and :152 keep it until G5.14 (user decision)."
+        },
+        {
+          "id": "DF-002",
+          "severity": "major",
+          "file": "src/codemie/service/assistant/assistant_repository.py",
+          "line": 561,
+          "title": "Creators list ignores access for project_with_marketplace",
+          "problem": "get_users applies no scope and no access for project_with_marketplace, so GET /v1/assistants/users?scope=project_with_marketplace returns the creators of every assistant, private ones in other projects included, to any user, external users too.",
+          "preexisting": "The removed _apply_scope_filters map had no project_with_marketplace entry; spec.md:121 and :153 keep /users rows unchanged."
+        },
+        {
+          "id": "DF-003",
+          "severity": "major",
+          "file": "src/codemie/service/assistant/assistant_repository.py",
+          "line": 718,
+          "title": "project_with_marketplace without filters raises",
+          "problem": "_project_with_marketplace_condition guards filters.get but runs filters.items() unguarded; GET /v1/assistants?scope=project_with_marketplace with no filters param passes None (catalog.py:151) and fails with AttributeError (500).",
+          "preexisting": "Line 718 is unchanged context: the old _build_project_with_marketplace_query ran the same filters.items() before this change."
+        }
+      ],
+      "business_review": {
+        "counts": {
+          "pass": 133,
+          "pending-stage-7": 9,
+          "partial": 3,
+          "na": 3
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "Behavior: in legacy, GET /v1/assistants gives today's lists, totals, user_abilities and status codes",
+            "status": "pending-stage-7",
+            "notes": "legacy access is the extracted all-scope rule plus named-grant term; each scope's composition reads as equivalent to the removed helpers; proof is test_list_parity.py on PG17"
+          },
+          {
+            "kind": "story-ac",
+            "item": "Behavior: no Python code calculates a verdict",
+            "status": "partial",
+            "notes": "list filter decided in SQL, but native.py check_object decides allowed via operation_allowed in Python; spec.md records this as a 'user' decision until G1.12"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC1: in CI on PG17 legacy GET /v1/assistants gives today's lists, totals, user_abilities and status codes for each G1.1 list fixture",
+            "status": "pending-stage-7",
+            "notes": "test_list_parity.py runs LIST_CASES under ('legacy','legacy'); needs the make test-acs run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC2: native gives the same verdicts, detail user_abilities and lists for the fixtures; each test names mode and implementation; external and AD/PA-on-P fixtu...",
+            "status": "pending-stage-7",
+            "notes": "MODES ('activating','native'),('enforce','native'); LEFT_OUT dicts in test_native_detail.py and test_native_list.py; parity outcome needs the PG17 run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: source agreement test finds no difference for tables and for builder statements vs stored copies",
+            "status": "pending-stage-7",
+            "notes": "test_t10_sql_sources.py and stored-copy test exist; result needs the PG17 run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC10: tests of today of GET /v1/assistants use the seam, seam list HTTP tests pass, root test run passes",
+            "status": "pending-stage-7",
+            "notes": "seam wiring in root tests is in the diff; pass results need the root run"
+          },
+          {
+            "kind": "spec",
+            "item": "Slice 3: AssistantRepository.query and get_users always compose each scope's own condition AND one access, ANDed once, no scope keeping its own access guard",
+            "status": "partial",
+            "notes": "query composes for every scope, but get_users skips both scope and access for project_with_marketplace (get_users hunk, pinned by test_get_users_in_project_with_marketplace_keeps_no_access)"
+          },
+          {
+            "kind": "spec",
+            "item": "AC1: legacy parity for the G1.1 LIST_CASES via make test-acs on the local PG17 clone",
+            "status": "pending-stage-7",
+            "notes": "test_list_parity.py; needs the make test-acs run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC2: native gives the same verdicts, detail user_abilities and lists; tests name mode and implementation; external and AD/PA-on-P left out and named",
+            "status": "pending-stage-7",
+            "notes": "tests in place; parity outcome needs the PG17 run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC8: T10 finds no difference between tables and sources, or between stored copies and builder SQL",
+            "status": "pending-stage-7",
+            "notes": "tests in place; result needs the PG17 run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC10: tests of today of GET /v1/assistants use the seam, seam list HTTP tests pass, root run passes",
+            "status": "pending-stage-7",
+            "notes": "wiring in the diff; results need the root run"
+          },
+          {
+            "kind": "spec",
+            "item": "Non-goal: no edits to docs/ACS-Design, feature docs pages or explanatory code comments",
+            "status": "partial",
+            "notes": "no docs edits, but new explanatory comments in test_assistant_repository.py and test_assistant_repository_sort.py"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 1,
+          "partial": 1,
+          "na": 1
+        },
+        "not_passed": [
+          {
+            "kind": "code-quality",
+            "status": "partial",
+            "notes": "unmet: Types And Imports (untyped lookup_select/lookup_row and new repository helpers; test_assistant_list_seam.py lacks future import) and Module Cohesion (list-access contract in repository)"
+          }
+        ]
+      }
+    },
+    {
+      "ticket": "EPMCDME-18000",
+      "title": "Answer refused assistant reads with the ACS deny contract and codes table",
+      "commit": "16223c165d50a865a6e4001637bdea1da7320faa",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.final",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Review approve, 0 findings; user approved"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Review approve, 0 findings; user approved"
+        }
+      ],
+      "rounds": [
+        "final"
+      ],
+      "final_round": {
+        "decision": "approve",
+        "rationale": "All four lenses ran with parseable output and the standards audit found no blocking row (security na: no security guide in the repo); every story and spec criterion passes, with the test run pending Stage 7. 0 findings (0 advisory), 0 deferred; 17 lens candidates were checked against the source and dismissed as intended per story/spec, already handled, unreachable, false positive or pre-existing minor (see code-review-dismissed.local.md).",
+        "confidence": "high",
+        "risk_flags": [
+          "auth",
+          "public-api"
+        ]
+      },
+      "rationale": "All four lenses ran with parseable output and the standards audit found no blocking row (security na: no security guide in the repo); every story and spec criterion passes, with the test run pending Stage 7. 0 findings (0 advisory), 0 deferred; 17 lens candidates were checked against the source and dismissed as intended per story/spec, already handled, unreachable, false positive or pre-existing minor (see code-review-dismissed.local.md).",
+      "confidence": "high",
+      "check_confidence": null,
+      "risk_flags": [
+        "auth",
+        "public-api"
+      ],
+      "open": 0,
+      "closed": {
+        "fixed": 0,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 36,
+          "pending-stage-7": 1
+        },
+        "not_passed": [
+          {
+            "kind": "spec",
+            "item": "Tests pass under make test and the real-PostgreSQL tests/codemie_acs run",
+            "status": "pending-stage-7",
+            "notes": "execution evidence owned by Stage 7"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18001",
+      "title": "Add the ACS channel set, credential subject and stream flag to the request context",
+      "commit": "4c4de8a2ed2a1834a4bb8caee98af1ccc89483b0",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Check round approved CR-001..CR-003 resolved; CR-004 accepted by owner decision (keep behaviour, gateway precondition)."
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Owner chose Fix all: CR-001..CR-004 fix-now; CR-005 accepted (Teams outside check runs outside this run)."
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Check round approved CR-001..CR-003 resolved; CR-004 accepted by owner decision (keep behaviour, gateway precondition)."
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "All four lenses and the standards audit ran (no coverage gap; security row na, no guide). 5 findings, 3 blocking: story AC8/spec AC9 list and non-owner coverage missing on Teams, signed-loopback and service-account paths; no test for the recursive stream-flag scan; explanatory noqa text against the spec's no-comments rule. The other 2 are advisory (unconfirmed channel-header trust, Teams process step). 0 deferred; 14 dismissed as spec-intended or unreachable, listed in code-review-dismissed.local.md.",
+        "confidence": "high",
+        "risk_flags": [
+          "auth",
+          "security"
+        ]
+      },
+      "rationale": "Targeted check at HEAD 57f7a7bc5a: all 3 blocking findings resolved on current-source inspection (CR-001 wrapper-dependency stream-flag test, CR-002 bare noqa directives, CR-003 Teams/signed/service-account detail and list legacy-response tests); tests were not executed here, Stage 7 runs them. Advisory CR-004 is unresolved by design: the owner decided to keep the behaviour (recorded in fix evidence), source unchanged. Unrelated local edits to doctor.json and codemie-cli.config.json were not graded.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [
+        "auth",
+        "security"
+      ],
+      "open": 0,
+      "closed": {
+        "fixed": 3,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/rest_api/security.py",
+          "line": 100,
+          "title": "Nested stream-flag scan path has no test",
+          "problem": "Regression gap: the recursive branch `or _dependant_streams(dependency)` in _dependant_streams, which finds a stream-flagged ACS form under a sub-dependency, is never exercised. Every flagged route in tests/codemie_acs/test_stream_flag.py (routes at lines 165-190) depends on its form directly, so deleting the recursion leaves the suite green. The spec requires the scan to walk the matched route's dependency tree.",
+          "impact": "Affects finish_authentication -> attach_request_context -> route_streams for any route that reaches a flagged form through a wrapper dependency. If the recursion breaks, that route gets a normal context, so the mode read at first use is frozen for the whole stream, which is exactly what the flag exists to prevent. No production route sets the flag today, so this protects the contract for routes flagged later.",
+          "recommendation": "In tests/codemie_acs/test_stream_flag.py add a route whose flagged form sits under a wrapper dependency, e.g. `def wrapped(d=Depends(STREAM_FORM)): return d` and `@test_app.get(...) def nested(_x=Depends(wrapped))`, then assert `security.route_streams(route) is True`, that the endpoint sees no time part, and that two uses read the acs_mode row twice, as test_a_flagged_route_reads_the_current_mode_at_each_use does.",
+          "status": "resolved",
+          "check_notes": "test_stream_flag.py adds WRAPPED_STREAM_ROUTE whose STREAM_FORM sits under a wrapper dependency; the test asserts route_streams True, no time part and 2 mode reads, so it exercises the recursion in security.py _dependant_streams",
+          "fix": {
+            "change": "Added a test route whose stream-flagged form sits under a wrapper dependency, covering the recursive scan",
+            "test": "tests/codemie_acs/test_stream_flag.py::test_a_flagged_form_under_a_wrapper_dependency_reads_the_current_mode_at_each_use"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/context.py",
+          "line": 33,
+          "title": "Explanatory text on new noqa directives",
+          "problem": "The spec's testing rule says code gets no explanatory comments, and this change only partly meets it. Four new noqa directives carry explanatory text: `# noqa: S105 - a channel name, not a credential` on AcsChannel.USER_TOKEN and CLIENT_TOKEN (context.py:33-34), and `# noqa: PLR0913 - keyword-only identity options, no natural parameter object` on make_context (context.py:88) and attach_request_context (src/codemie_acs/api.py:40).",
+          "impact": "The change breaks a stated requirement of the approved spec, and no automated gate enforces that requirement. The 'noqa: X - reason' form is common elsewhere in src, so the violation lives only in this change's spec rule and has no runtime effect.",
+          "recommendation": "Drop the trailing explanatory text and keep bare `# noqa: S105` on AcsChannel.USER_TOKEN and CLIENT_TOKEN (context.py:33-34) and bare `# noqa: PLR0913` on make_context (context.py:88) and attach_request_context (api.py:40).",
+          "status": "resolved",
+          "check_notes": "context.py:33-34 now bare '# noqa: S105', context.py:88 and api.py:40 bare '# noqa: PLR0913'; no explanatory text left",
+          "fix": {
+            "change": "Dropped the explanatory text from the S105 noqa on AcsChannel.USER_TOKEN/CLIENT_TOKEN and the PLR0913 noqa on make_context and attach_request_context",
+            "test": "n/a"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "critical",
+          "triage": "patch",
+          "file": "tests/codemie_acs/test_login_paths.py",
+          "line": 175,
+          "title": "List route untested on Teams, signed, service-account paths",
+          "problem": "Story AC8 / spec AC9 (in legacy, assistant detail and list routes give today's responses for a request of each path) is only partly met. test_a_new_login_gets_the_legacy_response_of_the_local_login compares detail and list only for the external-IdP, BFF and both-tokens logins. Teams and signed loopback hit only the detail route, for the owner only (test_baselines.py:115,130). The service-account test (test_login_paths.py:125) checks only the detail channel. No test requests the list route on the Teams, signed-loopback or service-account paths, and none checks a non-owner refusal on Teams or signed loopback.",
+          "impact": "A required story criterion is unmet. A regression in the legacy list response, or in the non-owner refusal, for Teams, signed-loopback or service-account requests would ship undetected by CI.",
+          "recommendation": "In legacy mode, add a test per path (Teams bot, signed loopback, service account) that requests both the assistant detail route and the list route (/v1/assistants) and compares each to the local login's response, covering a non-owner as well as the owner on the Teams and signed-loopback paths.",
+          "status": "resolved",
+          "check_notes": "test_login_paths.py adds Teams and signed-loopback tests for owner O and non-owner X on detail and list compared with the local login, plus service-account detail and list tests (token vs seam, status asserted)",
+          "fix": {
+            "change": "Added legacy parity tests on detail and list for Teams and signed loopback (owner and non-owner, against the local login) and for the service-account token (against the seam login)",
+            "test": "tests/codemie_acs/test_login_paths.py::test_a_teams_or_signed_request_gets_the_legacy_response_of_the_local_login, test_a_service_account_token_gets_the_legacy_response_of_the_account"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/context.py",
+          "line": 98,
+          "title": "Channel trusts proxy-supplied client token header",
+          "problem": "make_context labels the channel client_token whenever user.client_access_token is set. On the Keycloak IdP that token comes from request headers decoded without signature verification (codemie-enterprise idp/keycloak.py:94-125, via persistent.py:125), so a caller who can set that header chooses its own ACS channel.",
+          "impact": "Reachability is unconfirmed, and the trigger needs a gateway that passes client-supplied auth headers through. The user identity comes from the same gateway headers, so the channel is no weaker than the identity it labels. Nothing in src/codemie_acs reads AcsContext.channel today, but a later policy or audit that reads it would inherit this trust.",
+          "recommendation": "Before any policy or audit reads AcsContext.channel, confirm that the gateway strips client-supplied x-userinfo / access-token headers; otherwise set CLIENT_TOKEN only for a verified client token.",
+          "status": "wont-fix",
+          "check_notes": "context.py make_context still derives client_token from user.client_access_token; owner chose to keep it (fix-evidence decision), gateway stripping is a precondition for later channel readers",
+          "disposition": {
+            "rationale": "Owner chose to keep the behaviour (spec AC2); no verified client-token signal exists. Precondition for later work: gateway stripping of client-supplied x-userinfo and access-token headers must be confirmed before any policy or audit reads AcsContext.channel.",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "unknown",
+          "title": "Who runs the Teams test-environment check",
+          "problem": "The story's Outside check needs the platform team to send a Teams bot request in the test environment and check the caller and subject in its log line. No change in this repository can do that.",
+          "impact": "The story cannot close until this manual check is done. It does not block this change.",
+          "recommendation": "Question: who on the platform team runs the Teams bot request in the test environment and checks the caller and subject in the log line, and when, before the story closes?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "The Teams test-environment check is run by the platform team outside this run",
+            "source": "hitl",
+            "action": "accept"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 50,
+          "partial": 3,
+          "na": 1
+        },
+        "not_passed": [
+          {
+            "kind": "spec",
+            "item": "AC9: in legacy, assistant detail and list routes give today's responses for a request on each path",
+            "status": "partial",
+            "notes": "detail+list compared only for external-idp/bff/both-tokens vs local; Teams and signed hit only detail for the owner; no list request on Teams, signed or service-account paths"
+          },
+          {
+            "kind": "spec",
+            "item": "Test names and constants never use internal doc ids; code gets no explanatory comments",
+            "status": "partial",
+            "notes": "test names clean; new noqa lines carry explanatory text in context.py (AcsChannel members), context.py make_context and api.py attach_request_context"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: in CI, in legacy, the assistant detail and list routes give today's responses for a request of each path",
+            "status": "partial",
+            "notes": "list route never requested on Teams, signed or service-account paths; Teams/signed detail covered only for the owner"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18002",
+      "title": "Add the ACS role, permission, assignment and override tables",
+      "commit": "1b795aa030fccea4c4f123d7b5d7b1f9d6709639",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "All three fix-set advisories resolved; user approved"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Fix set CR-001, CR-004, CR-005; CR-003 wont-fix (acs_object never delivered); CR-002 accepted"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "All three fix-set advisories resolved; user approved"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "approve",
+        "rationale": "All four lenses and the standards audit ran with a spec present, and every candidate was checked against source: 0 blocking, 5 advisory (CR-003: a manually seeded acs_object row would abort the FK add; enum-label and CHECK-placement test gaps; downgrade test lacks try/finally; index-name question), 0 deferred, 15 dismissed (see code-review-dismissed.local.md). The acceptance lens's 'partial' on the acs_override index name was regraded pass because it follows the leading-column naming of the 050/070 indexes (raised as question CR-002); AC1-AC9 still await the Stage 7 test run.",
+        "confidence": "high",
+        "risk_flags": []
+      },
+      "rationale": "Prior final verdict had no blocking findings, so finding_status is empty and nothing blocks; the fix set held only advisories CR-001, CR-004 and CR-005, all resolved by the working-tree test changes in test_role_tables.py and test_mode_table.py (uncommitted on top of f66551b84b; tests not run here, Stage 7 owns execution). Business and standards rows carried forward unchanged; CR-001's location models.py is unchanged because its fix is the new enum-label test.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [],
+      "open": 0,
+      "closed": {
+        "fixed": 0,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/models.py",
+          "line": 65,
+          "title": "New enum names untested against PG labels",
+          "problem": "Only RolePermissionSource is round-tripped through the model. For PermissionClass, OperationVerb, OverrideEffect, SyncErrorSource and EvidenceGapRule, nothing checks that the Python member names (which _enum persists via ENUM(enum_class)) match the labels in 090_acs_access_enum_types.sql. Gap shape: broken verification. Evidence: alembic compare_type compares only the compiled type name, test_sql_sources compares the migrated DB with the .sql sources but not with the Python enums, and the role-table tests insert enum values as raw text SQL.",
+          "impact": "The labels match today (models.py:65-103 against 090:20-25), and no production module reads or writes these tables yet, so nothing is wrong now. The trigger is a later rename or added member on one side only: every test would still pass, and the later ACS writers and readers that use acs_permission.class, acs_operation.verb, acs_override.effect, acs_sync_error.source and acs_evidence_gap.rule would then fail at runtime with an invalid enum value.",
+          "recommendation": "Add a parametrized test that, for each new (StrEnum, PG type) pair, asserts [m.name for m in enum_class] equals SELECT enumlabel FROM pg_enum JOIN pg_type ... ORDER BY enumsortorder, or a model insert/select round-trip per enum like test_role_permission_takes_both_sources.",
+          "status": "resolved",
+          "check_notes": "test_role_tables.py:255 parametrizes over every ENUM column type on ACS_METADATA and asserts member names equal pg_enum labels by enumsortorder; covers all five new enums",
+          "fix": {
+            "change": "New parametrized test compares the member names of every ENUM column's StrEnum in ACS_METADATA with the pg_enum labels in sort order",
+            "test": "tests/codemie_acs/test_role_tables.py::test_metadata_enum_names_are_the_database_labels"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "src/codemie_acs/repository/sql/180_acs_override.sql",
+          "line": 31,
+          "title": "Index name versus <table>_<cols>_ix rule",
+          "problem": "The spec says indexes are named <table>_<cols>_ix. The index on acs_override (subject_id, permission_code) is named acs_override_subject_ix, which leaves out permission_code. The existing ACS indexes use the same leading-column style, for example acs_member_project_ix on (project_key, subject_id) at 050_acs_member.sql:22 and acs_object_owner_ix on (owner_id, type) at 070_acs_object.sql:23.",
+          "impact": "Naming only, with no effect on behaviour. Renaming later means changing the source, the migration copy and the models.py Index together, and once the table holds data the rename has to be an additive migration.",
+          "recommendation": "Question for the author: is the leading-column name intended under the spec rule? If yes, keep it. If not, rename it to acs_override_subject_id_permission_code_ix in 180_acs_override.sql, the ACS_OVERRIDE_SQL copy in 0468dbbb3167 and the models.py acs_override Index.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/repository/sql/220_acs_object_type_fkey.sql",
+          "line": 15,
+          "title": "FK add aborts on pre-existing acs_object rows",
+          "problem": "The upgrade adds acs_object_type_fkey, which points at acs_type_rule, a table the same migration creates empty and leaves empty (the spec forbids rows). If acs_object already holds any row, ALTER TABLE ... ADD CONSTRAINT fails validation and the migration aborts.",
+          "impact": "The trigger is narrow. Nothing in the repository writes acs_object: src only reads it (relation.py, relation_sql), and no seed or script inserts into it. Production stays in legacy mode, so rows can come only from manual SQL on a dev or shared database. When that happens the deploy cannot reach head, but the failure is loud, src/external/alembic/env.py:221 rolls the whole run back, and the workaround is cheap: delete the manual rows or seed the matching acs_type_rule rows.",
+          "recommendation": "Optional: before the ALTER, fail fast with a clear error when acs_object is not empty (for example a DO block that raises 'acs_object must be empty before G1.6'), or note the precondition in the migration docstring. Do not seed type rules in the migration, because the spec says it writes no row.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "acs_object is a new table that was not delivered anywhere, so it cannot have hand-written rows",
+            "source": "hitl",
+            "action": "wont-fix"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "tests/codemie_acs/test_mode_table.py",
+          "line": 325,
+          "title": "CHECK mirror test ignores the owning table",
+          "problem": "test_metadata_checks_copy_the_sql_source only asserts that each 'CONSTRAINT name CHECK (...)' string appears somewhere in the concatenated .sql sources. It never checks that the constraint belongs to the same table in the source DDL, and alembic compare_metadata does not compare check constraints.",
+          "impact": "The trigger is narrow: a CheckConstraint declared on the wrong Table in models.py would still pass every test. Nothing breaks today, because no code creates tables from the metadata.",
+          "recommendation": "Assert per table: read each table's source file (or parse the CREATE TABLE block for table.name) and check that the constraint text appears within that table's DDL.",
+          "status": "resolved",
+          "check_notes": "test_mode_table.py:314-330 _table_ddl slices each table's CREATE TABLE block; all named CHECKs live inside those blocks, so a misplaced CheckConstraint now fails",
+          "fix": {
+            "change": "CHECK mirror test now looks for each constraint inside the CREATE TABLE block of its own table, not anywhere in the SQL sources",
+            "test": "tests/codemie_acs/test_mode_table.py::test_metadata_checks_copy_the_sql_source_of_their_table"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "tests/codemie_acs/test_role_tables.py",
+          "line": 327,
+          "title": "Downgrade test lacks try/finally re-upgrade",
+          "problem": "test_downgrade_removes_the_object_type_fkey downgrades the shared test database to the revision before the role tables, then re-upgrades it to head, with no try/finally around the steps in between.",
+          "impact": "This only happens when the test is already failing: if the assertion after the downgrade fails, the shared database stays at the old revision, and later tests in the same session fail for unrelated reasons, which hides the real failure.",
+          "recommendation": "Wrap the post-downgrade assertion in try/finally that runs _migrate(command.upgrade, \"head\"), or run the test against a cloned database fixture as test_mode_table does.",
+          "status": "resolved",
+          "check_notes": "test_role_tables.py:359-361 post-downgrade assertion is in try/finally that re-upgrades to head",
+          "fix": {
+            "change": "Downgrade test runs the assertion after the downgrade in try/finally, so the database goes back to head even when that assertion fails",
+            "test": "tests/codemie_acs/test_role_tables.py::test_downgrade_removes_the_object_type_fkey"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 76,
+          "na": 1,
+          "pending-stage-7": 18
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "AC1: upgrade head makes tables, enums, references; test_sql_sources finds no difference",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC2: listed bad codes rejected; assistant:update, assistant:update:model, a2a:discover accepted",
+            "status": "pending-stage-7",
+            "notes": "parametrized tests present; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC3: acs_override_reason rejects '' and '   ', accepts text",
+            "status": "pending-stage-7",
+            "notes": "tests present; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC4: ASSISTANT acs_object insert fails without type rule, succeeds with it",
+            "status": "pending-stage-7",
+            "notes": "test_object_needs_its_type_rule; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC5: second acs_registry_revision row and revision 0 rejected",
+            "status": "pending-stage-7",
+            "notes": "tests present; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC6: role_permission takes both sources; assignment takes empty and set project key",
+            "status": "pending-stage-7",
+            "notes": "tests present; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC7: metadata test finds no difference for the new tables",
+            "status": "pending-stage-7",
+            "notes": "Core mirrors added; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: downgrade removes new tables, enums, FK; re-upgrade succeeds; no CASCADE",
+            "status": "pending-stage-7",
+            "notes": "MIGRATIONS entry and downgrade test; CI run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC9: no ACS trigger on a legacy table, mode stays legacy, new tables empty; ACS and root suites pass",
+            "status": "pending-stage-7",
+            "notes": "full make test-acs and root suite results owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC1: upgrade head and test_sql_sources finds no difference",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC2: listed codes rejected/accepted; parent rule rejections",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC3: acs_override_reason rejects '' and '   ', accepts text",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC4: ASSISTANT acs_object FK violation without type rule, success with it",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC5: acs_registry_revision rejects second row and revision 0",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC6: role_permission both sources; assignment with and without project key",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC7: metadata test no difference; new indexes render byte-identical to source DDL",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC8: downgrade to 0b8d43608e19 removes tables, enums, FK; re-upgrade succeeds; no CASCADE",
+            "status": "pending-stage-7",
+            "notes": "CI run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC9: no ACS trigger on a legacy table, mode legacy, new tables empty; suites pass",
+            "status": "pending-stage-7",
+            "notes": "full suite results owed"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18003",
+      "title": "Sync the ACS registry at startup under the registry lock and wait for its revision",
+      "commit": "79dfd2e7373deaea0507c50919a45abe4969a11d",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Check round approve, high: CR-001 and CR-004 resolved, no new findings"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Fix set CR-004, CR-001 (fix-now); CR-003, CR-005 wont-fix; CR-002, CR-006 accept. Flaky operation-order test fixed separately in 49aaae4867."
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Check round approve, high: CR-001 and CR-004 resolved, no new findings"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "approve",
+        "rationale": "All four lenses and the standards audit ran with no coverage gap, every candidate was checked against the source, and no blocking finding survived. That leaves 6 advisory findings: 4 minor (no lock timeout on the registry sync, stale-grant scope question, raw FK error on dangling references, untested empty-kept delete) and 2 process-step questions. There are 0 deferred, and 18 were dismissed, mostly as intended per spec or spine (see code-review-dismissed.local.md). AC1-AC10 remain pending Stage 7 runs.",
+        "confidence": "high",
+        "risk_flags": []
+      },
+      "rationale": "Targeted re-check: the prior verdict had no blocking findings, so finding_status is empty and nothing blocks. Fix-set advisories CR-001 and CR-004 both resolved at HEAD: a new test runs the empty-kept stale delete against PostgreSQL, and _check_registry now rejects a role_permissions entry whose role is not in registry.roles. 0 findings re-opened; deferred and other advisories not re-checked.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [],
+      "open": 0,
+      "closed": {
+        "fixed": 0,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/repository/registry.py",
+          "line": 100,
+          "title": "Empty-kept stale delete path untested",
+          "problem": "No test runs delete_stale_registry_role_permissions with a non-empty role list and an empty kept list, so tuple_(role_code, permission_code).not_in([]) is never rendered or run against PostgreSQL. Regression gap: every test registry with roles also has role permissions (FIRST_REGISTRY, HIGHER_REGISTRY); Registry() and the shipped registry have no roles and return early at registry.py:94.",
+          "impact": "Narrow trigger: a later revision that keeps its roles but removes every registry role permission. An added `if not kept: return` or a rendering change would then keep stale REGISTRY grants or fail the startup sync, and no test would catch it. The affected path is bootstrap.run_startup_steps -> sync at startup (main.py:580).",
+          "recommendation": "Add a test in tests/codemie_acs/test_registry_sync.py that seeds ('viewer','p:view',REGISTRY) and ('viewer','p:edit',TRANSLATED) at revision 1, syncs Registry(permissions=(VIEW,), roles=(RoleEntry('viewer','Viewer'),)) at revision 2, and asserts only the TRANSLATED row remains and the revision is 2.",
+          "status": "resolved",
+          "check_notes": "test_held_role_with_no_registry_permissions_loses_its_registry_rows syncs roles with empty role_permissions, so delete_stale_registry_role_permissions runs not_in([]) on PG and keeps only TRANSLATED.",
+          "fix": {
+            "change": "Added a regression test for a held role with no registry role permissions (empty kept list in the stale delete)",
+            "test": "tests/codemie_acs/test_registry_sync.py::test_held_role_with_no_registry_permissions_loses_its_registry_rows"
+          },
+          "disposition": {
+            "rationale": "User: add the test: seed ('viewer','p:view',REGISTRY) and ('viewer','p:edit',TRANSLATED) at revision 1. Sync Registry(permissions=(VIEW,), roles=(RoleEntry('viewer','Viewer'),)) at revision 2, so roles are held but the registry gives no role permissions. Assert that only the TRANSLATED row remains and the revision is 2.",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "src/codemie_acs/service/registry/shipped.py",
+          "title": "Who enforces the revision-bump review rule",
+          "problem": "Process step: the story requires every later change to the registry content (catalog, operations, roles, type_rules) to raise REGISTRY_REVISION. Review enforces this, not a test (spine-g1-7.md:81).",
+          "impact": "If nobody owns the check, a content change shipped at an equal revision never reaches databases already at that revision. A later raise repairs it.",
+          "recommendation": "Question: who checks that each later change under src/codemie_acs/service/registry/ raises REGISTRY_REVISION, and at which review stage?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "No code change. The review of each later change under codemie_acs/service/registry/ enforces the revision bump, as the part text says.",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/sync.py",
+          "line": 55,
+          "title": "Dangling registry references fail as raw FK error",
+          "problem": "_check_registry only checks for duplicate keys. A parent_code, assign_permission_code, operation permission_code or type, or role permission role or permission code that names a missing entry is caught only by a database FK IntegrityError partway through the sync transaction. Because the acs_registry_sync log line is written after the transaction, no registry-level message is logged.",
+          "impact": "No behaviour consequence today, because the shipped registry is empty. Once EPMCDME-18004/18005/18006 add content, a typo in a reference stops every pod's startup with a raw IntegrityError. The transaction rolls back, so nothing is half-written, but the error does not name the registry entry. Workaround: read the constraint name in the traceback.",
+          "recommendation": "Before opening the transaction, add a reference check next to _check_registry that raises ValueError naming the dangling key (parent_code, operation permission_code/type, role assign_permission_code, role permission role/permission). Codes that exist only in the database may stay allowed if that is intended.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "Database FK errors stop the startup, as the spec decided. Reference checks between registry entries belong to the registry tests of EPMCDME-18004/18005/18006.",
+            "source": "hitl",
+            "action": "wont-fix"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "src/codemie_acs/service/registry/sync.py",
+          "line": 111,
+          "title": "Stale-grant delete scope excludes role_permissions-only roles",
+          "problem": "delete_stale_registry_role_permissions is scoped to [entry.code for entry in registry.roles], while insert_registry_role_permissions covers every role in registry.role_permissions. Suppose a role is named only in role_permissions, for example a role defined in the database. If a later revision stops giving it a permission, its REGISTRY grant is never deleted.",
+          "impact": "Narrow trigger: the registry grants permissions to a role it does not define, and a later revision removes one of those grants. The role then keeps the permission the registry no longer gives. spec.md:72 (AR-5) scopes deletion to held roles so that a dropped role is not removed. Deleting stale grants of a role that is still named in role_permissions would not drop that role.",
+          "recommendation": "Question: should the delete scope be the union of registry.roles codes and registry.role_permissions role codes? If not, should the sync reject a role_permissions entry whose role is not in registry.roles?",
+          "status": "resolved",
+          "check_notes": "Chose the reject option: _check_registry (sync.py:61-64) raises ValueError before the transaction for a role_permissions role not in registry.roles; tested, writes nothing.",
+          "fix": {
+            "change": "_check_registry raises ValueError when a role_permissions entry names a role absent from registry.roles; stale delete scope stays registry.roles",
+            "test": "tests/codemie_acs/test_registry_sync.py::test_role_permission_of_a_role_absent_from_the_registry_raises_and_writes_nothing"
+          },
+          "disposition": {
+            "rationale": "User: in _check_registry, raise ValueError when a role_permissions entry names a role that is not in registry.roles. Add a test: that registry raises and no rows are written.",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/sync.py",
+          "line": 121,
+          "title": "Registry lock wait has no timeout",
+          "problem": "sync takes pg_advisory_xact_lock with no lock_timeout or statement_timeout, and get_engine() sets none. A holder that hangs mid-transaction blocks every starting pod in sync, for example a half-open connection after node loss or a manual session holding the key. The ACS_REGISTRY_WAIT_SECONDS timeout and its alarm cover only wait, which runs after sync returns.",
+          "impact": "Narrow trigger: the sync transaction holding the lock is short, so this needs a stuck holder, such as node loss mid-sync before TCP keepalive frees the backend, or a manual session. Startup then blocks until the 2,400 s startup probe (spine-g1-7.md:84) restarts the pod, with no acs_registry_wait_timeout log or alarm.",
+          "recommendation": "Before lock(), run SET LOCAL lock_timeout bounded by config.ACS_REGISTRY_WAIT_SECONDS, and on lock timeout log and send the acs_registry_wait_timeout alarm (or a sibling metric) before raising.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "The lock timeout was dropped on purpose at the plan gate. It is not in the spec, and on expiry it would stop the pod without the timeout log line or alarm.",
+            "source": "hitl",
+            "action": "wont-fix"
+          }
+        },
+        {
+          "id": "CR-006",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "unknown",
+          "title": "Who holds the merge-together release",
+          "problem": "Process step: the story says this change is never deployed alone and merges into main together with EPMCDME-18004/18005/18006 at revision 1 (AD-51).",
+          "impact": "If merged alone, the shipped empty registry would write revision 1 to databases. The content parts would then need a revision raise, which breaks the at-revision-1 exception in ticket.md:34.",
+          "recommendation": "Question: who holds the merge of EPMCDME-18003 until EPMCDME-18004/18005/18006 are Done, and when does that merge happen?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "No code change. The user holds the MR until EPMCDME-18004/18005/18006 are Done; it merges together with them.",
+            "source": "hitl",
+            "action": "accept"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 67,
+          "pending-stage-7": 20,
+          "na": 2
+        },
+        "not_passed": [
+          {
+            "kind": "spec",
+            "item": "AC1: first sync of a test registry at revision 1 writes exactly the registry rows and one revision row",
+            "status": "pending-stage-7",
+            "notes": "test_first_sync_writes_exactly_the_registry_rows_and_revision_one; needs PG run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC2: concurrent syncs, second blocks on advisory pair 4277075/1, then writes nothing and logs written=false",
+            "status": "pending-stage-7",
+            "notes": "test_second_sync_blocks_on_the_registry_lock_then_writes_nothing; needs PG run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC3: database at revision 3, sync at revision 2 with different content changes no row",
+            "status": "pending-stage-7",
+            "notes": "test_newer_database_revision_is_left_unchanged"
+          },
+          {
+            "kind": "spec",
+            "item": "AC4: database at revision 2, sync at revision 2 with different content changes no row, sync time included",
+            "status": "pending-stage-7",
+            "notes": "test_equal_revision_changes_nothing_including_synced_at"
+          },
+          {
+            "kind": "spec",
+            "item": "AC5: database at revision 1, sync at revision 2 applies every listed change and keep",
+            "status": "pending-stage-7",
+            "notes": "test_higher_revision_applies_the_differences; test_type_rule_absent_from_registry_is_kept"
+          },
+          {
+            "kind": "spec",
+            "item": "AC6: run_startup_steps writes exactly shipped entries plus revision row, mode legacy, no ACS trigger on legacy table; second call writes nothing",
+            "status": "pending-stage-7",
+            "notes": "test_startup_steps_write_the_shipped_registry_and_leave_legacy_mode; existing-suite clause is a run result"
+          },
+          {
+            "kind": "spec",
+            "item": "AC7: wait with no row or lower revision raises after ACS_REGISTRY_WAIT_SECONDS, logs both revisions, sends the alarm",
+            "status": "pending-stage-7",
+            "notes": "test_wait_timeout_logs_alarms_and_raises parametrized for none and 1"
+          },
+          {
+            "kind": "spec",
+            "item": "AC8: wait returns at first read when at or above; returns after a later read when another connection raises the revision",
+            "status": "pending-stage-7",
+            "notes": "test_registry_wait.py first two tests"
+          },
+          {
+            "kind": "spec",
+            "item": "AC9: startup calls run_startup_steps after both Alembic upgrades and before other writers; a sync error stops startup",
+            "status": "pending-stage-7",
+            "notes": "order assert and test_acs_startup_error_stops_startup"
+          },
+          {
+            "kind": "spec",
+            "item": "AC10: test_acs_boundary.py and the root test suite pass",
+            "status": "pending-stage-7",
+            "notes": "suite result is Stage 7 evidence"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC1: migrated DB with no revision row, sync of test registry at revision 1 writes these rows and one revision row",
+            "status": "pending-stage-7",
+            "notes": "test_first_sync_writes_exactly_the_registry_rows_and_revision_one"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC2: two simultaneous syncs write rows once; one writes, the other changes no row",
+            "status": "pending-stage-7",
+            "notes": "test_second_sync_blocks_on_the_registry_lock_then_writes_nothing"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC3: database at revision 3, sync at 2 with different content changes no row",
+            "status": "pending-stage-7",
+            "notes": "test_newer_database_revision_is_left_unchanged"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC4: database at revision 2, second sync at 2 with different content changes no row, sync time included",
+            "status": "pending-stage-7",
+            "notes": "test_equal_revision_changes_nothing_including_synced_at"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC5: database at revision 1, sync at 2 adds, changes verb, removes stale REGISTRY rp, keeps TRANSLATED and dropped entries, sets revision 2",
+            "status": "pending-stage-7",
+            "notes": "test_higher_revision_applies_the_differences"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC6: shipped empty registry sync writes only the revision row at 1, mode legacy, no ACS trigger on legacy table, existing tests pass",
+            "status": "pending-stage-7",
+            "notes": "test_startup_steps_write_the_shipped_registry_and_leave_legacy_mode"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC7: wait with no or lower revision and short ACS_REGISTRY_WAIT_SECONDS raises, logs both revisions, sends the alarm",
+            "status": "pending-stage-7",
+            "notes": "test_wait_timeout_logs_alarms_and_raises"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: wait returns at first read when at or above; returns after a later read when another connection raises it",
+            "status": "pending-stage-7",
+            "notes": "test_registry_wait.py first two tests"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC9: startup calls the bootstrap function after both Alembic upgrades and before other writers; a sync error stops startup",
+            "status": "pending-stage-7",
+            "notes": "test_initialize_database_and_defaults_runs_only_migrations_and_default_apps, test_acs_startup_error_stops_startup"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC10: ACS boundary test and root test suite pass",
+            "status": "pending-stage-7",
+            "notes": "suite result is Stage 7 evidence"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18004",
+      "title": "Ship the ACS launch catalog: permissions, resources and system roles",
+      "commit": "64cc6aa0f607b28dea3c31d7b34cdb1aeafad620",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "CR-001 and CR-003 resolved in the check round; CR-002 accepted"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Fix set CR-001, CR-003; CR-002 accepted (compare outside this run)"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "CR-001 and CR-003 resolved in the check round; CR-002 accepted"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "All four lenses and the standards audit ran with parseable output; 3 findings: 1 blocking (CR-001, the shipped role-permission matrix and permission classes are verified only by counts, so a moved grant or swapped class passes every test) and 2 advisory (CR-002 question on who runs the AC12 catalog compare; CR-003 no pre-write parent_code check). 0 deferred; 10 candidates dismissed as intended-per-spec or false positives (code-review-dismissed.local.md); AC9 and AC11 are pending-stage-7.",
+        "confidence": "high",
+        "risk_flags": []
+      },
+      "rationale": "Targeted check of fix set CR-001, CR-003: blocking CR-001 resolved (six invariant tests in tests/codemie_acs/test_shipped_registry.py pin baseline/auditor/maintainer grants, sharing-bypass holders, PLATFORM grants and sharing-sensitive classes); advisory CR-003 resolved (_check_registry rejects an unknown parent_code before sync opens a connection). CR-002 was outside the fix set and is not re-checked; tests were not executed by this verifier.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [],
+      "open": 0,
+      "closed": {
+        "fixed": 1,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "tests/codemie_acs/test_shipped_registry.py",
+          "line": 112,
+          "title": "Role grant matrix verified only by counts",
+          "problem": "Which role holds which permission (roles.py ROLE_LINES) and which class each code has (catalog.py PERMISSIONS) is checked only through totals: per-role counts (test_each_role_holds_its_catalog_number_of_unique_permissions), class counts, the 402 unique-pair total, and a bypass set computed from the class itself. Only role:assign-* holders, the confined roles and the anonymous codes are pinned by set. Moving a role constant from one permission line to another, or swapping the classes of two codes, keeps every count unchanged, and the startup test only checks table row counts 228/11/402. Broken-verification gap: the tests cannot catch a misplaced grant.",
+          "impact": "The acs_permission and acs_role_permission rows written at startup by sync(SHIPPED_REGISTRY, REGISTRY_REVISION) via bootstrap are the grant source for later ACS enforcement. A future catalog edit that moves legacy-auditor onto user:update, baseline onto acs-mode:change, or swaps the classes of assistant:read and assistant:view-any (making assistant:read bypass sharing for every default member) passes every test and ships a privilege escalation. Catalog edits are routine in the upcoming G1 parts, so the trigger is realistic.",
+          "recommendation": "Add invariant tests in tests/codemie_acs/test_shipped_registry.py that fail when a grant moves between lines or two codes swap classes: pin the exact permission set of baseline (12 codes) and of the read-only roles legacy-auditor and access-auditor; assert every permission held by legacy-auditor/access-auditor is a read/export/search code (no manage/update/create/delete/change/repair/assign); assert baseline and default-member hold no ADMIN_SCOPE, CONVERSATION_ADMIN or PLATFORM permission other than the catalog's; and pin the class of the sharing-sensitive codes (for example every *:read / *:use code of an OBJECT resource is OBJECT, not ADMIN_SCOPE).",
+          "status": "resolved",
+          "check_notes": "test_shipped_registry.py:189-303 pins exact sets for baseline, legacy-auditor, access-auditor, maintainer extras, default-member PLATFORM grants, and ADMIN_SCOPE/CONVERSATION_ADMIN/OBJECT class membership by name; a moved grant or class swap now fails.",
+          "fix": {
+            "change": "Invariant tests pin the exact grants of baseline and both auditors, auditor read-only actions, maintainer-only extras over admin, admin-only holders of sharing-bypass codes, default-member/project-admin PLATFORM grants, and the class of each sharing-sensitive code by name",
+            "test": "tests/codemie_acs/test_shipped_registry.py (6 new tests; shown to fail when a grant is moved and two classes are swapped)"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "docs/superpowers/tasks/2026-12-14-epmcdme-18004-acs-g1-8-catalog-system-roles/spec.md",
+          "line": 35,
+          "title": "Who runs the AC12 catalog compare?",
+          "problem": "Spec AC12 and the story's outside check require a second developer to compare the registry rows (permissions, resources, roles, role permissions, assign permissions, markers) with catalog sections 1.1-5, excluding hosted-application, 5.3 and 5.5, and to record each difference before the merge. No run artifact names who does it or when.",
+          "impact": "A process step, not a code defect: no change in this repository can meet it. If nobody owns it, the merge goes ahead without the manual content check that the count-based tests (CR-001) rely on.",
+          "recommendation": "Name the second developer and the point before the merge (for example the bundled G1.7-G1.10 MR review) at which the compare is done and its differences recorded.",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "catalog compare done by a second developer outside of this run",
+            "source": "hitl",
+            "action": "accept"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/sync.py",
+          "line": 57,
+          "title": "Pre-write check skips parent_code membership",
+          "problem": "_check_registry validates code format, resources, role permission codes and assign permission codes, but not that each PermissionEntry.parent_code names a permission in registry.permissions. A bad parent passes the pre-write check.",
+          "impact": "Narrow trigger: a future registry edit naming a parent absent from the registry. The shipped registry is guarded by test_only_field_level_codes_have_a_parent_and_the_parent_is_present, and the acs_permission.parent_code foreign key (models.py:207) fails the write inside sync's connection.begin(), so the transaction rolls back and nothing is written; the cost is a DB IntegrityError at startup instead of a clear ValueError before any connection opens.",
+          "recommendation": "In _check_registry, after building permission_codes, raise ValueError when entry.parent_code is not None and entry.parent_code not in permission_codes, and add a sync test that a registry with an unknown parent raises and writes nothing.",
+          "status": "resolved",
+          "check_notes": "sync.py:69-74 raises ValueError on parent_code absent from registry.permissions; _check_registry runs at sync.py:155 before connection.begin(); test_registry_sync.py adds raises-and-writes-nothing test.",
+          "fix": {
+            "change": "_check_registry raises ValueError when a permission's parent_code is not a registry permission, before any connection opens",
+            "test": "tests/codemie_acs/test_registry_sync.py::test_parent_absent_from_the_registry_raises_and_writes_nothing"
+          },
+          "disposition": {
+            "rationale": "user chose fix-now over fix-later",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 59,
+          "pending-stage-7": 4,
+          "na": 2
+        },
+        "not_passed": [
+          {
+            "kind": "spec",
+            "item": "AC9: on PG 17 after alembic upgrade head acs_role has no clone column; migration tests pass",
+            "status": "pending-stage-7",
+            "notes": "schema change complete; test run owed"
+          },
+          {
+            "kind": "spec",
+            "item": "AC11: existing tests/codemie_acs, boundary test and root suite pass",
+            "status": "pending-stage-7",
+            "notes": "suite run owned by Stage 7"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC9: after alembic upgrade head acs_role has no clone column; migration tests pass",
+            "status": "pending-stage-7",
+            "notes": "test run owed"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC11: existing tests/codemie_acs, ACS boundary test and root suite pass",
+            "status": "pending-stage-7",
+            "notes": "suite run owned by Stage 7"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18005",
+      "title": "Add the ACS operation map, method tables and field projections to the registry",
+      "commit": "cf657366431c8c6d5a4d78bcc82ef9a66ee427eb",
+      "passed": true,
+      "decision": "request-changes",
+      "gate_decision": {
+        "gate": "code-review.final",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Fix-up for CR-001..CR-007 approved; CR-008 accepted out of scope"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "Fix all: CR-001..CR-007 fix-now; CR-008 accepted (out of scope of this run)"
+        },
+        {
+          "gate": "code-review.final",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Fix-up for CR-001..CR-007 approved; CR-008 accepted out of scope"
+        }
+      ],
+      "rounds": [
+        "final"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "Two blocking findings: the shipped registry now crashes app startup on LiteLLM proxy config the router tolerates (CR-001), and story AC3 is only partly met because the unlinked-route test bypasses router-module discovery (CR-002). 8 findings (2 blocking, 6 advisory incl. 1 question on the outside catalog compare), 0 deferred, 19 dismissed (mostly behaviour set by the story, the recorded user decisions or catalog 6.2) -> code-review-dismissed.local.md. All four lenses and the standards audit ran; confidence medium because the acceptance lens could not compare per-row permission/type/verb with the catalog, which is left to the story's outside check.",
+        "confidence": "medium",
+        "risk_flags": [
+          "breaking-change"
+        ]
+      },
+      "rationale": "Two blocking findings: the shipped registry now crashes app startup on LiteLLM proxy config the router tolerates (CR-001), and story AC3 is only partly met because the unlinked-route test bypasses router-module discovery (CR-002). 8 findings (2 blocking, 6 advisory incl. 1 question on the outside catalog compare), 0 deferred, 19 dismissed (mostly behaviour set by the story, the recorded user decisions or catalog 6.2) -> code-review-dismissed.local.md. All four lenses and the standards audit ran; confidence medium because the acceptance lens could not compare per-row permission/type/verb with the catalog, which is left to the story's outside check.",
+      "confidence": "medium",
+      "check_confidence": null,
+      "risk_flags": [
+        "breaking-change"
+      ],
+      "open": 0,
+      "closed": {
+        "fixed": 2,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/registry/route_links.py",
+          "line": 116,
+          "title": "Proxy config crashes registry build at startup",
+          "problem": "_proxy_links (route_links.py:116-121) and _proxy_paths (method_tables.py:38-39) read config.LITE_LLM_PROXY_ENDPOINTS with endpoint[\"path\"] and no filtering. add_proxy_routes (src/codemie/enterprise/litellm/proxy_router.py:2671-2695) logs and skips an entry without a path and FastAPI accepts a repeated route, but here a path-less dict raises KeyError and a repeated (method, path), or a proxy path equal to a host link such as GET /v1/info, makes Registry.__post_init__ raise the duplicate-route ValueError. Non-dict entries are already rejected by the list[dict] setting (config.py:1040).",
+          "impact": "Reachability confirmed: _initialize_database_and_defaults calls bootstrap.run_startup_steps unconditionally (src/codemie/rest_api/main.py:580), which imports SHIPPED_REGISTRY, so a deployment whose env override holds such an entry no longer starts at all, even in legacy mode and with LiteLLM disabled. Before this change the same config only logged an error. The route and method-table tests run only with the default config, so CI would not notice.",
+          "recommendation": "Read config.LITE_LLM_PROXY_ENDPOINTS the way add_proxy_routes does, in one shared helper used by route_links._proxy_links, method_tables._proxy_paths and tests/codemie_acs/routes_without_operation.py: skip entries without a \"path\", drop repeated (method, path) pairs and any pair already in _HOST_LINKS. Add a test that patches the config with a path-less entry and a duplicate entry and builds the route links and method-table keys.",
+          "status": "fixed",
+          "fix": {
+            "change": "Shared lite_llm_proxy_routes in config.py skips non-dict and path-less proxy entries and repeated (method, path); route links drop pairs already in the host links; method-table keys and the gateway LLM list use it; builders build_route_links/build_method_tables added",
+            "test": "tests/codemie_acs/test_route_links.py::test_a_proxy_config_the_router_tolerates_still_builds_the_registry"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "critical",
+          "triage": "patch",
+          "file": "tests/codemie_acs/test_route_links.py",
+          "line": 63,
+          "title": "AC3 test skips router module discovery",
+          "problem": "Story AC3 asks that a test router module with an unlisted, unlinked route make the route test fail with method and path in the message. test_a_route_with_no_entry_names_its_method_and_path builds an in-memory APIRouter and passes its keys straight to unlinked_routes; it never goes through module_routes() / _module_names (tests/codemie_acs/router_routes.py), so it shows the message format but not that a new router module is discovered and fails the route test.",
+          "impact": "A required story acceptance criterion is only partly met. If discovery missed a new router module (a router held in a way _module_routers does not pick up), test_each_route_has_an_operation_or_is_on_the_list would still pass and a route with no operation would merge unnoticed, which is the guarantee the route test exists to give.",
+          "recommendation": "Add a test that puts a throwaway router module with an unlinked, unlisted route where module_routes() discovers it (for example a temporary package added to ROUTER_PACKAGES via monkeypatch, or a module file under a temp package path), then asserts unlinked_routes(module_routes(), LINKS, ACCEPTED) fails with \"<METHOD> <path>\" of that route. Keep the existing in-memory router test as the message-format check.",
+          "status": "fixed",
+          "fix": {
+            "change": "New test writes a throwaway router package, adds it to ROUTER_PACKAGES and checks module_routes discovery makes the route test fail with its method and path",
+            "test": "tests/codemie_acs/test_route_links.py::test_a_new_router_module_with_an_unlisted_unlinked_route_fails_the_route_test"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/repository/relation.py",
+          "line": 172,
+          "title": "OperationVerb to Verb converted two ways",
+          "problem": "_list_filter converts with Verb(verb) (relation.py:172) and operation_allowed with Verb(verb.value) (registry/__init__.py operation_allowed). Both rely on OperationVerb and Verb (models.py:49-53, 82-87) holding identical values, and no test asserts that.",
+          "impact": "No behaviour consequence today: the values match. Trigger is a later edit that renames a value in only one enum, which would turn a verb into a ValueError or a wrong verb lookup with no failing test.",
+          "recommendation": "Use one conversion helper in both places, or add a test asserting every OperationVerb except ANY has a Verb of the same value.",
+          "status": "fixed",
+          "fix": {
+            "change": "granted_verb in codemie_acs.service.registry is the one OperationVerb to Verb conversion, used by operation_allowed and relation._list_filter; test pins the two enums' values",
+            "test": "tests/codemie_acs/test_operations.py::test_the_operation_verbs_but_any_are_the_grant_verbs"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/entries.py",
+          "line": 200,
+          "title": "Projection check accepts verb ANY and foreign permission",
+          "problem": "_projection_problems checks only the type rule and that update_permission exists. It accepts a projection whose verb is OperationVerb.ANY and an update_permission of another resource or of a non-field class, e.g. a SKILL projection naming assistant:update:tools.",
+          "impact": "No shipped row is wrong today. Trigger is a later projection edit with a wrong verb or permission, which the registry would accept silently.",
+          "recommendation": "Reject OperationVerb.ANY on a projection and require update_permission to belong to the projection's type resource.",
+          "status": "fixed",
+          "fix": {
+            "change": "_projection_problems rejects the verb any and an update permission that is not an object-class '<type>:update:' permission of the projection's type",
+            "test": "tests/codemie_acs/test_registry_checks.py::test_a_projection_with_the_verb_any_is_rejected, test_a_projection_naming_no_field_update_permission_of_its_type_is_rejected"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/route_links.py",
+          "line": 40,
+          "title": "Ambiguous operation name reported as not held",
+          "problem": "_ref returns (name, None) when a name exists for several types (access-list.read, access-list.write, marketplace.publish). The registry check then reports the link as naming an operation the registry does not hold, not as an ambiguous name.",
+          "impact": "Affects only the error text a developer sees when adding a link with a bare multi-type name; the build still fails, so no wrong link ships. The workaround is passing an explicit (name, type) ref, as _publish does.",
+          "recommendation": "Raise a clear error in _ref when a bare name matches more than one type, naming the types to choose from.",
+          "status": "fixed",
+          "fix": {
+            "change": "route_links._ref raises a ValueError naming the types to choose from when a bare name belongs to several types",
+            "test": "tests/codemie_acs/test_route_links.py::test_a_bare_name_of_several_types_names_the_types_to_choose_from"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-006",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "src/codemie_acs/service/registry/route_links.py",
+          "line": 118,
+          "title": "Proxy methods not normalized like the router",
+          "problem": "_proxy_links stores endpoint methods as given, while FastAPI upper-cases route methods, so a config entry with [\"post\"] yields a link that never matches the real route. The endpoint.get(\"methods\", [\"POST\"]) default is also copied into route_links.py, tests/codemie_acs/routes_without_operation.py:100 and test_route_links.py instead of being taken from add_proxy_routes.",
+          "impact": "Narrow trigger: an env override listing lower-case methods, or a later change of the router's default. No ACS decision uses route links yet, so nothing misbehaves today; the route test runs only on the default config and would not notice.",
+          "recommendation": "Upper-case the methods and take the default from the same helper CR-001 adds, shared with add_proxy_routes.",
+          "status": "fixed",
+          "fix": {
+            "change": "lite_llm_proxy_methods in config.py upper-cases methods with the POST default; add_proxy_routes, the route links and the ACS route tests take methods from it",
+            "test": "tests/codemie_acs/test_route_links.py::test_a_proxy_config_the_router_tolerates_still_builds_the_registry"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-007",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "tests/codemie_acs/test_operations.py",
+          "line": 233,
+          "title": "Naming test checks only a majority",
+          "problem": "test_operation_names_are_the_permission_code_with_dots_or_a_named_action asserts only that more than half of OPERATIONS are plain permission codes with dots; it never checks the naming rule per operation.",
+          "impact": "No behaviour consequence: names are data. A misnamed operation would pass this test; the story's outside check is the remaining guard.",
+          "recommendation": "Assert per operation that the name is the dotted permission code, <type>.list with ANY, or a member of an explicit set of named actions.",
+          "status": "fixed",
+          "fix": {
+            "change": "Naming test checks each operation: dotted permission code, <type>.list with verb any, or a member of an explicit named-action set that must itself be operations",
+            "test": "tests/codemie_acs/test_operations.py::test_operation_names_are_the_permission_code_with_dots_or_a_named_action, test_each_named_action_is_an_operation"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-008",
+          "kind": "evidence",
+          "severity": "minor",
+          "triage": "advisory",
+          "type": "question",
+          "file": "unknown",
+          "title": "Who runs the outside catalog compare",
+          "problem": "Process step: the story requires a second developer to compare the operations, route entries and method tables with catalog 5.3, 6.2 and 6.3 and the step-5 ACS operations before the merge, and record each difference. No code can meet it.",
+          "impact": "Per-row permission, type and verb agreement with the catalog was not checked by the acceptance lens; until the compare is done, a wrong row would give or remove access once a route moves to ACS.",
+          "recommendation": "Question: who does the outside compare, and when and where is its list of differences recorded before the G1 merge?",
+          "status": "wont-fix",
+          "disposition": {
+            "rationale": "out of scope of this run: the outside catalog compare happens before the merge, outside this run",
+            "source": "hitl",
+            "action": "accept"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 54,
+          "na": 2,
+          "pending-stage-7": 5,
+          "partial": 1
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "AC1: route test reads each router module; each route linked, listed or the capability read",
+            "status": "pending-stage-7",
+            "notes": "needs a CI run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC3: a test router module with an unlisted, unlinked route fails the route test with method and path",
+            "status": "partial",
+            "notes": "test feeds an in-memory APIRouter to unlinked_routes; module discovery not exercised (CR-002)"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC8: on PG 17 after upgrade head acs_object_type has six values; SQL source compare passes",
+            "status": "pending-stage-7",
+            "notes": "needs a PG 17 run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC9: startup writes six type rules, the operations, revision 1; legacy mode; second startup writes nothing",
+            "status": "pending-stage-7",
+            "notes": "needs a PG 17 run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC10: OPERATION_VERBS gone; tracer tests pass unchanged; stored relation SQL copies unchanged",
+            "status": "pending-stage-7",
+            "notes": "needs a run"
+          },
+          {
+            "kind": "story-ac",
+            "item": "AC11: tests/codemie_acs, ACS boundary test and root suite pass",
+            "status": "pending-stage-7",
+            "notes": "Stage 7"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 2,
+          "na": 1
+        },
+        "not_passed": []
+      }
+    },
+    {
+      "ticket": "EPMCDME-18006",
+      "title": "Register the six governed types and check objects by the full operation name",
+      "commit": "2be9c8e08004c39d06c51c8959be5094d87967f7",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "Check round approved: CR-001..CR-005 resolved, no new findings"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "User chose fix all: CR-001..CR-005 fix-now"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "Check round approved: CR-001..CR-005 resolved, no new findings"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "All four lenses and the standards audit ran; request-changes for one partial spec requirement (CR-001: the registry column check skips table-less columns) and three blocking code-quality violations (CR-002 removed license header, CR-003/CR-004 annotation rules), with AC8 pending-stage-7. 5 findings (4 blocking, 1 advisory whose route-scan reachability is unconfirmed), 0 deferred, 21 dismissed (mostly spec non-goals: EPMCDME-18009, translator, lookup overrides) - see code-review-dismissed.local.md.",
+        "confidence": "medium",
+        "risk_flags": [
+          "auth"
+        ]
+      },
+      "rationale": "Targeted check: all 4 blocking fix-set findings (CR-001..CR-004) resolved on the current source, and advisory CR-005 resolved (main app routes now checked against the router scan); no finding unresolved or ungraded. business_review and standards_review carried forward unchanged from the final round (AC8 still pending-stage-7); brief written to code-review-brief.local.md.",
+      "confidence": "medium",
+      "check_confidence": "high",
+      "risk_flags": [
+        "auth"
+      ],
+      "open": 0,
+      "closed": {
+        "fixed": 4,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "critical",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/registry/entries.py",
+          "line": 273,
+          "title": "Registry column check skips table-less columns",
+          "problem": "Spec What changes 3 requires every column used by the id, owner, project and row condition expressions to belong to the type rule's own table. _foreign_columns only reports a ColumnClause when node.table is not None and differs from entry.table, so an unbound column(\"x\") in an owner, project or row condition expression is never reported. The None exemption exists to let literal_column values through, but it also lets every non-literal unbound column through.",
+          "impact": "A required spec check is only partially implemented: a type rule whose expression names a column outside its table (unbound) passes the build-time registry check and fails only later, when the translator or a list form composes it into SQL. Today's six entries all use bound columns, so no live registration is wrong yet.",
+          "recommendation": "In _foreign_columns, report every non-literal ColumnClause whose table is not entry.table, including node.table is None; exempt only literals (node.is_literal). Add a test_registry_checks.py case with an unbound column(\"x\") in an owner or row condition that must be rejected and name its type.",
+          "status": "resolved",
+          "check_notes": "entries.py _foreign_columns now reports every non-literal ColumnClause whose table is not entry.table, None included; _column_label names unbound columns; new test_registry_checks.py cases for owner/row condition and a literal",
+          "fix": {
+            "change": "_foreign_columns reports every non-literal column not of the entry's table, unbound columns included; _column_label names an unbound column by its bare name",
+            "test": "tests/codemie_acs/test_registry_checks.py::test_an_owner_over_a_column_of_no_table_is_rejected, test_a_row_condition_over_a_column_of_no_table_is_rejected_and_names_its_type, test_a_literal_in_a_row_condition_is_accepted"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-002",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/registry/type_rules.py",
+          "line": 1,
+          "title": "Apache license header removed from type_rules.py",
+          "problem": "The rewrite of type_rules.py (commit 1714b6cf5f) drops the 13-line EPAM Apache 2.0 header the file carried at the base; it now starts with from __future__ import annotations. code-quality.md License Headers requires the header on source files; every other new or changed file in the change keeps it.",
+          "impact": "make license-check, part of make verify and the pre-commit hook, fails on this file, so the change cannot pass the repository's verification gate; the test suite does not notice.",
+          "recommendation": "Restore the EPAM Apache 2.0 header block at the top of the file, e.g. make license-fix FILE=src/codemie_acs/service/registry/type_rules.py, and confirm make license-check passes.",
+          "status": "resolved",
+          "check_notes": "type_rules.py lines 1-13 carry the EPAM Apache 2.0 header, identical to entries.py",
+          "fix": {
+            "change": "Restored the EPAM Apache 2.0 header at the top of type_rules.py",
+            "test": "make license-check"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-003",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/registry/type_rules.py",
+          "line": 18,
+          "title": "_created_by leaves table parameter unannotated",
+          "problem": "New helper _created_by(table, key: str) leaves its duck-typed table parameter without a type. code-quality.md Types And Imports says not to leave a duck-typed parameter unannotated; the repository's ruff selection has no ANN rules, so no automated gate enforces it.",
+          "impact": "New code introduced by this change breaks a documented code-quality rule the standards audit marks blocking (code-quality fail).",
+          "recommendation": "Annotate table with the SQLAlchemy type the callers pass (the TableClause returned by legacy_tables.table()).",
+          "status": "resolved",
+          "check_notes": "type_rules.py:32 _created_by(table: TableClause, key: str); legacy_tables builds tables with sqlalchemy table(), so TableClause matches",
+          "fix": {
+            "change": "_created_by annotates table as sqlalchemy TableClause",
+            "test": "tests/codemie_acs/test_registrations.py"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-004",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "tests/codemie_acs/test_skill_form.py",
+          "line": 71,
+          "title": "Bare dict return annotation in skill form test",
+          "problem": "New helper _answer(decision: ObjectDecision) -> dict uses a bare dict annotation. code-quality.md Types And Imports says to use parameterized generics instead of bare list/dict; no ruff rule in the selected set enforces it.",
+          "impact": "New code introduced by this change breaks a documented code-quality rule the standards audit marks blocking (code-quality fail).",
+          "recommendation": "Annotate the return as dict[str, object] (or a narrower parameterized type).",
+          "status": "resolved",
+          "check_notes": "test_skill_form.py:71 _answer now returns dict[str, object]",
+          "fix": {
+            "change": "_answer in test_skill_form.py returns dict[str, object]",
+            "test": "tests/codemie_acs/test_skill_form.py"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        },
+        {
+          "id": "CR-005",
+          "kind": "code",
+          "severity": "minor",
+          "triage": "advisory",
+          "file": "tests/codemie_acs/router_routes.py",
+          "line": 118,
+          "title": "Route-form scan limited to known router packages",
+          "problem": "route_forms collects Authorized forms only from the routers of ROUTER_PACKAGES (host_routers, acs_routers) and the factory routers. A router declared outside those packages, or mounted under a prefix the scan does not derive, would escape test_every_form_in_the_app_routers_holds and the lookup-parity guard.",
+          "impact": "Reachability unconfirmed: triage found no router outside the scanned packages carrying an Authorized form today, so no concrete route escapes the check; the gap matters only when a future form lands on such a router.",
+          "recommendation": "Consider deriving the scanned routers from the mounted FastAPI app's routes instead of the package list, or assert that every app route belongs to a scanned package.",
+          "status": "resolved",
+          "check_notes": "router_routes.py unscanned_forms compares the mounted app's Authorized routes to the scan; test_route_forms.py asserts main_app has none missed, plus two unit cases",
+          "fix": {
+            "change": "router_routes.unscanned_forms lists forms on the mounted app's routes that the package scan misses; the real app is checked to have none",
+            "test": "tests/codemie_acs/test_route_forms.py::test_a_form_mounted_in_the_app_and_missed_by_the_scan_is_reported, test_a_form_mounted_in_the_app_and_found_by_the_scan_is_not_reported, test_every_form_mounted_in_the_app_is_found_by_the_router_scan"
+          },
+          "disposition": {
+            "rationale": "fix all chosen",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 65,
+          "pending-stage-7": 2,
+          "partial": 1
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "AC8: tracer through the factory form keeps legacy parity, enforce, seam results and no-context 500",
+            "status": "pending-stage-7",
+            "notes": "proof is execution of existing parity/native/seam suites"
+          },
+          {
+            "kind": "spec",
+            "item": "What changes 3: every column used by id, owner, project and row condition belongs to its own table",
+            "status": "partial",
+            "notes": "entries.py:273 _foreign_columns skips a ColumnClause with no table; see CR-001"
+          },
+          {
+            "kind": "spec",
+            "item": "AC8: tracer through factory form keeps parity, native, seam results and no-context 500",
+            "status": "pending-stage-7",
+            "notes": "proof is execution of the existing suites"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 1,
+          "fail": 1,
+          "na": 1
+        },
+        "not_passed": [
+          {
+            "kind": "code-quality",
+            "status": "fail",
+            "notes": "License Headers: src/codemie_acs/service/registry/type_rules.py had the Apache header at the base commit and now starts at line 1 with from __future__ import annotations (header removed in 1714b6cf5f); all 11 new files carry the header and new .py modules add from __future__ import annotations. Types And Imports: new module tests/codemie_acs/test_skill_form.py:71 uses a bare dict return annotation; src/codemie_acs/service/registry/type_rules.py:18 _created_by(table, key: str) leaves the table parameter unannotated. Module Cohesion: no violation found (catalog.py only shrank; enlarged files are tests of their own module)."
+          }
+        ]
+      }
+    },
+    {
+      "ticket": "EPMCDME-18513",
+      "title": "Register the hosted application as the seventh governed type with its operations and routes",
+      "commit": "7341fb1a52b555e0174b241115efdf41c818fd7f",
+      "passed": true,
+      "decision": "approve",
+      "gate_decision": {
+        "gate": "code-review.check",
+        "decision": "approve",
+        "source": "hitl",
+        "rationale": "CR-001 resolved per check round; user approved"
+      },
+      "gates": [
+        {
+          "gate": "code-review.final",
+          "decision": "request-changes",
+          "source": "hitl",
+          "rationale": "CR-001 fix-now (user: fix it)"
+        },
+        {
+          "gate": "code-review.check",
+          "decision": "approve",
+          "source": "hitl",
+          "rationale": "CR-001 resolved per check round; user approved"
+        }
+      ],
+      "rounds": [
+        "final",
+        "check"
+      ],
+      "final_round": {
+        "decision": "request-changes",
+        "rationale": "All four lenses and the standards audit ran; the one blocking finding is the standards code-quality violation CR-001 (unparameterized ColumnElement in the new expression_fields return type), and every story/spec criterion passes with two pending-stage-7 rows. 1 finding (0 advisory), 0 deferred, 22 dismissed as intended-per-spec, unreachable or false-positive (no hosted route reaches ACS) -> code-review-dismissed.local.md.",
+        "confidence": "high",
+        "risk_flags": []
+      },
+      "rationale": "Targeted check of the one blocking finding: CR-001 is resolved, since entries.py:73 at HEAD annotates expression_fields as list[tuple[str, ColumnElement[Any]]] with Any imported from typing. Business and standards rows are carried forward from the final round; no advisory ids were in the fix set and no new findings are raised on this round.",
+      "confidence": "high",
+      "check_confidence": "high",
+      "risk_flags": [],
+      "open": 0,
+      "closed": {
+        "fixed": 1,
+        "moot": 0,
+        "decided": 0,
+        "wont_fix": 0
+      },
+      "findings": [
+        {
+          "id": "CR-001",
+          "kind": "code",
+          "severity": "major",
+          "triage": "patch",
+          "file": "src/codemie_acs/service/registry/entries.py",
+          "line": 73,
+          "title": "expression_fields returns unparameterized ColumnElement",
+          "problem": "Violates code-quality.md Types And Imports (prefer parameterized generics): the new expression_fields() is annotated -> list[tuple[str, ColumnElement]] with ColumnElement left bare, while the same change types suspended_flag as ColumnElement[bool].",
+          "impact": "No runtime effect; it is new code introduced by commit 5c17fb80c7 against a documented code-quality standard the standards audit treats as blocking, and no automated type gate enforces it, so it only gets fixed in review.",
+          "recommendation": "Annotate the return as list[tuple[str, ColumnElement[Any]]] (importing Any), matching the ColumnElement[bool] already used for suspended_flag in the same dataclass.",
+          "status": "resolved",
+          "check_notes": "entries.py:73 now returns list[tuple[str, ColumnElement[Any]]]; typing imports Any (line 21); path in changed_files",
+          "fix": {
+            "change": "expression_fields now returns list[tuple[str, ColumnElement[Any]]], with Any imported from typing",
+            "test": "n/a: annotation only; registry tests test_registrations/test_registry_checks/test_shipped_registry and ruff stay green"
+          },
+          "disposition": {
+            "rationale": "recommended action accepted",
+            "source": "hitl",
+            "action": "fix-now"
+          }
+        }
+      ],
+      "deferred": [],
+      "business_review": {
+        "counts": {
+          "pass": 49,
+          "pending-stage-7": 2
+        },
+        "not_passed": [
+          {
+            "kind": "story-ac",
+            "item": "AC7b: hosted router tests of today pass unchanged",
+            "status": "pending-stage-7",
+            "notes": "no tests/codemie or src/codemie change; proof is the test run"
+          },
+          {
+            "kind": "spec",
+            "item": "AC7b: the eight listed hosted test paths under tests/codemie pass unchanged",
+            "status": "pending-stage-7",
+            "notes": "no listed test or src/codemie change; proof is the test run"
+          }
+        ]
+      },
+      "standards_review": {
+        "counts": {
+          "pass": 1,
+          "partial": 1,
+          "na": 1
+        },
+        "not_passed": [
+          {
+            "kind": "code-quality",
+            "status": "partial",
+            "notes": "new SQL file hosted-application.read.verbs.sql carries the Apache 2.0 header; touched Python modules keep from __future__ import annotations and typed signatures; route_links.py (1131 lines) grows only by route links, its core responsibility, so Module Cohesion holds; but expression_fields() added in src/codemie_acs/service/registry/entries.py:73 returns list[tuple[str, ColumnElement]] with an unparameterized generic, against the Types And Imports rule preferring parameterized generics, while the same change parameterizes suspended_flag as ColumnElement[bool]"
+          }
+        ]
+      },
+      "change_impact": {
+        "source": "arch-review",
+        "overall": "critical",
+        "level": "critical",
+        "components": [
+          {
+            "name": "ACS registry",
+            "level": "critical",
+            "why": "Adds the hosted type registration, 14 permissions with 23 role rows, 14 operations, 41 route links and 8 edit projections; registering the type opens the object gate and the route-form check for hosted operations.",
+            "files": 8
+          },
+          {
+            "name": "ACS schema and repository",
+            "level": "critical",
+            "why": "Appends hosted-application to the acs_object_type enum (models and 020_acs_enum_types.sql), declares the hosted_applications Core table and adds the stored copy hosted-application.read.verbs.sql of the access statement.",
+            "files": 4
+          },
+          {
+            "name": "ACS migration",
+            "level": "critical",
+            "why": "Writes the enum value in place into migration 0b8d43608e19, with the registry revision kept at 1.",
+            "files": 1
+          },
+          {
+            "name": "ACS request context",
+            "level": "minor",
+            "why": "Adds the channel value hosted_apps_gateway; nothing sets it.",
+            "files": 1
+          },
+          {
+            "name": "ACS tests",
+            "level": "medium",
+            "why": "Changes the exact registry totals, removes the hosted no-operation route list, adds the hosted saver, the rule-value and flag tests and the per-route link checks.",
+            "files": 14
+          }
+        ],
+        "critical_hits": [
+          "ACS migration",
+          "ACS registry",
+          "ACS schema and repository"
+        ],
+        "fixup_critical_hits": [],
+        "unlisted_files": [],
+        "outside_plan": [],
+        "confirmed": true,
+        "effect": "raise: critical area ACS migration, ACS registry, ACS schema and repository touched"
+      }
+    }
+  ]
+}

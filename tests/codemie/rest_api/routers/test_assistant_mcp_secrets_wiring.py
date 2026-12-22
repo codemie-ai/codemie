@@ -45,6 +45,9 @@ from codemie.rest_api.routers.assistant.catalog import (
 from codemie.rest_api.routers.assistant import execution
 from codemie.rest_api.routers.assistant.management import create_assistant, update_assistant
 from codemie.rest_api.security.user import User
+from codemie_acs.api import AcsMode, ObjectDecision
+from codemie_acs.testing import seam_list_access
+from codemie_acs.vocabulary import Verb
 from tests.codemie.rest_api.router_guards.guarded_app import load_guarded_app_dump
 
 MASK = "********"
@@ -109,6 +112,7 @@ def _non_owner() -> MagicMock:
     user.id = "reader-1"
     user.username = "reader"
     user.name = "Reader"
+    user.client_access_token = None
     return user
 
 
@@ -121,8 +125,6 @@ def nested_assistant():
 def detail_collaborators(nested_assistant):
     with ExitStack() as stack:
         for collaborator in (
-            patch(f"{CATALOG}.Ability", return_value=MagicMock(list=MagicMock(return_value=[]))),
-            patch(f"{CATALOG}.check_user_can_access_assistant"),
             patch(f"{CATALOG}._validate_remote_entities_and_raise"),
             patch(f"{CATALOG}.ToolsInfoService.get_tools_info", return_value=[]),
             patch(f"{CATALOG}.Assistant.get_by_ids", return_value=[nested_assistant]),
@@ -147,13 +149,19 @@ def detail_collaborators(nested_assistant):
 
 
 def _read_by_id(stored: Assistant) -> dict:
-    with patch(f"{CATALOG}.get_assistant_by_id_or_raise", return_value=stored):
-        response = get_assistant_by_id(request=MagicMock(), assistant_id=stored.id, user=_non_owner())
+    access = ObjectDecision(
+        object=stored, found=True, verbs=frozenset({Verb.VIEW, Verb.USE}), allowed=True, mode=AcsMode.LEGACY
+    )
+    response = get_assistant_by_id(request=MagicMock(), assistant_id=stored.id, access=access, user=_non_owner())
     return json.loads(response.body)
 
 
 def _read_by_slug(stored: Assistant) -> dict:
-    with patch(f"{CATALOG}._get_assistant_by_slug_or_raise", return_value=stored):
+    with (
+        patch(f"{CATALOG}._get_assistant_by_slug_or_raise", return_value=stored),
+        patch(f"{CATALOG}.Ability", return_value=MagicMock(list=MagicMock(return_value=[]))),
+        patch(f"{CATALOG}.check_user_can_access_assistant"),
+    ):
         response = get_assistant_by_slug(
             request=MagicMock(), assistant_slug=stored.slug, user=_non_owner(), project=stored.project
         )
@@ -226,7 +234,9 @@ def _stored_list_entry(assistant_id: str, token: str, env: str) -> dict:
 def _list_assistants(result, minimal_response: bool = False) -> dict:
     with patch(f"{CATALOG}.AssistantRepository") as repository:
         repository.return_value.query.return_value = result
-        response = index_assistants(user=_non_owner(), minimal_response=minimal_response)
+        user = _non_owner()
+        access = seam_list_access(user, Assistant, "assistant.list")
+        response = index_assistants(access=access, user=user, minimal_response=minimal_response)
     return json.loads(response.body)
 
 

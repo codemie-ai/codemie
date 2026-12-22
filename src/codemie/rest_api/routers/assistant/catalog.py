@@ -44,8 +44,9 @@ from codemie.rest_api.routers.assistant._shared import (
 )
 from codemie.rest_api.routers.utils import (
     check_user_can_access_assistant,
-    get_assistant_by_id_or_raise,
     normalize_mcp_config_ids_or_400,
+    raise_assistant_not_found,
+    raise_assistant_view_denied,
 )
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
@@ -56,9 +57,19 @@ from codemie.service.assistant.sensitive_prompt_variables import get_masked_prom
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.tools import ToolsInfoService
+from codemie_acs.api import Authorized, ListAccess, ObjectDecision, Visible, user_abilities
 
 
 router = APIRouter()
+
+assistant_read_access = Authorized(Assistant, "assistant.read", raise_assistant_not_found, raise_assistant_view_denied)
+
+
+def _is_templates_scope(request: Request) -> bool:
+    return request.query_params.get("scope") == AssistantScope.TEMPLATES.value
+
+
+assistant_list_access = Visible(Assistant, "assistant.list", unless=_is_templates_scope)
 
 
 class CategoriesRequest(BaseModel):
@@ -103,7 +114,8 @@ def _apply_template_filters(templates, parsed_filters):
     response_model=list[AssistantListResponse],
     response_model_by_alias=True,
 )
-def index_assistants(
+def index_assistants(  # noqa: PLR0913 - FastAPI query parameters of one list route
+    access: Annotated[ListAccess | None, Depends(assistant_list_access)],
     user: User = Depends(authenticate),
     scope: Annotated[AssistantScope, Query()] = AssistantScope.VISIBLE_TO_USER,
     minimal_response: bool = False,
@@ -160,6 +172,7 @@ def index_assistants(
         sort_by=sort_by,
         sort_order=sort_order,
         group_by_is_global=group_by_is_global,
+        access=access,
     )
 
     # Usage stats are added in the repository
@@ -278,7 +291,7 @@ def _mask_response_secrets(response_data: dict[str, Any]) -> None:
         response_data["prompt_variables"] = get_masked_prompt_variables(response_data["prompt_variables"])
 
 
-def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONResponse:
+def _build_assistant_detail_response(assistant: Assistant, user: User, abilities: list[Action]) -> JSONResponse:
     """
     Enrich a single assistant record and build its detail JSON response.
 
@@ -288,9 +301,7 @@ def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONRe
     `/{project}/{slug}` URLs; centralizing the enrichment here keeps the two endpoints
     from drifting apart again.
     """
-    assistant.user_abilities = Ability(user).list(assistant)
-
-    check_user_can_access_assistant(user, assistant, "view", Action.READ)
+    assistant.user_abilities = abilities
     _validate_remote_entities_and_raise(assistant)
 
     # Match the settings_config flag with the correct value from ToolsInfoService
@@ -336,12 +347,16 @@ def _build_assistant_detail_response(assistant: Assistant, user: User) -> JSONRe
     response_model=Assistant,
     response_model_by_alias=True,
 )
-def get_assistant_by_id(request: Request, assistant_id: str, user: User = Depends(authenticate)):
+def get_assistant_by_id(
+    request: Request,
+    assistant_id: str,  # noqa: ARG001 - the path parameter the access dependency reads
+    access: Annotated[ObjectDecision, Depends(assistant_read_access)],
+    user: Annotated[User, Depends(authenticate)],
+):
     """
     Returns saved assistant by id
     """
-    assistant = get_assistant_by_id_or_raise(assistant_id)
-    return _build_assistant_detail_response(assistant, user)
+    return _build_assistant_detail_response(access.object, user, [Action(value) for value in user_abilities(access)])
 
 
 @router.get(
@@ -364,7 +379,9 @@ def get_assistant_by_slug(
     Returns saved assistant by slug
     """
     assistant = _get_assistant_by_slug_or_raise(assistant_slug, project)
-    return _build_assistant_detail_response(assistant, user)
+    abilities = Ability(user).list(assistant)
+    check_user_can_access_assistant(user, assistant, "view", Action.READ)
+    return _build_assistant_detail_response(assistant, user, abilities)
 
 
 @router.get(

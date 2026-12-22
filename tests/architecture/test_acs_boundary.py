@@ -39,8 +39,9 @@ ACS_ENTRY_MODULES = ("codemie_acs.api", "codemie_acs.bootstrap")
 ACS_MODELS = "codemie_acs.models"
 ACS_DATA_OWNERS = ("codemie_acs.service", "codemie_acs.repository")
 ACS_LEGACY = "codemie_acs.legacy"
+ACS_SERVICE = "codemie_acs.service"
 ACS_HTTP_LAYER = "codemie_acs.rest_api"
-ACS_ROUTER_TARGETS = (ACS_HTTP_LAYER, "codemie_acs.service")
+ACS_ROUTER_TARGETS = (ACS_HTTP_LAYER, ACS_SERVICE)
 ROUTER_CLASS = "APIRouter"
 SHARED_CODEMIE_MODULES: tuple[str, ...] = (
     "codemie.configs.config",
@@ -49,8 +50,10 @@ SHARED_CODEMIE_MODULES: tuple[str, ...] = (
     "codemie.core.exceptions",
     "codemie.rest_api.security.user",
     "codemie.utils.leader_lock",
+    "codemie.service.monitoring.base_monitoring_service",
 )
 ROUTER_ONLY_CODEMIE_MODULES = ("codemie.rest_api.security.authentication",)
+AUTHENTICATION_IMPORTERS = (ACS_HTTP_LAYER, "codemie_acs.testing")
 POSTGRES_CLIENT = "codemie/clients/postgres.py"
 MIGRATIONS_DIR = "external/alembic/versions/"
 ACS_SETTING_OWNERS = (POSTGRES_CLIENT, "codemie_acs/repository/", MIGRATIONS_DIR)
@@ -147,7 +150,7 @@ def _package_2_breach(module: str, target: str) -> bool:
         return False
     if _under(target, *SHARED_CODEMIE_MODULES):
         return False
-    return not (_under(target, *ROUTER_ONLY_CODEMIE_MODULES) and _under(module, ACS_HTTP_LAYER))
+    return not (_under(target, *ROUTER_ONLY_CODEMIE_MODULES) and _under(module, *AUTHENTICATION_IMPORTERS))
 
 
 def _import_violations(rel_path: str, module: str, target: str, line: int) -> list[Violation]:
@@ -163,6 +166,10 @@ def _import_violations(rel_path: str, module: str, target: str, line: int) -> li
     if _under(module, ACS_HTTP_LAYER) and _under(target, ACS_PACKAGE) and not _under(target, *ACS_ROUTER_TARGETS):
         found.append(
             Violation(rel_path, line, "acs-router", f"imports {target}; rest_api uses only itself and service")
+        )
+    if _under(module, ACS_SERVICE) and _under(target, ACS_LEGACY):
+        found.append(
+            Violation(rel_path, line, "acs-service-legacy", f"imports {target}; service reaches legacy via bootstrap")
         )
     return found
 
@@ -273,6 +280,7 @@ SHARED_IMPORTS = (
     "from codemie.rest_api.security.user import User\n"
     "from codemie.utils.leader_lock import leader_lock\n"
     "from codemie.configs import config, logger\n"
+    "from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService\n"
 )
 ACS_SETTING_SOURCES = (
     'text("SELECT set_config(\'acs.actor_id\', :v, true)")\n',
@@ -340,6 +348,7 @@ def test_violation_names_module_line_and_rule() -> None:
                 "from codemie_acs.legacy import x\n",
             )
         ],
+        ("codemie_acs/service/facade.py", "from codemie_acs.legacy import adapter\n", "acs-service-legacy"),
         (SERVICE_MODULE, "from fastapi import APIRouter\n", "acs-router-location"),
         (REPOSITORY_MODULE, "from fastapi.routing import APIRouter as R\n", "acs-router-location"),
         ("codemie_acs/legacy/a.py", "import fastapi\nrouter = fastapi.APIRouter()\n", "acs-router-location"),
@@ -376,11 +385,14 @@ def test_forbidden(rel_path: str, source: str, rule: str) -> None:
         ("codemie_acs/repository/r.py", "import codemie_acs.models\n"),
         ("codemie_acs/repository/r.py", "from ..models import M\n"),
         ("codemie_acs/legacy/a.py", "from codemie.core.ability import Ability\n"),
+        ("codemie_acs/service/facade.py", "from codemie_acs.repository.mode import read_mode_row\n"),
+        ("codemie_acs/bootstrap.py", "from codemie_acs.legacy.adapter import LegacyAdapter\n"),
         (SERVICE_MODULE, SHARED_IMPORTS),
         (ROUTER_MODULE, ROUTER_IMPORTS),
         (ACS_SECURITY_MODULE, ROUTER_IMPORTS),
         (HTTP_MODULE, ROUTER_IMPORTS + "from fastapi import APIRouter\nrouter = APIRouter()\n"),
         (ROUTER_MODULE, "from codemie_acs.rest_api.security import require_admin\n"),
+        ("codemie_acs/testing.py", AUTHENTICATE_IMPORT),
         ("codemie_acs/rest_api/routers/__init__.py", "from .grants import router\n"),
         (ASSISTANT_MODULE, "from fastapi import APIRouter\nrouter = APIRouter()\n"),
     ],

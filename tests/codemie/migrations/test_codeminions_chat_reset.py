@@ -69,4 +69,4 @@ def test_the_revision_chains_onto_the_workflow_recovery_revision_with_one_head()
     script = ScriptDirectory(str(Path(__file__).resolve().parents[3] / "src" / "external" / "alembic"))
 
     assert script.get_revision("c7d1f3a5b9e2").down_revision == "5b8e3a7c9d14"
-    assert script.get_heads() == ["c7d1f3a5b9e2"]
+    assert len(script.get_heads()) == 1

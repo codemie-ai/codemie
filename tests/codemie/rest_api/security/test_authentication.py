@@ -14,6 +14,7 @@
 
 import time
 import uuid
+from types import SimpleNamespace
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 
@@ -44,6 +45,13 @@ from codemie.rest_api.security.user_context import (
 )
 from codemie.rest_api.security.idp.local import LocalIdp
 from codemie.configs import config
+from codemie_acs.api import AcsChannel
+from codemie_acs.service.context import (
+    SubjectType,
+    get_request_context,
+    reset_request_context,
+    set_request_context,
+)
 from tests.codemie.configs.provisioning_clients_support import CLIENT_USER_ID, make_client, registered_clients
 
 
@@ -129,6 +137,120 @@ async def test_authenticate_sets_logging_username_from_user_username(mocker):
 
     clear_current_auth_token()
     clear_current_client_access_token()
+
+
+@pytest.fixture
+def acs_context_reset():
+    token = set_request_context(None)
+    yield
+    reset_request_context(token)
+
+
+def _request_with_uuid(value):
+    request = MagicMock()
+    request.state = SimpleNamespace(**({"uuid": value} if value is not None else {}))
+    return request
+
+
+def _assert_user_context(user: User, correlation_id):
+    ctx = get_request_context()
+    assert ctx is not None
+    assert ctx.effective_subject is user
+    assert ctx.caller is user
+    assert ctx.subject_type == SubjectType.USER
+    assert ctx.correlation_id == correlation_id
+    assert ctx.credential_subject is user
+    assert ctx.delegation_source is None
+    assert ctx.channel is AcsChannel.USER_TOKEN
+    assert ctx.time is not None
+    assert ctx.time.value is None
+
+
+IDP_SYNC_ACCOUNT = "idp-sync-bot"
+PROVISIONING_PATH = "/v1/provisioning/projects"
+
+
+def _login_request(path: str) -> MagicMock:
+    request = _request_with_uuid("test-request-uuid")
+    request.headers = {}
+    request.method = "GET"
+    request.scope = {"route": MagicMock(path=path)}
+    return request
+
+
+async def _login_through_the_external_branch(user: User, path: str, internal_user_id: str | None = None) -> User:
+    provider = MagicMock()
+    provider.authenticate_and_load_user = AsyncMock(return_value=user)
+    with (
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
+        patch("codemie.rest_api.security.authentication.IdpFactory"),
+    ):
+        return await authenticate(_login_request(path), internal_user_id=internal_user_id, bind_key=None)
+
+
+@pytest.mark.anyio
+async def test_a_local_user_id_header_login_gets_the_values_of_the_external_branch(acs_context_reset):
+    user = User(id="u1", username="u1")
+
+    result = await _login_through_the_external_branch(user, "/v1/user", internal_user_id="u1")
+
+    assert result is user
+    _assert_user_context(user, "test-request-uuid")
+
+
+@pytest.mark.anyio
+async def test_a_provisioning_login_gets_the_values_of_the_external_branch(acs_context_reset, monkeypatch):
+    monkeypatch.setattr(provisioning_access, "_provisioning_routes", frozenset({("GET", PROVISIONING_PATH)}))
+    client = User(id=CLIENT_USER_ID, project_names=[])
+
+    with registered_clients(make_client()):
+        result = await _login_through_the_external_branch(client, PROVISIONING_PATH)
+
+    assert result is client
+    _assert_user_context(client, "test-request-uuid")
+
+
+@pytest.mark.anyio
+async def test_an_idp_sync_login_gets_the_values_of_the_external_branch(acs_context_reset, monkeypatch):
+    monkeypatch.setattr(config, "IDP_SYNC_SERVICE_ACCOUNT_USERNAME", IDP_SYNC_ACCOUNT)
+    account = User(id="kc-sub-1111", username=IDP_SYNC_ACCOUNT, user_type="service_account", project_names=[])
+
+    result = await _login_through_the_external_branch(account, "/v1/idp-sync/users")
+
+    assert result is account
+    _assert_user_context(account, "test-request-uuid")
+
+
+@pytest.mark.anyio
+async def test_a_local_idp_fallback_login_gets_the_values_of_the_external_branch(acs_context_reset, monkeypatch):
+    monkeypatch.setattr(config, "IDP_PROVIDER", "unregistered-idp")
+    user = User(id="u1", username="u1")
+    provider = MagicMock()
+    provider.authenticate_and_load_user = AsyncMock(return_value=user)
+
+    with patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider):
+        result = await authenticate(_login_request("/v1/user"), internal_user_id=None, bind_key=None)
+
+    assert result is user
+    assert isinstance(provider.authenticate_and_load_user.call_args.args[1], LocalIdp)
+    _assert_user_context(user, "test-request-uuid")
+
+
+@pytest.mark.anyio
+async def test_authenticate_without_request_uuid_returns_user_with_empty_correlation_id(acs_context_reset):
+    user = User(id="u1", username="u1")
+    request = _request_with_uuid(None)
+    provider = MagicMock()
+    provider.authenticate_and_load_user = AsyncMock(return_value=user)
+
+    with (
+        patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
+        patch("codemie.rest_api.security.authentication.IdpFactory"),
+    ):
+        result = await authenticate(request, internal_user_id=None, bind_key=None)
+
+    assert result is user
+    _assert_user_context(user, None)
 
 
 @pytest.mark.anyio

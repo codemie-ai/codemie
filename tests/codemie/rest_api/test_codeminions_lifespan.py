@@ -48,6 +48,7 @@ _STUB_READINESS = ModelProviderReadiness(status=ModelProviderStatus.NOT_CHECKED,
 _STARTUP_PATCHES = (
     ("alembic_upgrade_postgres", {}),
     ("alembic_upgrade_enterprise_postgres", {}),
+    ("bootstrap.run_startup_steps", {}),
     ("create_default_applications", {}),
     ("_initialize_litellm_models", {}),
     ("manage_preconfigured_assistants", {}),

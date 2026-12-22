@@ -36,6 +36,15 @@ from codemie.service.model_provider_readiness import ModelProviderReadiness, Mod
 _STUB_READINESS = ModelProviderReadiness(status=ModelProviderStatus.NOT_CHECKED, provider=None, missing=[])
 
 
+@pytest.fixture(autouse=True)
+def isolate_provider_registries(monkeypatch):
+    from codemie.service.budget import provider_registry as budget_provider_registry
+    from codemie.service.llm_proxy import provider_registry as llm_proxy_provider_registry
+
+    monkeypatch.setattr(budget_provider_registry, "_active_provider", None)
+    monkeypatch.setattr(llm_proxy_provider_registry, "_active_provider", None)
+
+
 @pytest.fixture
 def mock_app():
     """Create a mock FastAPI application."""
@@ -58,7 +67,10 @@ def mock_non_litellm_startup():
     mock_provider = MagicMock()
 
     with patch("codemie.rest_api.main.alembic_upgrade_postgres"):
-        with patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres"):
+        with (
+            patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres"),
+            patch("codemie.rest_api.main.bootstrap.run_startup_steps"),
+        ):
             with patch("codemie.rest_api.main.create_default_applications"):
                 with patch("codemie.rest_api.main.manage_preconfigured_assistants"):
                     with patch("codemie.rest_api.main.manage_preconfigured_skills"):
@@ -85,7 +97,7 @@ def mock_non_litellm_startup():
                                                             yield
 
 
-def test_initialize_database_and_defaults_runs_only_migrations_and_default_apps():
+def test_initialize_database_and_defaults_runs_migrations_acs_startup_steps_and_default_apps():
     from codemie.rest_api import main
 
     calls = []
@@ -94,11 +106,29 @@ def test_initialize_database_and_defaults_runs_only_migrations_and_default_apps(
         return MagicMock(side_effect=lambda: calls.append(name) or True)
 
     with patch("codemie.rest_api.main.alembic_upgrade_postgres", track("core_migrations")):
-        with patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres", track("enterprise_migrations")):
+        with (
+            patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres", track("enterprise_migrations")),
+            patch("codemie.rest_api.main.bootstrap.run_startup_steps", track("acs_startup_steps")),
+        ):
             with patch("codemie.rest_api.main.create_default_applications", track("default_applications")):
                 main._initialize_database_and_defaults()
 
-    assert calls == ["core_migrations", "enterprise_migrations", "default_applications"]
+    assert calls == ["core_migrations", "enterprise_migrations", "acs_startup_steps", "default_applications"]
+
+
+def test_acs_startup_error_stops_startup():
+    from codemie.rest_api import main
+
+    with (
+        patch("codemie.rest_api.main.alembic_upgrade_postgres"),
+        patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres"),
+        patch("codemie.rest_api.main.bootstrap.run_startup_steps", side_effect=RuntimeError("registry wait timed out")),
+        patch("codemie.rest_api.main.create_default_applications") as create_default_applications,
+    ):
+        with pytest.raises(RuntimeError, match="registry wait timed out"):
+            main._initialize_database_and_defaults()
+
+    create_default_applications.assert_not_called()
 
 
 def test_initialize_preconfigured_content_runs_all_content_in_order():
@@ -163,6 +193,7 @@ async def test_preconfigured_content_runs_after_litellm_init_in_lifespan():
     startup_patches = [
         patch("codemie.rest_api.main.alembic_upgrade_postgres"),
         patch("codemie.rest_api.main.alembic_upgrade_enterprise_postgres"),
+        patch("codemie.rest_api.main.bootstrap.run_startup_steps"),
         patch("codemie.rest_api.main.create_default_applications"),
         patch("codemie.rest_api.main._initialize_litellm_models", track("litellm_models")),
         patch("codemie.rest_api.main.manage_preconfigured_assistants", track("assistants")),

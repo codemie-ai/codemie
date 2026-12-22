@@ -184,6 +184,7 @@ from codemie.service.codeminions_chat.registration import register as register_c
 from codemie.service.conversation.assistant_decisions import register as register_assistant_decisions
 from codemie.service.conversation.assistant_turns import ASSISTANT_SOURCE, register as register_assistant_turns
 from codemie.service.conversation import turn_owner
+from codemie_acs import bootstrap
 
 # The assistant decision source is always on, outside the CodeMinions wiring (spec Part 3, AR-11).
 register_assistant_decisions()
@@ -577,6 +578,7 @@ def _initialize_database_and_defaults():
     """Run database migrations and create default data."""
     alembic_upgrade_postgres()
     alembic_upgrade_enterprise_postgres()
+    bootstrap.run_startup_steps()
     create_default_applications()
 
 
@@ -1699,6 +1701,7 @@ if config.ENV != ENV_LOCAL:
 
 app = FastAPI(lifespan=lifespan)
 app.openapi = custom_openapi
+bootstrap.install(app)
 
 # Setup rate limiting for user management endpoints (EPMCDME-10160)
 app.state.limiter = limiter

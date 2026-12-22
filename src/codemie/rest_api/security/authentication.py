@@ -17,6 +17,7 @@ import hmac as _hmac
 import secrets
 import time
 import uuid as _uuid
+from typing import TYPE_CHECKING
 
 from fastapi import Depends, Request, status
 from fastapi.security import APIKeyHeader
@@ -33,6 +34,9 @@ from codemie.rest_api.security.user_context import (
     set_current_client_access_token,
 )
 from codemie.rest_api.security.idp.factory import IdpFactory  # EPMCDME-10160
+
+if TYPE_CHECKING:
+    from codemie_acs.api import AcsChannel
 
 BEARER_AUTHORIZATION_HEADER = "Authorization"
 
@@ -98,6 +102,41 @@ def _verify_internal_request(sig: str, nonce: str, timestamp: str, user_id: str)
         raise _create_auth_error("Invalid internal service signature.")
 
 
+def finish_authentication(
+    request: Request,
+    user: User,
+    *,
+    caller: User | None = None,
+    channel: "AcsChannel | None" = None,
+) -> User:
+    request.state.user = user
+    set_current_user(user)
+    if user.auth_token:
+        set_current_auth_token(user.auth_token)
+    if user.client_access_token:
+        set_current_client_access_token(user.client_access_token)
+
+    from codemie.configs.logger import set_logging_info
+    from codemie_acs.api import attach_request_context
+
+    correlation_id = getattr(request.state, "uuid", None)
+    set_logging_info(
+        uuid=correlation_id,
+        user_id=user.id,
+        conversation_id='-',
+        username=user.username,
+    )
+    attach_request_context(
+        user,
+        correlation_id,
+        caller=caller,
+        channel=channel,
+        route=request.scope.get("route"),
+    )
+
+    return user
+
+
 async def authenticate(
     request: Request,
     internal_user_id: str | None = Depends(user_id_header),
@@ -117,6 +156,10 @@ async def authenticate(
         ExtendedHTTPException: On authentication failure
     """
     try:
+        from codemie_acs.api import AcsChannel
+
+        caller: User | None = None
+        channel: AcsChannel | None = None
         if bind_key is not None:
             # Internal service-to-service call (e.g. trigger actors calling loopback API).
             # Trusted via HMAC signature alone: never subject to the unsigned Teams-header
@@ -127,6 +170,7 @@ async def authenticate(
                 raise _create_auth_error("Missing required headers for internal auth.")
             _verify_internal_request(bind_key, nonce, timestamp, internal_user_id)
             user = await LocalIdp().authenticate(request)
+            channel = AcsChannel.SIGNED_LOOPBACK
         else:
             # Standard external authentication flow
             from codemie.rest_api.security.user_providers.persistent import PersistentUserProvider
@@ -141,29 +185,14 @@ async def authenticate(
             )
 
             if is_teams_bot_request(user, request):
+                caller = user
+                channel = AcsChannel.TEAMS
                 user = await impersonate_teams_bot_request(user, request)
 
             enforce_provisioning_scope(user, request)
             enforce_idp_sync_scope(user, request)
 
-        # 4. Store in context (unchanged from current behavior)
-        request.state.user = user
-        set_current_user(user)
-        if user.auth_token:
-            set_current_auth_token(user.auth_token)
-        if user.client_access_token:
-            set_current_client_access_token(user.client_access_token)
-
-        from codemie.configs.logger import set_logging_info
-
-        set_logging_info(
-            uuid=request.state.uuid,
-            user_id=user.id,
-            conversation_id='-',
-            username=user.username,
-        )
-
-        return user
+        return finish_authentication(request, user, caller=caller, channel=channel)
 
     except Exception as e:
         if isinstance(e, ExtendedHTTPException):
