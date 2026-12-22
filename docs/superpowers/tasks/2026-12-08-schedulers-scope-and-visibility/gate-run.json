@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18276-schedulers-scope-and-visibility",
+  "head": "bcac9fe64b5e1a23686ed5a35fa314281d8e43e7",
+  "runner": "poetry",
+  "started_at": "2026-12-08T22:30:00Z",
+  "completed_at": "2026-12-09T01:10:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 19806,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 134822,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 18791,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 227826,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "gitleaks: 1 leak, rule curl-auth-header, File /workspace/.claude/settings.local.json:12 (git-ignored local file, not in diff). Run needed MSYS_NO_PATHCONV=1 on Windows Git Bash."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "command": "make test",
+      "exit_code": 1,
+      "notes": "Full make test finished: 348 failed, 39461 passed, 734 skipped, 256 errors in 2784s (exit 1). Failures seen are in datasource loaders, cli_analytics postgres live tests, sharepoint, router_guards app_probe (WinError 10106); likely Windows/environment. Log: gate-test.local.log",
+      "duration_ms": 2784390
+    },
+    {
+      "id": "sonar-local",
+      "source": "hook",
+      "status": "SKIPPED",
+      "notes": "Pre-push hook runs make sonar-local; needs Sonar credentials/network, not available locally; only CI/reviewer can settle."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    }
+  ],
+  "failures": {
+    "gitleaks": "gitleaks: 1 leak, rule curl-auth-header, File /workspace/.claude/settings.local.json:12 (git-ignored local file, not in diff). Run needed MSYS_NO_PATHCONV=1 on Windows Git Bash.",
+    "unit": "Full make test finished: 348 failed, 39461 passed, 734 skipped, 256 errors in 2784s (exit 1). Failures seen are in datasource loaders, cli_analytics postgres live tests, sharepoint, router_guards app_probe (WinError 10106); likely Windows/environment. Log: gate-test.local.log"
+  }
+}

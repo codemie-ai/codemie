@@ -971,3 +971,29 @@ async def test_handler_not_found_generic(mock_authenticate, mock_tester_class, m
     assert exc.details == TEST_UNEXPECTED_DETAILS
     assert not exc.help
     assert "Unsupported" not in exc.details
+
+
+@pytest.mark.anyio
+@patch('codemie.core.ability.Ability.can')
+@patch('codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities')
+@patch('codemie.service.settings.settings.SettingsService.get_setting_ability')
+@patch('codemie.service.settings.settings.SettingsService.delete_setting')
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_delete_user_setting_denied_for_non_creator_leaves_row(
+    mock_authenticate, mock_delete_setting, mock_get_setting_ability, mock_delete_bedrock, mock_can, mock_user
+):
+    """EPMCDME-18276: deleting another user's scheduler is refused and nothing is deleted."""
+    mock_authenticate.return_value = mock_user
+    mock_get_setting_ability.return_value = MagicMock(user_id="someone-else")
+    mock_can.return_value = False
+
+    transport = ASGITransport(app=app)
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            await ac.delete("/v1/settings/user/setting123", headers={"user-id": "user123"})
+
+    # Established behavior of the user-settings route (raise_access_denied -> 401); the project route refuses
+    # with 403 (raise_forbidden). The difference predates EPMCDME-18276 and permission rules are unchanged.
+    assert exc_info.value.code == status.HTTP_401_UNAUTHORIZED
+    mock_delete_bedrock.assert_not_called()
+    mock_delete_setting.assert_not_called()

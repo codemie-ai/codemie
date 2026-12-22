@@ -1,0 +1,155 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up reviewed by user; fix set empty"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "fix all chosen: CR-001..003 fix-now, CR-004 accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up reviewed by user; fix set empty"
+    }
+  ],
+  "reviewed_head": "bcac9fe64b5e1a23686ed5a35fa314281d8e43e7",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens failed (no artifact), no spec so acceptance did not run, so confidence is low; the scoped SQL path in _fetch_all_scheduler_settings is untested (1 blocking). 3 advisory findings (included in the total), 0 deferred, 11 dismissed as noise; source reads found the scope predicate correct.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/settings/scheduler_settings_service.py",
+      "line": 762,
+      "title": "Scoped scheduler SQL path has no test",
+      "problem": "The owner_type branch of _fetch_all_scheduler_settings (raw SQL id lookup from _scope_predicate, then Settings.id.in_(ids)) is never executed by any test; every test patches the fetch away and only asserts call arguments or SQL substrings.",
+      "impact": "If the predicate or bindparams regressed (admin_projects param dropped, user clause inverted, branch skipped), scoped filter-options would leak other users' schedulers' resources and projects, and no test would fail. Current source reads correct.",
+      "recommendation": "Add a test calling _fetch_all_scheduler_settings(user=..., owner_type='all'|'user'|'project') with a mocked engine or DB-backed fixture, asserting the executed SQL/bindparams select only the caller's own USER rows plus administered PROJECT rows, and [] when no ids match.",
+      "status": "fixed",
+      "fix": {
+        "change": "Added tests executing _fetch_all_scheduler_settings scoped branch against a mocked engine; fixed ownerType=project passing an unused caller_id bindparam (ArgumentError) in _scope_predicate",
+        "test": "test_fetch_scoped_* in test_scheduler_settings_service_class.py"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/settings/scheduler_settings_service.py",
+      "line": 629,
+      "title": "All/project views skip membership check",
+      "problem": "_build_list_filters skips the project_names membership check for all/project views for non-admins; scope then rests solely on admin_project_names.",
+      "impact": "Only matters if admin_project_names can include non-member projects; that was not confirmed either way, so reachability is unconfirmed and no trigger could be built.",
+      "recommendation": "Confirm admin_project_names is a subset of project_names, or keep the membership condition in scope views.",
+      "status": "fixed",
+      "fix": {
+        "change": "Documented that admin access does not need membership (User.is_application_admin/has_access_to_application) and kept scope on administered projects",
+        "test": "test_build_list_filters_scope_views_rest_on_administered_projects_not_membership"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "unknown",
+      "title": "Delete refusal statuses differ and only tested",
+      "problem": "Delete refusal tests expect 403 on the project path and 401 on the user path; no production change for delete authorization appears in the reviewed diff, so AC9 is locked by tests rather than implemented here.",
+      "impact": "Inconsistent status for the same refusal may confuse clients; behavior was not verified against source, reachability unconfirmed.",
+      "recommendation": "Confirm the existing status codes are the established behavior and that the tests match them.",
+      "status": "fixed",
+      "fix": {
+        "change": "Clarified in the test that 401 (user route, raise_access_denied) vs 403 (project route) is established behavior; no permission change",
+        "test": "test_delete_user_setting_denied_for_non_creator_leaves_row"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Rewritten owner-less filter test coverage",
+      "problem": "test_build_list_filters_omits_setting_type_when_owner_type_is_none asserts no condition contains s.setting_type, but passes only because no user is supplied; a non-admin user adds such a condition.",
+      "impact": "The test may not cover the non-admin legacy path; reachability unconfirmed.",
+      "recommendation": "Question: is the user-less case the intended scope of this test? If not, add a non-admin variant.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 5 subjects in the range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed src code is typed with modern unions (str | None, tuple[str, dict]); scope predicate belongs to the scheduler settings service's own visibility concern so no module-cohesion violation found; no new files needing license headers"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "checked against .ai-run/guides/development/security-patterns.md (security/security-practices.md does not exist); scope SQL uses bind params (caller_id, admin_projects), owner_type is whitelisted and fails closed to 1=0, endpoints keep Depends(authenticate), no secrets logged"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case lens failed (no artifact), no spec so acceptance did not run, so confidence is low; the scoped SQL path in _fetch_all_scheduler_settings is untested (1 blocking). 3 advisory findings (included in the total), 0 deferred, 11 dismissed as noise; source reads found the scope predicate correct.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

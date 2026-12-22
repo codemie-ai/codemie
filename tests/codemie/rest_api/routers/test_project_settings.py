@@ -774,3 +774,30 @@ async def test_create_project_setting_rejects_unknown_credential_type(mock_authe
         response = await ac.post("/v1/settings/project", headers={"user-id": "admin1"}, json=request_data)
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+@pytest.mark.anyio
+@patch("codemie.service.settings.settings.SettingsService.delete_setting")
+@patch("codemie.service.aws_bedrock.bedrock_orchestration_service.BedrockOrchestratorService.delete_all_entities")
+@patch("codemie.rest_api.routers.project_settings.Settings")
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+async def test_delete_project_scheduler_setting_refused_for_plain_project_member(
+    mock_authenticate, mock_settings, mock_delete_entities, mock_delete_setting
+):
+    """EPMCDME-18276: a plain member must not delete a Project scheduler; the row is left untouched."""
+    from codemie.rest_api.models.settings import SettingType
+    from codemie_tools.base.models import CredentialTypes
+
+    member = User(id="member1", username="member", project_names=["test_project"], admin_project_names=[])
+    member.is_admin = False
+    mock_authenticate.return_value = member
+    stored = _stored_setting(SettingType.PROJECT, "owner-a")
+    stored.credential_type = CredentialTypes.SCHEDULER
+    mock_settings.get_by_id.return_value = stored
+
+    with pytest.raises(ExtendedHTTPException) as excinfo:
+        await _delete_project_setting()
+
+    assert excinfo.value.code == status.HTTP_403_FORBIDDEN
+    mock_delete_entities.assert_not_called()
+    mock_delete_setting.assert_not_called()

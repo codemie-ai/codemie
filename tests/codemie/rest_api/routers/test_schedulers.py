@@ -607,6 +607,7 @@ _SCHEDULER_ITEM = {
     "project": {"id": "p1", "name": "p1"},
     "schedule": {"cron": "0 2 * * *", "description": "Daily", "timezone": "UTC"},
     "isEnabled": False,
+    "scope": "project",
 }
 
 
@@ -752,6 +753,7 @@ def test_router_forwards_owner_type_to_service():
             status=None,
             last_run_status=None,
             owner_type="Project",
+            user=MagicMock(),
         )
 
         _, kwargs = mock_svc_cls.list_schedulers.call_args
@@ -824,10 +826,11 @@ def test_build_list_filters_appends_setting_type_when_owner_type_provided():
         status=None,
         last_run_status=None,
         owner_type="User",
+        user=MagicMock(id="u1", is_admin_or_maintainer=True, admin_project_names=[]),
     )
 
-    assert "s.setting_type = :owner_type" in conditions
-    assert params["owner_type"] == "USER"
+    assert any("s.user_id = :caller_id" in c and "s.setting_type" in c for c in conditions)
+    assert params["caller_id"] == "u1"
 
 
 def test_build_list_filters_omits_setting_type_when_owner_type_is_none():
@@ -843,7 +846,7 @@ def test_build_list_filters_omits_setting_type_when_owner_type_is_none():
         owner_type=None,
     )
 
-    assert "s.setting_type = :owner_type" not in conditions
+    assert not any("s.setting_type" in c for c in conditions)
     assert "owner_type" not in params
 
 
@@ -1563,3 +1566,33 @@ def test_run_details_error_log_is_utc_when_the_database_returns_naive_datetimes(
         response = _make_delete_client().get("/v1/scheduler-runs/run-m1")
 
     assert response.json()["logs"][-1]["timestamp"] == "2026-10-05T09:00:07+00:00"
+
+
+def test_patch_scheduler_response_carries_scope():
+    client = _make_patch_client(MagicMock())
+    with patch("codemie.rest_api.routers.schedulers.SchedulerSettingsService") as mock_svc_cls:
+        mock_svc_cls.patch_is_enabled.return_value = _SCHEDULER_ITEM
+        response = client.patch("/v1/schedulers/sched-1", json={"isEnabled": False})
+
+    assert response.status_code == 200
+    assert response.json()["scope"] == "project"
+
+
+def test_filter_options_router_forwards_owner_type():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from codemie.rest_api.routers.schedulers import router
+    from codemie.rest_api.security.authentication import authenticate
+
+    caller = MagicMock()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[authenticate] = lambda: caller
+
+    with patch("codemie.rest_api.routers.schedulers.SchedulerSettingsService") as mock_svc_cls:
+        mock_svc_cls.get_filter_options.return_value = SchedulerFilterOptions(resources=[], projects=[])
+        response = TestClient(app).get("/v1/schedulers/filter-options?ownerType=all")
+
+    assert response.status_code == 200
+    mock_svc_cls.get_filter_options.assert_called_once_with(user=caller, owner_type="all")

@@ -26,6 +26,7 @@ from sqlmodel import Field, SQLModel
 
 from codemie.rest_api.models.base import PaginationData
 from codemie.rest_api.models.conversation import SettledMoney
+from codemie.rest_api.models.settings import SettingType
 
 
 class SchedulerRunStatus(StrEnum):
@@ -91,6 +92,7 @@ class SchedulerListItem(BaseModel):
     project: ProjectRef
     schedule: ScheduleInfo
     isEnabled: bool
+    scope: SettingType
     lastRun: Optional[LastRunRef] = None
 
 

@@ -559,6 +559,7 @@ class SchedulerSettingsService(BaseSettingsService):
             project=ProjectRef(id=setting.project_name, name=setting.project_name),
             schedule=ScheduleInfo(cron=cron_expr, description=description, timezone=tz_name, nextRunAt=next_run_at),
             isEnabled=bool(is_enabled),
+            scope=setting.setting_type or SettingType.USER,
             lastRun=last_run_item,
         )
 
@@ -576,17 +577,47 @@ class SchedulerSettingsService(BaseSettingsService):
             )
 
     @staticmethod
+    def _scope_predicate(owner_type: str, user) -> tuple[str, dict]:
+        """SQL fragment (alias ``s``) and params for the schedulers visible in a scope.
+
+        ``owner_type`` is ``all``, ``user`` or ``project`` (case-insensitive). User schedulers are
+        always the caller's own, admins included. Project schedulers are those of administered
+        projects (all projects for admin/maintainer). No user or an unknown value matches nothing.
+        """
+        kind = (owner_type or "").lower()
+        if user is None or kind not in ("all", "user", "project"):
+            return "1=0", {}
+
+        params: dict = {"caller_id": str(user.id)}
+        user_clause = "(COALESCE(s.setting_type, 'USER') = 'USER' AND s.user_id = :caller_id)"
+
+        if user.is_admin_or_maintainer:
+            project_clause = "s.setting_type = 'PROJECT'"
+        else:
+            admin_projects = list(user.admin_project_names)
+            if admin_projects:
+                project_clause = "(s.setting_type = 'PROJECT' AND s.project_name = ANY(:admin_projects))"
+                params["admin_projects"] = admin_projects
+            else:
+                project_clause = "1=0"
+
+        if kind == "user":
+            return user_clause, {"caller_id": params["caller_id"]}
+        if kind == "project":
+            # text().bindparams rejects a param the SQL does not reference, so caller_id is left out
+            return project_clause, {k: v for k, v in params.items() if k != "caller_id"}
+        return f"({user_clause} OR {project_clause})", params
+
+    @staticmethod
     def _apply_owner_filter(conditions, params, owner_type, user):
         if not owner_type:
             if user is not None and not user.is_admin_or_maintainer:
                 conditions.append("(s.setting_type = 'PROJECT' OR s.user_id = :caller_id)")
                 params["caller_id"] = str(user.id)
             return
-        conditions.append("s.setting_type = :owner_type")
-        params["owner_type"] = owner_type.upper()
-        if owner_type.upper() == "USER" and user is not None:
-            conditions.append("s.user_id = :caller_id")
-            params["caller_id"] = str(user.id)
+        predicate, predicate_params = SchedulerSettingsService._scope_predicate(owner_type, user)
+        conditions.append(predicate)
+        params.update(predicate_params)
 
     @staticmethod
     def _visible_project_names(user: User) -> list[str] | None:
@@ -611,26 +642,25 @@ class SchedulerSettingsService(BaseSettingsService):
         return None
 
     @staticmethod
-    def _build_list_filters(
-        project_ids, resource_type, resource_ids, search, status, last_run_status, owner_type=None, user=None
-    ):
-        conditions = ["s.credential_type = 'SCHEDULER'"]
-        params: dict = {}
+    def _apply_membership_scope(conditions, params, owner_type, user):
+        # all/project views are constrained by the administered-project set instead of membership: User grants
+        # access to an administered project without membership (is_application_admin, has_access_to_application)
+        # The user view is the caller's own rows, so it must not depend on current membership either.
+        scope_view = (owner_type or "").lower() in ("all", "user", "project")
+        if user is None or scope_view:
+            return
+        project_names = SchedulerSettingsService._visible_project_names(user)
+        if project_names is None:
+            return
+        if not project_names:
+            conditions.append("1=0")
+            return
+        conditions.append("s.project_name = ANY(:project_names)")
+        params["project_names"] = project_names
 
-        project_names = SchedulerSettingsService._visible_project_names(user) if user is not None else None
-        if project_names is not None:
-            if not project_names:
-                conditions.append("1=0")
-            else:
-                conditions.append("s.project_name = ANY(:project_names)")
-                params["project_names"] = project_names
-
-        project_ids = [v for v in (project_ids or []) if v and v.strip()]
+    @staticmethod
+    def _apply_resource_filters(conditions, params, resource_type, resource_ids, search):
         resource_ids = [v for v in (resource_ids or []) if v and v.strip()]
-
-        if project_ids:
-            conditions.append("s.project_name = ANY(:project_ids)")
-            params["project_ids"] = project_ids
         if resource_type:
             conditions.append(
                 "EXISTS (SELECT 1 FROM jsonb_array_elements(s.credential_values::jsonb) cv "
@@ -651,6 +681,21 @@ class SchedulerSettingsService(BaseSettingsService):
             )
             params["search"] = f"%{search}%"
 
+    @staticmethod
+    def _build_list_filters(
+        project_ids, resource_type, resource_ids, search, status, last_run_status, owner_type=None, user=None
+    ):
+        conditions = ["s.credential_type = 'SCHEDULER'"]
+        params: dict = {}
+
+        SchedulerSettingsService._apply_membership_scope(conditions, params, owner_type, user)
+
+        project_ids = [v for v in (project_ids or []) if v and v.strip()]
+        if project_ids:
+            conditions.append("s.project_name = ANY(:project_ids)")
+            params["project_ids"] = project_ids
+
+        SchedulerSettingsService._apply_resource_filters(conditions, params, resource_type, resource_ids, search)
         SchedulerSettingsService._apply_status_filter(conditions, status)
 
         if last_run_status == "never":
@@ -743,9 +788,25 @@ class SchedulerSettingsService(BaseSettingsService):
     _FILTER_OPTIONS_TTL = 60  # seconds
 
     @staticmethod
-    def _fetch_all_scheduler_settings(user=None):
-        """Return Settings with credential_type = SCHEDULER, scoped to user's projects for non-admins."""
+    def _fetch_all_scheduler_settings(user=None, owner_type=None):
+        """Return Settings with credential_type = SCHEDULER, scoped to user's projects for non-admins.
+
+        With ``owner_type`` set, only schedulers visible in that scope (see ``_scope_predicate``) are returned.
+        """
         from sqlmodel import Session, select
+
+        if owner_type:
+            predicate, params = SchedulerSettingsService._scope_predicate(owner_type, user)
+            # predicate is built from constant clauses; values go through bind params
+            id_sql = text(
+                f"SELECT s.id FROM codemie.settings s WHERE s.credential_type = 'SCHEDULER' AND {predicate}"  # noqa: S608
+            )
+            with Settings.get_engine().connect() as conn:
+                ids = [row[0] for row in conn.execute(id_sql.bindparams(**params)).all()]
+            if not ids:
+                return []
+            with Session(Settings.get_engine()) as session:
+                return session.exec(select(Settings).where(Settings.id.in_(ids))).all()
 
         with Session(Settings.get_engine()) as session:
             query = select(Settings).where(Settings.credential_type == CredentialTypes.SCHEDULER.value.upper())
@@ -809,22 +870,21 @@ class SchedulerSettingsService(BaseSettingsService):
         return name_map
 
     @staticmethod
-    def get_filter_options(user=None):
-        """Return unique resources and projects that have at least one scheduler, sorted by name."""
-        import time
+    def _filter_options_cache_key(user, owner_type: str | None):
+        if owner_type:
+            return (
+                owner_type.lower(),
+                str(user.id) if user is not None else None,
+                bool(user is not None and user.is_admin_or_maintainer),
+                frozenset(user.admin_project_names) if user is not None else frozenset(),
+            )
+        return "admin" if (user is None or user.is_admin_or_maintainer) else frozenset(user.project_names)
 
+    @staticmethod
+    def _collect_filter_options(settings, resource_name_map: dict[str, str]):
         from codemie.rest_api.models.scheduler_run import ProjectRef, ResourceRef, SchedulerFilterOptions
 
-        now = time.monotonic()
-        cache_key = "admin" if (user is None or user.is_admin_or_maintainer) else frozenset(user.project_names)
-        cached = SchedulerSettingsService._filter_options_cache.get(cache_key, {})
-        if cached.get("expires_at", 0) > now:
-            return cached["value"]
-
         _gcv = SchedulerSettingsService._get_cred_value
-        settings = SchedulerSettingsService._fetch_all_scheduler_settings(user=user)
-        resource_name_map = SchedulerSettingsService._build_resource_name_map(settings, user=user)
-
         seen_resources: dict[str, ResourceRef] = {}
         seen_projects: dict[str, ProjectRef] = {}
 
@@ -843,7 +903,26 @@ class SchedulerSettingsService(BaseSettingsService):
 
         resources = sorted(seen_resources.values(), key=lambda r: r.name.lower())
         projects = sorted(seen_projects.values(), key=lambda p: p.name.lower())
-        result = SchedulerFilterOptions(resources=resources, projects=projects)
+        return SchedulerFilterOptions(resources=resources, projects=projects)
+
+    @staticmethod
+    def get_filter_options(user=None, owner_type: str | None = None):
+        """Return unique resources and projects that have at least one scheduler, sorted by name.
+
+        With ``owner_type`` set, options come only from schedulers visible in that scope.
+        """
+        import time
+
+        now = time.monotonic()
+        cache_key = SchedulerSettingsService._filter_options_cache_key(user, owner_type)
+        cached = SchedulerSettingsService._filter_options_cache.get(cache_key, {})
+        if cached.get("expires_at", 0) > now:
+            return cached["value"]
+
+        scope_kwargs = {"owner_type": owner_type} if owner_type else {}
+        settings = SchedulerSettingsService._fetch_all_scheduler_settings(user=user, **scope_kwargs)
+        resource_name_map = SchedulerSettingsService._build_resource_name_map(settings, user=user)
+        result = SchedulerSettingsService._collect_filter_options(settings, resource_name_map)
         SchedulerSettingsService._filter_options_cache[cache_key] = {
             "value": result,
             "expires_at": now + SchedulerSettingsService._FILTER_OPTIONS_TTL,

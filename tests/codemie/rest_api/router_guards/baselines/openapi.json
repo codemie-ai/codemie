@@ -29149,6 +29149,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleInfo"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SettingType"
           }
         },
         "required": [
@@ -29157,7 +29160,8 @@
           "resource",
           "project",
           "schedule",
-          "isEnabled"
+          "isEnabled",
+          "scope"
         ],
         "title": "SchedulerListItem",
         "type": "object"
@@ -88072,6 +88076,7 @@
             }
           },
           {
+            "description": "Scope view: `all` (own User schedulers plus Project schedulers of administered projects), `user` (own User schedulers) or `project` (Project schedulers of administered projects).",
             "in": "query",
             "name": "ownerType",
             "required": false,
@@ -88084,6 +88089,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Scope view: `all` (own User schedulers plus Project schedulers of administered projects), `user` (own User schedulers) or `project` (Project schedulers of administered projects).",
               "title": "Ownertype"
             }
           }
@@ -88127,6 +88133,26 @@
     "/v1/schedulers/filter-options": {
       "get": {
         "operationId": "get_scheduler_filter_options_v1_schedulers_filter_options_get",
+        "parameters": [
+          {
+            "description": "Limit the options to schedulers visible in this scope: `all`, `user` or `project`.",
+            "in": "query",
+            "name": "ownerType",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Limit the options to schedulers visible in this scope: `all`, `user` or `project`.",
+              "title": "Ownertype"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -88137,6 +88163,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [

@@ -414,6 +414,7 @@ def _make_user(is_admin=False, project_names=None):
     user = Mock()
     user.is_admin_or_maintainer = is_admin
     user.project_names = project_names or []
+    user.admin_project_names = []
     return user
 
 
@@ -568,8 +569,7 @@ def test_build_list_filters_owner_type_user_adds_caller_id_for_non_admin():
         user=user,
     )
     assert any("s.setting_type" in c for c in conditions)
-    assert params.get("owner_type") == "USER"
-    assert any("s.user_id" in c for c in conditions), "caller_id filter must be present for ownerType=User"
+    assert any("s.user_id = :caller_id" in c for c in conditions), "caller_id filter must be present"
     assert params.get("caller_id") == "user-42"
 
 
@@ -586,14 +586,14 @@ def test_build_list_filters_owner_type_user_adds_caller_id_for_admin():
         owner_type="User",
         user=user,
     )
-    assert params.get("owner_type") == "USER"
-    assert any("s.user_id" in c for c in conditions), "Admin must also be scoped to own user_id when ownerType=User"
+    assert any("s.user_id = :caller_id" in c for c in conditions), "Admin must also be scoped to own user_id"
     assert params.get("caller_id") == "admin-99"
 
 
 def test_build_list_filters_owner_type_project_does_not_add_caller_id():
     """ownerType=Project must NOT add a user_id constraint."""
     user = _make_user_with_id(user_id="user-42", is_admin=False)
+    user.admin_project_names = ["proj-a"]
     conditions, params = SchedulerSettingsService._build_list_filters(
         project_ids=None,
         resource_type=None,
@@ -604,9 +604,8 @@ def test_build_list_filters_owner_type_project_does_not_add_caller_id():
         owner_type="Project",
         user=user,
     )
-    assert params.get("owner_type") == "PROJECT"
     assert not any("s.user_id" in c for c in conditions), "user_id must not be added for ownerType=Project"
-    assert "caller_id" not in params
+    assert params["admin_projects"] == ["proj-a"]
 
 
 def test_build_list_filters_no_owner_type_restricts_non_admin_to_project_or_own_rows():
@@ -734,3 +733,268 @@ def test_get_scheduler_for_run_user_scope_is_owner_only(is_admin, caller_id, own
     setting.user_id = owner_id
     with patch("codemie.service.settings.scheduler_settings_service.Settings.find_by_id", return_value=setting):
         assert (SchedulerSettingsService.get_scheduler_for_run("s1", user) is not None) is visible
+
+
+def test_build_list_filters_owner_less_non_admin_keeps_membership_and_owner_conditions():
+    """The user-less variant above is not the whole legacy path: a non-admin still gets both conditions."""
+    user = _make_user_with_id(user_id="user-42", is_admin=False, project_names=["proj-a"])
+    conditions, params = _filters(user=user)
+    assert "s.project_name = ANY(:project_names)" in conditions
+    assert "(s.setting_type = 'PROJECT' OR s.user_id = :caller_id)" in conditions
+    assert params["project_names"] == ["proj-a"]
+    assert params["caller_id"] == "user-42"
+
+
+@pytest.mark.parametrize("owner_type", ["all", "project"])
+def test_build_list_filters_scope_views_rest_on_administered_projects_not_membership(owner_type):
+    """all/project views skip the membership check on purpose (EPMCDME-18276).
+
+    Administration grants access without membership (User.is_application_admin and
+    User.has_access_to_application accept an admin project that is not in project_names), so the scope
+    is the administered set alone and an administered non-member project stays visible.
+    """
+    user = _make_user_with_id(user_id="user-42", is_admin=False, project_names=["proj-a"])
+    user.admin_project_names = ["proj-x"]
+    conditions, params = _filters(owner_type=owner_type, user=user)
+    assert not any("project_names" in c for c in conditions)
+    assert "project_names" not in params
+    assert params["admin_projects"] == ["proj-x"]
+
+
+# ===================== _fetch_all_scheduler_settings scoped SQL path (EPMCDME-18276) =====================
+
+
+def _run_scoped_fetch(user, owner_type, ids):
+    """Run the scoped branch against a mocked engine; return (id statement, result, session mock)."""
+    conn = Mock()
+    conn.execute.return_value.all.return_value = [(i,) for i in ids]
+    engine = Mock()
+    engine.connect.return_value.__enter__ = Mock(return_value=conn)
+    engine.connect.return_value.__exit__ = Mock(return_value=False)
+    session = Mock()
+    session.exec.return_value.all.return_value = ["row"] if ids else []
+    session_cls = Mock()
+    session_cls.return_value.__enter__ = Mock(return_value=session)
+    session_cls.return_value.__exit__ = Mock(return_value=False)
+
+    with patch.object(Settings, "get_engine", return_value=engine), patch("sqlmodel.Session", session_cls):
+        result = SchedulerSettingsService._fetch_all_scheduler_settings(user=user, owner_type=owner_type)
+
+    stmt = conn.execute.call_args.args[0]
+    return stmt, result, session_cls
+
+
+def test_fetch_scoped_user_view_executes_only_own_user_rows_predicate():
+    user = _make_user_with_id(user_id="user-42", is_admin=True)
+    stmt, result, _ = _run_scoped_fetch(user, "user", ["s1"])
+    sql = str(stmt)
+    assert "s.credential_type = 'SCHEDULER'" in sql
+    assert "s.user_id = :caller_id" in sql
+    assert "'PROJECT'" not in sql
+    assert stmt.compile().params == {"caller_id": "user-42"}
+    assert result == ["row"]
+
+
+def test_fetch_scoped_project_view_binds_administered_projects_only():
+    user = _make_user_with_id(user_id="user-42", is_admin=False)
+    user.admin_project_names = ["proj-a"]
+    stmt, _, _ = _run_scoped_fetch(user, "project", ["s1"])
+    sql = str(stmt)
+    assert "s.project_name = ANY(:admin_projects)" in sql
+    assert "s.user_id" not in sql
+    assert stmt.compile().params == {"admin_projects": ["proj-a"]}
+
+
+def test_fetch_scoped_all_view_combines_own_user_rows_and_administered_projects():
+    user = _make_user_with_id(user_id="user-42", is_admin=False)
+    user.admin_project_names = ["proj-a"]
+    stmt, _, _ = _run_scoped_fetch(user, "all", ["s1"])
+    sql = str(stmt)
+    assert "s.user_id = :caller_id" in sql
+    assert "s.project_name = ANY(:admin_projects)" in sql
+    assert " OR " in sql
+    assert stmt.compile().params == {"admin_projects": ["proj-a"], "caller_id": "user-42"}
+
+
+def test_fetch_scoped_returns_empty_without_loading_settings_when_no_ids_match():
+    user = _make_user_with_id(user_id="user-42", is_admin=False)
+    _, result, session_cls = _run_scoped_fetch(user, "user", [])
+    assert result == []
+    session_cls.assert_not_called()
+
+
+def test_fetch_scoped_without_user_matches_nothing():
+    stmt, result, _ = _run_scoped_fetch(None, "all", [])
+    assert "1=0" in str(stmt)
+    assert result == []
+
+
+# ===================== scope on list item (EPMCDME-18276) =====================
+
+
+def _scope_setting(setting_type):
+    from codemie.rest_api.models.settings import CredentialValues
+
+    setting = Mock()
+    setting.id = "sched-1"
+    setting.alias = "Daily"
+    setting.project_name = "p1"
+    setting.setting_type = setting_type
+    setting.credential_values = [
+        CredentialValues(key="schedule", value="0 9 * * *"),
+        CredentialValues(key="is_enabled", value=True),
+    ]
+    return setting
+
+
+def test_build_scheduler_item_scope_project():
+    item = SchedulerSettingsService._build_scheduler_item(_scope_setting(SettingType.PROJECT))
+    assert item.scope == SettingType.PROJECT
+    assert item.model_dump(mode="json")["scope"] == "project"
+
+
+def test_build_scheduler_item_scope_user():
+    item = SchedulerSettingsService._build_scheduler_item(_scope_setting(SettingType.USER))
+    assert item.model_dump(mode="json")["scope"] == "user"
+
+
+def test_build_scheduler_item_scope_defaults_user_when_null():
+    item = SchedulerSettingsService._build_scheduler_item(_scope_setting(None))
+    assert item.model_dump(mode="json")["scope"] == "user"
+
+
+# ===================== all / user / project scope views (EPMCDME-18276) =====================
+
+
+def _owner_filters(owner_type, user):
+    return SchedulerSettingsService._build_list_filters(None, None, None, None, None, None, owner_type, user=user)
+
+
+def test_owner_all_admin_excludes_other_users_user_rows():
+    user = _make_user_with_id(user_id="admin-1", is_admin=True)
+    conditions, params = _owner_filters("all", user)
+    sql = " AND ".join(conditions)
+    assert "s.user_id = :caller_id" in sql
+    assert "s.setting_type = 'PROJECT'" in sql
+    assert params["caller_id"] == "admin-1"
+    assert "admin_projects" not in params
+
+
+def test_owner_all_project_admin_scopes_to_admin_projects():
+    user = _make_user_with_id(user_id="u1", project_names=[])
+    user.admin_project_names = ["pa"]
+    conditions, params = _owner_filters("ALL", user)
+    sql = " AND ".join(conditions)
+    assert "s.project_name = ANY(:admin_projects)" in sql
+    assert params["admin_projects"] == ["pa"]
+    assert params["caller_id"] == "u1"
+    # membership condition must not hide Project rows of an administered project
+    assert not any("project_names" in c for c in conditions)
+    assert "project_names" not in params
+
+
+def test_build_list_filters_user_view_ignores_membership_for_owned_schedulers():
+    """A user removed from a project still sees their own User scheduler stored against it (EPMCDME-18276)."""
+    user = _make_user_with_id(user_id="user-42", is_admin=False, project_names=[])
+    conditions, params = _filters(owner_type="user", user=user)
+    assert "1=0" not in conditions
+    assert not any("project_names" in c for c in conditions)
+    assert "project_names" not in params
+    assert params["caller_id"] == "user-42"
+
+
+def test_owner_project_non_admin_no_admin_projects_matches_nothing():
+    user = _make_user_with_id(user_id="u1")
+    conditions, params = _owner_filters("project", user)
+    assert "1=0" in conditions
+    # an unreferenced bind param makes text().bindparams raise, so none may be passed
+    assert "caller_id" not in params
+
+
+def test_owner_user_includes_null_setting_type():
+    user = _make_user_with_id(user_id="u1")
+    conditions, _ = _owner_filters("user", user)
+    assert any("COALESCE(s.setting_type, 'USER') = 'USER'" in c and "s.user_id = :caller_id" in c for c in conditions)
+
+
+def test_owner_all_without_user_matches_nothing():
+    conditions, params = _owner_filters("all", None)
+    assert "1=0" in conditions
+    assert params == {}
+
+
+def test_owner_unknown_value_matches_nothing():
+    user = _make_user_with_id(user_id="u1", is_admin=True)
+    conditions, params = _owner_filters("bogus", user)
+    assert "1=0" in conditions
+    assert "caller_id" not in params
+
+
+def test_no_owner_type_conditions_unchanged():
+    non_admin = _make_user_with_id(user_id="u1", project_names=["a"])
+    conditions, params = _owner_filters(None, non_admin)
+    assert conditions == [
+        "s.credential_type = 'SCHEDULER'",
+        "s.project_name = ANY(:project_names)",
+        "(s.setting_type = 'PROJECT' OR s.user_id = :caller_id)",
+    ]
+    assert params == {"project_names": ["a"], "caller_id": "u1"}
+
+    admin = _make_user_with_id(user_id="adm", is_admin=True)
+    conditions, params = _owner_filters(None, admin)
+    assert conditions == ["s.credential_type = 'SCHEDULER'"]
+    assert params == {}
+
+
+# ===================== scope-limited filter options (EPMCDME-18276) =====================
+
+
+def _scoped_user(user_id, admin_projects=(), is_admin=False, project_names=("proj-a",)):
+    user = _make_user_with_id(user_id=user_id, is_admin=is_admin, project_names=list(project_names))
+    user.admin_project_names = list(admin_projects)
+    return user
+
+
+@patch.object(SchedulerSettingsService, "_fetch_all_scheduler_settings", return_value=[])
+@patch.object(SchedulerSettingsService, "_build_resource_name_map", return_value={})
+def test_filter_options_scoped_excludes_other_users_user_schedulers(mock_name_map, mock_fetch):
+    SchedulerSettingsService._filter_options_cache = {}
+    user = _scoped_user("u1")
+
+    SchedulerSettingsService.get_filter_options(user=user, owner_type="all")
+
+    mock_fetch.assert_called_once_with(user=user, owner_type="all")
+
+
+@patch.object(SchedulerSettingsService, "_fetch_all_scheduler_settings", return_value=[])
+@patch.object(SchedulerSettingsService, "_build_resource_name_map", return_value={})
+def test_filter_options_scoped_cache_isolated_per_user_and_scope(mock_name_map, mock_fetch):
+    SchedulerSettingsService._filter_options_cache = {}
+    first = _scoped_user("u1")
+    second = _scoped_user("u2")  # identical project_names, different user id
+
+    SchedulerSettingsService.get_filter_options(user=first, owner_type="all")
+    SchedulerSettingsService.get_filter_options(user=second, owner_type="all")
+    assert mock_fetch.call_count == 2
+
+    SchedulerSettingsService.get_filter_options(user=first, owner_type="user")
+    assert mock_fetch.call_count == 3
+
+    SchedulerSettingsService.get_filter_options(user=first, owner_type="ALL")  # cached, case-insensitive
+    assert mock_fetch.call_count == 3
+
+    third = _scoped_user("u1", admin_projects=["proj-a"])  # same id, different admin set
+    SchedulerSettingsService.get_filter_options(user=third, owner_type="all")
+    assert mock_fetch.call_count == 4
+
+
+@patch.object(SchedulerSettingsService, "_fetch_all_scheduler_settings", return_value=[])
+@patch.object(SchedulerSettingsService, "_build_resource_name_map", return_value={})
+def test_filter_options_no_owner_type_unchanged(mock_name_map, mock_fetch):
+    SchedulerSettingsService._filter_options_cache = {}
+    user = _scoped_user("u1", project_names=("proj-a",))
+
+    SchedulerSettingsService.get_filter_options(user=user)
+
+    mock_fetch.assert_called_once_with(user=user)
+    assert list(SchedulerSettingsService._filter_options_cache) == [frozenset(["proj-a"])]

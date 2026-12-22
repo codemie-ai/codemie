@@ -50,22 +50,40 @@ router = APIRouter(
 
 
 @router.get("/schedulers/filter-options", response_model=SchedulerFilterOptions, status_code=status.HTTP_200_OK)
-def get_scheduler_filter_options(user=Depends(authenticate)):
-    return SchedulerSettingsService.get_filter_options(user=user)
+def get_scheduler_filter_options(
+    user: Annotated[User, Depends(authenticate)],
+    owner_type: Annotated[
+        str | None,
+        Query(
+            alias="ownerType",
+            description="Limit the options to schedulers visible in this scope: `all`, `user` or `project`.",
+        ),
+    ] = None,
+):
+    return SchedulerSettingsService.get_filter_options(user=user, owner_type=owner_type)
 
 
 @router.get("/schedulers", response_model=SchedulersPaginatedResponse, status_code=status.HTTP_200_OK)
 def list_schedulers(
-    page: int = Query(0, ge=0),
-    page_size: int = Query(10, ge=1, le=100, alias="pageSize"),
-    search: Optional[str] = Query(None),
-    resource_type: Optional[str] = Query(None, alias="resourceType"),
-    project_ids: Optional[list[str]] = Query(None, alias="projectId"),
-    resource_ids: Optional[list[str]] = Query(None, alias="resourceId"),
-    status: Optional[str] = Query(None),
-    last_run_status: Optional[str] = Query(None, alias="lastRunStatus"),
-    owner_type: Optional[str] = Query(None, alias="ownerType"),
-    user=Depends(authenticate),
+    user: Annotated[User, Depends(authenticate)],
+    page: Annotated[int, Query(ge=0)] = 0,
+    page_size: Annotated[int, Query(ge=1, le=100, alias="pageSize")] = 10,
+    search: Annotated[str | None, Query()] = None,
+    resource_type: Annotated[str | None, Query(alias="resourceType")] = None,
+    project_ids: Annotated[list[str] | None, Query(alias="projectId")] = None,
+    resource_ids: Annotated[list[str] | None, Query(alias="resourceId")] = None,
+    status: Annotated[str | None, Query()] = None,
+    last_run_status: Annotated[str | None, Query(alias="lastRunStatus")] = None,
+    owner_type: Annotated[
+        str | None,
+        Query(
+            alias="ownerType",
+            description=(
+                "Scope view: `all` (own User schedulers plus Project schedulers of administered projects), "
+                "`user` (own User schedulers) or `project` (Project schedulers of administered projects)."
+            ),
+        ),
+    ] = None,
 ):
     return SchedulerSettingsService.list_schedulers(
         page=page,
@@ -171,7 +189,7 @@ def list_scheduler_runs(
     resource_type: Optional[str] = Query(None, alias="resourceType"),
     resource_id: Optional[str] = Query(None, alias="resourceId"),
     date_from: Optional[str] = Query(None, alias="dateFrom"),
-    date_to: Optional[str] = Query(None, alias="dateTo"),
+    date_to: Annotated[str | None, Query(alias="dateTo")] = None,
     sort_direction: str = Query("desc", alias="sortDirection"),
     page: int = Query(0, ge=0),
     per_page: int = Query(10, ge=1, le=100, alias="pageSize"),
