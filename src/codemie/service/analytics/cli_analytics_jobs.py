@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+import time
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -32,12 +34,14 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from codemie.configs.config import config
 from codemie.configs.customer_config import customer_config
+from codemie.configs.llm_config import LiteLLMModels
 from codemie.repository.cli_analytics.factory import get_cli_analytics_storage
 from codemie.repository.cli_analytics.filters import LocalAnalyticsFilter
 from codemie.repository.cli_analytics.ports import (
     CliAnalyticsRuntime,
     CliAnalyticsStorageConfigError,
     ModelRates,
+    RatesFor,
     ScheduledJob,
 )
 from codemie.repository.cli_analytics.postgres.engine import job_scope
@@ -141,6 +145,101 @@ def model_rates_by_name(names: Iterable[str]) -> dict[str, ModelRates]:
     return {name: model_rates_for(name) for name in dict.fromkeys(names)}
 
 
+async def _fetch_catalog() -> LiteLLMModels | None:
+    from codemie.rest_api.litellm_models_recovery import fetch_litellm_catalog
+
+    return await fetch_litellm_catalog()
+
+
+def _priced(rates: ModelRates) -> bool:
+    return rates != ModelRates(rates.model)
+
+
+class SideModelRates:
+    """Rates for the raw model names this pod's catalog does not price (EPMCDME-18941), kept beside the catalog.
+
+    The catalog is the pod's own copy, loaded at startup and otherwise only by the admin reload of the pod that
+    serves it, so a model added to LiteLLM since is unknown to it: the refresher would freeze its session as `unpriced`,
+    and its cost would follow the live catalog (0 once the model is gone). `catch_up` (the refresher's `CatchUpCatalog`,
+    asked by its repair of `unpriced` rows outside any transaction) fetches the LiteLLM model list for such names and
+    keeps the rates of the names it prices (a route at its own price first); `rates` (the runtime's `RatesFor`) is
+    the catalog with those rates filled in for the names the catalog does not price. The catalog itself, its rates
+    version and every name it prices are never touched, so the pods keep agreeing on the version and a model retired
+    from LiteLLM but still in the catalog keeps its catalog rates.
+
+    Fetches are at least `INTERVAL_S` apart and bounded by `FETCH_TIMEOUT_S`; a name a fetch did not price (a typo,
+    a model nobody prices) is not fetched for again for `FORGET_S`; a fetched rate is used for `KEEP_S`, then fetched
+    again when a batch still carries the name. Never raises."""
+
+    INTERVAL_S = 60.0
+    FORGET_S = 900.0
+    KEEP_S = 3600.0
+    FETCH_TIMEOUT_S = config.LITELLM_LIST_REQUEST_TIMEOUT + 5.0  # the client's own limit ends the request first
+    MAX_NAMES = 1000
+
+    def __init__(
+        self,
+        fetch: Callable[[], Awaitable[LiteLLMModels | None]] = _fetch_catalog,
+        catalog_rates: RatesFor = model_rates_by_name,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._fetch = fetch
+        self._catalog_rates = catalog_rates
+        self._clock = clock
+        self._last_fetch: float | None = None
+        self._side: dict[str, tuple[ModelRates, float]] = {}  # names the catalog does not price: rates, fetched at
+        self._missing: dict[str, float] = {}  # names a fetch did not price, and when
+
+    def rates(self, names: Iterable[str]) -> dict[str, ModelRates]:
+        """The `RatesFor` of the refresher and the maintenance: the catalog's, a fetched rate for a name it lacks."""
+        resolved = dict(self._catalog_rates(names))
+        now = self._clock()
+        for name, rates in resolved.items():
+            side = None if _priced(rates) else self._side.get(name)
+            if side is not None and now - side[1] < self.KEEP_S:
+                resolved[name] = side[0]
+        return resolved
+
+    async def catch_up(self, names: Sequence[str]) -> list[str]:
+        """Fetch rates for the names of `names` neither the catalog nor a kept rate prices; returns those it priced."""
+        now = self._clock()
+        unknown = [
+            name
+            for name, rates in self.rates([n for n in dict.fromkeys(names) if n]).items()
+            if not _priced(rates) and now - self._missing.get(name, now - self.FORGET_S) >= self.FORGET_S
+        ]
+        if not unknown or (self._last_fetch is not None and now - self._last_fetch < self.INTERVAL_S):
+            return []
+        self._last_fetch = now
+        try:
+            async with asyncio.timeout(self.FETCH_TIMEOUT_S):
+                fetched = await self._fetch()
+        except Exception as exc:  # noqa: BLE001 - the refresher prices with the catalog as it is
+            logger.warning(f"cli_analytics: LiteLLM models not fetched for unknown model names: {exc!r}")
+            return []
+        if fetched is None:
+            return []
+        priced = []
+        for name in unknown:
+            rates = model_rates_for(name, fetched)
+            if _priced(rates):
+                self._side[name] = (dataclasses.replace(rates, fetched=True), now)
+                self._missing.pop(name, None)
+                priced.append(name)
+            else:
+                self._missing[name] = now
+        self._side = _newest(self._side, lambda kept: kept[1], self.MAX_NAMES)
+        self._missing = _newest(self._missing, lambda at: at, self.MAX_NAMES)
+        logger.info(f"cli_analytics: LiteLLM priced {len(priced)} of {len(unknown)} model names the catalog lacks")
+        return priced
+
+
+def _newest(items: dict[str, Any], at: Callable[[Any], float], limit: int) -> dict[str, Any]:
+    if len(items) <= limit:
+        return items
+    return dict(sorted(items.items(), key=lambda item: at(item[1]))[-limit:])
+
+
 def load_request_catalog() -> bool:
     """Load into this process the catalog a request prices with, for a standalone command (`sort_keys_cli`) that writes
     money a later read keeps. The API loads the LiteLLM models at startup; a process that does not prices from the YAML
@@ -197,7 +296,8 @@ async def start_cli_analytics_runtime() -> CliAnalyticsJobsScheduler | None:
     # Likewise the rates: one version provider, so the catalog is hashed once while it does not change, and the
     # request-time resolution of each raw model name, so a stored cost key equals today's statement.
     current_rates_version = RatesVersionProvider(catalog_rate_fingerprint).current
-    runtime.set_rates(current_rates_version, rates=model_rates_by_name)
+    side_rates = SideModelRates()  # a model added to LiteLLM since the catalog was loaded (EPMCDME-18941)
+    runtime.set_rates(current_rates_version, rates=side_rates.rates, catch_up=side_rates.catch_up)
     storage.reader.set_rates(current_rates_version)
     extra = []
     if config.CLI_ANALYTICS_USER_ROLLUP_ENABLED and config.CLI_ANALYTICS_USER_ROLLUP_WARM_S > 0:

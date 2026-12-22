@@ -82,7 +82,11 @@ def test_the_flag_is_the_eleventh_argument_after_the_rate_arrays_and_the_meta_pa
     assert session_sort_keys._RATE_ARGS["price_meta_enabled"] == "$12"
     assert session_sort_keys._RATE_ARGS["meta_rate_ratio"] == "$13"
     assert "$11" in SORT_KEYS_SQL and "$12::boolean" in SORT_KEYS_SQL and "$13::float8" in SORT_KEYS_SQL
-    assert "$14::text[]" in SORT_KEYS_SQL and "$15" not in SORT_KEYS_SQL and "$price_meta_enabled" not in SORT_KEYS_SQL
+    assert "$14::text[]" in SORT_KEYS_SQL and "$16" not in SORT_KEYS_SQL and "$price_meta_enabled" not in SORT_KEYS_SQL
+    # the cost key joins its own list of models ($15), the priced groups the whole one ($5) (EPMCDME-18941)
+    key, groups = SORT_KEYS_SQL.split("ck AS (", 1)[1].split("mu AS (", 1)[0], MG_UPSERT
+    assert "unnest($15::text[]" in key and "unnest($5::text[]" not in key
+    assert "unnest($5::text[]" in groups and "$15" not in groups
     assert "$4::text" in SORT_KEYS_SQL
 
 
@@ -104,7 +108,7 @@ class _Conn:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", [None, False, True])
-async def test_price_now_defaults_to_false_and_is_bound_last(flag) -> None:
+async def test_price_now_defaults_to_false_and_is_bound_after_the_rates(flag) -> None:
     conn = _Conn()
     kwargs = {} if flag is None else {"price_now": flag}
 
@@ -112,16 +116,17 @@ async def test_price_now_defaults_to_false_and_is_bound_last(flag) -> None:
         conn,  # type: ignore[arg-type]
         ["s1"],
         {},
-        {"m": ModelRates(model="m")},
+        {"m": ModelRates(model="m"), "new": ModelRates(model="new", input=1.0, fetched=True)},
         "v1",
         **kwargs,
     )
 
     assert conn.args[3] == "v1"
-    assert len(conn.args) == 14
+    assert len(conn.args) == 15
     assert conn.args[10] is bool(flag)
     assert conn.args[11:13] == (False, 10.0) and conn.switch_reads == 1  # the switch, read when not handed in
     assert conn.args[13] == []  # no session re-priced whatever its tokens (only the price meta sweep binds them)
+    assert conn.args[4] == ["m", "new"] and conn.args[14] == ["m", None]  # a fetched rate never prices the cost key
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -191,6 +191,10 @@ class ModelRates:
     cache_read: float | None = None
     cache_write: float | None = None
     cache_write_1h: float | None = None
+    # Fetched beside the catalog for a name it does not price (EPMCDME-18941). Such a rate prices stored costs only: a
+    # figure stamped with the catalog's version (the session cost key, the user rollup) must not use it, as the readers
+    # compute the same figure with the catalog alone.
+    fetched: bool = field(default=False, compare=False)
 
 
 # The rate chain every pricer shares (EPMCDME-17196; the CLI and Control Plane price with the same formula): per kind,
@@ -221,6 +225,13 @@ def chained_rates(rates: Sequence[float | None]) -> tuple[float | None, ...]:
 # its window (the service layer's `model_rates_for`: raw, unwrapped, normalised and alias names), so a stored cost key
 # and today's statement price every raw name alike.
 RatesFor = Callable[[Iterable[str]], Mapping[str, ModelRates]]
+
+# Asked by the refresher's repair of stored `unpriced` rows, after the refresh and outside any transaction, with the raw
+# model names a batch priced nothing for (EPMCDME-18941): the catalog is the pod's own copy, loaded at startup, so a
+# model added to LiteLLM since is unknown to it. The callable (the service layer's `SideModelRates.catch_up`) fetches
+# rates for the names the catalog does not price, at most so often, and keeps them beside the catalog for the
+# refresher's `RatesFor`; the catalog and its rates version are never changed. It never raises.
+CatchUpCatalog = Callable[[Sequence[str]], Awaitable[object]]
 
 
 @dataclass(frozen=True)
@@ -265,11 +276,17 @@ class CliAnalyticsRuntime(Protocol):
         uses. It belongs to the service layer, so an adapter never imports it. Called before `start`."""
         ...
 
-    def set_rates(self, current_version: Callable[[], str] | None, rates: RatesFor | None = None) -> None:
+    def set_rates(
+        self,
+        current_version: Callable[[], str] | None,
+        rates: RatesFor | None = None,
+        catch_up: CatchUpCatalog | None = None,
+    ) -> None:
         """Hand in the callable that answers the current catalog rates version (see `RatesVersionProvider`), which
         stamps and checks the stored session cost keys, and the `RatesFor` callable the refresher and the maintenance
         price the stored keys with. Both are built from the service layer's catalog; the version changes whenever
-        anything the rate resolution reads changes. Called before `start`."""
+        anything the rate resolution reads changes. `catch_up` lets the refresher fetch rates for a model the catalog
+        does not know (`CatchUpCatalog`). Called before `start`."""
         ...
 
     async def aclose(self) -> None: ...

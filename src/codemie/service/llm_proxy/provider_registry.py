@@ -66,9 +66,8 @@ class _NoopLLMProxyProvider:
         # No caches are populated when the proxy integration is disabled.
         return None
 
-    def reload_models_cache(self) -> None:
-        # No caches are populated when the proxy integration is disabled.
-        return None
+    def reload_models_cache(self, default_only: bool = False) -> None:
+        _ = default_only  # no caches are populated when the proxy integration is disabled
 
     def get_keys_info_by_alias(
         self,

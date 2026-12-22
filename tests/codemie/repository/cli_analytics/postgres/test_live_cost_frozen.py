@@ -21,6 +21,7 @@ unreachable.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -309,3 +310,162 @@ async def test_a_legacy_row_without_a_stored_cache_read_cost_keeps_it_null_while
         assert [r[11] for r in days] == [None] and [g[5] for g in groups] == [None]
         assert days == days_before  # cost and status kept too
         assert [g[:4] for g in groups] == [g[:4] for g in groups_before]
+
+
+@pytest.mark.asyncio
+async def test_a_model_the_refresher_catalog_does_not_know_is_stored_unpriced_without_a_catch_up(
+    schema_settings,  # noqa: F811
+) -> None:
+    """The QA case on Preview (EPMCDME-18941), without the catch-up: a model added to LiteLLM after the refresher's pod
+    loaded its catalog is stored unpriced, which a request prices live, so its cost drops to 0 when the model goes."""
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5))
+        await refresh(run, "v0", {})
+
+        assert group_cost(await group_rows(run), SONNET) == (None, "unpriced")
+        assert day_cost(await day_rows(run), SONNET, DAY_1) == (None, "unpriced")
+
+
+@pytest.mark.asyncio
+async def test_a_model_the_catalog_learns_on_the_catch_up_is_stored_priced_and_stays_when_the_model_goes(
+    schema_settings,  # noqa: F811
+) -> None:
+    """EPMCDME-18941: after the batch, in the same refresh, the repair hands the catch-up the names the batch priced
+    nothing for; the catch-up fetches rates for them, outside any transaction, and the repair prices the rows, so a
+    model added to LiteLLM after the pod started is priced and frozen like any other."""
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5))
+        table: dict[str, ModelRates] = {}  # the refresher's catalog does not know SONNET yet
+        asked: list[list[str]] = []
+
+        async def catch_up(names) -> list[str]:
+            asked.append(list(names))
+            table.update(C0)  # the fetch prices the model
+            return [SONNET]
+
+        refresher = RollupRefresher(run.engine, batch_size=100)
+        refresher.set_rates(lambda: "v0", _rates_for(table), catch_up=catch_up)
+        await refresher.refresh()
+
+        assert any(SONNET in names for names in asked)
+        stored = priced(C0, SONNET, 1000, 100)
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(stored), "priced")
+        assert day_cost(await day_rows(run), SONNET, DAY_1) == (pytest.approx(stored), "priced")
+
+        table.clear()  # the model is removed from the catalog
+        await recompute(run, "v1", table, DAY_1)
+
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(stored), "priced")
+        assert day_cost(await day_rows(run), SONNET, DAY_1) == (pytest.approx(stored), "priced")
+
+
+@pytest.mark.asyncio
+async def test_a_stored_unpriced_group_is_repaired_once_its_model_resolves_and_a_priced_one_stays_frozen(
+    schema_settings,  # noqa: F811
+) -> None:
+    """EPMCDME-18941: a session stored `unpriced` before its model was known (a skipped or failed catch-up, or data
+    written before the catch-up) is priced by the repair once the model resolves, and stays when the model goes; the
+    `priced` group next to it keeps its frozen cost, though its rate changed meanwhile."""
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5), seed_usage(run, 6, model=HAIKU))
+        await refresh(run, "v0", {HAIKU: P0[HAIKU]})  # SONNET unknown, nothing to catch it up
+        assert group_cost(await group_rows(run), SONNET) == (None, "unpriced")
+        haiku = group_cost(await group_rows(run), HAIKU)
+        assert haiku == (pytest.approx(priced(P0, HAIKU, 1000, 100)), "priced")
+
+        table = {HAIKU: P1[HAIKU]}  # HAIKU's rate changed; SONNET is still unknown until the catch-up
+        asked: list[list[str]] = []
+
+        async def catch_up(names) -> list[str]:
+            asked.append(list(names))
+            table[SONNET] = P0[SONNET]
+            return [SONNET]
+
+        refresher = RollupRefresher(run.engine, batch_size=100)  # a new process: it reads the stored unpriced names
+        refresher.set_rates(lambda: "v0", _rates_for(table), catch_up=catch_up)
+        await refresher.refresh()  # nothing queued: only the repair runs
+
+        assert [SONNET] in asked
+        stored = priced(P0, SONNET, 1000, 100)
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(stored), "priced")
+        assert day_cost(await day_rows(run), SONNET, DAY_1) == (pytest.approx(stored), "priced")
+        assert group_cost(await group_rows(run), HAIKU) == haiku  # frozen at P0
+        assert refresher.unpriced_repair.pending == {}
+
+        table.clear()  # both models are removed from the catalog
+        await recompute(run, "v1", table, DAY_1)
+
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(stored), "priced")
+        assert group_cost(await group_rows(run), HAIKU) == haiku
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_unpriced_day_is_priced_with_its_group_and_a_priced_day_stays_frozen(
+    schema_settings,  # noqa: F811
+) -> None:
+    """EPMCDME-18941: day 1 is stored unpriced, then the pod restarts with a catalog that knows the model and the
+    session gets tokens on day 2. The batch prices the whole group, so the repair finds nothing: the batch itself
+    prices day 1 too. Day 2 keeps its price when the rate changes later."""
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5, cache_read_tokens=2000))
+        await refresh(run, "v0", {})
+        assert day_cost(await day_rows(run), SONNET, DAY_1) == (None, "unpriced")
+
+        await run.ingest(seed_usage(run, _NEXT_DAY_MINUTES + 5))
+        await refresh(run, "v1", C0)
+
+        rows = await day_rows(run)
+        day_1, day_2 = priced(C0, SONNET, 1000, 100) + 2000 * 3e-07, priced(C0, SONNET, 1000, 100)
+        assert day_cost(rows, SONNET, DAY_1) == (pytest.approx(day_1), "priced")
+        assert day_cost(rows, SONNET, DAY_2) == (pytest.approx(day_2), "priced")
+        assert [float(r[11]) for r in rows] == [pytest.approx(2000 * 3e-07), 0.0]  # the cache-read part
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(day_1 + day_2), "priced")
+
+
+@pytest.mark.asyncio
+async def test_the_repair_leaves_a_priced_day_of_the_same_model_frozen_and_moves_updated_at(
+    schema_settings,  # noqa: F811
+) -> None:
+    async with _run(schema_settings) as run:
+        await run.ingest(
+            run.summary(10),
+            seed_usage(run, 5, cache_read_tokens=2000),
+            seed_usage(run, _NEXT_DAY_MINUTES + 5, cache_read_tokens=2000),
+        )
+        await refresh(run, "v0", C0)
+        async with run.engine.acquire() as conn:  # day 1 and the group as a pod that did not know the model left them
+            unset = "SET priced_cost_usd = NULL, price_status = 'unpriced', priced_cache_read_cost_usd = NULL"
+            await conn.execute(f"UPDATE session_usage {unset} WHERE session_id = $1 AND day = $2", run.sid, DAY_1)
+            await conn.execute(f"UPDATE session_model_groups {unset} WHERE session_id = $1", run.sid)
+            await conn.execute(
+                "UPDATE session_dims SET updated_at = now() - interval '1 day' WHERE session_id = $1", run.sid
+            )
+
+        await refresh(run, "v0", C1)  # nothing queued: only the repair runs, at a doubled rate
+
+        rows = await day_rows(run)
+        cost_0 = priced(C0, SONNET, 1000, 100) + 2000 * 3e-07
+        assert day_cost(rows, SONNET, DAY_1) == (pytest.approx(2 * cost_0), "priced")
+        assert day_cost(rows, SONNET, DAY_2) == (pytest.approx(cost_0), "priced")  # frozen
+        assert [float(r[11]) for r in rows] == [pytest.approx(2000 * 6e-07), pytest.approx(2000 * 3e-07)]
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(4 * cost_0), "priced")
+        async with run.engine.acquire() as conn:
+            assert await conn.fetchval(
+                "SELECT updated_at > now() - interval '1 hour' FROM session_dims WHERE session_id = $1", run.sid
+            )
+
+
+@pytest.mark.asyncio
+async def test_a_fetched_rate_prices_the_stored_costs_but_not_the_cost_key(schema_settings) -> None:  # noqa: F811
+    """EPMCDME-18941: the key carries the catalog's version, so it must equal the key a reader computes with the
+    catalog alone: SONNET, known to the fetch only, counts 0 in it, HAIKU its catalog cost."""
+    async with _run(schema_settings) as run:
+        await run.ingest(run.summary(10), seed_usage(run, 5), seed_usage(run, 6, HAIKU))
+        table = {HAIKU: P0[HAIKU], SONNET: replace(P0[SONNET], fetched=True)}
+        await refresh(run, "v0", table)
+
+        assert group_cost(await group_rows(run), SONNET) == (pytest.approx(priced(P0, SONNET, 1000, 100)), "priced")
+        assert day_cost(await day_rows(run), SONNET, DAY_1)[1] == "priced"
+        async with run.engine.acquire() as conn:
+            key = await conn.fetchval("SELECT cost_key FROM session_dims WHERE session_id = $1", run.sid)
+        assert float(key) == pytest.approx(priced(P0, HAIKU, 1000, 100))

@@ -125,7 +125,7 @@ async def test_the_group_write_carries_the_flag_and_the_day_pass_follows_it() ->
     assert len(group) == 1 and len(day) == 1 and group[0] < day[0]
     assert conn.executed_args[group[0]][3] == "v-now"
     assert conn.executed_args[group[0]][10] is True
-    assert len(conn.executed_args[group[0]]) == 14
+    assert len(conn.executed_args[group[0]]) == 15
 
 
 @pytest.mark.asyncio

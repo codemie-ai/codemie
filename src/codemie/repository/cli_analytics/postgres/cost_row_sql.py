@@ -130,10 +130,20 @@ DAY_MODEL_NAMES_SQL = (
 DAY_PRICING_PARAMS = ("rate_models", *(f"rate_{c}" for c in RATE_COLUMNS), ENABLED_PARAM[1:], RATIO_PARAM[1:])
 
 
+def _group_row_exprs() -> PricedExprs:
+    """The priced expressions of a token group under the alias `g`, keyed on its own model name."""
+    return priced_row_exprs("g", "g.model_name")
+
+
+def _same_usage_row(rel: str) -> str:
+    """The condition that `rel` is the `session_usage` row `u`, by its primary key."""
+    return " AND ".join(f"u.{c} = {rel}.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
+
+
 def _day_pricing_sql() -> str:
-    exprs = priced_row_exprs("g", "g.model_name")
+    exprs = _group_row_exprs()
     keys = ", ".join(f"d.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
-    same_row = " AND ".join(f"u.{c} = g.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
+    same_row = _same_usage_row("g")
     sql = (
         f"WITH priced AS (UPDATE session_usage u SET priced_cost_usd = {exprs.cost}, price_status = {exprs.status}, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
         f"priced_cache_read_cost_usd = {exprs.cache_read} "
@@ -165,10 +175,10 @@ SESSION_DAY_PRICING_PARAMS = (*DAY_PRICING_PARAMS, "session_ids")
 
 
 def _session_day_pricing_sql() -> str:
-    exprs = priced_row_exprs("g", "g.model_name")
+    exprs = _group_row_exprs()
     keys = ", ".join(f"d.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
     picked = ", ".join(f"g.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
-    same_row = " AND ".join(f"u.{c} = p.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
+    same_row = _same_usage_row("p")
     sql = (
         f"WITH p AS (SELECT {picked}, {exprs.cost} AS cost, {exprs.status} AS status, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
         f"{exprs.cache_read} AS cache_read, r.meta_bounded "
@@ -191,3 +201,53 @@ def _session_day_pricing_sql() -> str:
 # when its cost, status or cache-read cost changes. Returns, per session with any, how many of its rows the bound sent
 # back to the catalog (`r.meta_bounded`).
 SESSION_DAY_PRICING_SQL = _session_day_pricing_sql()
+
+
+# The repair of stored `unpriced` rows (EPMCDME-18941, `unpriced_repair`): the rows of the `$session_ids` sessions that
+# are `unpriced` and carry a model of `$repair_models` are priced at the effective rates, and rewritten only when that
+# prices them (`priced` or `partial`). A row stored `priced` or `partial` is never touched: its cost stays frozen.
+UNPRICED_REPAIR_PARAMS = (*DAY_PRICING_PARAMS, "session_ids", "repair_models")
+
+
+def _unpriced_group_repair_sql() -> str:
+    exprs = _group_row_exprs()
+    sql = (
+        f"WITH p AS (SELECT g.session_id, g.model_name, {exprs.cost} AS cost, {exprs.status} AS status, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"{exprs.cache_read} AS cache_read FROM session_model_groups g {exprs.rates_join} "
+        "WHERE g.session_id = ANY($session_ids::text[]) AND g.price_status = 'unpriced' "
+        "AND g.model_name = ANY($repair_models::text[])) "
+        "UPDATE session_model_groups m SET priced_cost_usd = p.cost, price_status = p.status, "
+        "priced_cache_read_cost_usd = p.cache_read FROM p "
+        "WHERE m.session_id = p.session_id AND m.model_name = p.model_name AND m.price_status = 'unpriced' "
+        "AND p.status <> 'unpriced' RETURNING m.session_id"
+    )
+    return _numbered(sql, UNPRICED_REPAIR_PARAMS)
+
+
+def _unpriced_day_repair_sql() -> str:
+    exprs = _group_row_exprs()
+    keys = ", ".join(f"d.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
+    picked = ", ".join(f"g.{c}" for c in SESSION_USAGE_KEY_COLUMNS)
+    same_row = _same_usage_row("p")
+    sql = (
+        f"WITH p AS (SELECT {picked}, {exprs.cost} AS cost, {exprs.status} AS status, "  # noqa: S608 - code constants and trusted fragments; values are bound parameters
+        f"{exprs.cache_read} AS cache_read "
+        f"FROM (SELECT {keys}, {day_row_as_group('d')} FROM session_usage d "
+        "WHERE d.session_id = ANY($session_ids::text[]) AND d.price_status = 'unpriced' "
+        "AND coalesce(d.model, '') = ANY($repair_models::text[])) g "
+        f"{exprs.rates_join}) "
+        "UPDATE session_usage u SET priced_cost_usd = p.cost, price_status = p.status, "
+        f"priced_cache_read_cost_usd = p.cache_read FROM p WHERE {same_row} AND u.price_status = 'unpriced' "
+        "AND p.status <> 'unpriced' RETURNING u.session_id"
+    )
+    return _numbered(sql, UNPRICED_REPAIR_PARAMS)
+
+
+UNPRICED_GROUP_REPAIR_SQL = _unpriced_group_repair_sql()
+UNPRICED_DAY_REPAIR_SQL = _unpriced_day_repair_sql()  # both return the session of every row they rewrote
+
+# The raw model names of the `unpriced` day rows of the `$1` sessions, whatever their day.
+UNPRICED_DAY_MODEL_NAMES_SQL = (
+    "SELECT DISTINCT coalesce(model, '') AS model_name FROM session_usage "
+    "WHERE session_id = ANY($1::text[]) AND price_status = 'unpriced'"
+)

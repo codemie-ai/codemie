@@ -44,17 +44,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 
 import asyncpg
 
-from codemie.repository.cli_analytics.ports import ModelRates, RatesFor
+from codemie.repository.cli_analytics.ports import CatchUpCatalog, ModelRates, RatesFor
 from codemie.repository.cli_analytics.postgres.cost_key_sql import normalized_model_name
 from codemie.repository.cli_analytics.postgres.cost_row_sql import (
     DAY_MODEL_NAMES_SQL,
     DAY_PRICING_PARAMS,
     DAY_PRICING_SQL,
+    UNPRICED_DAY_MODEL_NAMES_SQL,
+    UNPRICED_DAY_REPAIR_SQL,
+    UNPRICED_REPAIR_PARAMS,
     PRICE_TOKEN_COLUMNS,
     SESSION_USAGE_KEY_COLUMNS,
 )
@@ -109,6 +112,7 @@ from codemie.repository.cli_analytics.postgres.session_sort_keys import (
     derive_session_sort_keys,
     unstamp_session_sort_keys,
 )
+from codemie.repository.cli_analytics.postgres.unpriced_repair import UnpricedRepair, unpriced_names
 from codemie.repository.cli_analytics.vocabulary import (
     ACTIVE_TIME_METRICS,
     ACTIVITY_HOOK_TYPES,
@@ -2569,6 +2573,30 @@ async def _price_day_rows(conn: asyncpg.Connection, rates: dict[str, ModelRates]
         warn_bounded(int(row["bounded_rows"] or 0), int(row["bounded_sessions"] or 0))
 
 
+async def _price_unpriced_day_rows(
+    conn: asyncpg.Connection, sessions: list[str], rates_for: RatesFor, meta_enabled: bool
+) -> None:
+    """Price the `unpriced` day rows of the batch's sessions that the rates price now, on whatever day (EPMCDME-18941).
+    New tokens re-price a whole group, but the day pass prices the rewritten days only: an earlier day stored `unpriced`
+    before its model was known would stay so next to a priced group, where the repair, which looks for `unpriced`
+    groups, does not find it. A savepoint of its own, like `_price_day_rows`: a failure leaves the rows as they are."""
+    try:
+        async with asyncio.timeout(_REFRESH_CLIENT_TIMEOUT_S), conn.transaction():
+            names = [r["model_name"] for r in await conn.fetch(UNPRICED_DAY_MODEL_NAMES_SQL, sessions)]
+            rates = {name: r for name, r in rates_for(names).items() if r != ModelRates(r.model)} if names else {}
+            if not rates:
+                return
+            params = {
+                **rates_params(list(rates.values())),
+                **meta_params(meta_enabled),
+                "session_ids": sessions,
+                "repair_models": list(rates),
+            }
+            await conn.fetch(UNPRICED_DAY_REPAIR_SQL, *(params[name] for name in UNPRICED_REPAIR_PARAMS))
+    except Exception as exc:  # noqa: BLE001 - nothing here may fail the rollup; the error is logged
+        logger.warning(f"cli_analytics: earlier unpriced day rows were not priced: {exc!r}")
+
+
 class RollupRefresher:
     # The refresher's settings, the sweep's limits keyword-only.
     def __init__(  # noqa: PLR0913
@@ -2604,8 +2632,10 @@ class RollupRefresher:
         self._classify = classify
         self._rates: RatesFor | None = None
         self._rates_version: Callable[[], str] | None = None
+        self._catch_up: CatchUpCatalog | None = None
         self._flagged = False  # the last step left keys to take one at a time
         self._drained = False  # the last step claimed a short batch: nothing else is due
+        self.unpriced_repair = UnpricedRepair()
         self.meta_sweep = MetaRepriceSweep(
             budget_s=meta_reprice_budget_s,
             batch_size=meta_reprice_batch,
@@ -2613,12 +2643,20 @@ class RollupRefresher:
             lock_timeout_ms=meta_lock_timeout_ms,
         )
 
-    def set_rates(self, current_version: Callable[[], str] | None, rates: RatesFor | None) -> None:
+    def set_rates(
+        self,
+        current_version: Callable[[], str] | None,
+        rates: RatesFor | None,
+        catch_up: CatchUpCatalog | None = None,
+    ) -> None:
         """Hand in the current catalog rates version and the `RatesFor` callable the stored session sort keys are
         priced with (the service layer's catalog, so the repository never imports it). Without both the keys are not
-        written and the reader computes them live."""
+        written and the reader computes them live. `catch_up`, when given, is asked by the repair of stored `unpriced`
+        rows (`UnpricedRepair`, after the refresh, outside any transaction) with the names a batch priced nothing for,
+        so `rates` prices a model added to LiteLLM since this pod loaded its catalog (EPMCDME-18941)."""
         self._rates_version = current_version
         self._rates = rates
+        self._catch_up = catch_up
 
     async def claim(self, conn: asyncpg.Connection) -> list[asyncpg.Record]:
         """The oldest queued keys with their versions, read without locking them."""
@@ -2769,6 +2807,10 @@ class RollupRefresher:
         )
         if day_names is not None:
             await _price_day_rows(conn, resolved, meta_enabled)
+            await _price_unpriced_day_rows(conn, sessions, self._rates, meta_enabled)
+        # For the repair after this refresh (EPMCDME-18941). Rolled back with the savepoint or not, a name is only a
+        # candidate: the repair finds what is stored.
+        self.unpriced_repair.note(unpriced_names(resolved))
         return True
 
     async def _timed_out(self, conn: asyncpg.Connection, key: asyncpg.Record, error: Exception) -> None:
@@ -2838,8 +2880,16 @@ class RollupRefresher:
         if total:
             logger.debug("cli_analytics: refreshed %d rollup keys in %.2fs", total, time.monotonic() - started)
         if self._rates is not None and self._rates_version is not None:
-            await self.meta_sweep.after_refresh(conn, self._rates, self._rates_version())
+            await self.unpriced_repair.after_refresh(conn, self._rates, self._rates_version(), self._catch_up)
+            await self.meta_sweep.after_refresh(conn, self._noting_rates, self._rates_version())
         return total
+
+    def _noting_rates(self, names: Iterable[str]) -> Mapping[str, ModelRates]:
+        """The rates for the price meta sweep. It re-prices every row of a session, so a repaired row whose fetched
+        rate has expired goes back to `unpriced`: its name is noted, and the repair takes it up again."""
+        resolved = self._rates(names)
+        self.unpriced_repair.note(unpriced_names(resolved))
+        return resolved
 
     async def _reprice_meta_sessions(
         self, conn: asyncpg.Connection, *, budget_s: float, batch_size: int
@@ -2848,7 +2898,7 @@ class RollupRefresher:
         if self._rates is None or self._rates_version is None:
             return MetaRepriceResult()
         return await self.meta_sweep.run(
-            conn, self._rates, self._rates_version(), budget_s=budget_s, batch_size=batch_size
+            conn, self._noting_rates, self._rates_version(), budget_s=budget_s, batch_size=batch_size
         )
 
     async def mark_dirty(

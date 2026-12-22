@@ -29,6 +29,7 @@ def test_noop_llm_proxy_provider_returns_safe_defaults(monkeypatch):
     provider.clean_expired_customer_cache()
     provider.clean_expired_models_cache()
     provider.reload_models_cache()
+    provider.reload_models_cache(default_only=True)
 
     assert provider.is_available() is False
     assert provider.get_keys_info_by_alias(["alias-1"], include_details=False, page=2, size=10) == []
@@ -44,3 +45,15 @@ def test_register_llm_proxy_provider_overrides_noop(monkeypatch):
     register_llm_proxy_provider(custom_provider)
 
     assert get_active_llm_proxy_provider() is custom_provider
+
+
+def test_the_litellm_adapter_drops_only_the_default_model_list_when_asked():
+    from codemie.enterprise.litellm.llm_proxy_provider_adapter import LiteLLMLLMProxyProvider
+
+    service = SimpleNamespace(models_cache={"models:default": [1], "models:user-1": [2]})
+    adapter = LiteLLMLLMProxyProvider(service)
+
+    adapter.reload_models_cache(default_only=True)
+    assert service.models_cache == {"models:user-1": [2]}
+    adapter.reload_models_cache()
+    assert service.models_cache == {}

@@ -57,7 +57,11 @@ class LiteLLMLLMProxyProvider:
     def clean_expired_models_cache(self) -> None:
         self._service.clean_expired_models_cache()
 
-    def reload_models_cache(self) -> None:
+    def reload_models_cache(self, default_only: bool = False) -> None:
+        """Drop the cached model lists; `default_only` drops the platform's own list and keeps those of the users."""
+        if default_only:
+            self._service.models_cache.pop("models:default", None)  # the key of `get_available_models()` with no user
+            return
         self._service.models_cache.clear()
         logger.info("Cleared LiteLLM models cache")
 

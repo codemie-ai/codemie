@@ -29,9 +29,9 @@ LITELLM_MODELS_NOT_APPLICABLE = "not_applicable"
 _BACKOFF_CAP_FACTOR = 10
 
 
-def _fetch_litellm_models() -> LiteLLMModels | None:
+def _fetch_litellm_models(default_only: bool = False) -> LiteLLMModels | None:
     """
-    Clear the models cache and fetch models from the LiteLLM proxy.
+    Clear the models cache (with `default_only`, the platform's own list only) and fetch from the LiteLLM proxy.
 
     Returns None when the proxy answered without chat or audio transcription models. Raises when the fetch fails.
     """
@@ -39,7 +39,7 @@ def _fetch_litellm_models() -> LiteLLMModels | None:
     from codemie.service.llm_proxy.provider_registry import get_active_llm_proxy_provider
 
     # Clear the cache so a previously cached empty result cannot mask recovery
-    get_active_llm_proxy_provider().reload_models_cache()
+    get_active_llm_proxy_provider().reload_models_cache(default_only=default_only)
 
     models = get_available_models(raise_on_error=True)
     return models if (models.chat_models or models.audio_transcription_models) else None
@@ -53,6 +53,20 @@ def _apply_litellm_models(models: LiteLLMModels) -> None:
         f"Initialized {len(models.chat_models)} chat models, {len(models.embedding_models)} embedding models, "
         f"and {len(models.audio_transcription_models)} audio transcription models."
     )
+
+
+async def fetch_litellm_catalog() -> LiteLLMModels | None:
+    """
+    The models and the route prices as LiteLLM lists them now, fetched off the event loop and never applied.
+
+    Asked by the CLI analytics refresher for a model name the pod's catalog does not price (EPMCDME-18941): it prices
+    that name from the answer without touching the catalog, so the catalog version and every other model stay as
+    they are. None when LiteLLM is off or the answer has no chat models; raises when the fetch fails.
+    """
+    if not is_litellm_enabled():
+        return None
+    models = await asyncio.to_thread(_fetch_litellm_models, default_only=True)
+    return models if models is not None and models.chat_models else None
 
 
 def initialize_litellm_models() -> bool:

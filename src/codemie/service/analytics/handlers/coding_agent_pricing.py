@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
-from codemie.configs.llm_config import CostConfig
+from codemie.configs.llm_config import CostConfig, LiteLLMModels, LLMModel
 from codemie.repository.cli_analytics.ports import RATE_FALLBACKS, ModelRates, chained_rates
 from codemie.repository.cli_analytics.postgres.price_meta import is_price
 from codemie.repository.cli_analytics.postgres.session_rates import META_RATE_CAST_MAX, meta_within_bound
@@ -76,8 +76,12 @@ def _identity_cost(costs: list[CostConfig | None], model: str, tier: str, field:
     return priced[0]
 
 
-def lookup_cost_config(model: str) -> CostConfig | None:
+def lookup_cost_config(model: str, fetched: LiteLLMModels | None = None) -> CostConfig | None:
     """Return the CostConfig for the model from the runtime catalog, or None if not priced.
+
+    `fetched`, when given, replaces the runtime catalog and the route map with its own chat models and route prices:
+    the CLI analytics refresher resolves a name the runtime catalog does not price against a fresh LiteLLM answer
+    (EPMCDME-18941) with the same rules.
 
     A name with `/` is first matched exactly against the LiteLLM route map (each deployment's own price); a route
     outside it prices at its plain name below, as does a route whose price in the map has no usable rate. The catalog
@@ -92,10 +96,10 @@ def lookup_cost_config(model: str) -> CostConfig | None:
     deployment tariffs are also left unpriced. No fallback to another price list or to the default model: a price
     is exact or absent.
     """
-    route_cost = _route_cost(model)
+    route_cost = _route_cost(model, fetched)
     if route_cost is not None:
         return route_cost
-    catalog = llm_service.get_all_llm_model_info()
+    catalog = llm_service.get_all_llm_model_info() if fetched is None else fetched.chat_models
     unwrapped = _ROUTING_PREFIX.sub("", model)
     normalized = normalize_model(model)
     names = (("raw", model), ("unwrapped", unwrapped), ("normalized", normalized))
@@ -112,12 +116,12 @@ def lookup_cost_config(model: str) -> CostConfig | None:
     return costs[0]
 
 
-def _route_cost(model: str) -> CostConfig | None:
-    """The route's own price from the LiteLLM route map; None for a plain name, a route outside the map and a
-    route whose price there has no usable rate."""
+def _route_cost(model: str, fetched: LiteLLMModels | None = None) -> CostConfig | None:
+    """The route's own price from the LiteLLM route map (that of `fetched`, when given); None for a plain name, a route
+    outside the map and a route whose price there has no usable rate."""
     if "/" not in model:
         return None
-    route_cost = llm_service.get_route_cost(model)
+    route_cost = llm_service.get_route_cost(model) if fetched is None else fetched.route_costs.get(model)
     if route_cost is None:
         return None
     if _has_usable_rate(route_cost):
@@ -126,7 +130,7 @@ def _route_cost(model: str) -> CostConfig | None:
     return None
 
 
-def _alias_costs(catalog: list, normalized: str) -> list[CostConfig | None]:
+def _alias_costs(catalog: Sequence[LLMModel], normalized: str) -> list[CostConfig | None]:
     """Tariffs of the catalog entries whose normalised name is `normalized`; when there is none and the name
     carries no 8-digit date, of the entries that match with their trailing date or `-vertex` removed."""
     costs = [
@@ -255,9 +259,11 @@ def _meta_rates(entry: Mapping[str, Any]) -> tuple[float | None, ...]:
     )
 
 
-def model_rates_for(model: str) -> ModelRates:
-    """Catalog rates of a raw model name (all None when it has no catalog entry)."""
-    cost = lookup_cost_config(model) if model else None
+def model_rates_for(model: str, fetched: LiteLLMModels | None = None) -> ModelRates:
+    """Catalog rates of a raw model name (all None when it has no catalog entry); `fetched` as `lookup_cost_config`."""
+    if not model:
+        return ModelRates(model=model)
+    cost = lookup_cost_config(model) if fetched is None else lookup_cost_config(model, fetched)
     if cost is None or not _has_usable_rate(cost):  # a zero-rate entry is no price, as in `CatalogPricer`
         return ModelRates(model=model)
     return ModelRates(model, *_kind_rates(cost))

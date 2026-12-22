@@ -23,6 +23,7 @@ import pytest
 
 from codemie.repository.cli_analytics.postgres import rollups
 from codemie.repository.cli_analytics.postgres.rates_version import EMPTY_RATES_VERSION
+from codemie.repository.cli_analytics.postgres.unpriced_repair import UnpricedRepair
 
 _KEYS = [{"session_id": "s1", "kinds": ~0}]
 
@@ -41,7 +42,7 @@ class _Connection:
 async def _write(version: str, conn: _Connection | None = None) -> tuple[AsyncMock, _Connection]:
     derive = AsyncMock()
     conn = conn or _Connection()
-    me = SimpleNamespace(_rates=MagicMock(), _rates_version=lambda: version)
+    me = SimpleNamespace(_rates=MagicMock(), _rates_version=lambda: version, unpriced_repair=UnpricedRepair())
     me._derive_sort_keys = lambda *args: rollups.RollupRefresher._derive_sort_keys(me, *args)
     with (
         patch.object(rollups, "derive_session_sort_keys", derive),

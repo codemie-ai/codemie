@@ -70,9 +70,12 @@ logger = logging.getLogger(__name__)
 # $1 session ids, $2/$3 the (session, name) pairs, $4 the rates version, $5.. the rate arrays (see `rates_params`),
 # $11 `price_now`: whether a rewritten or new group is priced now (the refresher) or left NULL (every other writer),
 # $12 / $13 the price meta switch and bound ratio (`session_rates.meta_params`), $14 the sessions the price meta sweep
-# re-prices: their groups take the new price even with unchanged tokens (empty for every other writer).
+# re-prices: their groups take the new price even with unchanged tokens (empty for every other writer), $15 the
+# models of $5 the cost key may price: NULL in place of a name with a fetched rate (`ModelRates.fetched`), which
+# then has no catalog rate in the key, as in the readers' live key.
 _RATE_ARGS = {
     "rate_models": "$5",
+    "key_models": "$15",
     **{f"rate_{column}": f"${6 + i}" for i, column in enumerate(RATE_COLUMNS)},
     ENABLED_PARAM[1:]: "$12",
     RATIO_PARAM[1:]: "$13",
@@ -136,7 +139,7 @@ nm AS (
     SELECT n.session_id, array_agg(DISTINCT n.name COLLATE "C" ORDER BY n.name COLLATE "C") AS names
     FROM unnest($2::text[], $3::text[]) AS n (session_id, name) GROUP BY n.session_id
 ),
-ck AS {cost_key_from_groups_sql().removesuffix(" k")},
+ck AS {cost_key_from_groups_sql().removesuffix(" k").replace("$rate_models", "$key_models")},
 mu AS (
     SELECT g.session_id,
            array_agg(g.model_name ORDER BY g.model_name COLLATE "C") AS models,
@@ -256,7 +259,8 @@ async def update_session_sort_keys(  # noqa: PLR0913
 
     `names` are the classifier names per session (a session absent from it has none), `rates` the catalog rates the
     cost key is priced with and `rates_version` the catalog version they were resolved under, stamped on every derived
-    row. `derive_session_sort_keys` resolves the rates of the sessions' own raw model names first.
+    row; a fetched rate (`ModelRates.fetched`) prices the groups only, never the key.
+    `derive_session_sort_keys` resolves the rates of the sessions' own raw model names first.
     `price_now`: a new group, or one whose price tokens changed, is stored priced at `rates` (the refresher); without
     it such a group gets NULL cost and status, which readers price live. A group with unchanged tokens keeps both.
     `meta_enabled`: the price meta switch of the batch (`session_rates.price_meta_enabled`), read here when None. The
@@ -286,6 +290,7 @@ async def update_session_sort_keys(  # noqa: PLR0913
         meta[ENABLED_PARAM[1:]],
         meta[RATIO_PARAM[1:]],
         ids if reprice else [],
+        [None if r.fetched else r.model for r in {r.model: r for r in rates.values()}.values()],
     )
     return int(status.rsplit(" ", 1)[-1])
 

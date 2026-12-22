@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 from unittest.mock import patch
 
+import pytest
+
 from codemie.repository.cli_analytics.ports import ModelRates
 from codemie.repository.cli_analytics.postgres import cost_key_sql, rates_version as rates_version_module
 from codemie.repository.cli_analytics.postgres.kind_masks import KIND_BITS, kind_mask_sql
@@ -152,15 +154,48 @@ def test_the_runtime_hands_the_rates_to_the_refresher_and_the_maintainer_and_a_r
 
     runtime = PostgresAnalyticsRuntime(MagicMock(), SETTINGS, migrate=MagicMock())
 
-    runtime.set_rates(version, rates)
+    async def catch_up(names):
+        return []
+
+    runtime.set_rates(version, rates, catch_up)
     # without these two callables no stored key is written: new sessions stay unstamped and reads fall back to live keys
     for holder in (runtime._refresher, runtime._maintainer):
         assert holder._rates_version is version and holder._rates is rates
+    # the refresher asks the catch-up before its transactions and in the repair of unpriced rows (EPMCDME-18941)
+    assert runtime._refresher._catch_up is catch_up
 
     refresher_before = runtime._refresher
     runtime.set_classifier(lambda names: "framework")  # the classifier rebuilds the refresher ...
     assert runtime._refresher is not refresher_before
     assert runtime._refresher._rates_version is version and runtime._refresher._rates is rates  # ... with the rates
+    assert runtime._refresher._catch_up is catch_up  # and the catch-up
 
     runtime.set_rates(None)  # and clearing them clears both holders
     assert runtime._refresher._rates is None and runtime._maintainer._rates is None
+
+
+@pytest.mark.asyncio
+async def test_the_user_rollup_never_prices_with_a_fetched_rate(monkeypatch) -> None:
+    """Its days carry the catalog's version, so they must equal what a reader computes with the catalog alone."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.codemie.repository.cli_analytics.postgres.test_engine import SETTINGS
+    from codemie.repository.cli_analytics.postgres import user_rollup
+    from codemie.repository.cli_analytics.postgres.runtime import PostgresAnalyticsRuntime
+
+    @asynccontextmanager
+    async def lock(name):
+        yield MagicMock()
+
+    table = {"known": ModelRates("known", input=1.0), "new": ModelRates("new", input=2.0, fetched=True)}
+    runtime = PostgresAnalyticsRuntime(MagicMock(advisory_lock=lock), SETTINGS, migrate=MagicMock())
+    runtime.set_rates(lambda: "v", lambda names: {n: table[n] for n in names})
+    runtime._schema_ready = runtime._partitions_ready = True
+    refresh = AsyncMock()
+    monkeypatch.setattr(user_rollup, "refresh", refresh)
+
+    await runtime.refresh_user_rollup()
+
+    rate_of = refresh.await_args.kwargs["rate_of"]
+    assert rate_of("known").input == 1.0 and rate_of("new") == ModelRates("new")

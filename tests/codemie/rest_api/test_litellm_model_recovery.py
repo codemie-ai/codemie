@@ -189,3 +189,45 @@ class TestScheduleRecovery:
             await asyncio.wait_for(tasks[0], timeout=5)
 
         assert max(sleeps) == 50
+
+
+@pytest.mark.asyncio
+class TestFetchLiteLLMCatalog:
+    """The fetch the CLI analytics refresher asks for a model name its catalog lacks (EPMCDME-18941): it never
+    applies what it fetched, so the pod's catalog and its rates version stay as they are."""
+
+    async def test_does_nothing_when_litellm_is_disabled(self):
+        with (
+            patch.object(recovery, "is_litellm_enabled", return_value=False),
+            patch(GET_MODELS) as get_models,
+        ):
+            assert await recovery.fetch_litellm_catalog() is None
+        get_models.assert_not_called()
+
+    async def test_returns_the_models_without_applying_them(self):
+        models = _models(2)
+        with (
+            patch.object(recovery, "is_litellm_enabled", return_value=True),
+            patch(GET_MODELS, return_value=models),
+            patch(PROVIDER) as provider,
+            patch(LLM_SERVICE) as svc,
+        ):
+            assert await recovery.fetch_litellm_catalog() is models
+        # the lists cached for the users stay
+        provider.return_value.reload_models_cache.assert_called_once_with(default_only=True)
+        svc.initialize_default_litellm_models.assert_not_called()
+
+    async def test_an_empty_answer_is_none_and_a_failure_raises(self):
+        with (
+            patch.object(recovery, "is_litellm_enabled", return_value=True),
+            patch(GET_MODELS, return_value=_models(0)),
+            patch(PROVIDER),
+        ):
+            assert await recovery.fetch_litellm_catalog() is None
+        with (
+            patch.object(recovery, "is_litellm_enabled", return_value=True),
+            patch(GET_MODELS, side_effect=ConnectionError("down")),
+            patch(PROVIDER),
+            pytest.raises(ConnectionError),
+        ):
+            await recovery.fetch_litellm_catalog()

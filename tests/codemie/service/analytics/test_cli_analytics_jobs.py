@@ -23,11 +23,13 @@ import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 
 from codemie.configs.customer_config import CustomerConfig
+from codemie.configs.llm_config import CostConfig, LiteLLMModels, LLMModel
 from codemie.repository.cli_analytics.factory import CliAnalyticsStorage
 from codemie.service.customer_config_declarations import by_component_id
-from codemie.repository.cli_analytics.ports import CliAnalyticsStorageConfigError, ScheduledJob
+from codemie.repository.cli_analytics.ports import CliAnalyticsStorageConfigError, ModelRates, ScheduledJob
 from codemie.service.analytics import cli_analytics_jobs
 from codemie.service.analytics.cli_analytics_jobs import (
+    SideModelRates,
     CliAnalyticsJobsScheduler,
     start_cli_analytics_runtime,
     stop_cli_analytics_runtime,
@@ -162,7 +164,11 @@ async def test_a_storage_with_a_runtime_is_started_and_scheduled() -> None:
     (version_source,) = runtime.set_rates.call_args.args
     storage.reader.set_rates.assert_called_once_with(version_source)
     # The stored keys are priced with the request-time resolution of each raw model name.
-    assert runtime.set_rates.call_args.kwargs["rates"] is cli_analytics_jobs.model_rates_by_name
+    # ... with the rates a LiteLLM fetch found for a name the pod's catalog lacks (EPMCDME-18941): one object answers
+    # both, and the catalog itself is never reloaded by it.
+    rates, catch_up = runtime.set_rates.call_args.kwargs["rates"], runtime.set_rates.call_args.kwargs["catch_up"]
+    assert isinstance(rates.__self__, SideModelRates) and rates.__func__ is SideModelRates.rates
+    assert catch_up.__self__ is rates.__self__ and catch_up.__func__ is SideModelRates.catch_up
     assert [c[0] for c in order.mock_calls] == ["set_classifier", "set_rates", "add_job", "add_job", "runtime_start"]
 
 
@@ -399,3 +405,151 @@ def test_the_request_catalog_loads_the_litellm_models_and_says_whether_they_load
         assert cli_analytics_jobs.load_request_catalog() is loaded
     load.assert_called_once_with()
     create.assert_not_called()
+
+
+def _model(name: str, rate: float = 1e-06) -> LLMModel:
+    return LLMModel(base_name=name, deployment_name=name, enabled=True, cost=CostConfig(input=rate, output=rate))
+
+
+class _LiteLLM:
+    """The pod's catalog (`known`), what LiteLLM lists now (`upstream`), and a clock the test moves."""
+
+    def __init__(self, known: set[str], upstream: set[str] | None = None) -> None:
+        self.known = set(known)
+        self.upstream = set(upstream if upstream is not None else known)
+        self.fetches = 0
+        self.now = 0.0
+
+    def catalog_rates(self, names):
+        return {n: ModelRates(n, input=2e-06) if n in self.known else ModelRates(n) for n in names}
+
+    async def fetch(self):
+        self.fetches += 1
+        return LiteLLMModels(chat_models=[_model(name) for name in sorted(self.upstream)])
+
+    def side(self) -> SideModelRates:
+        return SideModelRates(fetch=self.fetch, catalog_rates=self.catalog_rates, clock=lambda: self.now)
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_catalog_lacks_is_priced_from_the_fetch_without_touching_the_catalog():
+    litellm = _LiteLLM({"sonnet"}, upstream={"new-model"})  # sonnet is retired upstream, still in the pod's catalog
+    side = litellm.side()
+
+    assert side.rates(["new-model"])["new-model"] == ModelRates("new-model")
+    assert await side.catch_up(["sonnet", "new-model"]) == ["new-model"]
+    assert litellm.fetches == 1
+
+    rates = side.rates(["sonnet", "new-model", "other"])
+    assert rates["new-model"] == ModelRates("new-model", 1e-06, 1e-06)
+    assert rates["sonnet"] == ModelRates("sonnet", input=2e-06)  # the catalog's rate wins and stays
+    assert rates["other"] == ModelRates("other")
+    assert litellm.known == {"sonnet"}  # nothing was applied to the catalog
+    assert await side.catch_up(["new-model"]) == []  # priced now: no fetch
+    assert litellm.fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_known_models_and_empty_names_never_fetch():
+    litellm = _LiteLLM({"sonnet"})
+    side = litellm.side()
+
+    assert await side.catch_up(["sonnet", ""]) == []
+    assert await side.catch_up([]) == []
+    assert litellm.fetches == 0
+
+
+@pytest.mark.asyncio
+async def test_fetches_are_at_least_the_interval_apart():
+    litellm = _LiteLLM(set(), upstream=set())  # LiteLLM does not know them either, for now
+    side = litellm.side()
+
+    await side.catch_up(["a"])
+    litellm.now = SideModelRates.INTERVAL_S - 1
+    litellm.upstream = {"b"}
+    assert await side.catch_up(["b"]) == []  # too soon after the last fetch
+    litellm.now = SideModelRates.INTERVAL_S
+    assert await side.catch_up(["b"]) == ["b"]
+    assert litellm.fetches == 2
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_fetch_did_not_price_is_not_fetched_for_until_it_is_forgotten():
+    litellm = _LiteLLM(set(), upstream={"other"})  # a model nobody prices: a typo, a test model without a price
+    side = litellm.side()
+
+    await side.catch_up(["typo"])
+    litellm.now = SideModelRates.FORGET_S - 1
+    assert await side.catch_up(["typo"]) == []
+    assert litellm.fetches == 1
+    litellm.now = SideModelRates.FORGET_S
+    litellm.upstream = {"other", "typo"}  # added to LiteLLM meanwhile
+    assert await side.catch_up(["typo"]) == ["typo"]
+    assert litellm.fetches == 2
+
+
+@pytest.mark.asyncio
+async def test_a_fetched_rate_is_kept_for_a_while_then_fetched_again():
+    litellm = _LiteLLM(set(), upstream={"new-model"})
+    side = litellm.side()
+
+    await side.catch_up(["new-model"])
+    litellm.now = SideModelRates.KEEP_S - 1
+    assert side.rates(["new-model"])["new-model"].input == 1e-06
+    litellm.now = SideModelRates.KEEP_S
+    assert side.rates(["new-model"])["new-model"] == ModelRates("new-model")
+    litellm.upstream = set()  # retired upstream meanwhile: no longer priced for new rows
+    assert await side.catch_up(["new-model"]) == []
+    assert litellm.fetches == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failing_or_hanging_fetch_is_swallowed_and_retried_after_the_interval():
+    calls = 0
+
+    async def fetch():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("LiteLLM down")
+        await asyncio.sleep(3600)  # hangs
+
+    now = 0.0
+    side = SideModelRates(fetch=fetch, catalog_rates=lambda names: {n: ModelRates(n) for n in names}, clock=lambda: now)
+
+    assert await side.catch_up(["new-model"]) == []
+    now = SideModelRates.INTERVAL_S
+    with patch.object(SideModelRates, "FETCH_TIMEOUT_S", 0.01):
+        assert await side.catch_up(["new-model"]) == []
+    assert calls == 2  # a failed fetch proves nothing about the name: it is not remembered as missing
+    now = 2 * SideModelRates.INTERVAL_S
+    with patch.object(SideModelRates, "FETCH_TIMEOUT_S", 0.01):
+        await side.catch_up(["new-model"])
+    assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_a_fetched_route_takes_its_own_price_before_the_plain_name() -> None:
+    eu, us, unlisted = (f"bedrock/converse/{r}.anthropic.claude-new-9" for r in ("eu", "us", "ap"))
+    fetched = LiteLLMModels(
+        chat_models=[_model("claude-new-9", 3e-06)],
+        route_costs={eu: CostConfig(input=3.3e-06, output=1e-05), us: CostConfig(input=3e-06, output=1e-05)},
+    )
+    side = SideModelRates(
+        fetch=AsyncMock(return_value=fetched), catalog_rates=lambda names: {n: ModelRates(n) for n in names}
+    )
+
+    await side.catch_up([eu, us, unlisted, "claude-new-9"])
+
+    rates = side.rates([eu, us, unlisted, "claude-new-9"])
+    assert [rates[n].input for n in (eu, us, unlisted, "claude-new-9")] == [3.3e-06, 3e-06, 3e-06, 3e-06]
+
+
+@pytest.mark.asyncio
+async def test_only_a_fetched_rate_is_marked_as_fetched() -> None:
+    litellm = _LiteLLM({"sonnet"}, upstream={"new-model"})
+    side = litellm.side()
+    await side.catch_up(["new-model"])
+
+    rates = side.rates(["sonnet", "new-model"])
+    assert rates["new-model"].fetched and not rates["sonnet"].fetched

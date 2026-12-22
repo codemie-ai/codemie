@@ -29,7 +29,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from codemie.repository.cli_analytics.ports import RatesFor, ScheduledJob
+from codemie.repository.cli_analytics.ports import CatchUpCatalog, ModelRates, RatesFor, ScheduledJob
 from codemie.repository.cli_analytics.postgres.engine import AnalyticsPgEngine, job_scope
 from codemie.repository.cli_analytics.postgres.maintenance import PartitionMaintainer, RetentionPolicy
 from codemie.repository.cli_analytics.postgres.reader import PostgresCliAnalyticsReader
@@ -91,6 +91,7 @@ class PostgresAnalyticsRuntime:
         self._migrate = migrate
         self._rates: RatesFor | None = None
         self._rates_version: Callable[[], str] | None = None
+        self._catch_up: CatchUpCatalog | None = None
         self._refresher = self._build_refresher(classify=None)
         self._maintainer = PartitionMaintainer(engine, RetentionPolicy.from_settings(settings))
         self._schema_ready = False
@@ -109,20 +110,28 @@ class PostgresAnalyticsRuntime:
             raw_retention_days=self._settings.raw_retention_days,
             classify=classify,
         )
-        refresher.set_rates(self._rates_version, self._rates)
+        refresher.set_rates(self._rates_version, self._rates, self._catch_up)
         return refresher
 
     def set_classifier(self, classify: Callable[[list[str]], str] | None) -> None:
         """Hand the refresher the delivery-framework classifier; called before the jobs start."""
         self._refresher = self._build_refresher(classify)
 
-    def set_rates(self, current_version: Callable[[], str] | None, rates: RatesFor | None = None) -> None:
+    def set_rates(
+        self,
+        current_version: Callable[[], str] | None,
+        rates: RatesFor | None = None,
+        catch_up: CatchUpCatalog | None = None,
+    ) -> None:
         """Keep the current-rates-version callable and the `RatesFor` callable, and hand both to the maintenance and
-        the refresher, which price and stamp the stored session sort keys with them; called before the jobs start."""
+        the refresher, which price and stamp the stored session sort keys with them, and `catch_up` to the refresher,
+        whose repair of `unpriced` rows asks it for the names a batch priced nothing for (EPMCDME-18941); called
+        before the jobs start."""
         self._rates_version = current_version
         self._rates = rates
+        self._catch_up = catch_up
         self._maintainer.set_rates(current_version, rates)
-        self._refresher.set_rates(current_version, rates)
+        self._refresher.set_rates(current_version, rates, catch_up)
 
     async def start(self) -> None:
         """Bring the schema up to date and create the partitions ingest needs; never raises."""
@@ -172,8 +181,10 @@ class PostgresAnalyticsRuntime:
 
         rates = self._rates
 
-        def rate_of(model: str):
-            return rates([model])[model]
+        def rate_of(model: str) -> ModelRates:
+            # the days are stamped with the catalog's version, so a fetched rate must not price them
+            resolved = rates([model])[model]
+            return ModelRates(model) if resolved.fetched else resolved
 
         reader = PostgresCliAnalyticsReader(self._engine)
         reader.set_rates(self._rates_version)
