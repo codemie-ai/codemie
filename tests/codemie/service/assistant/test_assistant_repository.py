@@ -18,8 +18,9 @@ from datetime import datetime
 from datetime import timezone as tz
 from unittest.mock import MagicMock, patch
 
-from sqlalchemy import and_
+from sqlalchemy import and_, true
 
+from codemie.core.ability import Action
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
@@ -595,17 +596,18 @@ class TestProjectWithMarketplaceQuery:
         return AssistantRepository()
 
     @pytest.mark.parametrize(
-        "is_external,keeps_limit,expected_has_project_filter",
+        "is_external,native_access,expected_has_project_filter",
         [
-            (False, True, False),  # Internal user: no project filter for global assistants
-            (True, True, True),  # External user: project filter applied for global assistants
+            pytest.param(False, False, False, id="internal user"),
+            pytest.param(True, False, True, id="external user on the legacy access"),
+            pytest.param(True, True, False, id="external user on a native access"),
         ],
     )
-    @patch('codemie.service.assistant.assistant_repository.config')
-    def test_marketplace_condition_project_filtering(
-        self, mock_config, repository, is_external, keeps_limit, expected_has_project_filter
+    @patch('codemie.service.assistant.list_access.config')
+    def test_marketplace_condition_comes_from_the_limit_of_the_access(
+        self, mock_config, repository, is_external, native_access, expected_has_project_filter
     ):
-        """Verify that marketplace condition applies project filtering only for external users"""
+        """Verify that the marketplace condition takes its project limit from access.marketplace_limit"""
         mock_config.EXTERNAL_USER_ALLOWED_PROJECTS = ["codemie"]
 
         user = MagicMock()
@@ -614,17 +616,28 @@ class TestProjectWithMarketplaceQuery:
         user.project_names = ["APP1"]
         user.admin_project_names = []
         user.id = "user123"
-        access = replace(default_list_access(user), external_user_limit=keeps_limit)
+        access = default_list_access(user)
+        if native_access:
+            access = replace(access, marketplace_limit=true())
 
-        condition = repository._get_marketplace_condition(user, access)
+        condition = repository._get_marketplace_condition(access)
         condition_str = str(condition).lower()
 
         # All users should have is_global check
         assert "is_global" in condition_str
 
-        # Only external users should have project filtering
         has_project_filter = " in(" in condition_str or " in " in condition_str
         assert has_project_filter == expected_has_project_filter
+
+    def test_marketplace_condition_is_the_limit_of_the_access_and_the_global_flag(self, repository):
+        sentinel = Assistant.name == "limit-term"
+        access = replace(
+            default_list_access(MagicMock(is_admin=True, is_external_user=False)), marketplace_limit=sentinel
+        )
+
+        condition = repository._get_marketplace_condition(access)
+
+        assert str(condition) == str(and_(Assistant.is_global == true(), sentinel))
 
     @pytest.mark.parametrize(
         "is_admin,project,has_user_guard",
@@ -646,7 +659,7 @@ class TestProjectWithMarketplaceQuery:
         access = default_list_access(user)
 
         scope_str = str(repository._project_with_marketplace_condition(user, {"project": project}, access)).lower()
-        access_str = str(access.filter).lower()
+        access_str = str(access.arms[0]).lower()
 
         assert "is_global" in scope_str
         assert "shared" not in scope_str
@@ -878,7 +891,7 @@ def test_default_access_path_term_is_the_per_user_grant():
     assert "permissions" in sql_str
     assert "resource_type" in sql_str
     assert str(access.path_term) == str(assistant_named_grant_condition(user))
-    assert str(access.filter) == str(assistant_access_condition(user))
+    assert str(access.arms[0]) == str(assistant_access_condition(user))
 
 
 def test_external_user_predicates_skip_named_grants(mock_external_user):
@@ -886,7 +899,7 @@ def test_external_user_predicates_skip_named_grants(mock_external_user):
     assert "permissions" not in str(assistant_access_condition(mock_external_user)).lower()
     assert "permissions" not in str(assistant_named_grant_condition(mock_external_user)).lower()
     access = default_list_access(mock_external_user)
-    assert "permissions" not in str(access.filter).lower()
+    assert "permissions" not in str(access.arms[0]).lower()
     assert "permissions" not in str(access.path_term).lower()
 
 
@@ -974,7 +987,7 @@ class TestPersonalProjectShowsNamedGrants:
     @staticmethod
     def _marketplace_clause(user, filters):
         access = default_list_access(user)
-        return and_(AssistantRepository()._project_with_marketplace_condition(user, filters, access), access.filter)
+        return and_(AssistantRepository()._project_with_marketplace_condition(user, filters, access), access.arms[0])
 
     @staticmethod
     def _visible_query_sql(mock_session_class, user, filters) -> str:
@@ -1125,7 +1138,7 @@ def test_admin_path_unchanged():
 
     # Admin path: just a simple is_global = false check
     assert scope_str == "assistants.is_global = false"
-    assert str(access.filter) == "true"
+    assert str(access.arms[0]) == "true"
     assert str(assistant_access_condition(user)) == "true"
 
 
@@ -1253,3 +1266,167 @@ def test_marketplace_scope_applies_integration_type_filter(mock_session_class, m
 
     executed_queries = [str(c.args[0]) for c in mock_session.exec.call_args_list]
     assert any("EXISTS" in q and "jsonb_array_elements" in q for q in executed_queries)
+
+
+def _page_rows(*assistants):
+    return [(assistant, frozenset({"view"})) for assistant in assistants]
+
+
+class _RecordingReader:
+    def __init__(self, abilities):
+        self.abilities = abilities
+        self.rows = None
+
+    def user_abilities(self, rows):
+        self.rows = list(rows)
+        return [list(self.abilities) for _ in rows]
+
+    def verbs(self, rows):
+        raise AssertionError("the assistant list reads user abilities only")
+
+
+def _verbs_access(user, reader, events=None):
+    from contextlib import contextmanager
+
+    from sqlalchemy import column
+
+    @contextmanager
+    def hook(session):
+        events.append("enter")
+        yield
+        events.append("exit")
+
+    base = default_list_access(user)
+    return replace(
+        base,
+        verbs=column("page_verbs"),
+        operations=column("page_operations"),
+        fields=column("page_fields"),
+        page_reader=reader,
+        hook=hook if events is not None else base.hook,
+    )
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_builds_no_ability_when_the_access_has_a_page_reader(mock_session_class, mock_user, mock_assistant):
+    from codemie.core.ability import Ability
+
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = _page_rows(mock_assistant)
+    mock_session.exec.return_value.one.return_value = 1
+    reader = _RecordingReader(["read"])
+
+    with patch.object(Ability, "__init__", autospec=True, side_effect=Ability.__init__) as built:
+        AssistantRepository().query(
+            user=mock_user, scope=AssistantScope.VISIBLE_TO_USER, access=_verbs_access(mock_user, reader)
+        )
+
+    built.assert_not_called()
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_gives_the_page_reader_one_row_for_each_assistant_with_its_verbs(
+    mock_session_class, mock_user, mock_assistant
+):
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = _page_rows(mock_assistant)
+    mock_session.exec.return_value.one.return_value = 1
+    reader = _RecordingReader(["read", "write"])
+    result = AssistantRepository().query(
+        user=mock_user, scope=AssistantScope.VISIBLE_TO_USER, access=_verbs_access(mock_user, reader)
+    )
+
+    assert [(row.item, row.verbs, row.operations, row.fields) for row in reader.rows] == [
+        (mock_assistant, frozenset({"view"}), None, None)
+    ]
+    assert result["data"][0].user_abilities == [Action.READ, Action.WRITE]
+    assert not hasattr(result["data"][0], "acs_verbs")
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_page_statement_selects_the_verbs_column_only(mock_session_class, mock_user, mock_assistant):
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = _page_rows(mock_assistant)
+    mock_session.exec.return_value.one.return_value = 1
+
+    AssistantRepository().query(
+        user=mock_user,
+        scope=AssistantScope.VISIBLE_TO_USER,
+        access=_verbs_access(mock_user, _RecordingReader([])),
+    )
+
+    page_sql = str(mock_session.exec.call_args_list[-1].args[0])
+    assert "page_verbs" in page_sql
+    assert "page_operations" not in page_sql
+    assert "page_fields" not in page_sql
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_runs_the_count_and_the_page_each_inside_the_hook(mock_session_class, mock_user, mock_assistant):
+    events = []
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+
+    def execute(statement, **kwargs):
+        events.append("statement")
+        result = MagicMock()
+        result.one.return_value = 1
+        result.all.return_value = _page_rows(mock_assistant)
+        return result
+
+    mock_session.exec.side_effect = execute
+
+    AssistantRepository().query(
+        user=mock_user,
+        scope=AssistantScope.VISIBLE_TO_USER,
+        access=_verbs_access(mock_user, _RecordingReader([]), events),
+    )
+
+    assert events == ["enter", "statement", "exit", "enter", "statement", "exit"]
+
+
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_runs_the_count_and_the_page_inside_the_hook_of_the_default_access(
+    mock_session_class, mock_user, mock_assistant
+):
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = [mock_assistant]
+    mock_session.exec.return_value.one.return_value = 1
+    entered = []
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def hook(session):
+        entered.append(session)
+        yield
+
+    with patch("codemie.service.assistant.assistant_repository.default_list_access") as build:
+        build.return_value = replace(default_list_access(mock_user), hook=hook)
+        AssistantRepository().query(user=mock_user, scope=AssistantScope.VISIBLE_TO_USER)
+
+    assert entered == [mock_session, mock_session]
+
+
+@pytest.mark.parametrize("scope", [AssistantScope.VISIBLE_TO_USER, AssistantScope.TEMPLATES])
+@patch("codemie.service.assistant.assistant_repository.Session")
+def test_query_with_no_access_gives_the_abilities_of_one_ability_built_by_the_reader(
+    mock_session_class, scope, mock_user, mock_assistant
+):
+    from codemie.core.ability import Ability
+
+    mock_session = MagicMock()
+    mock_session_class.return_value.__enter__.return_value = mock_session
+    mock_session.exec.return_value.all.return_value = [mock_assistant, mock_assistant.model_copy(update={"id": "b"})]
+    mock_session.exec.return_value.one.return_value = 2
+    expected = Ability(mock_user)
+
+    with patch("codemie.service.assistant.list_access.Ability", wraps=Ability) as built:
+        result = AssistantRepository().query(user=mock_user, scope=scope)
+
+    assert built.call_count == 1
+    assert [item.user_abilities for item in result["data"]] == [expected.list(item) for item in result["data"]]

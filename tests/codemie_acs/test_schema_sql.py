@@ -42,24 +42,21 @@ def test_render_leaves_sql_without_a_placeholder_unchanged():
     assert render("SELECT 'codemie.t'", "acme") == "SELECT 'codemie.t'"
 
 
-@pytest.mark.parametrize("schema", ["codemie", "acme", "_tenant_1", "a" * 63])
-def test_a_plain_lowercase_name_is_accepted(schema, monkeypatch):
-    monkeypatch.setattr(config, "DEFAULT_DB_SCHEMA", schema)
+def test_a_plain_lowercase_name_is_accepted(monkeypatch):
+    for schema in ["codemie", "acme", "_tenant_1", "a" * 63]:
+        monkeypatch.setattr(config, "DEFAULT_DB_SCHEMA", schema)
 
-    assert configured_schema() == schema
+        assert configured_schema() == schema
 
 
-@pytest.mark.parametrize(
-    "schema",
-    ["", "Acme", "1acme", "ac-me", "ac me", "acme;DROP SCHEMA x", 'ac"me', "acme.public", "a" * 64],
-)
-def test_a_name_that_is_not_a_plain_lowercase_identifier_is_refused(schema, monkeypatch):
-    monkeypatch.setattr(config, "DEFAULT_DB_SCHEMA", schema)
+def test_a_name_that_is_not_a_plain_lowercase_identifier_is_refused(monkeypatch):
+    for schema in ["", "Acme", "1acme", "ac-me", "ac me", "acme;DROP SCHEMA x", 'ac"me', "acme.public", "a" * 64]:
+        monkeypatch.setattr(config, "DEFAULT_DB_SCHEMA", schema)
 
-    with pytest.raises(ValueError, match="DEFAULT_DB_SCHEMA"):
-        configured_schema()
-    with pytest.raises(ValueError, match="DEFAULT_DB_SCHEMA"):
-        render(f"{SCHEMA_PLACEHOLDER}.t")
+        with pytest.raises(ValueError, match="DEFAULT_DB_SCHEMA"):
+            configured_schema()
+        with pytest.raises(ValueError, match="DEFAULT_DB_SCHEMA"):
+            render(f"{SCHEMA_PLACEHOLDER}.t")
 
 
 def test_render_refuses_an_explicit_schema_that_is_not_a_plain_identifier():
@@ -67,9 +64,8 @@ def test_render_refuses_an_explicit_schema_that_is_not_a_plain_identifier():
         render(f"{SCHEMA_PLACEHOLDER}.t", "acme;DROP SCHEMA x")
 
 
-@pytest.mark.parametrize("source", SOURCES, ids=lambda path: path.name)
-def test_a_sql_source_names_its_schema_only_through_the_placeholder(source):
-    text = source.read_text(encoding="utf-8")
+def test_every_sql_source_names_its_schema_only_through_the_placeholder():
+    texts = {source.name: source.read_text(encoding="utf-8") for source in SOURCES}
 
-    assert SCHEMA_PLACEHOLDER in text
-    assert "codemie." not in text
+    assert [name for name, text in texts.items() if SCHEMA_PLACEHOLDER not in text or "codemie." in text] == []
+    assert texts

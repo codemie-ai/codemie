@@ -17,6 +17,12 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class SubjectType(StrEnum):
+    USER = "user"
+    ANONYMOUS = "anonymous"
+    SYSTEM = "system"
+
+
 class Grade(StrEnum):
     VIEW = "view"
     USE = "use"
@@ -30,6 +36,12 @@ class Verb(StrEnum):
     USE = "use"
     EDIT = "edit"
     MANAGE = "manage"
+
+
+class FieldAccess(StrEnum):
+    HIDDEN = "hidden"
+    EDITABLE = "editable"
+    READ_ONLY = "read_only"
 
 
 class PrincipalKind(StrEnum):
@@ -65,6 +77,13 @@ class OperationVerb(StrEnum):
     EDIT = "edit"
     MANAGE = "manage"
     ANY = "any"
+
+
+class TargetKind(StrEnum):
+    OBJECT = "object"
+    OWNED = "owned"
+    PROJECT = "project"
+    NONE = "none"
 
 
 class RolePermissionSource(StrEnum):

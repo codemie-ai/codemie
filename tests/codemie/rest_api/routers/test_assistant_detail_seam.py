@@ -173,3 +173,28 @@ def test_a_failing_object_load_in_an_activated_mode_gives_the_acs_500(client, ch
     assert "cause=object check failed" in check_failures()[0]
     assert ROUTE in check_failures()[0]
     assert ASSISTANT_ID not in check_failures()[0]
+
+
+def test_enforce_with_no_verbs_hides_the_assistant_with_the_site_not_found(client, stored):
+    with acs_seam(verdict=False, mode=AcsMode.ENFORCE):
+        response = _detail(client)
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["error"]["message"] == "Assistant not found"
+    assert response.json()["error"]["details"] is None or "acs_code" not in response.json()["error"]["details"]
+
+
+def test_enforce_with_only_the_use_verb_refuses_the_read_with_the_acs_403(client, stored):
+    with acs_seam(verbs={"use"}, mode=AcsMode.ENFORCE):
+        response = _detail(client)
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["error"]["details"] == {"acs_code": "access_denied"}
+
+
+def test_enforce_with_every_verb_returns_the_assistant(client, stored):
+    with acs_seam(mode=AcsMode.ENFORCE):
+        response = _detail(client)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["id"] == ASSISTANT_ID

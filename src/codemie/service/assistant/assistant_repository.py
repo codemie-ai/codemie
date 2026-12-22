@@ -19,26 +19,20 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import ColumnElement, false, true
-from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import Select
 from sqlmodel import select, or_, and_, Session, func, case
 
-from codemie.configs import config
-from codemie.core.ability import Ability
+from codemie.core.ability import Action
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant, AssistantListResponse, AssistantRequest, AssistantSortBy
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.models.mcp_server_rows import AssistantMcpServer
 from codemie.rest_api.security.user import User, same_project_name
-from codemie.service.assistant.list_access import (
-    ListAccessShape,
-    assistant_created_by_condition,
-    default_list_access,
-)
+from codemie.service.assistant.list_access import assistant_created_by_condition, default_list_access
+from codemie.service.filter.compose_filter_functions import multi_field_priority
 from codemie.service.filter.filter_services import AssistantFilter
 from codemie.service.mcp.link_predicate import count_assets_using_config
-
-PAGE_POSITION = "page_position"
+from codemie_acs.api import ListAccess, PageWindow, list_count, list_page, list_page_rows, page_user_abilities
 
 
 class AssistantScope(str, Enum):
@@ -92,50 +86,49 @@ class AssistantRepository:
         return col.desc().nullslast()
 
     @staticmethod
-    def _apply_sort_to_query(
-        query: Select[tuple[Assistant]],
+    def _sort_order(
         scope: "AssistantScope",
         sort_by: AssistantSortBy | None,
         sort_order: SortOrder,
         group_by_is_global: bool,
-    ) -> Select[tuple[Assistant]]:
-        """Apply ORDER BY clauses to a select statement based on scope and sort params."""
+    ) -> list[ColumnElement]:
+        """The ORDER BY clauses of a scope and its sort params."""
         sort_col = AssistantRepository._build_sort_column(sort_by, sort_order)
         if scope == AssistantScope.MARKETPLACE:
             if sort_col is not None:
-                return query.order_by(
+                return [
                     sort_col,
                     Assistant.update_date.desc().nullslast(),
                     Assistant.id.asc(),
-                )
-            return query.order_by(
+                ]
+            return [
                 Assistant.unique_users_count.desc().nullslast(),
                 Assistant.clone_count.desc().nullslast(),  # Secondary popularity signal
                 Assistant.update_date.desc().nullslast(),
                 Assistant.id.asc(),
-            )
+            ]
         if scope == AssistantScope.PROJECT_WITH_MARKETPLACE:
             if sort_col is not None and not group_by_is_global:
-                return query.order_by(
+                return [
                     sort_col,
                     Assistant.update_date.desc().nullslast(),
                     Assistant.id.asc(),
-                )
+                ]
             if sort_col is not None and group_by_is_global:
-                return query.order_by(
+                return [
                     Assistant.is_global.asc(),
                     sort_col,
                     Assistant.update_date.desc().nullslast(),
                     Assistant.id.asc(),
-                )
+                ]
             if sort_col is None and not group_by_is_global:
-                return query.order_by(
+                return [
                     Assistant.unique_users_count.desc().nullslast(),
                     Assistant.clone_count.desc().nullslast(),  # Secondary popularity signal
                     Assistant.update_date.desc().nullslast(),
                     Assistant.id.asc(),
-                )
-            return query.order_by(
+                ]
+            return [
                 Assistant.is_global.asc(),
                 case(
                     (Assistant.is_global == True, Assistant.unique_users_count),  # noqa: E712
@@ -151,8 +144,8 @@ class AssistantRepository:
                 .nullslast(),
                 Assistant.update_date.desc().nullslast(),
                 Assistant.id.asc(),
-            )
-        return query.order_by(Assistant.update_date.desc().nullslast(), Assistant.id.asc())
+            ]
+        return [Assistant.update_date.desc().nullslast(), Assistant.id.asc()]
 
     def query(  # noqa: PLR0913 - keyword options of one list call with no natural parameter object
         self,
@@ -166,7 +159,7 @@ class AssistantRepository:
         sort_by: Optional[AssistantSortBy] = None,
         sort_order: SortOrder = SortOrder.DESC,
         group_by_is_global: bool = True,
-        access: ListAccessShape | None = None,
+        access: ListAccess | None = None,
     ) -> Dict[str, Any]:
         """
         Query assistants based on specified criteria.
@@ -187,80 +180,86 @@ class AssistantRepository:
         """
         if access is None:
             access = default_list_access(user)
+        order = self._sort_order(scope, sort_by, sort_order, group_by_is_global)
         with Session(Assistant.get_engine()) as session:
-            query = self._scoped_query(user, scope, filters, apply_scope, access)
+            queries = [
+                self._sorted_query(query, sort_by, order)
+                for query in self._scoped_queries(user, scope, filters, apply_scope, access)
+            ]
 
-            # EPMCDME-13980: The multi-field wildcard search filter injects an ORDER BY
-            # priority_case (title matches before description matches). Explicit metric
-            # sorts (likes/dislikes/usage) must apply to the full result set, so clear
-            # the filter's ordering. For sort_by=NAME we keep the priority CASE so name
-            # ordering happens within each priority group (title matches A→Z, then
-            # description-only matches A→Z). No sort_by → priority ordering preserved.
-            if sort_by is not None and sort_by != AssistantSortBy.NAME:
-                query = query.order_by(None)
+            with access.hook(session):
+                total = session.exec(list_count(queries, Assistant), params=access.params).one()
 
-            # Apply sorting
-            query = self._apply_sort_to_query(query, scope, sort_by, sort_order, group_by_is_global)
-
-            # Apply pagination
-            total = session.exec(select(func.count()).select_from(query.subquery()), params=access.params).one()
-
-            # Execute query
-            row_verbs = None
-            if access.verbs is None:
-                assistants = session.exec(query.offset(page * per_page).limit(per_page), params=access.params).all()
-            else:
-                rows = session.exec(self._page_with_verbs(query, page, per_page, access), params=access.params).all()
-                assistants = [row[0] for row in rows]
-                row_verbs = [row[1] for row in rows]
-
-            # One Ability for the page: it reads the user's named grants once, not once per row
-            ability = Ability(user)
+            full_order = (*self._search_order(scope, filters, sort_by), *order)
+            page_query = list_page(queries, full_order, Assistant, PageWindow(page, per_page), access)
+            with access.hook(session):
+                result = session.exec(page_query, params=access.params).all()
+            rows = list_page_rows(result, access)
 
         pages = math.ceil(total / per_page)
 
         meta = {"page": page, "per_page": per_page, "total": total, "pages": pages}
 
-        # Add user abilities to each result
-        for item in assistants:
-            item.user_abilities = ability.list(item)
+        assistants = [row.item for row in rows]
+        for item, abilities in zip(assistants, page_user_abilities(access, rows), strict=True):
+            item.user_abilities = [Action(ability) for ability in abilities]
 
         # Convert to response model if needed
         response_wrapper = AssistantListResponse if minimal_response else Assistant
         if response_wrapper != Assistant:
             assistants = [response_wrapper(**entry.model_dump()) for entry in assistants]
 
-        if row_verbs is not None:
-            for item, verbs in zip(assistants, row_verbs, strict=True):
-                setattr(item, access.row_attribute, verbs)
-
         return {"data": assistants, "pagination": meta}
 
-    def _scoped_query(
+    def _scoped_queries(
         self,
         user: User,
         scope: AssistantScope,
         filters: dict[str, Any] | None,
         apply_scope: bool,
-        access: ListAccessShape,
-    ) -> Select:
+        access: ListAccess,
+    ) -> list[Select]:
         if scope == AssistantScope.PROJECT_WITH_MARKETPLACE:
-            return select(Assistant).where(
-                self._project_with_marketplace_condition(user, filters, access), access.filter
+            condition = self._project_with_marketplace_condition(user, filters, access)
+            return [select(Assistant).where(condition, arm) for arm in access.arms]
+        if not apply_scope:
+            return [self._with_custom_filters(select(Assistant), user, scope, filters, access)]
+        return [
+            self._with_custom_filters(
+                self._apply_scope_and_access(select(Assistant), user, scope, arm, access), user, scope, filters, access
             )
-        query = select(Assistant)
-        if apply_scope:
-            query = self._apply_scope_and_access(query, user, scope, access)
+            for arm in access.arms
+        ]
+
+    def _with_custom_filters(
+        self, query: Select, user: User, scope: AssistantScope, filters: dict[str, Any] | None, access: ListAccess
+    ) -> Select:
         if filters:
-            query = self._apply_custom_filters(query, user, scope, filters, access)
+            return self._apply_custom_filters(query, user, scope, filters, access)
         return query
 
+    def _sorted_query(self, query: Select, sort_by: AssistantSortBy | None, order: list[ColumnElement]) -> Select:
+        # EPMCDME-13980: The multi-field wildcard search filter injects an ORDER BY
+        # priority_case (title matches before description matches). Explicit metric
+        # sorts (likes/dislikes/usage) must apply to the full result set, so clear
+        # the filter's ordering. For sort_by=NAME we keep the priority CASE so name
+        # ordering happens within each priority group (title matches A→Z, then
+        # description-only matches A→Z). No sort_by → priority ordering preserved.
+        if not self._keeps_search_order(sort_by):
+            query = query.order_by(None)
+        return query.order_by(*order)
+
     @staticmethod
-    def _page_with_verbs(query: Select[tuple[Assistant]], page: int, per_page: int, access: ListAccessShape) -> Select:
-        """Select one page of assistants with the verbs of each row."""
-        position = func.row_number().over(order_by=query._order_by_clauses).label(PAGE_POSITION)
-        inner = query.add_columns(position).offset(page * per_page).limit(per_page).subquery(access.page_alias)
-        return select(aliased(Assistant, inner), access.verbs).order_by(inner.c[PAGE_POSITION])
+    def _keeps_search_order(sort_by: AssistantSortBy | None) -> bool:
+        return sort_by is None or sort_by == AssistantSortBy.NAME
+
+    def _search_order(
+        self, scope: AssistantScope, filters: dict[str, Any] | None, sort_by: AssistantSortBy | None
+    ) -> list[ColumnElement]:
+        search = (filters or {}).get("search")
+        if not search or scope == AssistantScope.PROJECT_WITH_MARKETPLACE or not self._keeps_search_order(sort_by):
+            return []
+        return [multi_field_priority(Assistant, AssistantFilter.sql_field_name("search"), search)]
 
     @staticmethod
     def update(assistant: Assistant, assistant_request: AssistantRequest, user: User) -> Optional[Assistant]:
@@ -479,7 +478,7 @@ class AssistantRepository:
 
             if scope != AssistantScope.PROJECT_WITH_MARKETPLACE:
                 access = default_list_access(user)
-                query = self._apply_scope_and_access(query, user, scope, access)
+                query = self._apply_scope_and_access(query, user, scope, or_(*access.arms), access)
                 params = access.params
 
             # Execute the query and get results
@@ -504,9 +503,7 @@ class AssistantRepository:
         # Sort by update_date in descending order
         return sorted(all_assistants, key=lambda x: x.update_date if x.update_date else datetime.min, reverse=True)
 
-    def _scope_condition(
-        self, user: User, scope: AssistantScope, access: ListAccessShape
-    ) -> ColumnElement[bool] | None:
+    def _scope_condition(self, user: User, scope: AssistantScope, access: ListAccess) -> ColumnElement[bool] | None:
         """
         The condition a scope adds by itself, with no access rule in it.
 
@@ -523,7 +520,7 @@ class AssistantRepository:
         if scope == AssistantScope.CREATED_BY_USER:
             return self._created_by_user_condition(user)
         if scope == AssistantScope.MARKETPLACE:
-            return self._get_marketplace_condition(user, access)
+            return self._get_marketplace_condition(access)
         return None
 
     def count_linked_by_mcp_config(self, session: Session, config_ids: list[str]) -> dict[str, int]:
@@ -540,50 +537,32 @@ class AssistantRepository:
         return count_assets_using_config(session, AssistantMcpServer, AssistantMcpServer.assistant_id, config_ids)
 
     def _apply_scope_and_access(
-        self, query: Select, user: User, scope: AssistantScope, access: ListAccessShape
+        self, query: Select, user: User, scope: AssistantScope, arm: ColumnElement[bool], access: ListAccess
     ) -> Select:
         """
-        Apply the scope's own condition AND the access filter, once.
+        Apply the scope's own condition AND one arm of the access, once.
 
         Args:
             query: The base query to modify
             user: The user making the request
             scope: The scope of assistants to retrieve
-            access: The access to compose with the scope
-
-        Returns:
-            Modified query with the scope and the access applied
-        """
-        scope_condition = self._scope_condition(user, scope, access)
-        if scope_condition is None:
-            return query.where(access.filter)
-        return query.where(scope_condition, access.filter)
-
-    def _get_marketplace_condition(self, user: User, access: ListAccessShape) -> ColumnElement[bool]:
-        """
-        Get the marketplace scope condition (reusable helper).
-
-        For external users, when the access keeps the limit: global assistants from allowed projects
-        and the user's own applications
-        For everyone else: all global assistants
-
-        Args:
-            user: The user making the request
+            arm: The arm of the access to compose with the scope
             access: The access the scope is composed with
 
         Returns:
-            SQL condition for marketplace assistants
+            Modified query with the scope and the arm applied
         """
-        base_filter = Assistant.is_global == true()
+        scope_condition = self._scope_condition(user, scope, access)
+        if scope_condition is None:
+            return query.where(arm)
+        return query.where(scope_condition, arm)
 
-        if access.external_user_limit and user.is_external_user:
-            allowed_projects = list(set(config.EXTERNAL_USER_ALLOWED_PROJECTS + user.project_names))
-            return and_(base_filter, Assistant.project.in_(allowed_projects))
-
-        return base_filter
+    def _get_marketplace_condition(self, access: ListAccess) -> ColumnElement[bool]:
+        """Get the condition for the global assistants within the marketplace limit of the access."""
+        return and_(Assistant.is_global == true(), access.marketplace_limit)
 
     def _apply_custom_filters(
-        self, query: Select, user: User, scope: AssistantScope, filters: dict[str, Any], access: ListAccessShape
+        self, query: Select, user: User, scope: AssistantScope, filters: dict[str, Any], access: ListAccess
     ) -> Select:
         personal_grant = (
             self._personal_project_grant_condition(user, filters, access)
@@ -604,7 +583,7 @@ class AssistantRepository:
         return project if isinstance(project, list) else [project]
 
     def _personal_project_grant_condition(
-        self, user: User, filters: dict[str, Any] | None, access: ListAccessShape
+        self, user: User, filters: dict[str, Any] | None, access: ListAccess
     ) -> ColumnElement[bool] | None:
         """Not global AND the access's path term when the project filter targets the user's personal project, else None.
 
@@ -625,7 +604,7 @@ class AssistantRepository:
         ).whereclause
 
     def _project_with_marketplace_condition(
-        self, user: User, filters: dict[str, Any] | None, access: ListAccessShape
+        self, user: User, filters: dict[str, Any] | None, access: ListAccess
     ) -> ColumnElement[bool]:
         """
         The scope condition of project assistants combined with marketplace assistants, with no access rule in it.
@@ -648,7 +627,7 @@ class AssistantRepository:
 
         conditions = [
             self._with_filters(Assistant.is_global == false(), user, filters),
-            self._with_filters(self._get_marketplace_condition(user, access), user, marketplace_filters),
+            self._with_filters(self._get_marketplace_condition(access), user, marketplace_filters),
         ]
 
         personal_grant = self._personal_project_grant_condition(user, filters, access)

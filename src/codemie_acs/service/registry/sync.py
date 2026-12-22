@@ -24,18 +24,23 @@ from codemie.configs.logger import logger
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie_acs.repository.locks import AcsLockKey, xact_lock
 from codemie_acs.repository.registry import (
+    SystemAuthorityRow,
     delete_stale_registry_role_permissions,
+    delete_stale_system_authorities,
     insert_registry_role_permissions,
     insert_revision,
+    read_operation_ids,
     read_revision,
     update_revision,
     upsert_operations,
     upsert_permissions,
     upsert_roles,
+    upsert_system_authorities,
     upsert_type_rules,
 )
 from codemie_acs.service.errors import RegistryWaitTimeoutError
 from codemie_acs.service.registry.entries import Registry
+from codemie_acs.service.system_context import system_context
 
 ISOLATION_LEVEL = "READ COMMITTED"
 POLL_INTERVAL_SECONDS = 2
@@ -46,10 +51,25 @@ def _connection() -> Connection:
     return PostgresClient.get_engine().connect().execution_options(isolation_level=ISOLATION_LEVEL)
 
 
+def _system_authority_rows(connection: Connection, registry: Registry) -> list[SystemAuthorityRow]:
+    names = sorted({key.name for entry in registry.system_authorities for key in entry.operations})
+    if not names:
+        return []
+    operation_ids = read_operation_ids(connection, names)
+    return [
+        SystemAuthorityRow(entry.label, operation_ids[key])
+        for entry in registry.system_authorities
+        for key in entry.operations
+    ]
+
+
 def _write(connection: Connection, registry: Registry) -> None:
     upsert_permissions(connection, registry.permissions)
     upsert_type_rules(connection, registry.type_rules)
     upsert_operations(connection, registry.operations)
+    system_authorities = _system_authority_rows(connection, registry)
+    upsert_system_authorities(connection, system_authorities)
+    delete_stale_system_authorities(connection, system_authorities)
     upsert_roles(connection, registry.roles)
     insert_registry_role_permissions(connection, registry.role_permissions)
     delete_stale_registry_role_permissions(
@@ -62,6 +82,11 @@ def _revision_label(revision: int | None) -> str:
 
 
 def sync(registry: Registry) -> None:
+    with system_context("registry-sync"):
+        _sync(registry)
+
+
+def _sync(registry: Registry) -> None:
     revision = registry.revision
     with _connection() as connection, connection.begin():
         xact_lock(connection, AcsLockKey.REGISTRY)

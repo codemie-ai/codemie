@@ -69,6 +69,7 @@ ROLE_TABLES = {
     "acs_evidence_gap",
     "acs_registry_revision",
 }
+SYSTEM_AUTHORITY_MIGRATION = "acs_system_authority"
 ROLE_ENUM_TYPES = {
     "acs_permission_class",
     "acs_operation_verb",
@@ -81,6 +82,7 @@ MIGRATIONS = {
     MODE_MIGRATION: ({"acs_mode"}, set()),
     RELATION_MIGRATION: (RELATION_TABLES, RELATION_ENUM_TYPES),
     ROLE_MIGRATION: (ROLE_TABLES, ROLE_ENUM_TYPES),
+    SYSTEM_AUTHORITY_MIGRATION: ({"acs_system_authority"}, set()),
 }
 EACH_MIGRATION = pytest.mark.parametrize("migration_name", list(MIGRATIONS))
 LEGACY_TABLE_TRIGGERS = text(
@@ -281,7 +283,11 @@ def test_metadata_checks_copy_the_sql_source_of_their_table():
 
     assert checks
     for table, check in checks:
-        assert f"CONSTRAINT {check.name} CHECK ({check.sqltext})" in _table_ddl(sources, table)
+        constraint = f"CONSTRAINT {check.name} CHECK ({check.sqltext})"
+        assert (
+            constraint in _table_ddl(sources, table)
+            or f"ALTER TABLE {SCHEMA_PLACEHOLDER}.{table}\n    ADD {constraint};" in sources
+        )
 
 
 def test_metadata_is_not_the_shared_sqlmodel_metadata():

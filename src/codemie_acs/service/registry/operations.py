@@ -33,6 +33,7 @@ _SKILL_READ: Final = "skill:read"
 _CONVERSATION_READ: Final = "conversation:read"
 _CONVERSATION_UPDATE: Final = "conversation:update"
 _TOOL_INVOKE: Final = "tool:invoke"
+_PROJECT_MANAGE_ANY: Final = "project:manage-any"
 
 _OBJECT_OPERATIONS: Final[tuple[OperationEntry, ...]] = (
     OperationEntry("assistant.read", _ASSISTANT_READ, ObjectType.ASSISTANT, OperationVerb.VIEW),
@@ -161,8 +162,42 @@ def _has_named_operation(entry: PermissionEntry) -> bool:
     return entry.permission_class in _NAMED_CLASSES or entry.code in _NAMED_ADMIN_SCOPE
 
 
+_ANY_PERMISSIONS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "background-task.read": "background-task:read-any",
+        "conversation-folder.manage": "conversation-folder:manage-any",
+        "feedback.read": "feedback:read-any",
+        "guardrail.read": "guardrail:manage-any",
+        "guardrail.manage": "guardrail:manage-any",
+        "personal-integration.delete": "personal-integration:delete-any",
+        "project.delete": _PROJECT_MANAGE_ANY,
+        "project.transfer-ownership": _PROJECT_MANAGE_ANY,
+        "project.manage-members": _PROJECT_MANAGE_ANY,
+        "project.manage-model-overrides": _PROJECT_MANAGE_ANY,
+        "role.assign-project-admin": _PROJECT_MANAGE_ANY,
+        "trigger-setting.delete": "trigger-setting:manage-any",
+        "user-preference.manage": "user-preference:manage-any",
+    }
+)
+
 _PERMISSION_OPERATIONS: Final[tuple[OperationEntry, ...]] = tuple(
-    OperationEntry(entry.code.replace(":", "."), entry.code) for entry in PERMISSIONS if _has_named_operation(entry)
+    OperationEntry(
+        entry.code.replace(":", "."),
+        entry.code,
+        any_permission_code=_ANY_PERMISSIONS.get(entry.code.replace(":", ".")),
+    )
+    for entry in PERMISSIONS
+    if _has_named_operation(entry)
+)
+
+NAMED_OPERATIONS: Final[Mapping[str, str]] = MappingProxyType(
+    {entry.permission_code: entry.name for entry in _PERMISSION_OPERATIONS}
+)
+
+_ADMIN_LIST_PERMISSIONS: Final = ("conversation:admin-list",)
+
+ADMIN_LIST_TYPES: Final[Mapping[str, ObjectType]] = MappingProxyType(
+    {code.replace(":", "."): ObjectType(code.split(":")[0]) for code in _ADMIN_LIST_PERMISSIONS}
 )
 
 OPERATIONS: Final[tuple[OperationEntry, ...]] = (

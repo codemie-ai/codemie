@@ -113,6 +113,10 @@ def _non_owner() -> MagicMock:
     user.username = "reader"
     user.name = "Reader"
     user.client_access_token = None
+    user.is_external_user = False
+    user.is_admin = False
+    user.project_names = []
+    user.admin_project_names = []
     return user
 
 

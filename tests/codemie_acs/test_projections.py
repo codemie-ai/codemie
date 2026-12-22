@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from codemie_acs.service.registry import field_updates
 from codemie_acs.service.registry.projections import PROJECTIONS
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.vocabulary import ObjectType, OperationVerb
@@ -108,3 +109,21 @@ def test_no_projection_names_a_credential_a_token_or_a_hidden_tool_output():
 
 def test_the_shipped_registry_holds_the_projections():
     assert SHIPPED_REGISTRY.projections == PROJECTIONS
+
+
+def test_every_projection_names_the_update_operation_that_decides_its_edit_right():
+    named = {
+        (entry.type, entry.field): operation
+        for object_type in {entry.type for entry in PROJECTIONS}
+        for entry, operation in field_updates(object_type)
+    }
+
+    assert named[(A, "system_prompt")] == "assistant.update.system-prompt"
+    assert {operation for key, operation in named.items() if key[0] is A and key[1] != "system_prompt"} == {
+        "assistant.update"
+    }
+    assert {operation for key, operation in named.items() if key[0] is W} == {"workflow.update"}
+    assert {operation for key, operation in named.items() if key[0] is INTEGRATION} == {"integration.update"}
+    assert {operation for key, operation in named.items() if key[0] is S} == {"skill.update"}
+    assert {operation for key, operation in named.items() if key[0] is H} == {"hosted-application.update"}
+    assert named[(C, "history")] == "conversation.edit-history"

@@ -135,9 +135,9 @@ acs_object = Table(
         "project_key",
         BigInteger,
         ForeignKey(_PROJECT_KEY_FK, name="acs_object_project_fkey"),
-        nullable=False,
     ),
     Column("owner_id", Text),
+    CheckConstraint("(type = 'CONVERSATION') = (project_key IS NULL)", name="acs_object_project_unless_conversation"),
     Index("acs_object_owner_ix", "owner_id", "type"),
     Index("acs_object_project_ix", "project_key", "type"),
 )
@@ -185,6 +185,9 @@ acs_permission = Table(
     Column("bypasses_sharing", Boolean, nullable=False, server_default=false()),
     Column("retired_at", DateTime(timezone=True)),
     Column("successor_code", Text, ForeignKey(_PERMISSION_CODE_FK, name="acs_permission_successor_fkey")),
+    Column("type", ACS_OBJECT_TYPE),
+    Column("verb", ACS_VERB),
+    Column("member_part", Boolean, nullable=False, server_default=false()),
     CheckConstraint(f"code ~ '{PERMISSION_CODE_PATTERN}'", name="acs_permission_code_format"),
     CheckConstraint(
         "parent_code IS NULL OR (split_part(code, ':', 3) <> '' AND code LIKE parent_code || ':%')",
@@ -216,7 +219,24 @@ acs_operation = Table(
         nullable=False,
     ),
     Column("verb", ACS_OPERATION_VERB),
+    Column(
+        "any_permission_code",
+        Text,
+        ForeignKey(_PERMISSION_CODE_FK, name="acs_operation_any_permission_code_fkey"),
+    ),
     acs_operation_key,
+)
+
+acs_system_authority = Table(
+    "acs_system_authority",
+    ACS_METADATA,
+    Column("label", Text, primary_key=True),
+    Column(
+        "operation_id",
+        Text,
+        ForeignKey("acs_operation.id", name="acs_system_authority_operation_fkey"),
+        primary_key=True,
+    ),
 )
 
 acs_role = Table(

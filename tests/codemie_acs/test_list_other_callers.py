@@ -29,9 +29,9 @@ from codemie.agents.tools.platform.platform_tool import GetAssistantsTool
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.assistant import Assistant
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
+from codemie.service.assistant.list_access import default_list_access
 from codemie.service.conversation_service import ConversationService
-from codemie_acs.api import ListAccess
-from codemie_acs.service.decision import PAGE_ALIAS, ROW_ATTRIBUTE
+from codemie_acs.api import NO_HOOK, ListAccess
 from tests.codemie_acs.login import load_user
 from tests.codemie_acs.seed import ALPHA, BASE_TIME, BETA, NAMESPACE, Seeded, seed
 
@@ -120,19 +120,29 @@ def _keys(seeded: Seeded, ids) -> set[str]:
     return {OTHER_ASSISTANT if id_ == OTHER_ASSISTANT_ID else seeded.assistant_key(id_) for id_ in ids}
 
 
+class _NoAbilities:
+    def user_abilities(self, rows):
+        return [[] for _ in rows]
+
+    def verbs(self, rows):
+        raise AssertionError("the assistant list reads user abilities only")
+
+
 def _access(
     filter_: ColumnElement[bool],
     path_term: ColumnElement[bool] | None = None,
-    external_user_limit: bool = True,
+    marketplace_limit: ColumnElement[bool] | None = None,
 ) -> ListAccess:
     return ListAccess(
-        filter=filter_,
+        arms=(filter_,),
         path_term=false() if path_term is None else path_term,
+        marketplace_limit=true() if marketplace_limit is None else marketplace_limit,
         verbs=None,
+        operations=None,
+        fields=None,
         params={},
-        page_alias=PAGE_ALIAS,
-        row_attribute=ROW_ATTRIBUTE,
-        external_user_limit=external_user_limit,
+        page_reader=_NoAbilities(),
+        hook=NO_HOOK,
     )
 
 
@@ -155,47 +165,40 @@ def _assistant_statements() -> Iterator[list[str]]:
         event.remove(Engine, "before_cursor_execute", record)
 
 
-@pytest.mark.parametrize(("user", "scope", "creators"), USERS_CASES, ids=[f"{u}-{s.value}" for u, s, _ in USERS_CASES])
-def test_get_users_gives_the_creators_of_today(user, scope, creators, seeded):
+def test_get_users_gives_the_creators_of_today(seeded):
     by_id = {item.id: key for key, item in seeded.users.items()}
 
-    result = AssistantRepository().get_users(load_user(seeded.users[user]), scope)
+    for user, scope, creators in USERS_CASES:
+        result = AssistantRepository().get_users(load_user(seeded.users[user]), scope)
 
-    assert len(result) == len(creators)
-    assert {by_id[creator.id] for creator in result} == creators
-
-
-@pytest.mark.parametrize(("user", "search", "assistants"), SEARCH_CASES, ids=[f"{u}-{s}" for u, s, _ in SEARCH_CASES])
-def test_conversation_search_gives_the_assistants_of_today(user, search, assistants, seeded):
-    response = ConversationService.search_conversations(load_user(seeded.users[user]), search)
-
-    found = [item.id for item in response.items if item.type == "assistant"]
-    assert len(found) == len(assistants)
-    assert _keys(seeded, found) == assistants
+        assert (len(result), {by_id[creator.id] for creator in result}) == (len(creators), creators), (user, scope)
 
 
-@pytest.mark.parametrize(
-    ("user", "scope", "project", "assistants"),
-    TOOL_CASES,
-    ids=[f"{u}-{s.value}-{p or 'no-project'}" for u, s, p, _ in TOOL_CASES],
-)
-def test_get_assistants_tool_gives_the_assistants_of_today(user, scope, project, assistants, seeded):
-    tool = GetAssistantsTool(user=load_user(seeded.users[user]))
+def test_conversation_search_gives_the_assistants_of_today(seeded):
+    for user, search, assistants in SEARCH_CASES:
+        response = ConversationService.search_conversations(load_user(seeded.users[user]), search)
 
-    output = json.loads(tool.execute(scope=scope.value, project=project, minimal_response=True))
-
-    assert output["total_count"] == len(assistants)
-    assert _keys(seeded, [entry["id"] for entry in output["assistants"]]) == assistants
+        found = [item.id for item in response.items if item.type == "assistant"]
+        assert (len(found), _keys(seeded, found)) == (len(assistants), assistants), (user, search)
 
 
-@pytest.mark.parametrize("scope", SCOPES_WITH_ACCESS, ids=[scope.value for scope in SCOPES_WITH_ACCESS])
-def test_query_with_a_false_access_gives_an_empty_page(scope, seeded):
+def test_get_assistants_tool_gives_the_assistants_of_today(seeded):
+    for user, scope, project, assistants in TOOL_CASES:
+        tool = GetAssistantsTool(user=load_user(seeded.users[user]))
+
+        output = json.loads(tool.execute(scope=scope.value, project=project, minimal_response=True))
+
+        found = _keys(seeded, [entry["id"] for entry in output["assistants"]])
+        assert (output["total_count"], found) == (len(assistants), assistants), (user, scope, project)
+
+
+def test_query_with_a_false_access_gives_an_empty_page(seeded):
     admin = load_user(seeded.users["AD"])
 
-    result = AssistantRepository().query(admin, scope, filters=_filters(scope), access=_access(false()))
+    for scope in SCOPES_WITH_ACCESS:
+        result = AssistantRepository().query(admin, scope, filters=_filters(scope), access=_access(false()))
 
-    assert result["data"] == []
-    assert result["pagination"]["total"] == 0
+        assert (result["data"], result["pagination"]["total"]) == ([], 0), scope
 
 
 @pytest.mark.parametrize(
@@ -252,7 +255,9 @@ def test_the_filter_of_the_access_also_bounds_the_personal_project_part(scope, s
 )
 def test_marketplace_limit_for_an_external_user_follows_the_access(scope, limit, assistants, seeded):
     external = load_user(seeded.users["E"])
-    access = _access(Assistant.is_global, external_user_limit=limit)
+    access = _access(
+        Assistant.is_global, marketplace_limit=default_list_access(external).marketplace_limit if limit else true()
+    )
 
     result = AssistantRepository().query(external, scope, filters=_filters(scope, BETA), access=access)
 

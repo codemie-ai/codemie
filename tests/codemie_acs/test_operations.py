@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import pytest
 
+from codemie_acs.service.registry import named_operation, operation_class
 from codemie_acs.service.registry.entries import OperationEntry
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.vocabulary import ObjectType, OperationVerb, Verb
+from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, Verb
 
 A, DS, W, INTG, S, C, H = (
     ObjectType.ASSISTANT,
@@ -212,7 +213,10 @@ def test_the_access_control_operations_have_no_type_and_no_verb(name):
 
 @pytest.mark.parametrize("role", ROLE_ASSIGNMENTS)
 def test_each_assign_permission_has_its_operation(role):
-    assert BY_KEY[(f"role.assign-{role}", None)] == OperationEntry(f"role.assign-{role}", f"role:assign-{role}")
+    any_permission_code = "project:manage-any" if role == "project-admin" else None
+    assert BY_KEY[(f"role.assign-{role}", None)] == OperationEntry(
+        f"role.assign-{role}", f"role:assign-{role}", any_permission_code=any_permission_code
+    )
 
 
 @pytest.mark.parametrize("expected", RUN_RESOLVE_EXPORT_AND_GUARDRAIL_TARGET_OPERATIONS, ids=lambda entry: entry.name)
@@ -271,3 +275,29 @@ def test_operation_names_are_the_permission_code_with_dots_or_a_named_action():
 
 def test_the_operation_verbs_but_any_are_the_grant_verbs():
     assert [verb.value for verb in OperationVerb if verb is not ANY] == [verb.value for verb in Verb]
+
+
+def test_a_permission_code_gives_the_name_of_its_named_operation():
+    assert named_operation("acs-mode:read") == "acs-mode.read"
+    assert named_operation("category:read") == "category.read"
+    assert named_operation("integration:manage-llm-key") == "integration.manage-llm-key"
+
+
+def test_a_permission_with_no_named_operation_gives_none():
+    assert named_operation("workflow:author-mcp") is None
+    assert named_operation("assistant:read") is None
+    assert named_operation("project:manage-any") is None
+    assert named_operation("nope:nope") is None
+
+
+def test_an_operation_gives_the_class_of_its_permission():
+    assert operation_class("assistant.read", A) is PermissionClass.OBJECT
+    assert operation_class("acs-mode.read", None) is PermissionClass.PLATFORM
+    assert operation_class("project.delete", None) is PermissionClass.OWNED_RECORD
+    assert operation_class("integration.manage-llm-key", None) is PermissionClass.ADMIN_SCOPE
+
+
+def test_an_operation_that_the_registry_does_not_hold_gives_no_class():
+    assert operation_class("nope.nope", None) is None
+    assert operation_class("assistant.read", DS) is None
+    assert operation_class("assistant.read", None) is None

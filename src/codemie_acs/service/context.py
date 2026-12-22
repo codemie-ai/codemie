@@ -18,16 +18,29 @@ import threading
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 
 from codemie.rest_api.security.user import User
-from codemie_acs.service.mode import AcsMode
+from codemie_acs.service.mode import ACTIVATED_MODES, AcsMode
+from codemie_acs.vocabulary import SubjectType
 
+__all__ = [
+    "AcsChannel",
+    "AcsContext",
+    "AcsTime",
+    "AcsTimePart",
+    "Subject",
+    "SubjectType",
+    "get_request_context",
+    "make_anonymous_context",
+    "make_context",
+    "mode_status",
+    "reset_request_context",
+    "set_request_context",
+]
 
-class SubjectType(StrEnum):
-    USER = "user"
-    ANONYMOUS = "anonymous"
-    SYSTEM = "system"
+ANONYMOUS_SUBJECT_ID = "anonymous"
 
 
 class AcsChannel(StrEnum):
@@ -36,6 +49,19 @@ class AcsChannel(StrEnum):
     TEAMS = "teams"
     SIGNED_LOOPBACK = "signed_loopback"
     HOSTED_APPS_GATEWAY = "hosted_apps_gateway"
+    ANONYMOUS = "anonymous"
+    SYSTEM = "system"
+
+
+@dataclass(frozen=True)
+class Subject:
+    id: str
+    type: SubjectType
+    user: User | None = None
+
+    def __post_init__(self) -> None:
+        if (self.type is SubjectType.USER) != (self.user is not None):
+            raise ValueError("a subject carries a user exactly when its type is user")
 
 
 @dataclass(frozen=True)
@@ -43,6 +69,12 @@ class AcsTime:
     mode: AcsMode
     epoch: int
     first_activating_epoch: int | None
+    sync_started_at: datetime | None = None
+
+
+def mode_status(now: AcsTime) -> tuple[AcsMode, bool, bool]:
+    after_revert = now.first_activating_epoch is not None and now.mode not in ACTIVATED_MODES
+    return now.mode, after_revert, now.sync_started_at is not None
 
 
 class AcsTimePart:
@@ -67,14 +99,21 @@ class AcsTimePart:
 
 @dataclass(frozen=True)
 class AcsContext:
-    caller: User
-    effective_subject: User
+    caller: Subject
+    effective_subject: Subject
     correlation_id: str | None
-    subject_type: SubjectType = SubjectType.USER
-    credential_subject: User | None = None
-    delegation_source: User | None = None
+    credential_subject: Subject | None = None
+    delegation_source: Subject | None = None
     channel: AcsChannel | None = None
     time: AcsTimePart | None = field(default_factory=AcsTimePart)
+
+    @property
+    def subject_type(self) -> SubjectType:
+        return self.effective_subject.type
+
+
+def _user_subject(user: User) -> Subject:
+    return Subject(id=user.id, type=SubjectType.USER, user=user)
 
 
 _REQUEST_CONTEXT: ContextVar[AcsContext | None] = ContextVar("acs_request_context", default=None)
@@ -90,12 +129,25 @@ def make_context(
 ) -> AcsContext:
     if channel is None:
         channel = AcsChannel.CLIENT_TOKEN if user.client_access_token else AcsChannel.USER_TOKEN
+    subject = _user_subject(user)
     return AcsContext(
-        caller=user if caller is None else caller,
-        effective_subject=user,
+        caller=subject if caller is None else _user_subject(caller),
+        effective_subject=subject,
         correlation_id=correlation_id,
-        credential_subject=None if channel is AcsChannel.SIGNED_LOOPBACK else user,
+        credential_subject=None if channel is AcsChannel.SIGNED_LOOPBACK else subject,
         channel=channel,
+        time=None if stream else AcsTimePart(),
+    )
+
+
+def make_anonymous_context(correlation_id: str | None, *, stream: bool) -> AcsContext:
+    subject = Subject(id=ANONYMOUS_SUBJECT_ID, type=SubjectType.ANONYMOUS)
+    return AcsContext(
+        caller=subject,
+        effective_subject=subject,
+        correlation_id=correlation_id,
+        credential_subject=None,
+        channel=AcsChannel.ANONYMOUS,
         time=None if stream else AcsTimePart(),
     )
 

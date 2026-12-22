@@ -14,9 +14,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
+from codemie_acs.service.registry.checks import any_code
 from codemie_acs.service.registry.entries import PermissionEntry, RolePermissionEntry
 from codemie_acs.service.registry.roles import (
     ACCESS_AUDITOR,
@@ -31,7 +32,7 @@ from codemie_acs.service.registry.roles import (
     PROVISIONING_MANAGE_PROJECTS,
     PROVISIONING_READ_PROJECTS,
 )
-from codemie_acs.vocabulary import PermissionClass
+from codemie_acs.vocabulary import ObjectType, PermissionClass, Verb
 
 _FIELD_LEVEL_SEPARATORS: Final = 2
 _BYPASSING_CLASSES: Final = frozenset({PermissionClass.ADMIN_SCOPE, PermissionClass.CONVERSATION_ADMIN})
@@ -60,6 +61,16 @@ def _permission(
     return _CatalogLine(permission, holders)
 
 
+def _any_permission(target_type: ObjectType, verb: Verb, holders: tuple[str, ...]) -> _CatalogLine:
+    line = _permission(any_code(target_type, verb), PermissionClass.ADMIN_SCOPE, holders)
+    return _CatalogLine(replace(line.permission, type=target_type, verb=verb), line.holders)
+
+
+def _member_part_permission(code: str, permission_class: PermissionClass, holders: tuple[str, ...]) -> _CatalogLine:
+    line = _permission(code, permission_class, holders)
+    return _CatalogLine(replace(line.permission, member_part=True), line.holders)
+
+
 _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("assistant:create", PermissionClass.PROJECT, (DEFAULT_MEMBER,)),
     _permission("assistant:read", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
@@ -74,10 +85,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("assistant:delete", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("assistant:share", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("assistant:author-mcp", PermissionClass.PROJECT),
-    _permission("assistant:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("assistant:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("assistant:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("assistant:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.ASSISTANT, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.ASSISTANT, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.ASSISTANT, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.ASSISTANT, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("data-source:create", PermissionClass.PROJECT, (DEFAULT_MEMBER,)),
     _permission("data-source:read", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("data-source:use", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
@@ -87,10 +98,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("data-source:share", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("data-source:read-app-settings", PermissionClass.OWNED_RECORD, (DEFAULT_MEMBER,)),
     _permission("data-source:import", PermissionClass.PLATFORM, ADMIN_AND_MAINTAINER),
-    _permission("data-source:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("data-source:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("data-source:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("data-source:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.DATA_SOURCE, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.DATA_SOURCE, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.DATA_SOURCE, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.DATA_SOURCE, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("workflow:create", PermissionClass.PROJECT, (DEFAULT_MEMBER,)),
     _permission("workflow:read", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("workflow:use", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
@@ -99,10 +110,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("workflow:delete", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("workflow:share", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("workflow:author-mcp", PermissionClass.PROJECT),
-    _permission("workflow:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("workflow:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("workflow:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("workflow:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.WORKFLOW, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.WORKFLOW, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.WORKFLOW, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.WORKFLOW, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("workflow:resync-mcp-rows", PermissionClass.PLATFORM, ADMIN_AND_MAINTAINER),
     _permission("integration:create", PermissionClass.PROJECT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("integration:read", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
@@ -113,10 +124,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("integration:share", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("integration:transfer", PermissionClass.PLATFORM, ADMIN_AND_MAINTAINER),
     _permission("integration:manage-llm-key", PermissionClass.ADMIN_SCOPE, ADMIN_AND_MAINTAINER),
-    _permission("integration:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("integration:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("integration:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("integration:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.INTEGRATION, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.INTEGRATION, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.INTEGRATION, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.INTEGRATION, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("personal-integration:create", PermissionClass.PLATFORM, (DEFAULT_MEMBER,)),
     _permission("personal-integration:create-llm-key", PermissionClass.PLATFORM, ADMIN_AND_MAINTAINER),
     _permission("personal-integration:read", PermissionClass.OWNED_RECORD, (DEFAULT_MEMBER,)),
@@ -131,10 +142,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("skill:delete", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("skill:share", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("skill:author-mcp", PermissionClass.PROJECT),
-    _permission("skill:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("skill:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("skill:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("skill:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.SKILL, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.SKILL, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.SKILL, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.SKILL, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("hosted-application:create", PermissionClass.PROJECT, (DEFAULT_MEMBER,)),
     _permission("hosted-application:read", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
     _permission("hosted-application:use", PermissionClass.OBJECT, (DEFAULT_MEMBER,)),
@@ -145,10 +156,10 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
     _permission("hosted-application:read-capabilities", PermissionClass.PLATFORM, (DEFAULT_MEMBER,)),
     _permission("hosted-application:self-service", PermissionClass.OWNED_RECORD, (DEFAULT_MEMBER,)),
     _permission("hosted-application:suspend", PermissionClass.PLATFORM, ADMIN_AND_MAINTAINER),
-    _permission("hosted-application:view-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("hosted-application:use-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("hosted-application:edit-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("hosted-application:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.HOSTED_APPLICATION, Verb.VIEW, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.HOSTED_APPLICATION, Verb.USE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.HOSTED_APPLICATION, Verb.EDIT, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
+    _any_permission(ObjectType.HOSTED_APPLICATION, Verb.MANAGE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
     _permission("conversation:create", PermissionClass.PLATFORM, (BASELINE,)),
     _permission("conversation:read", PermissionClass.OBJECT, (BASELINE,)),
     _permission("conversation:use", PermissionClass.OBJECT, (BASELINE,)),
@@ -231,7 +242,7 @@ _LINES: Final[tuple[_CatalogLine, ...]] = (
         (DEFAULT_MEMBER, *ADMIN_AND_MAINTAINER, PROJECT_ADMIN),
     ),
     _permission("project:manage-any", PermissionClass.ADMIN_SCOPE, (*ADMIN_AND_MAINTAINER, PROJECT_ADMIN)),
-    _permission("project:access-any", PermissionClass.ADMIN_SCOPE, ADMIN_AND_MAINTAINER),
+    _member_part_permission("project:access-any", PermissionClass.ADMIN_SCOPE, ADMIN_AND_MAINTAINER),
     _permission(
         "user:read", PermissionClass.PROJECT_NO_MEMBER_RULE, (*ADMIN_AND_MAINTAINER, LEGACY_AUDITOR, PROJECT_ADMIN)
     ),

@@ -20,9 +20,10 @@ from types import MappingProxyType
 from typing import NoReturn
 
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie_acs.service.decision import ObjectDecision
-from codemie_acs.service.errors import raise_check_failed
+from codemie_acs.service.decision import AuthorizeTarget, ObjectDecision
+from codemie_acs.service.errors import AcsNotFoundError, raise_check_failed
 from codemie_acs.service.mode import ACTIVATED_MODES
+from codemie_acs.vocabulary import TargetKind
 
 ACCESS_DENIED_MESSAGE = "Access denied"
 ACCESS_DENIED_HELP = (
@@ -67,20 +68,44 @@ def raise_acs_code(code: AcsCode, message: str, help_text: str) -> NoReturn:
     raise AcsDenialError(code, message, help_text)
 
 
+def _not_found(object_id: str, not_found: Callable[[str], NoReturn] | None) -> NoReturn:
+    if not_found is None:
+        raise AcsNotFoundError
+    not_found(object_id)
+
+
+def _denied(denied: Callable[[], NoReturn] | None) -> NoReturn:
+    if denied is None:
+        raise_acs_code(AcsCode.ACCESS_DENIED, ACCESS_DENIED_MESSAGE, ACCESS_DENIED_HELP)
+    denied()
+
+
+def _hides_target(decision: ObjectDecision, kind: TargetKind) -> bool:
+    if kind is TargetKind.OBJECT:
+        return not decision.verbs
+    if kind is TargetKind.OWNED:
+        return not decision.has_path
+    return False
+
+
 def refuse(
     decision: ObjectDecision,
-    object_id: str,
-    not_found: Callable[[str], NoReturn],
-    denied: Callable[[], NoReturn],
+    target: AuthorizeTarget,
+    not_found: Callable[[str], NoReturn] | None,
+    denied: Callable[[], NoReturn] | None,
     *,
     site: str,
 ) -> NoReturn:
-    if not decision.found:
-        not_found(object_id)
-    elif decision.mode not in ACTIVATED_MODES:
-        denied()
-    elif not decision.verbs:
-        not_found(object_id)
+    object_id = "" if target is None else target.refusal_id
+    kind = TargetKind.NONE if target is None else target.kind
+    hidden = _hides_target(decision, kind)
+    if decision.mode not in ACTIVATED_MODES:
+        if not decision.found or (not_found is None and hidden):
+            _not_found(object_id, not_found)
+        else:
+            _denied(denied)
+    elif kind in (TargetKind.OBJECT, TargetKind.OWNED) and (not decision.found or hidden):
+        _not_found(object_id, not_found)
     else:
         raise_acs_code(AcsCode.ACCESS_DENIED, ACCESS_DENIED_MESSAGE, ACCESS_DENIED_HELP)
     raise_check_failed(site, "refusal without a response")

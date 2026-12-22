@@ -29,28 +29,24 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
-from codemie.core.ability import Action
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.main import app
 from codemie.rest_api.models.assistant import Assistant, AssistantSortBy
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
-from codemie_acs.api import ListAccess
+from codemie_acs.api import PAGE_ALIAS, ListAccess
 from codemie_acs.rest_api.schemas import AcsMode
-from codemie_acs.service.decision import PAGE_ALIAS, ROW_ATTRIBUTE
 from codemie_acs.testing import acs_seam, seam_list_access
 from tests.codemie.rest_api.models.mcp_rows_pg_support import Statements, entry
 from tests.codemie_acs.login import as_user, load_user
 from tests.codemie_acs.seed import ALPHA, BASE_TIME, NAMESPACE, OWNER, Seeded, seed
 
 MODES = (AcsMode.ACTIVATING,)
-ALL_VERBS = ["VIEW", "USE", "EDIT", "MANAGE"]
 ALL_VERBS_SQL = "CAST(ARRAY['VIEW', 'USE', 'EDIT', 'MANAGE'] AS TEXT[])"
 POSITION = "page_position"
 ROW_NUMBER = "row_number() OVER (ORDER BY "
 MCP_ROWS = "FROM assistant_mcp_servers"
-EVERY_ACTION = [Action.READ, Action.WRITE, Action.DELETE]
 LIST_SITE = "/v1/assistants"
 READER = "X"
 SEARCH = {"search": "zeta"}
@@ -277,7 +273,6 @@ def test_seam_page_without_verbs_keeps_the_shape_of_today(mode, seeded):
     assert ROW_NUMBER not in page
     assert page.count(" LIMIT ") == 1
     assert len(result["data"]) == 2
-    assert not any(hasattr(row, ROW_ATTRIBUTE) for row in result["data"])
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -303,32 +298,14 @@ def test_http_json_of_a_page_with_verbs_is_the_json_of_today(mode, minimal_respo
 
     with as_user(load_user(seeded.users[OWNER])):
         today = client.get(LIST_SITE, params=params)
-        with acs_seam(mode=mode, verbs=["view"]), _assistant_statements() as executed:
+        with acs_seam(mode=mode), _assistant_statements() as executed:
             with_verbs = client.get(LIST_SITE, params=params)
 
     assert f") AS {PAGE_ALIAS} ORDER BY " in _count_and_page(executed)[1]
     assert today.status_code == 200, today.text
     assert with_verbs.status_code == 200, with_verbs.text
     assert len(with_verbs.json()["data"]) == 7
-    assert ROW_ATTRIBUTE not in with_verbs.text
     assert with_verbs.json() == today.json()
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_rows_with_verbs_keep_the_user_abilities_of_today(mode, seeded):
-    owner = load_user(seeded.users[OWNER])
-    reader = load_user(seeded.users[READER])
-    repository = AssistantRepository()
-
-    owned = repository.query(owner, access=_seam_access(owner, mode, verbs=["view"]))
-    read = repository.query(reader, access=_seam_access(reader, mode))
-
-    assert len(owned["data"]) == 7
-    assert all(getattr(row, ROW_ATTRIBUTE) == ["VIEW"] for row in owned["data"])
-    assert all(row.user_abilities == EVERY_ACTION for row in owned["data"])
-    assert len(read["data"]) == 7
-    assert all(getattr(row, ROW_ATTRIBUTE) == ALL_VERBS for row in read["data"])
-    assert all(row.user_abilities == [] for row in read["data"])
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -339,7 +316,7 @@ def test_page_with_verbs_costs_the_three_assistant_statements_of_today(mode, see
     arguments = {"page": 0, "per_page": 10, "apply_scope": False}
 
     with Statements(Assistant.get_engine()) as today:
-        repository.query(user, **arguments, access=dataclasses.replace(access, verbs=None))
+        repository.query(user, **arguments, access=dataclasses.replace(_seam_access(user, mode), verbs=None))
     with Statements(Assistant.get_engine()) as statements:
         page = repository.query(user, **arguments, access=access)
 
@@ -347,7 +324,6 @@ def test_page_with_verbs_costs_the_three_assistant_statements_of_today(mode, see
     assert len(page["data"]) == 10
     assert [row.id for row in with_servers] == [EXTRAS[3].id]
     assert [server.name for server in with_servers[0].mcp_servers] == ["bare"]
-    assert all(getattr(row, ROW_ATTRIBUTE) == ALL_VERBS for row in page["data"])
     assert len(statements.touching(MCP_ROWS)) == 1
     assert len(statements.touching("assistant")) == 3
     assert len(statements.sql) == len(today.sql)

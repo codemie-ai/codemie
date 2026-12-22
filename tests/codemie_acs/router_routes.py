@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import importlib
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock
@@ -29,7 +29,9 @@ import codemie.rest_api.routers as host_routers
 import codemie_acs.rest_api.routers as acs_routers
 from codemie.enterprise.mcp_auth import router as mcp_auth_module
 from codemie.rest_api.routers import integration_gateway_alerts, integration_gateway_authz, integration_gateway_llm
-from codemie_acs.rest_api.security import Authorized
+from codemie.rest_api.security.authentication import authenticate
+from codemie_acs.rest_api.security import AcsForm, Authorized, Gate, anonymous_context
+from codemie_acs.service import facade
 from codemie_acs.service.registry import object_operation_verb, registration_for
 from codemie_acs.service.registry.entries import OperationKey
 
@@ -58,7 +60,7 @@ def _module_routers(root: ModuleType, module_name: str) -> Iterator[tuple[APIRou
     parent = module_name.rsplit(".", 1)[0]
     if hasattr(module, "__path__") and module_name != root.__name__:
         return
-    prefix = "" if module_name == root.__name__ or parent == root.__name__ else _package_prefix(parent)
+    prefix = "" if module_name == root.__name__ else _package_prefix(parent)
     for value in vars(module).values():
         if isinstance(value, APIRouter) and value is not proxy_module.proxy_router:
             yield value, prefix
@@ -82,29 +84,62 @@ def _package_routers() -> Iterator[tuple[APIRouter, str, str]]:
                 yield router, prefix, module_name
 
 
-def _forms_of(dependant: Dependant) -> Iterator[Authorized]:
+def acs_area_routers() -> list[tuple[APIRouter, str]]:
+    return [
+        (router, prefix)
+        for router, prefix, module_name in _package_routers()
+        if module_name.startswith(f"{acs_routers.__name__}.")
+    ]
+
+
+def _forms_of(dependant: Dependant) -> Iterator[Authorized | Gate]:
     for dependency in dependant.dependencies:
-        if isinstance(dependency.call, Authorized):
+        if isinstance(dependency.call, Authorized | Gate):
             yield dependency.call
         yield from _forms_of(dependency)
 
 
-def route_forms(routers: Iterable[tuple[APIRouter, str]] | None = None) -> list[tuple[str, str, Authorized]]:
-    if routers is None:
-        routers = [
-            *((router, prefix) for router, prefix, _ in _package_routers()),
-            *((r, "") for r, _ in _factory_routers()),
-        ]
-    forms: list[tuple[str, str, Authorized]] = []
-    for router, prefix in routers:
+def _scanned_routers() -> list[tuple[APIRouter, str]]:
+    return [
+        *((router, prefix) for router, prefix, _ in _package_routers()),
+        *((r, "") for r, _ in _factory_routers()),
+    ]
+
+
+def scanned_routes(routers: Iterable[tuple[APIRouter, str]] | None = None) -> Iterator[tuple[str, APIRoute]]:
+    for router, prefix in _scanned_routers() if routers is None else routers:
         for route in router.routes:
             if isinstance(route, APIRoute):
-                for form in _forms_of(route.dependant):
-                    forms.extend((method, prefix + route.path, form) for method in sorted(route.methods))
+                yield prefix, route
+
+
+def route_forms(routers: Iterable[tuple[APIRouter, str]] | None = None) -> list[tuple[str, str, Authorized | Gate]]:
+    forms: list[tuple[str, str, Authorized | Gate]] = []
+    for prefix, route in scanned_routes(routers):
+        for form in _forms_of(route.dependant):
+            forms.extend((method, prefix + route.path, form) for method in sorted(route.methods))
     return forms
 
 
-def unscanned_forms(app: FastAPI, scanned: Iterable[tuple[str, str, Authorized]] | None = None) -> list[str]:
+def _holds_acs_form(dependant: Dependant) -> bool:
+    return any(
+        isinstance(dependency.call, AcsForm) or _holds_acs_form(dependency) for dependency in dependant.dependencies
+    )
+
+
+def formless_routes(
+    routers: Iterable[tuple[APIRouter, str]] | None = None, exempt: Collection[RouteKey] = ()
+) -> list[str]:
+    return [
+        f"{method} {prefix + route.path}"
+        for prefix, route in scanned_routes(routers)
+        if not _holds_acs_form(route.dependant)
+        for method in sorted(route.methods)
+        if (method, prefix + route.path) not in exempt
+    ]
+
+
+def unscanned_forms(app: FastAPI, scanned: Iterable[tuple[str, str, Authorized | Gate]] | None = None) -> list[str]:
     known = set(route_forms() if scanned is None else scanned)
     return [
         f"{method} {path}"
@@ -116,10 +151,12 @@ def unscanned_forms(app: FastAPI, scanned: Iterable[tuple[str, str, Authorized]]
 def form_problems(
     method: str,
     path: str,
-    form: Authorized,
+    form: Authorized | Gate,
     links: Mapping[RouteKey, tuple[OperationKey, ...]],
 ) -> list[str]:
     site = f"{method} {path}"
+    if isinstance(form, Gate):
+        return [] if facade.gate_operation(form.permission) is not None else [f"{site}: no gate for {form.permission}"]
     registration = registration_for(form.model)
     if registration is None:
         return [f"{site}: no registration for {form.model.__name__}"]
@@ -136,3 +173,19 @@ def form_problems(
             f"{site}: operation not among the route's links, {form.operation} vs {[name for name, _ in refs]}"
         )
     return problems
+
+
+def _calls_of(dependant: Dependant) -> Iterator[object]:
+    for dependency in dependant.dependencies:
+        yield dependency.call
+        yield from _calls_of(dependency)
+
+
+def identity_problems(route: APIRoute, prefix: str = "") -> list[str]:
+    calls = list(_calls_of(route.dependant))
+    if not (any(call is anonymous_context for call in calls) and any(call is authenticate for call in calls)):
+        return []
+    return [
+        f"{method} {prefix}{route.path}: holds both anonymous_context and authenticate"
+        for method in sorted(route.methods)
+    ]

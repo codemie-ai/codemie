@@ -124,7 +124,7 @@ def recipient(monkeypatch):
 def _marketplace_ids(session, user, project):
     access = default_list_access(user)
     condition = AssistantRepository()._project_with_marketplace_condition(user, {"project": project}, access)
-    query = sa.select(Assistant.id).where(condition, access.filter)
+    query = sa.select(Assistant.id).where(condition, access.arms[0])
     return {str(row) for row in session.execute(query).scalars()}
 
 
@@ -150,7 +150,9 @@ def test_marketplace_scope_hides_the_named_share_under_other_projects(session, r
 def _visible_ids(session, user, project):
     repo = AssistantRepository()
     access = default_list_access(user)
-    query = repo._apply_scope_and_access(sa.select(Assistant.id), user, AssistantScope.VISIBLE_TO_USER, access)
+    query = repo._apply_scope_and_access(
+        sa.select(Assistant.id), user, AssistantScope.VISIBLE_TO_USER, access.arms[0], access
+    )
     query = repo._apply_custom_filters(query, user, AssistantScope.VISIBLE_TO_USER, {"project": project}, access)
     return {str(row) for row in session.execute(query).scalars()}
 

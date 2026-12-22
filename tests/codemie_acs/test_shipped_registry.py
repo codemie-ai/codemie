@@ -16,8 +16,10 @@ from __future__ import annotations
 
 from collections import Counter
 
+from codemie_acs.service.registry import is_anonymous_permission, system_authority
+from codemie_acs.service.registry.entries import SystemAuthorityEntry
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.vocabulary import PermissionClass
+from codemie_acs.vocabulary import ObjectType, PermissionClass, TargetKind, Verb
 
 PERMISSIONS = SHIPPED_REGISTRY.permissions
 CODES = [entry.code for entry in PERMISSIONS]
@@ -536,3 +538,76 @@ def test_sharing_sensitive_codes_have_the_class_their_name_gives():
     assert _codes_of_class(PermissionClass.OBJECT) == {
         code for code in CODES if code.split(":")[0] in OBJECT_RESOURCES and code.split(":")[1] in OBJECT_ACTIONS
     } | {"marketplace:publish"}
+
+
+def test_the_shipped_revision_is_two():
+    assert SHIPPED_REGISTRY.revision == 2
+
+
+def test_the_shipped_admin_scope_any_permissions_carry_their_type_and_verb():
+    expected = {
+        ("assistant:view-any", ObjectType.ASSISTANT, Verb.VIEW),
+        ("assistant:use-any", ObjectType.ASSISTANT, Verb.USE),
+        ("assistant:edit-any", ObjectType.ASSISTANT, Verb.EDIT),
+        ("assistant:manage-any", ObjectType.ASSISTANT, Verb.MANAGE),
+        ("data-source:view-any", ObjectType.DATA_SOURCE, Verb.VIEW),
+        ("data-source:use-any", ObjectType.DATA_SOURCE, Verb.USE),
+        ("data-source:edit-any", ObjectType.DATA_SOURCE, Verb.EDIT),
+        ("data-source:manage-any", ObjectType.DATA_SOURCE, Verb.MANAGE),
+        ("workflow:view-any", ObjectType.WORKFLOW, Verb.VIEW),
+        ("workflow:use-any", ObjectType.WORKFLOW, Verb.USE),
+        ("workflow:edit-any", ObjectType.WORKFLOW, Verb.EDIT),
+        ("workflow:manage-any", ObjectType.WORKFLOW, Verb.MANAGE),
+        ("integration:view-any", ObjectType.INTEGRATION, Verb.VIEW),
+        ("integration:use-any", ObjectType.INTEGRATION, Verb.USE),
+        ("integration:edit-any", ObjectType.INTEGRATION, Verb.EDIT),
+        ("integration:manage-any", ObjectType.INTEGRATION, Verb.MANAGE),
+        ("skill:view-any", ObjectType.SKILL, Verb.VIEW),
+        ("skill:use-any", ObjectType.SKILL, Verb.USE),
+        ("skill:edit-any", ObjectType.SKILL, Verb.EDIT),
+        ("skill:manage-any", ObjectType.SKILL, Verb.MANAGE),
+        ("hosted-application:view-any", ObjectType.HOSTED_APPLICATION, Verb.VIEW),
+        ("hosted-application:use-any", ObjectType.HOSTED_APPLICATION, Verb.USE),
+        ("hosted-application:edit-any", ObjectType.HOSTED_APPLICATION, Verb.EDIT),
+        ("hosted-application:manage-any", ObjectType.HOSTED_APPLICATION, Verb.MANAGE),
+    }
+
+    assert len(expected) == 24
+    assert {(entry.code, entry.type, entry.verb) for entry in PERMISSIONS if entry.type is not None} == expected
+
+
+def test_the_shipped_system_authorities_are_the_registry_sync_with_its_module_and_no_operation():
+    assert SHIPPED_REGISTRY.system_authorities == (
+        SystemAuthorityEntry("registry-sync", ("codemie_acs/service/registry/sync.py",)),
+    )
+
+
+def test_an_anonymous_permission_is_told_from_a_platform_permission_and_an_unknown_code():
+    assert is_anonymous_permission("public:read") is True
+    assert is_anonymous_permission("assistant:view") is False
+    assert is_anonymous_permission("no:such-code") is False
+
+
+def test_the_six_anonymous_operations_are_context_operations_with_no_target():
+    anonymous = {
+        entry.name
+        for entry in SHIPPED_REGISTRY.operations
+        if SHIPPED_REGISTRY.permission_classes[entry.permission_code] is PermissionClass.ANONYMOUS
+    }
+
+    assert anonymous == {
+        "a2a.discover",
+        "public.read",
+        "public.sign-in",
+        "public.invoke-webhook",
+        "public.index-callback",
+        "public.resolve-integration",
+    }
+    assert {name: SHIPPED_REGISTRY.context_targets.get(name) for name in anonymous} == dict.fromkeys(
+        anonymous, TargetKind.NONE
+    )
+
+
+def test_a_system_authority_is_found_by_its_label():
+    assert system_authority("registry-sync") is SHIPPED_REGISTRY.system_authorities[0]
+    assert system_authority("no-such-label") is None

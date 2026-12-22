@@ -39,6 +39,8 @@ ACS_ENTRY_MODULES = ("codemie_acs.api", "codemie_acs.bootstrap")
 ACS_MODELS = "codemie_acs.models"
 ACS_DATA_OWNERS = ("codemie_acs.service", "codemie_acs.repository")
 ACS_LEGACY = "codemie_acs.legacy"
+ACS_API = "codemie_acs.api"
+ACS_REPOSITORY = "codemie_acs.repository"
 ACS_SERVICE = "codemie_acs.service"
 ACS_HTTP_LAYER = "codemie_acs.rest_api"
 ACS_ROUTER_TARGETS = (ACS_HTTP_LAYER, ACS_SERVICE)
@@ -167,6 +169,8 @@ def _import_violations(rel_path: str, module: str, target: str, line: int) -> li
         found.append(
             Violation(rel_path, line, "acs-router", f"imports {target}; rest_api uses only itself and service")
         )
+    if _under(module, ACS_API) and _under(target, ACS_LEGACY, ACS_REPOSITORY):
+        found.append(Violation(rel_path, line, "acs-api", f"imports {target}; api takes from service only"))
     if _under(module, ACS_SERVICE) and _under(target, ACS_LEGACY):
         found.append(
             Violation(rel_path, line, "acs-service-legacy", f"imports {target}; service reaches legacy via bootstrap")
@@ -349,6 +353,8 @@ def test_violation_names_module_line_and_rule() -> None:
             )
         ],
         ("codemie_acs/service/facade.py", "from codemie_acs.legacy import adapter\n", "acs-service-legacy"),
+        ("codemie_acs/api.py", "from codemie_acs.legacy.adapter import LegacyAdapter\n", "acs-api"),
+        ("codemie_acs/api.py", "from codemie_acs.repository.relation import PAGE_ALIAS\n", "acs-api"),
         (SERVICE_MODULE, "from fastapi import APIRouter\n", "acs-router-location"),
         (REPOSITORY_MODULE, "from fastapi.routing import APIRouter as R\n", "acs-router-location"),
         ("codemie_acs/legacy/a.py", "import fastapi\nrouter = fastapi.APIRouter()\n", "acs-router-location"),

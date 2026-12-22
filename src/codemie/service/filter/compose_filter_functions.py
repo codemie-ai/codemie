@@ -58,24 +58,23 @@ def compose_wildcard_filter(query, model_class, field_name, filter_value):
     return query
 
 
-def compose_multi_field_wildcard_filter(query, model_class, field_name, filter_value, priority_limit=2):
+def _field_matches(model_class, field_name, filter_value):
     # Security: Escape LIKE wildcards to prevent information leakage (Story 2, NFR-3.1)
     escaped_value = escape_like_wildcards(filter_value)
-    conditions = []
-    when_conditions = {}
+    return [model_class.get_field_expression(field).ilike(f"%{escaped_value}%", escape="\\") for field in field_name]
 
-    for priority, field in enumerate(field_name):
-        expr = model_class.get_field_expression(field).ilike(f"%{escaped_value}%", escape="\\")
-        conditions.append(expr)
-        if priority < priority_limit:  # order by priority, name matches first
-            when_conditions[expr] = priority
 
-    query = query.where(or_(*conditions))
+def _priority_case(matches, priority_limit):
+    return case({expr: priority for priority, expr in enumerate(matches[:priority_limit])}, else_=priority_limit)
 
-    priority_case = case(when_conditions, else_=priority_limit)
-    query = query.order_by(priority_case)
 
-    return query
+def multi_field_priority(model_class, field_name, filter_value, priority_limit=2):
+    return _priority_case(_field_matches(model_class, field_name, filter_value), priority_limit)
+
+
+def compose_multi_field_wildcard_filter(query, model_class, field_name, filter_value, priority_limit=2):
+    matches = _field_matches(model_class, field_name, filter_value)
+    return query.where(or_(*matches)).order_by(_priority_case(matches, priority_limit))
 
 
 def compose_term_filter(query, model_class, field_name, filter_value):

@@ -14,45 +14,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, Protocol
+import functools
 
 from sqlalchemy import ColumnElement, false, literal, true
 from sqlmodel import and_, or_
 
+from codemie.configs import config
+from codemie.core.ability import Ability
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.models.permission import ResourceType
 from codemie.rest_api.security.user import User
 from codemie.service.permission.named_grant_service import granted_ids_statement
-
-DEFAULT_PAGE_ALIAS = "list_page"
-DEFAULT_ROW_ATTRIBUTE = "_list_verbs"
-
-
-class ListAccessShape(Protocol):
-    """The one access a list composes with each scope: a filter, a named-grant term and how to read a page."""
-
-    filter: ColumnElement[bool]
-    path_term: ColumnElement[bool]
-    verbs: ColumnElement | None
-    params: Mapping[str, Any]
-    page_alias: str
-    row_attribute: str
-    external_user_limit: bool
-
-
-@dataclass(frozen=True)
-class DefaultListAccess:
-    """The access the repository builds itself when a caller passes none."""
-
-    filter: ColumnElement[bool]
-    path_term: ColumnElement[bool]
-    verbs: ColumnElement | None
-    params: Mapping[str, Any]
-    page_alias: str
-    row_attribute: str
-    external_user_limit: bool
+from codemie_acs.api import NO_HOOK, AbilityPageReader, ListAccess
 
 
 def assistant_named_grant_condition(user: User) -> ColumnElement[bool]:
@@ -79,14 +52,24 @@ def assistant_access_condition(user: User) -> ColumnElement[bool]:
     )
 
 
-def default_list_access(user: User) -> DefaultListAccess:
+def assistant_marketplace_limit(user: User) -> ColumnElement[bool]:
+    """The project limit of an external user on global assistants: the allowed projects and the user's own."""
+    if user.is_external_user:
+        allowed_projects = list(set(config.EXTERNAL_USER_ALLOWED_PROJECTS + user.project_names))
+        return Assistant.project.in_(allowed_projects)
+    return true()
+
+
+def default_list_access(user: User) -> ListAccess:
     """The access of a caller that passes none: today's rule, today's named grants and the marketplace limit."""
-    return DefaultListAccess(
-        filter=assistant_access_condition(user),
+    return ListAccess(
+        arms=(assistant_access_condition(user),),
         path_term=assistant_named_grant_condition(user),
+        marketplace_limit=assistant_marketplace_limit(user),
         verbs=None,
+        operations=None,
+        fields=None,
         params={},
-        page_alias=DEFAULT_PAGE_ALIAS,
-        row_attribute=DEFAULT_ROW_ATTRIBUTE,
-        external_user_limit=True,
+        page_reader=AbilityPageReader(Assistant, functools.partial(Ability, user)),
+        hook=NO_HOOK,
     )

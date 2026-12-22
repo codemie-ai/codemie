@@ -20,6 +20,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from codemie.configs import config
 from codemie_acs import bootstrap
+from codemie_acs.legacy import adapter
 from codemie_acs.bootstrap import STARTUP_FAILED_METRIC, is_acs_name
 from codemie_acs.models import acs_operation, acs_permission, acs_role_permission
 from codemie_acs.service.mode import AcsMode
@@ -29,7 +30,14 @@ from tests.codemie_acs.capture import statements
 from tests.codemie_acs.test_mode_table import LEGACY_TABLE_TRIGGERS
 from tests.codemie_acs.test_registry_wait import _metric_names
 
-REGISTRY_TABLES = ("acs_permission", "acs_type_rule", "acs_operation", "acs_role", "acs_role_permission")
+REGISTRY_TABLES = (
+    "acs_permission",
+    "acs_type_rule",
+    "acs_operation",
+    "acs_role",
+    "acs_role_permission",
+    "acs_system_authority",
+)
 WRITE_VERBS = ("INSERT", "UPDATE", "DELETE")
 HOSTED = "hosted-application"
 H = ObjectType.HOSTED_APPLICATION
@@ -95,6 +103,7 @@ def test_startup_steps_write_the_shipped_registry_and_keep_legacy_mode(sync_engi
         "acs_operation": len(SHIPPED_REGISTRY.operations),
         "acs_role": 11,
         "acs_role_permission": 425,
+        "acs_system_authority": 0,
     }
     assert [tuple(row) for row in type_rules] == [
         ("ASSISTANT", False),
@@ -110,6 +119,7 @@ def test_startup_steps_write_the_shipped_registry_and_keep_legacy_mode(sync_engi
         ["INSERT", "INTO", "acs_permission"],
         ["INSERT", "INTO", "acs_type_rule"],
         ["INSERT", "INTO", "acs_operation"],
+        ["DELETE", "FROM", "acs_system_authority"],
         ["INSERT", "INTO", "acs_role"],
         ["INSERT", "INTO", "acs_role_permission"],
         ["DELETE", "FROM", "acs_role_permission"],
@@ -193,3 +203,19 @@ def test_the_sync_writes_the_hosted_application_rows(sync_engine):
         (role, code) for code, (_, roles) in HOSTED_PERMISSIONS.items() for role in roles
     )
     assert {tuple(row) for row in operations} == HOSTED_OPERATIONS
+
+
+def test_install_stops_a_legacy_list_filter_of_an_unregistered_type(monkeypatch):
+    monkeypatch.setattr(bootstrap._state, "installed", False)
+    monkeypatch.setattr(adapter, "LIST_ACCESS", {**adapter.LIST_ACCESS, "widget": lambda user: None})
+
+    with pytest.raises(RuntimeError, match="unregistered types"):
+        bootstrap.install()
+
+
+def test_install_accepts_the_legacy_list_filters_of_the_registered_types(monkeypatch):
+    monkeypatch.setattr(bootstrap._state, "installed", False)
+
+    bootstrap.install()
+
+    assert bootstrap._state.installed

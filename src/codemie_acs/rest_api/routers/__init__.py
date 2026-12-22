@@ -11,3 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+from fastapi import APIRouter, Depends
+
+from codemie.rest_api.security.authentication import authenticate
+from codemie_acs.rest_api.routers import sharing
+
+router = APIRouter(prefix="/v1/acs", tags=["ACS"], dependencies=[Depends(authenticate)])
+router.include_router(sharing.router)

@@ -395,6 +395,87 @@
         "title": "AIKataResponse",
         "type": "object"
       },
+      "AcsCapabilitiesResponse": {
+        "properties": {
+          "after_revert": {
+            "title": "After Revert",
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AcsMode"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "scoped_permissions": {
+            "items": {
+              "$ref": "#/components/schemas/AcsScopedPermission"
+            },
+            "title": "Scoped Permissions",
+            "type": "array"
+          },
+          "sync_started": {
+            "title": "Sync Started",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "after_revert",
+          "sync_started",
+          "project",
+          "permissions",
+          "scoped_permissions"
+        ],
+        "title": "AcsCapabilitiesResponse",
+        "type": "object"
+      },
+      "AcsMode": {
+        "enum": [
+          "legacy",
+          "shadow",
+          "activating",
+          "enforce"
+        ],
+        "title": "AcsMode",
+        "type": "string"
+      },
+      "AcsScopedPermission": {
+        "properties": {
+          "permission": {
+            "title": "Permission",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "permission",
+          "projects"
+        ],
+        "title": "AcsScopedPermission",
+        "type": "object"
+      },
       "Action": {
         "description": "Enum to define the Ability actions",
         "enum": [
@@ -43928,6 +44009,63 @@
         "summary": "Get Assistant Agent Card",
         "tags": [
           "A2A"
+        ]
+      }
+    },
+    "/v1/acs/capabilities": {
+      "get": {
+        "operationId": "read_capabilities_v1_acs_capabilities_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcsCapabilitiesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Read Capabilities",
+        "tags": [
+          "ACS"
         ]
       }
     },

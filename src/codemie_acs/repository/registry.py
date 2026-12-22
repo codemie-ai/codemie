@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from sqlalchemy import Table, delete, func, insert, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -29,9 +29,10 @@ from codemie_acs.models import (
     acs_registry_revision,
     acs_role,
     acs_role_permission,
+    acs_system_authority,
     acs_type_rule,
 )
-from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, RolePermissionSource
+from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, RolePermissionSource, Verb
 
 
 class PermissionRecord(Protocol):
@@ -49,6 +50,15 @@ class PermissionRecord(Protocol):
 
     @property
     def bypasses_sharing(self) -> bool: ...
+
+    @property
+    def type(self) -> ObjectType | None: ...
+
+    @property
+    def verb(self) -> Verb | None: ...
+
+    @property
+    def member_part(self) -> bool: ...
 
 
 class TypeRuleRecord(Protocol):
@@ -72,6 +82,9 @@ class OperationRecord(Protocol):
     @property
     def verb(self) -> OperationVerb | None: ...
 
+    @property
+    def any_permission_code(self) -> str | None: ...
+
 
 class RoleRecord(Protocol):
     @property
@@ -93,6 +106,11 @@ class RolePermissionRecord(Protocol):
 
     @property
     def permission_code(self) -> str: ...
+
+
+class SystemAuthorityRow(NamedTuple):
+    label: str
+    operation_id: str
 
 
 def read_revision(connection: Connection) -> int | None:
@@ -130,6 +148,9 @@ def upsert_permissions(connection: Connection, entries: Sequence[PermissionRecor
             "parent_code": entry.parent_code,
             "display_name": entry.display_name,
             "bypasses_sharing": entry.bypasses_sharing,
+            "type": entry.type,
+            "verb": entry.verb,
+            "member_part": entry.member_part,
         }
         for entry in entries
     ]
@@ -143,10 +164,40 @@ def upsert_type_rules(connection: Connection, entries: Sequence[TypeRuleRecord])
 
 def upsert_operations(connection: Connection, entries: Sequence[OperationRecord]) -> None:
     rows = [
-        {"name": entry.name, "type": entry.type, "permission_code": entry.permission_code, "verb": entry.verb}
+        {
+            "name": entry.name,
+            "type": entry.type,
+            "permission_code": entry.permission_code,
+            "verb": entry.verb,
+            "any_permission_code": entry.any_permission_code,
+        }
         for entry in entries
     ]
     _upsert(connection, acs_operation, rows, conflict=acs_operation_key)
+
+
+def read_operation_ids(connection: Connection, names: Sequence[str]) -> dict[tuple[str, ObjectType | None], str]:
+    rows = connection.execute(
+        select(acs_operation.c.name, acs_operation.c.type, acs_operation.c.id).where(acs_operation.c.name.in_(names))
+    )
+    return {(name, type_): operation_id for name, type_, operation_id in rows}
+
+
+def upsert_system_authorities(connection: Connection, rows: Sequence[SystemAuthorityRow]) -> None:
+    if not rows:
+        return
+    values = [row._asdict() for row in rows]
+    connection.execute(pg_insert(acs_system_authority).values(values).on_conflict_do_nothing())
+
+
+def delete_stale_system_authorities(connection: Connection, rows: Sequence[SystemAuthorityRow]) -> None:
+    connection.execute(
+        delete(acs_system_authority).where(
+            tuple_(acs_system_authority.c.label, acs_system_authority.c.operation_id).not_in(
+                [tuple(row) for row in rows]
+            )
+        )
+    )
 
 
 def upsert_roles(connection: Connection, entries: Sequence[RoleRecord]) -> None:

@@ -66,7 +66,7 @@ def test_build_sort_column_none_returns_none():
 
 
 # ---------------------------------------------------------------------------
-# _apply_sort_to_query — full ORDER BY assembly per scope
+# _sort_order — full ORDER BY assembly per scope
 # ---------------------------------------------------------------------------
 
 
@@ -79,8 +79,8 @@ def _sql(query) -> str:
 
 def test_marketplace_default_sort_uses_unique_users_count():
     """MARKETPLACE with sort_by=None → unique_users_count DESC NULLS LAST first."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.MARKETPLACE, None, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.MARKETPLACE, None, SortOrder.DESC, True)
     )
     sql = _sql(q)
     assert "UNIQUE_USERS_COUNT" in sql
@@ -89,8 +89,8 @@ def test_marketplace_default_sort_uses_unique_users_count():
 
 def test_marketplace_default_sort_has_stable_tiebreakers():
     """MARKETPLACE default ORDER BY includes update_date and id as tiebreakers."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.MARKETPLACE, None, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.MARKETPLACE, None, SortOrder.DESC, True)
     )
     sql = _sql(q)
     assert "UPDATE_DATE" in sql
@@ -108,8 +108,8 @@ def test_marketplace_default_sort_has_stable_tiebreakers():
 )
 def test_marketplace_explicit_sort_uses_requested_column(sort_by, col):
     """MARKETPLACE with sort_by set → requested column appears first in ORDER BY."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.MARKETPLACE, sort_by, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.MARKETPLACE, sort_by, SortOrder.DESC, True)
     )
     sql = _sql(q)
     assert col in sql
@@ -123,8 +123,8 @@ def test_marketplace_explicit_sort_uses_requested_column(sort_by, col):
 
 def test_project_with_marketplace_default_has_is_global_grouping():
     """PROJECT_WITH_MARKETPLACE with sort_by=None → is_global in ORDER BY for grouping."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.PROJECT_WITH_MARKETPLACE, None, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.PROJECT_WITH_MARKETPLACE, None, SortOrder.DESC, True)
     )
     sql = _sql(q)
     assert "IS_GLOBAL" in sql
@@ -132,8 +132,10 @@ def test_project_with_marketplace_default_has_is_global_grouping():
 
 def test_project_with_marketplace_group_true_prepends_is_global():
     """PROJECT_WITH_MARKETPLACE sort_by=USAGE, group_by_is_global=True → is_global first."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.PROJECT_WITH_MARKETPLACE, AssistantSortBy.USAGE, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(
+            AssistantScope.PROJECT_WITH_MARKETPLACE, AssistantSortBy.USAGE, SortOrder.DESC, True
+        )
     )
     sql = _sql(q)
     assert "IS_GLOBAL" in sql
@@ -144,8 +146,10 @@ def test_project_with_marketplace_group_true_prepends_is_global():
 
 def test_project_with_marketplace_group_false_omits_is_global():
     """PROJECT_WITH_MARKETPLACE sort_by=USAGE, group_by_is_global=False → no is_global prefix."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.PROJECT_WITH_MARKETPLACE, AssistantSortBy.USAGE, SortOrder.DESC, False
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(
+            AssistantScope.PROJECT_WITH_MARKETPLACE, AssistantSortBy.USAGE, SortOrder.DESC, False
+        )
     )
     sql = _sql(q)
     assert "UNIQUE_USERS_COUNT" in sql
@@ -157,8 +161,8 @@ def test_project_with_marketplace_group_false_omits_is_global():
 
 def test_project_with_marketplace_default_group_false_omits_is_global():
     """PROJECT_WITH_MARKETPLACE sort_by=None, group_by_is_global=False → no is_global grouping."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.PROJECT_WITH_MARKETPLACE, None, SortOrder.DESC, False
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.PROJECT_WITH_MARKETPLACE, None, SortOrder.DESC, False)
     )
     sql = _sql(q)
     order_by_part = sql.split("ORDER BY", 1)[-1] if "ORDER BY" in sql else sql
@@ -171,8 +175,8 @@ def test_project_with_marketplace_default_group_false_omits_is_global():
 
 def test_other_scope_sorts_by_update_date():
     """Non-MARKETPLACE, non-PROJECT_WITH_MARKETPLACE scopes sort by update_date, then id as tiebreaker."""
-    q = AssistantRepository._apply_sort_to_query(
-        select(Assistant), AssistantScope.VISIBLE_TO_USER, AssistantSortBy.USAGE, SortOrder.DESC, True
+    q = select(Assistant).order_by(
+        *AssistantRepository._sort_order(AssistantScope.VISIBLE_TO_USER, AssistantSortBy.USAGE, SortOrder.DESC, True)
     )
     sql = _sql(q)
     # Sort params are ignored — ORDER BY must only contain update_date, not the requested sort col

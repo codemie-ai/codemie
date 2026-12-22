@@ -69,6 +69,15 @@ class BaseFilterData:
         return filter_query
 
     @classmethod
+    def sql_field_name(cls, filter_name: str):
+        field_name = cls.FILTER_CONFIG[filter_name]["field_name"]
+        if isinstance(field_name, str) and field_name.endswith('.keyword'):
+            return field_name[:-8]  # remove .keyword suffix
+        if isinstance(field_name, list):
+            return [f[:-8] if f.endswith('.keyword') else f for f in field_name]
+        return field_name
+
+    @classmethod
     def add_sql_filters(cls, query, model_class, raw_filters: Dict[str, Any], is_admin: bool = False):
         """Base method for adding SQL filters to query"""
 
@@ -80,12 +89,7 @@ class BaseFilterData:
             if not (filter_value or filter_value is False):
                 continue
 
-            field_name = filter_config["field_name"]
-            if isinstance(field_name, str) and field_name.endswith('.keyword'):
-                field_name = field_name[:-8]  # remove .keyword suffix
-            elif isinstance(field_name, list):
-                field_name = [f[:-8] if f.endswith('.keyword') else f for f in field_name]
-
+            field_name = cls.sql_field_name(filter_name)
             filter_compose_func = filter_config["filter_compose_func"]
 
             query = filter_compose_func(

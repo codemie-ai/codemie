@@ -19,13 +19,26 @@ from dataclasses import KW_ONLY, dataclass, field, fields
 from functools import cached_property
 from http import HTTPMethod
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from sqlalchemy import ColumnClause, ColumnElement, TableClause
 
 from codemie_acs.service.errors import RegistryInvalidError
-from codemie_acs.service.registry.checks import registry_problems
-from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, Verb
+from codemie_acs.service.registry.checks import is_untyped_admin_scope, registry_problems
+from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, TargetKind, Verb
+
+CONTEXT_CLASSES: Final = frozenset(
+    {
+        PermissionClass.PLATFORM,
+        PermissionClass.PROJECT,
+        PermissionClass.PROJECT_NO_MEMBER_RULE,
+        PermissionClass.CONVERSATION_ADMIN,
+        PermissionClass.ANONYMOUS,
+    }
+)
+NO_TARGET_CLASSES: Final = frozenset(
+    {PermissionClass.PLATFORM, PermissionClass.CONVERSATION_ADMIN, PermissionClass.ANONYMOUS}
+)
 
 
 class OperationKey(NamedTuple):
@@ -40,6 +53,9 @@ class PermissionEntry:
     display_name: str
     parent_code: str | None = None
     bypasses_sharing: bool = False
+    type: ObjectType | None = None
+    verb: Verb | None = None
+    member_part: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +64,7 @@ class OperationEntry:
     permission_code: str
     type: ObjectType | None = None
     verb: OperationVerb | None = None
+    any_permission_code: str | None = None
 
     @property
     def key(self) -> OperationKey:
@@ -80,6 +97,38 @@ class TypeRuleEntry:
             for item in fields(self)
             if isinstance(value := getattr(self, item.name), ColumnElement)
         ]
+
+
+@dataclass(frozen=True)
+class GovernedHost:
+    type: ObjectType
+    id_column: ColumnClause = field(compare=False)
+
+
+@dataclass(frozen=True)
+class ProjectHost:
+    project_column: ColumnClause = field(compare=False)
+
+
+@dataclass(frozen=True)
+class OwnedClassEntry:
+    table: TableClause = field(compare=False)
+    id_column: ColumnClause = field(compare=False)
+    owner: ColumnElement = field(compare=False)
+    operations: tuple[str, ...]
+    host: GovernedHost | ProjectHost | None = None
+
+    @property
+    def host_type(self) -> ObjectType | None:
+        return self.host.type if isinstance(self.host, GovernedHost) else None
+
+    def expressions(self) -> list[tuple[str, ColumnElement[Any]]]:
+        expressions: list[tuple[str, ColumnElement[Any]]] = [("id column", self.id_column), ("owner", self.owner)]
+        if isinstance(self.host, GovernedHost):
+            expressions.append(("host id column", self.host.id_column))
+        elif isinstance(self.host, ProjectHost):
+            expressions.append(("host project column", self.host.project_column))
+        return expressions
 
 
 @dataclass(frozen=True)
@@ -116,20 +165,38 @@ class FieldProjection:
     field: str
     verb: Verb
     update_permission: str | None = None
+    update_operation: str | None = None
 
 
 @dataclass(frozen=True)
+class SystemAuthorityEntry:
+    label: str
+    modules: tuple[str, ...]
+    operations: tuple[OperationKey, ...] = ()
+
+
+def _decided_in_a_context(permission: PermissionEntry) -> bool:
+    return permission.permission_class in CONTEXT_CLASSES or is_untyped_admin_scope(permission)
+
+
+def _context_target(permission: PermissionEntry) -> TargetKind:
+    return TargetKind.NONE if permission.permission_class in NO_TARGET_CLASSES else TargetKind.PROJECT
+
+
+@dataclass(frozen=True, eq=False)
 class Registry:
     revision: int
     permissions: tuple[PermissionEntry, ...] = ()
     operations: tuple[OperationEntry, ...] = ()
     type_rules: tuple[TypeRuleEntry, ...] = ()
+    owned_classes: tuple[OwnedClassEntry, ...] = ()
     roles: tuple[RoleEntry, ...] = ()
     role_permissions: tuple[RolePermissionEntry, ...] = ()
     resources: tuple[str, ...] = ()
     route_links: tuple[RouteLink, ...] = ()
     method_tables: tuple[MethodTableEntry, ...] = ()
     projections: tuple[FieldProjection, ...] = ()
+    system_authorities: tuple[SystemAuthorityEntry, ...] = ()
 
     def __post_init__(self) -> None:
         problems = registry_problems(self)
@@ -157,8 +224,27 @@ class Registry:
         )
 
     @cached_property
+    def context_targets(self) -> Mapping[str, TargetKind]:
+        permissions = {entry.code: entry for entry in self.permissions}
+        return MappingProxyType(
+            {
+                entry.name: _context_target(permissions[entry.permission_code])
+                for entry in self.operations
+                if entry.type is None and _decided_in_a_context(permissions[entry.permission_code])
+            }
+        )
+
+    @cached_property
+    def context_operations(self) -> tuple[str, ...]:
+        return tuple(sorted(self.context_targets))
+
+    @cached_property
     def registrations(self) -> Mapping[str, TypeRuleEntry]:
         return MappingProxyType({entry.table.name: entry for entry in self.type_rules})
+
+    @cached_property
+    def owned_class_by_table(self) -> Mapping[str, OwnedClassEntry]:
+        return MappingProxyType({entry.table.name: entry for entry in self.owned_classes})
 
     @cached_property
     def typed(self) -> frozenset[ObjectType]:

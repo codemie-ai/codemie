@@ -18,7 +18,7 @@ from typing import Final
 
 from codemie.configs import config
 from codemie_acs.service.registry.catalog import PERMISSIONS, ROLE_PERMISSIONS
-from codemie_acs.service.registry.entries import Registry
+from codemie_acs.service.registry.entries import Registry, SystemAuthorityEntry
 from codemie_acs.service.registry.method_tables import METHOD_TABLES
 from codemie_acs.service.registry.operations import OPERATIONS
 from codemie_acs.service.registry.projections import PROJECTIONS
@@ -29,7 +29,7 @@ from codemie_acs.service.registry.route_links import ROUTE_LINKS
 from codemie_acs.service.registry.type_rules import TYPE_RULES
 
 SHIPPED_REGISTRY: Final = Registry(
-    revision=1,
+    revision=2,
     permissions=PERMISSIONS,
     operations=OPERATIONS,
     type_rules=TYPE_RULES,
@@ -39,4 +39,5 @@ SHIPPED_REGISTRY: Final = Registry(
     route_links=(*ROUTE_LINKS, *proxy_route_links(config, ROUTE_LINKS)),
     method_tables=METHOD_TABLES,
     projections=PROJECTIONS,
+    system_authorities=(SystemAuthorityEntry("registry-sync", ("codemie_acs/service/registry/sync.py",)),),
 )

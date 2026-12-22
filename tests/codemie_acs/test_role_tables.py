@@ -39,6 +39,9 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("bypasses_sharing", False),
         ("retired_at", True),
         ("successor_code", True),
+        ("type", True),
+        ("verb", True),
+        ("member_part", False),
     ],
     "acs_type_rule": [("type", False), ("use_implies_view", False)],
     "acs_operation": [
@@ -47,6 +50,7 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("type", True),
         ("permission_code", False),
         ("verb", True),
+        ("any_permission_code", True),
     ],
     "acs_role": [
         ("code", False),
@@ -162,18 +166,19 @@ def _permissions(engine: Engine, *codes: str) -> None:
         _execute(engine, INSERT_PERMISSION, {"code": code})
 
 
-@pytest.mark.parametrize("table", list(SPEC_COLUMNS))
-def test_role_tables_have_the_columns_of_the_spec(sync_engine, table):
+def test_role_tables_have_the_columns_of_the_spec_and_no_row_after_the_upgrade(sync_engine):
     with sync_engine.connect() as connection:
-        columns = connection.execute(
-            text(
-                "SELECT column_name, is_nullable = 'YES' FROM information_schema.columns "
-                "WHERE table_schema = :s AND table_name = :t ORDER BY ordinal_position"
-            ),
-            {"s": config.DEFAULT_DB_SCHEMA, "t": table},
-        ).all()
+        for table, spec in SPEC_COLUMNS.items():
+            columns = connection.execute(
+                text(
+                    "SELECT column_name, is_nullable = 'YES' FROM information_schema.columns "
+                    "WHERE table_schema = :s AND table_name = :t ORDER BY ordinal_position"
+                ),
+                {"s": config.DEFAULT_DB_SCHEMA, "t": table},
+            ).all()
+            rows = connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
 
-    assert [tuple(column) for column in columns] == SPEC_COLUMNS[table]
+            assert ([tuple(column) for column in columns], rows) == (spec, 0), table
 
 
 @pytest.mark.parametrize(
@@ -188,9 +193,10 @@ def test_permission_code_format_accepts(sync_engine, code):
     assert stored == [code]
 
 
-@pytest.mark.parametrize("code", MALFORMED_PERMISSION_CODES)
-def test_permission_code_format_rejects(sync_engine, code):
-    assert _sqlstate(sync_engine, INSERT_PERMISSION, {"code": code}) == CHECK_VIOLATION
+def test_permission_code_format_rejects(sync_engine):
+    states = {code: _sqlstate(sync_engine, INSERT_PERMISSION, {"code": code}) for code in MALFORMED_PERMISSION_CODES}
+
+    assert states == dict.fromkeys(MALFORMED_PERMISSION_CODES, CHECK_VIOLATION)
 
 
 def test_permission_parent_is_set_only_on_a_field_code_under_it(sync_engine):
@@ -293,17 +299,18 @@ def test_object_type_enum_holds_the_seven_governed_types(sync_engine):
     ]
 
 
-@pytest.mark.parametrize("type_name", sorted(METADATA_ENUMS))
-def test_metadata_enum_names_are_the_database_labels(sync_engine, type_name):
+def test_metadata_enum_names_are_the_database_labels(sync_engine):
     with sync_engine.connect() as connection:
-        labels = connection.execute(ENUM_LABELS, {"s": config.DEFAULT_DB_SCHEMA, "t": type_name}).scalars().all()
+        labels = {
+            type_name: connection.execute(ENUM_LABELS, {"s": config.DEFAULT_DB_SCHEMA, "t": type_name}).scalars().all()
+            for type_name in METADATA_ENUMS
+        }
 
-    assert [member.name for member in METADATA_ENUMS[type_name]] == labels
+    assert labels == {type_name: [member.name for member in enum] for type_name, enum in METADATA_ENUMS.items()}
 
 
-@pytest.mark.parametrize("reason", ["   "])
-def test_override_reason_rejects_blank_text(sync_engine, reason):
-    assert _sqlstate(sync_engine, INSERT_REASON, {"id": "reason-a", "reason": reason}) == CHECK_VIOLATION
+def test_override_reason_rejects_blank_text(sync_engine):
+    assert _sqlstate(sync_engine, INSERT_REASON, {"id": "reason-a", "reason": "   "}) == CHECK_VIOLATION
 
 
 def test_override_reason_keeps_a_text_with_spaces_around_it(sync_engine):
@@ -348,12 +355,6 @@ def test_one_reason_belongs_to_one_override(sync_engine):
     _execute(sync_engine, INSERT_OVERRIDE, {"effect": "GRANT"})
 
     assert _sqlstate(sync_engine, INSERT_OVERRIDE, {"effect": "DENY"}) == UNIQUE_VIOLATION
-
-
-@pytest.mark.parametrize("table", list(SPEC_COLUMNS))
-def test_upgrade_writes_no_row_into_the_role_tables(sync_engine, table):
-    with sync_engine.connect() as connection:
-        assert connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0
 
 
 def test_object_needs_its_type_rule(sync_engine):

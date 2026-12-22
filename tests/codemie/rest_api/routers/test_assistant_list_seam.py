@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,7 @@ from codemie.rest_api.routers.assistant import catalog
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie_acs import bootstrap
+from codemie_acs.rest_api.schemas import AcsMode
 from codemie_acs.testing import acs_seam, authenticate_as
 
 READER_PROJECT = "demo"
@@ -102,3 +104,68 @@ def test_list_seam_denial_gives_an_empty_list(session, reader):
     count_sql, page_sql = _executed_sql(session)[:2]
     assert "WHERE false" in count_sql
     assert "WHERE false" in page_sql
+
+
+LEGACY_AND_ENFORCE = [AcsMode.LEGACY, AcsMode.ENFORCE]
+PAGE_VERBS = ["VIEW", "USE", "EDIT", "MANAGE"]
+FALSE_ARM = re.compile(r"(WHERE|AND) false\b")
+
+
+def _page_rows(mode: AcsMode, assistants: list[Assistant]) -> list:
+    if mode is AcsMode.ENFORCE:
+        return [(assistant, PAGE_VERBS) for assistant in assistants]
+    return assistants
+
+
+@pytest.mark.parametrize("mode", LEGACY_AND_ENFORCE)
+def test_list_seam_true_holds_the_true_arm_in_both_statements(session, reader, mode):
+    session.exec.return_value.one.return_value = 2
+    session.exec.return_value.all.side_effect = [_page_rows(mode, [_assistant(PRIVATE), _assistant(SHARED)]), []]
+
+    with acs_seam(verdict=True, mode=mode):
+        body = _list(reader)
+
+    count_sql, page_sql = _executed_sql(session)[:2]
+    assert [entry["id"] for entry in body["data"]] == [PRIVATE, SHARED]
+    assert not FALSE_ARM.search(count_sql)
+    assert not FALSE_ARM.search(page_sql)
+
+
+@pytest.mark.parametrize("mode", LEGACY_AND_ENFORCE)
+def test_list_seam_false_holds_the_false_arm_and_gives_an_empty_list(session, reader, mode):
+    session.exec.return_value.one.return_value = 0
+    session.exec.return_value.all.side_effect = [[], []]
+
+    with acs_seam(verdict=False, mode=mode):
+        body = _list(reader)
+
+    count_sql, page_sql = _executed_sql(session)[:2]
+    assert body["data"] == []
+    assert FALSE_ARM.search(count_sql)
+    assert FALSE_ARM.search(page_sql)
+
+
+@pytest.mark.parametrize("verdict", [True, False])
+def test_list_seam_enforce_page_statement_holds_the_verbs_array(session, reader, verdict):
+    session.exec.return_value.one.return_value = 1
+    session.exec.return_value.all.side_effect = [_page_rows(AcsMode.ENFORCE, [_assistant(PRIVATE)]), []]
+
+    with acs_seam(verdict=verdict, mode=AcsMode.ENFORCE):
+        _list(reader)
+
+    count_sql, page_sql = _executed_sql(session)[:2]
+    assert "AS TEXT[]" in page_sql
+    assert "AS TEXT[]" not in count_sql
+
+
+@pytest.mark.parametrize("verdict", [True, False])
+def test_list_seam_legacy_page_statement_holds_no_verbs_array(session, reader, verdict):
+    session.exec.return_value.one.return_value = 1
+    session.exec.return_value.all.side_effect = [[_assistant(PRIVATE)], []]
+
+    with acs_seam(verdict=verdict, mode=AcsMode.LEGACY):
+        _list(reader)
+
+    count_sql, page_sql = _executed_sql(session)[:2]
+    assert "AS TEXT[]" not in page_sql
+    assert "AS TEXT[]" not in count_sql

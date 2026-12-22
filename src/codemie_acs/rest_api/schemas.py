@@ -12,6 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pydantic import BaseModel
+
 from codemie_acs.service.mode import AcsMode
 
-__all__ = ["AcsMode"]
+__all__ = ["AcsCapabilitiesResponse", "AcsMode", "AcsScopedPermission"]
+
+
+class AcsScopedPermission(BaseModel):
+    permission: str
+    projects: list[str]
+
+
+class AcsCapabilitiesResponse(BaseModel):
+    mode: AcsMode
+    after_revert: bool
+    sync_started: bool
+    project: str | None
+    permissions: list[str]
+    scoped_permissions: list[AcsScopedPermission]

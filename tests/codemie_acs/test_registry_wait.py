@@ -28,8 +28,15 @@ from codemie_acs.service.registry.sync import wait
 
 INSERT_REVISION = text("INSERT INTO acs_registry_revision (revision, synced_at) VALUES (:revision, now())")
 RAISE_DELAY_SECONDS = 0.3
+FAST_POLL_SECONDS = 0.05
+SHORT_WAIT_SECONDS = 0.3
 TIMEOUT_METRIC = "acs_registry_wait_timeout"
 ESCAPED_METRIC_PREFIX = '{\\"metric_name\\"'
+
+
+@pytest.fixture
+def fast_poll(monkeypatch):
+    monkeypatch.setattr(registry_sync, "POLL_INTERVAL_SECONDS", FAST_POLL_SECONDS)
 
 
 def _write_revision(engine: Engine, revision: int) -> None:
@@ -56,7 +63,7 @@ def test_wait_returns_at_first_read_when_database_is_at_or_above(sync_engine, mo
     assert time.monotonic() - started < registry_sync.POLL_INTERVAL_SECONDS
 
 
-def test_wait_returns_after_another_connection_raises_the_revision(sync_engine):
+def test_wait_returns_after_another_connection_raises_the_revision(sync_engine, fast_poll):
     def raise_revision() -> None:
         time.sleep(RAISE_DELAY_SECONDS)
         _write_revision(sync_engine, 2)
@@ -73,10 +80,12 @@ def test_wait_returns_after_another_connection_raises_the_revision(sync_engine):
 
 
 @pytest.mark.parametrize(("database_revision", "label"), [(None, "none"), (1, "1")])
-def test_wait_timeout_logs_alarms_and_raises(sync_engine, monkeypatch, captured_logs, database_revision, label):
+def test_wait_timeout_logs_alarms_and_raises(
+    sync_engine, monkeypatch, fast_poll, captured_logs, database_revision, label
+):
     if database_revision is not None:
         _write_revision(sync_engine, database_revision)
-    monkeypatch.setattr(config, "ACS_REGISTRY_WAIT_SECONDS", 1)
+    monkeypatch.setattr(config, "ACS_REGISTRY_WAIT_SECONDS", SHORT_WAIT_SECONDS)
     started = time.monotonic()
 
     with pytest.raises(RegistryWaitTimeoutError) as raised:

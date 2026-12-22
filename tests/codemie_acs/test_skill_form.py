@@ -35,7 +35,12 @@ from codemie_acs.rest_api.security import Authorized
 from codemie_acs.service.decision import ObjectDecision
 from codemie_acs.vocabulary import Grade, ObjectType, PrincipalKind, Verb
 from tests.codemie.rest_api.models.mcp_rows_pg_support import Statements
-from tests.codemie_acs.acs_rows import add_grant, add_object, write_acs_rows, write_type_rule
+from tests.codemie_acs.acs_rows import (
+    add_grant,
+    add_object,
+    write_acs_rows,
+    write_member_assignments,
+)
 from tests.codemie_acs.capture import set_mode
 from tests.codemie_acs.legacy_rows import save_skill
 from tests.codemie_acs.login import load_user
@@ -115,8 +120,7 @@ def skill(seeded) -> Skill:
 @pytest.fixture
 def acs_skill(sync_engine, seeded, skill) -> Skill:
     lifetimes = write_acs_rows(sync_engine, seeded)
-    with sync_engine.begin() as connection:
-        write_type_rule(connection, ObjectType.SKILL)
+    write_member_assignments(sync_engine, seeded)
     add_object(sync_engine, ObjectType.SKILL, skill.id, seeded.user_id(OWNER), lifetimes[ALPHA])
     return skill
 

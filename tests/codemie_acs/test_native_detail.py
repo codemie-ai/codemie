@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from codemie.clients.postgres import PostgresClient, get_session
@@ -27,16 +28,41 @@ from codemie.configs.logger import logger
 from codemie.rest_api.main import app
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
-from codemie_acs.models import acs_member, acs_object, acs_subject
+from codemie_acs.models import acs_assignment, acs_member, acs_object, acs_subject
+from codemie_acs.repository import relation
 from codemie_acs.repository.relation import VERBS_LABEL
 from codemie_acs.rest_api.schemas import AcsMode
-from codemie_acs.service import facade, native
+from codemie_acs.service import facade, native, statements
 from codemie_acs.service.context import make_context
 from codemie_acs.service.decision import Target, user_abilities
 from codemie_acs.service.native import NativeImplementation
-from codemie_acs.vocabulary import Grade, PrincipalKind, Verb
+from codemie_acs.vocabulary import (
+    Grade,
+    ObjectType,
+    OperationVerb,
+    OverrideEffect,
+    PermissionClass,
+    PrincipalKind,
+    RolePermissionSource,
+    SubjectType,
+    Verb,
+)
 from tests.codemie.rest_api.models.mcp_rows_pg_support import Statements
-from tests.codemie_acs.acs_rows import add_grant, add_lifetime, end_lifetime, write_acs_rows
+from tests.codemie_acs.acs_rows import (
+    add_assignment,
+    add_grant,
+    add_lifetime,
+    add_object,
+    add_override,
+    add_permission,
+    add_role,
+    assign_permissions,
+    end_lifetime,
+    set_operation,
+    write_acs_rows,
+    write_admin_assignments,
+    write_member_assignments,
+)
 from tests.codemie_acs.login import as_user, load_user
 from tests.codemie_acs.parity_cases import ALL_ABILITIES, DETAIL_CASES, READ
 from tests.codemie_acs.seed import ALPHA, BETA, NAME_GRANTS, SeedUser, seed
@@ -45,12 +71,9 @@ SITE = "/v1/assistants/id/{assistant_id}"
 MODES = [("enforce", "native")]
 IMPLEMENTATIONS = {"native": NativeImplementation}
 NO_EXTERNAL_USER_LIMIT = "native ACS has no external-user limit yet"
-NO_ADMIN_SCOPE_ACCESS = "native ACS has no admin-scope access yet"
 LEFT_OUT = {
     "E-on-P": NO_EXTERNAL_USER_LIMIT,
     "E-on-GL": NO_EXTERNAL_USER_LIMIT,
-    "AD-on-P": NO_ADMIN_SCOPE_ACCESS,
-    "PA-on-P": NO_ADMIN_SCOPE_ACCESS,
 }
 HTTP_CASES = [case for case in DETAIL_CASES if not case.via_login and case.id not in LEFT_OUT]
 LOGIN_CASES = [case for case in DETAIL_CASES if case.via_login and case.id not in LEFT_OUT]
@@ -60,6 +83,17 @@ EXTERNAL = "E"
 USE_ONLY = [("X", PrincipalKind.USER), ("M", PrincipalKind.PROJECT)]
 USE_ONLY_IDS = ["named-user", "project"]
 DISPLAY_NAME = "ACS Alpha"
+PROJECT_ADMIN = "PA"
+OWNER_KEY = "O"
+PLATFORM_ADMIN = "AD"
+ANY_TYPES = [target_type for target_type in ObjectType if target_type is not ObjectType.CONVERSATION]
+EVERY_VERB = {verb.name for verb in Verb}
+ONLY_ANY_ROLE = "only-any"
+MANAGE_ANY = "assistant:manage-any"
+EDIT_ANY = "assistant:edit-any"
+ASSISTANT_READ = "assistant:read"
+PLATFORM_READ = "platform:read-remapped"
+VIEW_GRANTEE = "G"
 SERVERS = [
     {"name": "first", "enabled": True, "use_custom_config": False, "mcp_config_id": None, "command": "npx"},
     {"name": "second", "enabled": False, "use_custom_config": False, "mcp_config_id": None, "command": "uvx"},
@@ -103,7 +137,10 @@ def seeded(sync_engine):
 
 @pytest.fixture
 def lifetimes(sync_engine, seeded):
-    return write_acs_rows(sync_engine, seeded)
+    written = write_acs_rows(sync_engine, seeded)
+    write_admin_assignments(sync_engine, seeded, written[ALPHA])
+    write_member_assignments(sync_engine, seeded)
+    return written
 
 
 @pytest.fixture
@@ -149,6 +186,7 @@ def _set_subject(sync_engine, subject_id: str, **values) -> None:
 def _drop_subject(sync_engine, subject_id: str) -> None:
     with sync_engine.begin() as conn:
         conn.execute(delete(acs_member).where(acs_member.c.subject_id == subject_id))
+        conn.execute(delete(acs_assignment).where(acs_assignment.c.subject_id == subject_id))
         conn.execute(delete(acs_subject).where(acs_subject.c.id == subject_id))
 
 
@@ -242,7 +280,7 @@ def test_each_detail_case_runs_natively_or_is_left_out_with_its_reason():
 
     assert run.isdisjoint(LEFT_OUT)
     assert run | set(LEFT_OUT) == set(DETAIL_BY_ID)
-    assert set(LEFT_OUT.values()) == {NO_EXTERNAL_USER_LIMIT, NO_ADMIN_SCOPE_ACCESS}
+    assert set(LEFT_OUT.values()) == {NO_EXTERNAL_USER_LIMIT}
 
 
 @pytest.mark.parametrize(("mode", "implementation"), MODES)
@@ -472,6 +510,114 @@ def test_the_native_detail_response_has_the_mcp_servers_and_the_display_name(
     assert [server["name"] for server in response.json()["mcp_servers"]] == ["first", "second"]
 
 
+def _add_object(sync_engine, seeded, target_type: ObjectType, project_key: int, name: str) -> str:
+    object_id = f"{target_type.value}-{name}"
+    add_object(sync_engine, target_type, object_id, seeded.user_id("O"), project_key)
+    return object_id
+
+
+def _verbs(sync_engine, target_type: ObjectType, subject_id: str, object_id: str) -> set[str]:
+    binds = {
+        **relation.subject_binds(subject_id, SubjectType.USER),
+        relation.OBJECT_PARAM: object_id,
+        relation.TIME_PARAM: datetime.now(UTC),
+    }
+    with sync_engine.connect() as conn:
+        names = conn.execute(select(relation.object_verbs(statements.type_facts(target_type))), binds).scalar_one()
+    return set(names or ())
+
+
+@pytest.mark.parametrize("target_type", ANY_TYPES, ids=[target_type.value for target_type in ANY_TYPES])
+def test_the_admin_roles_give_every_verb_on_the_objects_in_their_scope(target_type, seeded, lifetimes, sync_engine):
+    alpha_object = _add_object(sync_engine, seeded, target_type, lifetimes[ALPHA], "alpha")
+    beta_object = _add_object(sync_engine, seeded, target_type, lifetimes[BETA], "beta")
+
+    assert _verbs(sync_engine, target_type, seeded.user_id(PROJECT_ADMIN), alpha_object) == EVERY_VERB
+    assert _verbs(sync_engine, target_type, seeded.user_id(PROJECT_ADMIN), beta_object) == set()
+    assert _verbs(sync_engine, target_type, seeded.user_id(PLATFORM_ADMIN), beta_object) == EVERY_VERB
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [(MANAGE_ANY, EVERY_VERB), (EDIT_ANY, {"EDIT", "USE", "VIEW"})],
+    ids=["manage-any", "edit-any"],
+)
+def test_a_role_with_one_any_permission_gives_the_verbs_of_its_grade(code, expected, seeded, lifetimes, sync_engine):
+    add_role(sync_engine, ONLY_ANY_ROLE, [(code, RolePermissionSource.REGISTRY)])
+    add_assignment(sync_engine, seeded.user_id(READER), ONLY_ANY_ROLE)
+
+    verbs = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(READER), seeded.assistant_id("P"))
+
+    assert DETAIL_BY_ID[f"{READER}-on-P"].verdict is False
+    assert verbs == expected
+
+
+def test_a_granted_any_override_covers_the_objects_of_live_lifetimes_only(seeded, lifetimes, sync_engine):
+    ended = add_lifetime(sync_engine, [])
+    ended_object = _add_object(sync_engine, seeded, ObjectType.ASSISTANT, ended, "ended")
+    end_lifetime(sync_engine, ended)
+    add_override(sync_engine, seeded.user_id(READER), MANAGE_ANY, OverrideEffect.GRANT)
+
+    live = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(READER), seeded.assistant_id("P"))
+    gone = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(READER), ended_object)
+
+    assert live == EVERY_VERB
+    assert gone == set()
+
+
+def test_a_project_admin_of_an_ended_lifetime_gets_nothing_on_the_new_lifetime_of_the_project(
+    seeded, lifetimes, sync_engine
+):
+    end_lifetime(sync_engine, lifetimes[ALPHA])
+    renewed = add_lifetime(sync_engine, _alpha_members(seeded))
+    renewed_object = _add_object(sync_engine, seeded, ObjectType.ASSISTANT, renewed, "renewed")
+
+    assert _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(PROJECT_ADMIN), renewed_object) == set()
+
+
+def test_an_any_permission_gives_nothing_on_an_object_of_another_type(seeded, lifetimes, sync_engine):
+    assistant_object = _add_object(sync_engine, seeded, ObjectType.ASSISTANT, lifetimes[ALPHA], "shared-id")
+    data_source_object = _add_object(sync_engine, seeded, ObjectType.DATA_SOURCE, lifetimes[ALPHA], "shared-id")
+    add_override(sync_engine, seeded.user_id(READER), MANAGE_ANY, OverrideEffect.GRANT)
+
+    assistant = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(READER), assistant_object)
+    data_source = _verbs(sync_engine, ObjectType.DATA_SOURCE, seeded.user_id(READER), data_source_object)
+
+    assert assistant == EVERY_VERB
+    assert data_source == set()
+
+
+def test_an_inactive_platform_admin_gets_nothing(seeded, lifetimes, sync_engine):
+    beta_object = _add_object(sync_engine, seeded, ObjectType.ASSISTANT, lifetimes[BETA], "beta")
+    before = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(PLATFORM_ADMIN), beta_object)
+    _set_subject(sync_engine, seeded.user_id(PLATFORM_ADMIN), active=False)
+
+    after = _verbs(sync_engine, ObjectType.ASSISTANT, seeded.user_id(PLATFORM_ADMIN), beta_object)
+
+    assert before == EVERY_VERB
+    assert after == set()
+
+
+@pytest.mark.parametrize(
+    ("expires_in", "expected"),
+    [(timedelta(minutes=-1), set()), (timedelta(hours=1), EVERY_VERB)],
+    ids=["expired-a-minute-ago", "expires-in-an-hour"],
+)
+def test_the_native_detail_check_drops_an_any_override_that_expired_before_now(
+    expires_in, expected, seeded, lifetimes, sync_engine
+):
+    expires_at = datetime.now(UTC) + expires_in
+    add_override(sync_engine, seeded.user_id(READER), MANAGE_ANY, OverrideEffect.GRANT, expires_at=expires_at)
+    context = make_context(load_user(seeded.users[READER]), "corr")
+
+    verdict = NativeImplementation().check_object(
+        context, "assistant.read", Target("assistant", seeded.assistant_id("P")), Assistant
+    )
+
+    assert verdict.found is True
+    assert {verb.name for verb in verdict.verbs} == expected
+
+
 def _failing_session():
     raise OperationalError("SELECT 1", {}, Exception("connection lost"))
 
@@ -501,3 +647,88 @@ def test_a_failing_check_in_enforce_gives_the_acs_500(
     assert "cause=object check failed" in check_failures()[0]
     assert SITE in check_failures()[0]
     assert assistant_id not in check_failures()[0]
+
+
+def _drop_assignments(sync_engine, subject_id: str) -> None:
+    with sync_engine.begin() as conn:
+        conn.execute(delete(acs_assignment).where(acs_assignment.c.subject_id == subject_id))
+
+
+def _check_natively(seeded, reader: str, assistant: str):
+    context = make_context(load_user(seeded.users[reader]), "corr")
+    return NativeImplementation().check_object(
+        context, "assistant.read", Target("assistant", seeded.assistant_id(assistant)), Assistant
+    )
+
+
+def test_the_owner_with_a_deny_on_the_read_permission_is_refused_with_access_denied(
+    seeded, lifetimes, client, sync_engine
+):
+    _set_mode(sync_engine, "enforce")
+    add_override(sync_engine, seeded.user_id(OWNER_KEY), ASSISTANT_READ, OverrideEffect.DENY)
+
+    response = _detail(client, seeded, OWNER_KEY, seeded.assistant_id("P"))
+    verdict = _check_natively(seeded, OWNER_KEY, "P")
+
+    assert verdict.found is True
+    assert verdict.verbs == frozenset(Verb)
+    assert verdict.allowed is False
+    assert response.status_code == 403
+    assert response.json() == ACCESS_DENIED
+
+
+def test_a_view_grantee_without_the_read_permission_is_refused_with_access_denied(
+    seeded, lifetimes, client, sync_engine
+):
+    _set_mode(sync_engine, "enforce")
+    _drop_assignments(sync_engine, seeded.user_id(VIEW_GRANTEE))
+
+    response = _detail(client, seeded, VIEW_GRANTEE, seeded.assistant_id("P"))
+    verdict = _check_natively(seeded, VIEW_GRANTEE, "P")
+
+    assert VIEW_GRANTEE in NAME_GRANTS["P"]
+    assert Verb.VIEW in verdict.verbs
+    assert verdict.allowed is False
+    assert response.status_code == 403
+    assert response.json() == ACCESS_DENIED
+
+
+def test_a_stranger_holding_the_operation_at_platform_scope_reads_the_object_the_statement_allows(
+    seeded, lifetimes, client, sync_engine
+):
+    _set_mode(sync_engine, "enforce")
+    add_permission(sync_engine, PLATFORM_READ, PermissionClass.PLATFORM)
+    assign_permissions(sync_engine, seeded.user_id(READER), [PLATFORM_READ])
+    set_operation(sync_engine, "assistant.read", ObjectType.ASSISTANT, permission_code=PLATFORM_READ)
+
+    response = _detail(client, seeded, READER, seeded.assistant_id("P"))
+    verdict = _check_natively(seeded, READER, "P")
+
+    assert verdict.verbs == frozenset()
+    assert verdict.allowed is True
+    assert verdict.object is not None
+    assert response.status_code == 200
+    assert response.json()["id"] == seeded.assistant_id("P")
+
+
+def test_the_verbs_of_the_detail_include_the_verbs_of_an_any_permission(seeded, lifetimes, sync_engine):
+    add_role(sync_engine, ONLY_ANY_ROLE, [(EDIT_ANY, RolePermissionSource.REGISTRY)])
+    add_assignment(sync_engine, seeded.user_id(READER), ONLY_ANY_ROLE)
+
+    verdict = _check_natively(seeded, READER, "P")
+
+    assert verdict.verbs == frozenset({Verb.EDIT, Verb.USE, Verb.VIEW})
+    assert verdict.allowed is True
+
+
+def test_the_detail_check_takes_the_verb_of_its_operation_from_the_table(seeded, lifetimes, client, sync_engine):
+    _set_mode(sync_engine, "enforce")
+    _grant_use_only_on_p(sync_engine, seeded, READER, PrincipalKind.USER)
+    set_operation(sync_engine, "assistant.read", ObjectType.ASSISTANT, verb=OperationVerb.USE)
+
+    response = _detail(client, seeded, READER, seeded.assistant_id("P"))
+    verdict = _check_natively(seeded, READER, "P")
+
+    assert verdict.verbs == frozenset({Verb.USE})
+    assert verdict.allowed is True
+    assert response.status_code == 200

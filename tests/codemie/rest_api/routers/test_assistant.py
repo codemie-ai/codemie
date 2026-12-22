@@ -2708,9 +2708,11 @@ def _mcp_user():
     from codemie.rest_api.security.user import User
 
     user = MagicMock(spec=User)
+    user.id = "mcp-user"
     user.is_admin = False
     user.is_external_user = False
     user.project_names = ["demo"]
+    user.admin_project_names = []
     user.client_access_token = None
     return user
 

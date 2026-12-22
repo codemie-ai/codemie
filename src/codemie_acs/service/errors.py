@@ -21,11 +21,23 @@ from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 
 CHECK_FAILED_MESSAGE = "Access check failed"
+NOT_FOUND_MESSAGE = "Not found"
 
 
 class AcsError(ExtendedHTTPException):
     def __init__(self) -> None:
         super().__init__(code=500, message=CHECK_FAILED_MESSAGE, details=None, help=None)
+
+
+class AcsNotFoundError(ExtendedHTTPException):
+    def __init__(self) -> None:
+        super().__init__(code=404, message=NOT_FOUND_MESSAGE, details=None, help=None)
+
+
+class NoCheckError(Exception):
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
 
 
 def raise_check_failed(site: str, cause: str, exc: BaseException | None = None) -> NoReturn:

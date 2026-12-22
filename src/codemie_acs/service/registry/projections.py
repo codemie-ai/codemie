@@ -39,29 +39,30 @@ _HOSTED_MANAGER_FIELDS: Final = (
     "requested_configuration",
 )
 
+
+def _field(object_type: ObjectType, field: str, verb: Verb) -> FieldProjection:
+    return FieldProjection(object_type, field, verb, update_operation=f"{object_type.value}.update")
+
+
 PROJECTIONS: Final[tuple[FieldProjection, ...]] = (
     FieldProjection(ObjectType.ASSISTANT, "system_prompt", Verb.EDIT, "assistant:update:system-prompt"),
-    FieldProjection(ObjectType.ASSISTANT, "system_prompt_history", Verb.EDIT),
-    FieldProjection(ObjectType.ASSISTANT, "versions[].system_prompt", Verb.EDIT),
-    *(FieldProjection(ObjectType.ASSISTANT, f"mcp_servers[].{field}", Verb.EDIT) for field in _MCP_CONNECTION),
-    FieldProjection(ObjectType.WORKFLOW, "supervisor_prompt", Verb.EDIT),
-    *(
-        FieldProjection(ObjectType.WORKFLOW, text + path, Verb.EDIT)
-        for text in _WORKFLOW_TEXTS
-        for path in _WORKFLOW_PATHS
-    ),
-    FieldProjection(ObjectType.WORKFLOW, "states[].task", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "alias", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "credential_type", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "credential_values[key=url]", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "credential_values[key=username]", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "user_id", Verb.VIEW),
-    FieldProjection(ObjectType.INTEGRATION, "created_by", Verb.VIEW),
-    *(FieldProjection(ObjectType.SKILL, f"mcp_servers[].{field}", Verb.EDIT) for field in _MCP_CONNECTION),
-    FieldProjection(ObjectType.SKILL, "content", Verb.VIEW),
-    FieldProjection(ObjectType.SKILL, "companion_files", Verb.VIEW),
-    FieldProjection(ObjectType.SKILL, "toolkits", Verb.VIEW),
-    FieldProjection(ObjectType.SKILL, "mcp_servers", Verb.VIEW),
-    FieldProjection(ObjectType.CONVERSATION, "history", Verb.VIEW),
-    *(FieldProjection(ObjectType.HOSTED_APPLICATION, field, Verb.EDIT) for field in _HOSTED_MANAGER_FIELDS),
+    _field(ObjectType.ASSISTANT, "system_prompt_history", Verb.EDIT),
+    _field(ObjectType.ASSISTANT, "versions[].system_prompt", Verb.EDIT),
+    *(_field(ObjectType.ASSISTANT, f"mcp_servers[].{field}", Verb.EDIT) for field in _MCP_CONNECTION),
+    _field(ObjectType.WORKFLOW, "supervisor_prompt", Verb.EDIT),
+    *(_field(ObjectType.WORKFLOW, text + path, Verb.EDIT) for text in _WORKFLOW_TEXTS for path in _WORKFLOW_PATHS),
+    _field(ObjectType.WORKFLOW, "states[].task", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "alias", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "credential_type", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "credential_values[key=url]", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "credential_values[key=username]", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "user_id", Verb.VIEW),
+    _field(ObjectType.INTEGRATION, "created_by", Verb.VIEW),
+    *(_field(ObjectType.SKILL, f"mcp_servers[].{field}", Verb.EDIT) for field in _MCP_CONNECTION),
+    _field(ObjectType.SKILL, "content", Verb.VIEW),
+    _field(ObjectType.SKILL, "companion_files", Verb.VIEW),
+    _field(ObjectType.SKILL, "toolkits", Verb.VIEW),
+    _field(ObjectType.SKILL, "mcp_servers", Verb.VIEW),
+    FieldProjection(ObjectType.CONVERSATION, "history", Verb.VIEW, update_operation="conversation.edit-history"),
+    *(_field(ObjectType.HOSTED_APPLICATION, field, Verb.EDIT) for field in _HOSTED_MANAGER_FIELDS),
 )

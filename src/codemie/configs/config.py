@@ -1326,6 +1326,7 @@ class Config(BaseSettings):
 
     # Access Control System
     ACS_REGISTRY_WAIT_SECONDS: int = Field(default=600, ge=1)
+    ACS_LIST_STATEMENT_TIMEOUT_MS: int = Field(default=2000, ge=1)
 
     # Stale Datasource Detection Configuration
     STALE_DATASOURCE_ENABLED: bool = False  # Enables nightly stale datasource detection job

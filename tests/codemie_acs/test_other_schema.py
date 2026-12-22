@@ -27,7 +27,7 @@ from tests.codemie_acs.sql_catalog import ENUMS, TABLES, acs_objects_outside, ca
 
 OTHER_SCHEMA = "acme"
 FIRST_ACS_MIGRATION = "acs_mode_table"
-LAST_ACS_MIGRATION = "acs_role_permission_tables"
+LAST_ACS_MIGRATION = "acs_system_authority"
 
 
 def _database_name() -> str:

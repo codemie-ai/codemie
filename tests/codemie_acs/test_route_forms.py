@@ -25,10 +25,18 @@ from codemie.rest_api.main import app as main_app
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.models.skill import Skill
 from codemie.rest_api.routers.assistant.catalog import assistant_read_access
-from codemie_acs.rest_api.security import Authorized
+from codemie.rest_api.security.authentication import authenticate
+from codemie.rest_api.security.user import User
+from codemie_acs.rest_api.security import Authorized, Gate, anonymous_context
 from codemie_acs.service.decision import ObjectDecision
 from codemie_acs.service.registry.route_links import ROUTE_LINKS
-from tests.codemie_acs.router_routes import form_problems, route_forms, unscanned_forms
+from tests.codemie_acs.router_routes import (
+    form_problems,
+    identity_problems,
+    route_forms,
+    scanned_routes,
+    unscanned_forms,
+)
 
 SHIPPED_LINKS = {(link.method, link.path): link.operations for link in ROUTE_LINKS}
 ASSISTANT_PATH = "/test-assistants/{assistant_id}"
@@ -169,6 +177,87 @@ def test_a_router_prefix_is_part_of_the_checked_path():
     forms = route_forms([(router, "/test-prefix")])
 
     assert [(method, path) for method, path, _ in forms] == [("GET", "/test-prefix/{assistant_id}")]
+
+
+def _gate_router(permission: str) -> APIRouter:
+    router = APIRouter()
+    gate = Gate(permission)
+
+    def handler(decision: ObjectDecision = Depends(gate)):
+        return decision
+
+    router.add_api_route("/test-gates", handler, methods=["GET"])
+    return router
+
+
+def test_a_gate_of_a_platform_permission_passes():
+    assert _problems(_gate_router("data-source:import")) == []
+
+
+def test_a_gate_of_a_conversation_admin_permission_passes():
+    assert _problems(_gate_router("conversation:admin-read")) == []
+
+
+def test_a_gate_of_an_anonymous_permission_passes():
+    assert _problems(_gate_router("public:read")) == []
+
+
+@pytest.mark.parametrize(
+    "permission", ["no-such:permission", "assistant:read", "workflow:author-mcp", "assistant:view-any"]
+)
+def test_a_gate_of_an_unknown_object_or_project_permission_fails_naming_the_route_and_the_permission(permission):
+    problems = _problems(_gate_router(permission))
+
+    assert len(problems) == 1
+    assert problems[0].startswith("GET /test-gates")
+    assert permission in problems[0]
+
+
+def _identity_problems(router: APIRouter) -> list[str]:
+    return [problem for prefix, route in scanned_routes([(router, "")]) for problem in identity_problems(route, prefix)]
+
+
+def test_a_route_with_an_anonymous_gate_and_authenticate_is_reported():
+    router = APIRouter()
+
+    @router.get("/test-gates")
+    def handler(
+        _decision: ObjectDecision = Depends(Gate("public:read")),
+        _user: User = Depends(authenticate),
+    ):
+        return None
+
+    problems = _identity_problems(router)
+
+    assert len(problems) == 1
+    assert problems[0].startswith("GET /test-gates")
+    assert "anonymous_context" in problems[0]
+    assert "authenticate" in problems[0]
+
+
+def test_a_route_with_the_anonymous_context_nested_beside_authenticate_is_reported():
+    def outer(_identity: None = Depends(anonymous_context)):
+        return None
+
+    router = APIRouter(dependencies=[Depends(authenticate)])
+
+    @router.get("/test-gates")
+    def handler(_outer: None = Depends(outer)):
+        return None
+
+    assert len(_identity_problems(router)) == 1
+
+
+@pytest.mark.parametrize("permission", ["public:read", "data-source:import"])
+def test_a_route_with_one_gate_holds_one_identity_dependency(permission):
+    assert _identity_problems(_gate_router(permission)) == []
+
+
+def test_no_route_of_the_router_scan_holds_both_identity_dependencies():
+    problems = [problem for prefix, route in scanned_routes() for problem in identity_problems(route, prefix)]
+
+    if problems:
+        raise AssertionError("routes with two identity dependencies: " + "; ".join(problems))
 
 
 @pytest.fixture(scope="module")

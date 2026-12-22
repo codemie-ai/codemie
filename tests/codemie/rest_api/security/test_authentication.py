@@ -155,11 +155,11 @@ def _request_with_uuid(value):
 def _assert_user_context(user: User, correlation_id):
     ctx = get_request_context()
     assert ctx is not None
-    assert ctx.effective_subject is user
-    assert ctx.caller is user
+    assert ctx.effective_subject.user is user
+    assert ctx.caller.user is user
     assert ctx.subject_type == SubjectType.USER
     assert ctx.correlation_id == correlation_id
-    assert ctx.credential_subject is user
+    assert ctx.credential_subject.user is user
     assert ctx.delegation_source is None
     assert ctx.channel is AcsChannel.USER_TOKEN
     assert ctx.time is not None

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,8 +28,11 @@ class ModeRow:
     mode: str
     epoch: int
     first_activating_epoch: int | None
+    sync_started_at: datetime | None = None
 
 
 def read_mode_row(session: Session) -> ModeRow | None:
-    row = session.execute(select(acs_mode.c.mode, acs_mode.c.epoch, acs_mode.c.first_activating_epoch)).first()
-    return None if row is None else ModeRow(row.mode, row.epoch, row.first_activating_epoch)
+    row = session.execute(
+        select(acs_mode.c.mode, acs_mode.c.epoch, acs_mode.c.first_activating_epoch, acs_mode.c.sync_started_at)
+    ).first()
+    return None if row is None else ModeRow(row.mode, row.epoch, row.first_activating_epoch, row.sync_started_at)

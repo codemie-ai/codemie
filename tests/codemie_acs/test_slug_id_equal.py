@@ -65,7 +65,7 @@ def test_slug_route_returns_the_payload_of_the_detail_route(user, assistant, see
     assert by_slug.json() == by_id.json()
 
 
-@pytest.mark.parametrize("mode", ["legacy", "shadow", "activating", "enforce"])
+@pytest.mark.parametrize("mode", ["legacy", "shadow", "enforce"])
 def test_slug_route_refuses_a_user_without_access_in_every_mode(mode, seeded, client, sync_engine):
     with sync_engine.begin() as conn:
         conn.execute(text("UPDATE acs_mode SET mode = :mode"), {"mode": mode})

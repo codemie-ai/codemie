@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 ACS_NAME_PREFIX = "acs_"
 STARTUP_FAILED_METRIC = "acs_startup_steps_failed"
+ROUTER_INCLUDED_MARKER = "acs_router_included"
 
 
 @dataclass
@@ -44,17 +45,21 @@ def install(app: FastAPI | None = None) -> None:
         from codemie_acs.service.errors import AcsError
 
         app.add_exception_handler(AcsError, acs_error_handler)
+        if not getattr(app.state, ROUTER_INCLUDED_MARKER, False):
+            from codemie_acs.rest_api.routers import router
+
+            app.include_router(router)
+            setattr(app.state, ROUTER_INCLUDED_MARKER, True)
     if _state.installed:
         return
     from codemie_acs.legacy.adapter import LIST_ACCESS, LegacyAdapter
     from codemie_acs.service.facade import register_implementation
     from codemie_acs.service.native import NativeImplementation
-    from codemie_acs.service.registry import LISTED_TYPES
+    from codemie_acs.service.registry import shipped_registry
 
-    if LIST_ACCESS.keys() != LISTED_TYPES:
-        raise RuntimeError(
-            f"the legacy list access covers {sorted(LIST_ACCESS)}, not the listed types {sorted(LISTED_TYPES)}"
-        )
+    unregistered = LIST_ACCESS.keys() - shipped_registry().typed
+    if unregistered:
+        raise RuntimeError(f"the legacy list access covers unregistered types {sorted(unregistered)}")
     register_implementation(AcsMode.LEGACY, LegacyAdapter())
     native = NativeImplementation()
     register_implementation(AcsMode.ACTIVATING, native)
@@ -83,12 +88,13 @@ def _startup_mode() -> AcsMode:
 def run_startup_steps() -> None:
     from codemie.configs.logger import logger
     from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
-    from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
+    from codemie_acs.service.registry import shipped_registry
     from codemie_acs.service.registry.sync import sync, wait
 
+    registry = shipped_registry()
     try:
-        sync(SHIPPED_REGISTRY)
-        wait(SHIPPED_REGISTRY.revision)
+        sync(registry)
+        wait(registry.revision)
     except Exception:
         mode = _startup_mode()
         if mode is not AcsMode.LEGACY:

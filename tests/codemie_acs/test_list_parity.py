@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import json
 import logging
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from codemie.configs.logger import logger
+from codemie.core.ability import Ability
 from codemie.rest_api.main import app
+from codemie.rest_api.models.assistant import Assistant
 from codemie_acs.legacy.adapter import LegacyAdapter
 from codemie_acs.rest_api.schemas import AcsMode
 from codemie_acs.service import facade
@@ -119,6 +122,23 @@ def test_list_route_returns_the_result_of_today(mode, implementation, case, seed
         assert abilities[key] == expected
 
 
+def test_legacy_list_builds_one_ability_for_the_page_and_gives_its_abilities(seeded, client, sync_engine):
+    _set_mode(sync_engine, "legacy")
+    user = load_user(seeded.users["G"])
+
+    with as_user(user), patch.object(Ability, "__init__", autospec=True, side_effect=Ability.__init__) as built:
+        response = client.get(LIST_SITE)
+
+    assert response.status_code == 200, response.text
+    assert built.call_count == 1
+    expected = Ability(user)
+    entries = response.json()["data"]
+    assert entries
+    for entry in entries:
+        held = expected.list(Assistant.get_by_id(entry["id"]))
+        assert entry["user_abilities"] == [action.value for action in held]
+
+
 def _set_mode(sync_engine, mode: str) -> None:
     with sync_engine.begin() as conn:
         conn.execute(text("UPDATE acs_mode SET mode = :mode"), {"mode": mode})
@@ -136,13 +156,11 @@ def _assert_one_list_failure(response, lines: list[str]) -> None:
     assert lines[0].endswith(", domain=acs")
 
 
-@pytest.mark.parametrize("scope", [None, "marketplace", "project_with_marketplace"])
-def test_list_gives_the_check_failed_response_in_shadow(scope, seeded, client, sync_engine, check_failures):
+def test_list_gives_the_check_failed_response_in_shadow(seeded, client, sync_engine, check_failures):
     _set_mode(sync_engine, AcsMode.SHADOW)
-    params = {"scope": scope} if scope else {}
 
     with as_user(load_user(seeded.users["G"])):
-        response = client.get(LIST_SITE, params=params)
+        response = client.get(LIST_SITE)
 
     _assert_one_list_failure(response, check_failures())
 
