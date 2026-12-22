@@ -277,13 +277,20 @@ class Replacer:
 
     # --- steps ------------------------------------------------------------------------------------------------------
 
-    async def _bind_and_work(
-        self, session_id: str, binding: CodeMinionsBinding, actor: Actor, agent: bool, *, resume: bool
+    async def _bind_and_work(  # noqa: PLR0913  # the session, the new binding and actor, and what the message is
+        self,
+        session_id: str,
+        binding: CodeMinionsBinding,
+        actor: Actor,
+        agent: bool,
+        *,
+        resume: bool,
     ) -> ReplaceOutcome:
         """The egress policy step, then (when ``resume``) the resume of the suspended create-from-tag actor, then the
         guarded bind write on ``resuming``, then ``resuming -> work`` clearing ``stop_reason`` (writing the binding's
-        ``session.agent`` row when ``agent``), then hello and a best-effort delivery. A failed policy step or resume
-        fails the session: ``failed``; a resume whose outcome is unknown leaves it ``resuming`` (``unknown``).
+        ``session.agent`` row when ``agent``; it carries no model: the next message does), then hello and a best-effort
+        delivery. A failed policy step or resume fails the session: ``failed``; a resume whose outcome is unknown
+        leaves it ``resuming`` (``unknown``).
         ``binding`` is ended once its actor is deleted; when that delete failed it stays open, naming the live actor
         for settle and the reconciler (CR-001)."""
         step = await apply_egress_policy(self._port, session_id, actor)
@@ -320,9 +327,13 @@ class Replacer:
         await asyncio.to_thread(self._fail, session_id, binding, deleted)
         return ReplaceOutcome.FAILED
 
-    def _bind_write(self, session_id: str, binding: CodeMinionsBinding, actor: Actor, agent: bool) -> _Bound:
+    def _bind_write(  # noqa: PLR0913  # the session, the new binding and actor, and what the message is
+        self, session_id: str, binding: CodeMinionsBinding, actor: Actor, agent: bool
+    ) -> _Bound:
         """The guarded bind write, then ``resuming -> work`` (with the binding's ``session.agent`` row when ``agent``),
-        in one worker thread."""
+        in one worker thread. While a Clear of the chat is unsettled (``reset_owed`` is ``reset`` or ``start``) no agent
+        message is written: the slot waits for the user's next message, which takes it. Once
+        that message started the agent session (phase None) a later replace restarts the agent as usual."""
         session = self._repo.get(session_id)
         bind = BindActor(
             session.version if session else -1, SessionState.RESUMING, binding.id, actor.uid, actor.template
@@ -330,7 +341,10 @@ class Replacer:
         if session is None or not self._repo.bind_actor(session_id, bind):
             return _Bound.LOST
         current = self._repo.get(session_id)
-        message = agent_message(binding.id, session.task) if agent else None
+        cleared = agent and current.reset_owed is not None
+        message = None
+        if agent and not cleared:
+            message = agent_message(binding.id, session.task, current.reset_epoch)
         # A lost-path replace left a recovery snapshot time with no ``recovered_at``; a user wake never does.
         recovery: dict[str, Any] = {}
         if current.recovery_snapshot_time is not None and current.recovered_at is None:

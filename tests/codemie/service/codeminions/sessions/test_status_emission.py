@@ -140,7 +140,7 @@ def test_transition_with_a_message_records_the_status_too(engine, repo, created)
     binding = repo.open_binding(created.id)
     work = to_work(repo, created)
     assert repo.transition(
-        work.id, work.version, [SessionState.WORK], SessionState.RESUMING, message=agent_message(binding.id, "t")
+        work.id, work.version, [SessionState.WORK], SessionState.RESUMING, message=agent_message(binding.id, "t", 0)
     )
     assert statuses(engine, created.id) == [{"status": "working"}, {"status": "waking"}]
 

@@ -61,7 +61,9 @@ def _row(snapshot_id=None, kind=None, message_id=None):
     if snapshot_id is not None:
         kind = kind or CHECKPOINT_KIND
         message_id = message_id or control_message_id(snapshot_id)
-    return SimpleNamespace(snapshot_id=snapshot_id, kind=kind or "session.message", message_id=message_id or "m-1")
+    return SimpleNamespace(
+        snapshot_id=snapshot_id, kind=kind or "session.message", message_id=message_id or "m-1", payload={}
+    )
 
 
 ALL_STATES = list(SessionState)
@@ -158,7 +160,7 @@ def test_interrupt_needs_a_claimed_binding_with_no_hello_due(binding):
 
 
 def test_agent_message_carries_the_task_under_the_binding_id():
-    message = agent_message("b-1", "fix the build")
+    message = agent_message("b-1", "fix the build", 0)
 
     assert (message.kind, message.payload, message.message_id) == (
         "session.agent",

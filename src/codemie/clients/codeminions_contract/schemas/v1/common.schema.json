@@ -55,7 +55,16 @@
     },
     "options": {
       "type": "object",
-      "description": "Options of one user message. None is defined yet (the model choice will be one); a receiver refuses an option it cannot honour (message.refused unsupported), so today only an empty object is accepted by the host"
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$",
+          "description": "The agent's model for this turn and the turns after it until another is named, a model name the owner may call through the gateway. Absent: the turn runs with the model the session already has. An unknown or unavailable model ends only that input with agent.turn_end {stopReason: \"error\", error}"
+        }
+      },
+      "description": "Options of one user message; an open object. The documented option is model; a receiver refuses an option it cannot honour (message.refused unsupported)"
     }
   }
 }

@@ -138,8 +138,19 @@ async def test_first_message_is_lowest_ordinal(service, engine, fake_port):
     )
     rows = _events(engine, view.id)
     assert [e.kind for e in rows] == ["user.message", "agent.update"]
-    assert rows[0].payload == {"text": "hello", "content": [{"type": "text", "text": "hello"}]}
+    assert rows[0].payload == {
+        "text": "hello",
+        "content": [{"type": "text", "text": "hello"}],
+        "options": {"model": "m-1"},
+    }
     assert rows[0].ordinal < rows[1].ordinal
+
+
+async def test_first_message_records_the_model_the_session_starts_on(service, engine):
+    view = await service.start(USER, _request(first_message="hello"))
+
+    [first] = _events(engine, view.id)
+    assert first.payload["options"] == {"model": "m-1"}  # session_model reads it back, no fallback to the column
 
 
 async def test_start_without_first_message_writes_no_event(service, engine):

@@ -89,7 +89,8 @@ from codemie.service.codeminions.sessions.errors import (
     SnapshotNotFound,
     message_refusals,
 )
-from codemie.service.codeminions.sessions.events import append_user_event_in, record_user_input_in
+from codemie.service.codeminions.channel.reset_marks import ResetStore
+from codemie.service.codeminions.sessions.events import append_user_event_in, input_epoch_of, record_user_input_in
 from codemie.service.codeminions.sessions.session_inserted import after_insert
 from codemie.service.codeminions.sessions.settings_prefixes import check_session_prefixes
 from codemie.service.codeminions.sessions.start_setup import validate_start_setup
@@ -387,7 +388,10 @@ class CodeMinionsSessionService:
 
         def record_first_message(db, session: CodeMinionsSession) -> None:
             CodeMinionsEventRepository().lock_counter_in(db, session.id)
-            append_user_event_in(db, session.id, USER_MESSAGE, MessageContent.of_text(request.first_message).stored())
+            first = MessageContent.of_text(request.first_message)
+            if request.model:  # the model the session starts on, as every later message carries its own
+                first = first.with_options({"model": request.model})
+            append_user_event_in(db, session.id, USER_MESSAGE, first.stored())
 
         try:
             return self._insert(user, request, name, None if request.first_message is None else record_first_message)
@@ -617,15 +621,20 @@ class CodeMinionsSessionService:
         source = await self._restore_source(session)
         return await self._replace_from(session, source)
 
-    async def continue_session(self, session_id: str, content: MessageContent | None = None) -> SessionView:
+    async def continue_session(
+        self, session_id: str, content: MessageContent | None = None, *, epoch: int | None = None
+    ) -> SessionView:
         """Continue a ``stopped`` session before ``continue_until`` by same-session restore from its continue source
         (AC7): work stops and suspend stops take the same path (``_continue_from_stop``), with no ``session.start``.
         Only ``stopped`` is admitted: every other state (``failed`` included) is 409 ``not_stopped``.
         An unset or invalid egress policy is 503 before anything is read or changed. A ``content`` is checked as a
         message is (413/422) before anything changes and, after the continue's own transition (never ``busy``), is
         stored as ``user.message`` with its ``session.message`` outbox row in one transaction; the row waits until
-        the new binding is claimed."""
+        the new binding is claimed. ``epoch`` is the Clear epoch the content was admitted at (``StaleAfterReset`` when a
+        Clear began since; None: read now)."""
         self._admit_egress_policy()
+        if content is not None and epoch is None:
+            epoch = await asyncio.to_thread(input_epoch_of, ResetStore(self._repo.engine), session_id)
         message = None if content is None else ("session.message", content.payload())
         if message is not None:
             with message_refusals():
@@ -634,15 +643,17 @@ class CodeMinionsSessionService:
         if message is None:
             return view
         with message_refusals():
-            await asyncio.to_thread(self._record_content, session_id, content, message)
+            await asyncio.to_thread(self._record_content, session_id, content, message, epoch)
         await self._host.deliver(UUID(session_id))
         logger.info(f"CodeMinions session {session_id} continue text recorded")
         return await asyncio.to_thread(self.get, session_id)
 
-    def _record_content(self, session_id: str, content: MessageContent, message: tuple[str, dict[str, Any]]) -> None:
+    def _record_content(
+        self, session_id: str, content: MessageContent, message: tuple[str, dict[str, Any]], epoch: int | None
+    ) -> None:
         """The continue content's ``user.message`` and outbox row, in one transaction (``record_user_input_in``)."""
         with get_session(self._repo.engine) as db:
-            record_user_input_in(db, self._host, session_id, (USER_MESSAGE, content.stored()), message)
+            record_user_input_in(db, self._host, session_id, (USER_MESSAGE, content.stored()), message, epoch=epoch)
             db.commit()
 
     async def _continue(self, session_id: str) -> SessionView:

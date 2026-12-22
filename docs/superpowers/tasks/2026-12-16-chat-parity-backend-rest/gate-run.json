@@ -1,0 +1,165 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19144-chat-parity-for-codeminions",
+  "head": "56ddfd895beffafb7dd89ba75d0f7bb6cb29459f",
+  "runner": "poetry",
+  "started_at": "2026-12-16T04:33:00Z",
+  "completed_at": "2026-12-16T04:37:57Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1764,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "includes make lint-imports"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4757,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 820,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8836,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker gitleaks over full working tree; no leaks found"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 390000,
+      "command": "make test",
+      "exit_code": 0,
+      "notes": "52818 passed, 1834 skipped, 6 xfailed. The skips are PostgreSQL-only tests that need HOSTED_TEST_DATABASE_URL; the branch's PostgreSQL files were run under test-pg, the rest were not run against PostgreSQL"
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 11145,
+      "command": "HOSTED_TEST_DATABASE_URL=<throwaway database in codemie-postgres-test-1> make test-pg PG_TESTS=\"tests/codemie/migrations/test_codeminions_binding_capabilities.py tests/codemie/migrations/test_codeminions_chat_reset.py tests/codemie/migrations/test_add_workspace_file_sync.py tests/codemie/migrations/test_17754_consolidated_revisions_ddl.py tests/codemie/service/codeminions_chat/test_reset_marks_pg.py\"",
+      "exit_code": 0,
+      "notes": "38 passed, 0 skipped. Throwaway database created and dropped for this run"
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 21000,
+      "command": "make test-acs",
+      "exit_code": 0,
+      "notes": "20 passed, 0 skipped"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": null,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" Enable locally by exporting SONAR_TOKEN (and the Sonar server config the runner expects); only CI can settle it otherwise."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 392000,
+      "command": "make verify",
+      "exit_code": 0,
+      "notes": "make verify = ruff, license, gitleaks, test; 52818 passed, 1834 skipped, 6 xfailed"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 20,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-commit] No staged Python files - skipping Ruff format/fix check.\" Nothing is staged; the tree-wide ruff gate covers the branch."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 962,
+      "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 191,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 830,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Nothing staged; the full-tree gitleaks gate covers the working tree"
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 211,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: \"[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.\" Its pytest and sonar steps are covered by tests and verify (PASS) and sonar-local (SKIPPED, no SONAR_TOKEN)."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "command": "bash scripts/git-hooks/commit_msg.sh <message file>",
+      "exit_code": 0,
+      "notes": "Run against each of the 13 commit messages in 02647f5419..HEAD; exit 0 for all"
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml pre-ci-guard",
+      "notes": "Pipeline includes a template from another GitLab project and runs only for merge_request_event pipelines; cannot run locally. Only the GitLab pipeline can settle it."
+    }
+  ],
+  "failures": {}
+}

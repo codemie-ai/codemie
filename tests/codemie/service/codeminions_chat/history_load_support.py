@@ -71,7 +71,16 @@ def _entry_events(seq: int, entry: int) -> list[dict]:
     tool_call = f"tc-{entry}"
     return [
         _event(seq, "user.message", {"text": f"q{entry}"}, "user"),
-        _update(seq + 1, {"sessionUpdate": "tool_call", "toolCallId": tool_call, "title": "Explore"}),
+        # rawInput: a real tool call has arguments, and a thought with none is dropped by `filter_thoughts`
+        _update(
+            seq + 1,
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": tool_call,
+                "title": "Explore",
+                "rawInput": {"query": f"q{entry}"},
+            },
+        ),
         _update(seq + 2, _text(f"sub{entry}", parent=tool_call)),
         _update(seq + 3, _text(f"a{entry}")),
         _event(seq + 4, "agent.turn_end", {"stopReason": "end_turn"}),

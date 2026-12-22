@@ -460,3 +460,12 @@ def test_plugins_do_not_change_the_setting_id_check():
     error = _refusal(lambda: _create(request))
 
     assert "codeminion.integrations[0]" in error.message
+
+
+def test_create_keeps_conversation_starters_of_a_codeminion_assistant():
+    """EPMCDME-19144: starters saved on a CodeMinion assistant are on the stored assistant a chat reads them from."""
+    _, save = _create(_request(project="p1", conversation_starters=["Fix the failing test", "Summarize the diff"]))
+
+    saved = save.call_args.args[0]
+    assert saved.type == AssistantType.CODEMINION
+    assert saved.conversation_starters == ["Fix the failing test", "Summarize the diff"]

@@ -443,7 +443,7 @@ class TestDocumentBuilder:
         headings = [child.text for child in doc.children if isinstance(child, Heading)]
         assert "Agent 1" in headings
 
-    def test_add_message_pair_concise_mode_skips_empty_pair(self, mock_assistant):
+    def test_add_message_pair_concise_mode_keeps_prompt_of_tool_only_turn(self, mock_assistant):
         """A pair whose final message is empty and only had thought content is skipped entirely."""
         conversation = MagicMock(spec=Conversation)
         conversation.id = "conv-empty"
@@ -465,9 +465,10 @@ class TestDocumentBuilder:
         )
 
         headings = [child.text for child in doc.children if isinstance(child, Heading)]
-        # Only the conversation title heading should remain; no User/CodeMie Assistant heading for the skipped pair.
-        assert "User" not in headings
+        # A tool-only turn keeps its prompt and omits only the answer and activity.
+        assert "User" in headings
         assert "CodeMie Assistant" not in headings
+        assert "Tool" not in headings
 
     @pytest.mark.parametrize("thoughts", [None, []])
     def test_add_message_pair_concise_mode_keeps_empty_pair_without_thoughts(self, mock_assistant, thoughts):
@@ -491,34 +492,59 @@ class TestDocumentBuilder:
 
         headings = [child.text for child in doc.children if isinstance(child, Heading)]
         assert "User" in headings
-        assert "CodeMie Assistant" in headings
+        assert "CodeMie Assistant" not in headings
         paragraphs = [child.content for child in doc.children if isinstance(child, Paragraph)]
         assert "What happened?" in paragraphs
 
-    def test_build_conversation_document_all_filtered_adds_explanatory_paragraph(self, mock_assistant):
-        """CR-002: when every message pair is skipped in concise mode, the document must not come
-        back blank (title only) - it must carry a single explanatory paragraph."""
+    def test_unanswered_turn_renders_prompt_without_answer_heading(self, mock_assistant):
         conversation = MagicMock(spec=Conversation)
-        conversation.id = "conv-all-filtered"
-        conversation.conversation_name = "All Filtered"
-        user_msg = GeneratedMessage(role=ChatRole.USER, message="Run a tool silently", history_index=0)
-        ai_msg = GeneratedMessage(
-            role=ChatRole.ASSISTANT,
-            message="",
-            history_index=0,
-            thoughts=[Thought(id="t1", message="ran a tool", author_name="Tool", author_type=ThoughtAuthorType.Tool)],
-        )
+        conversation.id = "conv-unanswered"
+        conversation.conversation_name = "Unanswered"
+        first = GeneratedMessage(role=ChatRole.USER, message="First", history_index=0)
+        first_answer = GeneratedMessage(role=ChatRole.ASSISTANT, message="Answer one", history_index=0)
+        second = GeneratedMessage(role=ChatRole.USER, message="Second, no answer", history_index=1)
         builder = DocumentBuilder(export_format=ExportFormat.DOCX)
 
         doc = builder.build_conversation_document(
             conversation=conversation,
             assistant=mock_assistant,
-            message_pairs=[(user_msg, ai_msg)],
+            message_pairs=[(first, first_answer), (second, None)],
             include_tool_outputs=False,
         )
 
         paragraphs = [child.content for child in doc.children if isinstance(child, Paragraph)]
-        assert paragraphs == ["No content to export in concise mode."]
+        assert paragraphs == ["First", "Answer one", "Second, no answer"]
+        headings = [child.text for child in doc.children if isinstance(child, Heading)]
+        assert headings.count("CodeMie Assistant") == 1
+
+    def test_activity_follows_include_setting_after_visibility_filter(self, mock_assistant):
+        conversation = MagicMock(spec=Conversation)
+        conversation.id = "conv-activity"
+        conversation.conversation_name = "Activity"
+        user_msg = GeneratedMessage(role=ChatRole.USER, message="Q", history_index=0)
+        ai_msg = GeneratedMessage(
+            role=ChatRole.ASSISTANT,
+            message="A",
+            history_index=0,
+            thoughts=[
+                Thought(id="t1", message="ran a tool", author_name="Tool", author_type=ThoughtAuthorType.Tool),
+                Thought(id="t2", message="", author_name="Hidden", author_type=ThoughtAuthorType.Tool),
+            ],
+        )
+        builder = DocumentBuilder(export_format=ExportFormat.DOCX)
+
+        def headings(include):
+            doc = builder.build_conversation_document(
+                conversation=conversation,
+                assistant=mock_assistant,
+                message_pairs=[(user_msg, ai_msg)],
+                include_tool_outputs=include,
+            )
+            return [child.text for child in doc.children if isinstance(child, Heading)]
+
+        assert "Tool" in headings(True)
+        assert "Hidden" not in headings(True)
+        assert "Tool" not in headings(False)
 
     def test_add_message_pair_full_mode_does_not_skip_empty_pair(self, mock_assistant):
         """Regression: an empty-message pair must NOT be skipped when include_tool_outputs=True —
@@ -545,7 +571,8 @@ class TestDocumentBuilder:
 
         headings = [child.text for child in doc.children if isinstance(child, Heading)]
         assert "User" in headings
-        assert "CodeMie Assistant" in headings
+        assert "CodeMie Assistant" not in headings
+        assert "Tool" in headings
 
 
 # ============================================================================
@@ -696,6 +723,26 @@ class TestMessageExporterFullConversation:
         message_pairs = exporter._filter_assistant_messages()
 
         assert len(message_pairs) == 0
+
+    def test_filter_assistant_messages_keeps_unanswered_and_latest_retry(self, mock_assistant):
+        conversation = MagicMock(spec=Conversation)
+        conversation.id = "conv-retry"
+        conversation.conversation_name = "Retry"
+        conversation.history = [
+            GeneratedMessage(role=ChatRole.USER, message="old q", history_index=0),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="old a", history_index=0),
+            GeneratedMessage(role=ChatRole.USER, message="new q", history_index=0),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="new a", history_index=0),
+            GeneratedMessage(role=ChatRole.USER, message="unanswered", history_index=1),
+        ]
+        exporter = MessageExporter(conversation=conversation, export_format=ExportFormat.DOCX, assistant=mock_assistant)
+
+        pairs = exporter._filter_assistant_messages()
+
+        assert [(u.message, a.message if a else None) for u, a in pairs] == [
+            ("new q", "new a"),
+            ("unanswered", None),
+        ]
 
     def test_filter_assistant_messages_no_matches(self, mock_conversation_multi_messages):
         """Test filtering when no messages match assistant."""
@@ -949,3 +996,70 @@ class TestEdgeCases:
         # When export_full_thought=True, all thoughts are included
         should_include = ExportUtils.should_include_thought(tool_thought, export_full_thought=True)
         assert should_include is True
+
+
+def test_single_response_export_matches_whole_chat_pairing_with_retry(mock_assistant):
+    """The single-response lookup and the whole-chat pairing resolve the same rows for a retried turn."""
+    conversation = Conversation(
+        conversation_id="conv-single",
+        history=[
+            GeneratedMessage(role=ChatRole.USER, message="old q", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="old a", history_index=3),
+            GeneratedMessage(role=ChatRole.USER, message="new q", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="new a", history_index=3),
+        ],
+    )
+    exporter = MessageExporter(conversation=conversation, export_format=ExportFormat.DOCX, assistant=mock_assistant)
+
+    assert exporter._filter_assistant_messages() == [conversation.find_messages(3, 1)]  # the latest variant
+
+
+def _variants() -> Conversation:
+    return Conversation(
+        conversation_id="conv-variants",
+        history=[
+            GeneratedMessage(role=ChatRole.USER, message="q0", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="variant zero", history_index=3),
+            GeneratedMessage(role=ChatRole.USER, message="q1", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="variant one", history_index=3),
+        ],
+    )
+
+
+def _exported_markdown(conversation: Conversation, message_index: int) -> str:
+    exporter = MessageExporter(
+        conversation=conversation, export_format=ExportFormat.DOCX, history_index=3, message_index=message_index
+    )
+    with patch("codemie.service.conversation.message_exporter.pypandoc.convert_text") as convert:
+        list(exporter.export_single_message())
+    return convert.call_args.kwargs["source"]
+
+
+@pytest.mark.parametrize(("message_index", "expected"), [(0, "variant zero"), (1, "variant one")])
+def test_single_response_export_returns_the_variant_the_index_names(message_index, expected):
+    assert expected in _exported_markdown(_variants(), message_index)
+
+
+@pytest.mark.parametrize("message_index", [-1, 2, 7])
+def test_single_response_export_with_an_index_out_of_range_raises_before_streaming(message_index):
+    exporter = MessageExporter(
+        conversation=_variants(), export_format=ExportFormat.DOCX, history_index=3, message_index=message_index
+    )
+
+    with pytest.raises(IndexError):  # raised on the call, so the export route answers its 422
+        exporter.export_single_message()
+
+
+def test_a_variant_without_a_user_row_of_its_own_pairs_with_the_latest_user_row():
+    conversation = Conversation(
+        conversation_id="conv-retry",
+        history=[
+            GeneratedMessage(role=ChatRole.USER, message="only q", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="first", history_index=3),
+            GeneratedMessage(role=ChatRole.ASSISTANT, message="second", history_index=3),
+        ],
+    )
+
+    user_message, ai_message = conversation.find_messages(3, 1)
+
+    assert (user_message.message, ai_message.message) == ("only q", "second")

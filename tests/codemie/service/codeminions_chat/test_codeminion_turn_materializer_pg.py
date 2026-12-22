@@ -168,11 +168,13 @@ def test_find_by_id_expands_each_input_entry_and_writes_nothing(engine, minion):
 
     history = Conversation.find_by_id(chat).history
 
-    assert [message.message for message in history] == ["hello", "Hi there", "go on", "partial"]
+    assert [message.message for message in history] == ["hello", "Hi there", "go on", ""]
     finished, live = history[1], history[3]
     cards = {thought.id: thought for thought in finished.thoughts if thought.id.startswith("apr-")}
     assert cards[f"apr-a-{chat}"].message == "Allowed"  # approved before the boundary, expired since
-    assert cards[f"apr-p-{chat}"].metadata["state"] == "closed"  # still waiting when the entry finished
+    assert (
+        "state" not in cards[f"apr-p-{chat}"].metadata
+    )  # still pending when the entry finished: its card stays waiting
     assert all("request" not in (thought.metadata or {}) for thought in finished.thoughts)
     boundary, note = CodeMinionsEventRepository(engine=engine).finished_turns(session.id)
     assert (finished.request_id, finished.money_spent_pending) == (boundary.turn_id, True)
@@ -204,7 +206,7 @@ def test_an_ordinary_entry_between_minion_entries_keeps_its_index(engine, minion
         (1, "plain"),
         (1, "reply"),
         (2, "go on"),
-        (2, "partial"),
+        (2, ""),
     ]
     assert history[3].assistant_id == "b"
 
@@ -220,7 +222,7 @@ def test_a_deleted_entry_is_not_read_back(engine, minion):
     history = Conversation.find_by_id(chat).history
 
     first, second = entry_keys_of(engine, session.id)
-    assert [(message.history_index, message.message) for message in history] == [(0, "go on"), (0, "partial")]
+    assert [(message.history_index, message.message) for message in history] == [(0, "go on"), (0, "")]
     with Session(engine) as db:
         tombstoned = {item["ref"] for item in db.get(Conversation, chat).history_tombstones}
     assert tombstoned == {input_ref(session.id, first)}

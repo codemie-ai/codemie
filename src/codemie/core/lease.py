@@ -87,7 +87,12 @@ def is_postgres(dialect_name: str) -> bool:
 
 
 def db_now(dialect_name: str) -> Any:
-    """The database clock as naive UTC: ``timezone('UTC', now())`` on PostgreSQL, ``datetime('now')`` on sqlite."""
+    """The database clock as naive UTC: ``timezone('UTC', now())`` on PostgreSQL, ``datetime('now')`` on sqlite.
+
+    Stamp convention: every timestamp the database writes and a reader compares with the database's "now" is
+    stamped with this expression, never with a bare ``func.now()`` (a timestamptz column of a naive-UTC value would
+    otherwise be read in the connection's time zone and skew every comparison by its offset).
+    """
     if is_postgres(dialect_name):
         return func.timezone("UTC", func.now(), type_=DateTime)
     return func.datetime("now", type_=DateTime)

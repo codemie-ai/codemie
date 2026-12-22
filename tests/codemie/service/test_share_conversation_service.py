@@ -169,6 +169,111 @@ class TestShareConversationService:
             assert hasattr(mock_conversation, "assistant_data")
             mock_shared_conversation.increment_access_count.assert_called_once()
 
+    def test_get_shared_conversation_returns_sign_in_payloads_unchanged(
+        self, mock_user, mock_conversation, mock_shared_conversation, mock_assistant
+    ):
+        """The shared copy is not redacted: a sign-in link and a flow id reach the recipient as they were stored."""
+        from codemie.core.models import ChatRole
+        from codemie.rest_api.models.conversation import GeneratedMessage
+
+        text = "sign in: https://idp.example/oauth2/authorize?client_id=c&redirect_uri=r flow_id=f-1 ok"
+        mock_shared_conversation.conversation_id = mock_conversation.id
+        stored = GeneratedMessage(role=ChatRole.ASSISTANT, message=text, history_index=0)
+        mock_conversation.history = [stored]
+
+        with (
+            patch(
+                "codemie.rest_api.models.share.shared_conversation.SharedConversation.get_by_fields",
+                return_value=mock_shared_conversation,
+            ),
+            patch("codemie.rest_api.models.conversation.Conversation.find_by_id", return_value=mock_conversation),
+            patch("codemie.rest_api.models.assistant.Assistant.get_by_ids", return_value=[mock_assistant]),
+            patch(
+                "codemie.service.assistant.tool_output_visibility.strip_history_for_conversation",
+                return_value=[stored],
+            ),
+            patch.object(mock_shared_conversation, "increment_access_count"),
+            patch(
+                "codemie.service.monitoring.conversation_monitoring_service.ConversationMonitoringService.send_share_conversation_metric"
+            ),
+        ):
+            ShareConversationService.get_shared_conversation(token="test_token", user=mock_user)
+
+        served = mock_conversation.model_copy.call_args.kwargs["update"]["history"]
+        assert served[0].message == text
+
+    def test_a_share_survives_a_clear_and_shows_only_what_came_after_it(
+        self, mock_user, mock_conversation, mock_shared_conversation, mock_assistant
+    ):
+        """A Clear empties the chat's history and leaves the share: the same link resolves, serves the post-reset
+        messages only, and hands out file URLs for the files those messages hold, not for the cleared ones."""
+        from codemie.core.models import ChatRole
+        from codemie.rest_api.models.conversation import GeneratedMessage
+
+        mock_shared_conversation.conversation_id = mock_conversation.id
+        after = GeneratedMessage(role=ChatRole.USER, message="after the clear", history_index=0, file_names=["tok-new"])
+        mock_conversation.history = [after]  # the cleared messages are gone from the stored history
+
+        with (
+            patch(
+                "codemie.rest_api.models.share.shared_conversation.SharedConversation.get_by_fields",
+                return_value=mock_shared_conversation,
+            ),
+            patch("codemie.rest_api.models.conversation.Conversation.find_by_id", return_value=mock_conversation),
+            patch("codemie.rest_api.models.assistant.Assistant.get_by_ids", return_value=[mock_assistant]),
+            patch(
+                "codemie.service.assistant.tool_output_visibility.strip_history_for_conversation",
+                side_effect=lambda conversation: list(conversation.history),
+            ),
+            patch.object(mock_shared_conversation, "increment_access_count"),
+            patch(
+                "codemie.service.monitoring.conversation_monitoring_service.ConversationMonitoringService.send_share_conversation_metric"
+            ),
+        ):
+            result = ShareConversationService.get_shared_conversation(token="test_token", user=mock_user)
+
+        assert result is not None and result["share_token"] == "test_token"
+        served = mock_conversation.model_copy.call_args.kwargs["update"]["history"]
+        assert [m.message for m in served] == ["after the clear"]
+        assert set(result["shared_file_urls"]) == {"tok-new"}
+
+    def test_reading_again_after_a_new_message_returns_the_later_history(
+        self, mock_user, mock_conversation, mock_shared_conversation, mock_assistant
+    ):
+        """The share holds a token, not a snapshot: a message saved after the first read is in the next one."""
+        from codemie.core.models import ChatRole
+        from codemie.rest_api.models.conversation import GeneratedMessage
+
+        mock_shared_conversation.conversation_id = mock_conversation.id
+        first = GeneratedMessage(role=ChatRole.USER, message="first", history_index=0)
+        later = GeneratedMessage(role=ChatRole.USER, message="later", history_index=1)
+        mock_conversation.history = [first]
+
+        with (
+            patch(
+                "codemie.rest_api.models.share.shared_conversation.SharedConversation.get_by_fields",
+                return_value=mock_shared_conversation,
+            ),
+            patch("codemie.rest_api.models.conversation.Conversation.find_by_id", return_value=mock_conversation),
+            patch("codemie.rest_api.models.assistant.Assistant.get_by_ids", return_value=[mock_assistant]),
+            patch(
+                "codemie.service.assistant.tool_output_visibility.strip_history_for_conversation",
+                side_effect=lambda conversation: list(conversation.history),
+            ),
+            patch.object(mock_shared_conversation, "increment_access_count"),
+            patch(
+                "codemie.service.monitoring.conversation_monitoring_service.ConversationMonitoringService.send_share_conversation_metric"
+            ),
+        ):
+            ShareConversationService.get_shared_conversation(token="test_token", user=mock_user)
+            first_read = mock_conversation.model_copy.call_args.kwargs["update"]["history"]
+            mock_conversation.history = [first, later]
+            ShareConversationService.get_shared_conversation(token="test_token", user=mock_user)
+            second_read = mock_conversation.model_copy.call_args.kwargs["update"]["history"]
+
+        assert [m.message for m in first_read] == ["first"]
+        assert [m.message for m in second_read] == ["first", "later"]
+
     def test_get_shared_conversation_token_not_found(self, mock_user):
         """Test retrieving a shared conversation with invalid token."""
         # Arrange

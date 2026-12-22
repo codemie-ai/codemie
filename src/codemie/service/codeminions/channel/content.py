@@ -77,19 +77,40 @@ class MessageContent:
         """The runtime payload of ``session.agent`` and ``session.message``."""
         return {"content": [part.wire() for part in self.parts], "options": dict(self.options)}
 
+    def with_options(self, options: dict[str, Any]) -> MessageContent:
+        """The same message with ``options`` added to its payload (a model)."""
+        return MessageContent(
+            parts=self.parts,
+            options={**self.options, **options},
+            display=self.display,
+            extra=dict(self.extra),
+        )
+
     def shown_as(self, display: str, extra: dict[str, Any] | None = None) -> MessageContent:
         """The same message, stored as ``display`` (plus the ``extra`` fields) while the agent still gets the text."""
         return MessageContent(parts=self.parts, options=self.options, display=display, extra=dict(extra or {}))
 
     def stored(self) -> dict[str, Any]:
         """The ``user.message`` event payload: ``text`` and the same ``content`` parts; the displayed text and the
-        extra fields when the message has them (never the text only the agent is told)."""
+        extra fields when the message has them (never the text only the agent is told); ``options.model`` when the
+        message carried a model (``session_model`` reads it back)."""
+        model = self.options.get("model")
+        carried = {"options": {"model": model}} if isinstance(model, str) and model else {}
         if self.display is None:
-            return {"text": self.text, "content": [part.wire() for part in self.parts], **self._stored_extra()}
-        return {"text": self.display, "content": [TextPart(self.display).wire()], **self._stored_extra()}
+            return {
+                "text": self.text,
+                "content": [part.wire() for part in self.parts],
+                **carried,
+                **self._stored_extra(),
+            }
+        return {"text": self.display, "content": [TextPart(self.display).wire()], **carried, **self._stored_extra()}
 
     def _stored_extra(self) -> dict[str, Any]:
-        return {key: value for key, value in self.extra.items() if value is not None and key not in ("text", "content")}
+        return {
+            key: value
+            for key, value in self.extra.items()
+            if value is not None and key not in ("text", "content", "options")
+        }
 
     def with_extra(self, extra: dict[str, Any]) -> MessageContent:
         """The same message with more fields kept in its stored event (never sent to the agent)."""

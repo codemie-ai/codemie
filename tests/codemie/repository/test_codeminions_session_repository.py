@@ -1413,6 +1413,47 @@ def test_begin_snapshot_at_setup_done_also_writes_the_binding_agent_row(repo, en
     assert agent.state == OutboxState.PENDING
 
 
+def test_begin_snapshot_agent_row_carries_the_reset_epoch_of_a_clear_during_setup(repo, engine):
+    created = _new(repo, engine)
+    binding_id = repo.binding(created.id).id
+    _age(engine, created.id, reset_epoch=2)
+
+    repo.begin_snapshot(
+        created.id,
+        created.version,
+        SnapshotReason.PHASE_SWITCH,
+        "tag-1",
+        SnapshotStart(to_state=SessionState.WORK, phase=SessionPhase.WORK),
+        message=_CHECKPOINT,
+        agent_binding_id=binding_id,
+        agent_task="fix the build",
+    )
+
+    agent = [row for row in _outbox(engine) if row.kind == AGENT_KIND][0]
+    assert agent.message_id == agent_message_id(binding_id, 2)
+
+
+@pytest.mark.parametrize("owed", ["reset", "start"])
+def test_begin_snapshot_writes_no_agent_row_while_a_clear_of_setup_is_owed(repo, engine, owed):
+    created = _new(repo, engine)
+    binding_id = repo.binding(created.id).id
+    _age(engine, created.id, reset_epoch=1, reset_owed=owed)
+
+    snapshot_id = repo.begin_snapshot(
+        created.id,
+        created.version,
+        SnapshotReason.PHASE_SWITCH,
+        "tag-1",
+        SnapshotStart(to_state=SessionState.WORK, phase=SessionPhase.WORK),
+        message=_CHECKPOINT,
+        agent_binding_id=binding_id,
+        agent_task="the cleared prompt",
+    )
+
+    assert snapshot_id is not None
+    assert [row.kind for row in _outbox(engine) if row.kind == AGENT_KIND] == []
+
+
 def test_begin_snapshot_refuses_an_agent_binding_without_its_task(repo, engine):
     created = _new(repo, engine)
     binding_id = repo.binding(created.id).id
@@ -1471,7 +1512,7 @@ def test_begin_snapshot_without_a_binding_leaves_the_claimed_token_empty(repo, e
 def test_transition_with_a_message_writes_the_row_or_nothing(repo, engine):
     stored = _new(repo, engine)
     binding_id = repo.binding(stored.id).id
-    message = agent_message(binding_id, "fix the build")
+    message = agent_message(binding_id, "fix the build", 0)
 
     stale = stored.version + 5
     to_work = ([SessionState.STARTING], SessionState.WORK)

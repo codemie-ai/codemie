@@ -46,7 +46,7 @@ from codemie.rest_api.models.codeminions import (
     SnapshotStep,
     utcnow,
 )
-from codemie.service.codeminions.channel import tokens
+from codemie.service.codeminions.channel import pending_reset, tokens
 from codemie.service.codeminions.channel.errors import (
     ChannelProtocolError,
     ContractNotServed,
@@ -61,6 +61,7 @@ from codemie.service.codeminions.channel.outbox import (
     STOP_KIND,
     checkpoint_retry_message_id,
     control_message_id,
+    epoch_reset_message_id,
     stop_step_message_id,
 )
 from codemie.service.encryption.encryption_factory import EncryptionFactory
@@ -515,6 +516,40 @@ async def test_same_stream_behind_opens_at_latest_seq_and_resends_after_the_chec
     assert not world.binding().hello_due
 
 
+def _await_agent_start(world: World) -> None:
+    """A confirmed reset whose agent start (m-1) the host accepted and has not answered with agent.start yet."""
+    with Session(world.engine) as db:
+        row = db.get(CodeMinionsSession, world.sid)
+        row.reset_epoch, row.reset_owed = 1, "start"
+        db.add(row)
+        db.commit()
+    world.add("m-1", state=OutboxState.ACCEPTED)
+
+
+async def test_a_new_stream_ends_the_wait_for_agent_start_and_owes_the_start_again(world):
+    world.open_position(["agent.message"])
+    _await_agent_start(world)
+    world.host.restart(keep_through=1)
+    world.sessions.mark_hello_due(world.binding_id)
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.OPENED
+
+    assert world.session().reset_owed == "start"
+    assert world.states()["m-1"] != OutboxState.ACCEPTED  # no start in flight: the next message starts the agent
+
+
+async def test_the_same_stream_keeps_the_wait_for_agent_start(world):
+    world.open_position(["agent.message", "agent.message", "agent.message"])
+    _await_agent_start(world)
+    world.host.restart(stream=world.host.stream, keep_through=2)
+    world.sessions.mark_hello_due(world.binding_id)
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.OPENED
+
+    # the host lost the start with its restart: the same row goes again under its own id, nothing is released
+    assert world.states()["m-1"] == OutboxState.PENDING and world.session().reset_owed == "start"
+
+
 async def test_unauthorized_hello_fails_the_session(world):
     world.open_position([])
     world.host.claim(tokens.new_token())  # another writer's claim; no reclaim pair to take it back
@@ -792,3 +827,133 @@ async def test_the_latest_hello_decides_the_stored_supports_files(engine, synthe
     assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
 
     assert world.binding().supports_files is False
+
+
+async def test_a_hello_answer_without_options_or_capabilities_records_a_binding(engine, synthetic_contract):
+    world = World(engine, FakeRouter(), claimed=False, state=SessionState.STARTING)
+    world.host.parts = ["text", "file"]
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.OPENED
+
+    binding = world.binding()
+    assert binding.contract_version is not None
+    assert binding.supports_files is True
+    assert not hasattr(binding, "capabilities")
+
+
+async def test_a_hello_answer_that_still_names_options_and_capabilities_is_tolerated(engine, synthetic_contract):
+    world = World(engine, FakeRouter(), claimed=False, state=SessionState.STARTING)
+    world.host.options = ["model"]  # a runtime of the older contract
+    world.host.capabilities = ["reset"]
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.OPENED
+
+    assert world.binding().contract_version is not None
+
+
+# --- the hello rule (EPMCDME-19144): the host's ``reset_epoch`` ``h`` against the session's ``t`` and ``reset_owed`` ---
+
+
+def _due_session(world: World, *, epoch: int, owed: str | None) -> None:
+    with Session(world.engine) as db:
+        session = db.get(CodeMinionsSession, world.sid)
+        session.reset_epoch, session.reset_owed = epoch, owed
+        binding = db.get(CodeMinionsBinding, world.binding_id)
+        binding.hello_due = True
+        db.add(session)
+        db.add(binding)
+        db.commit()
+
+
+@pytest.mark.parametrize(
+    ("h", "t", "owed", "expected", "rows_lost"),
+    [
+        pytest.param(2, 2, "reset", "start", True, id="h-equals-t-owed-reset-moves-to-start"),
+        pytest.param(2, 2, "start", "start", False, id="h-equals-t-owed-start-unchanged"),
+        pytest.param(2, 2, None, None, False, id="h-equals-t-owed-none-unchanged"),
+        pytest.param(1, 2, None, "reset", True, id="h-behind-owed-none-owes-the-reset"),
+        pytest.param(1, 2, "start", "reset", True, id="h-behind-owed-start-owes-the-reset"),
+        pytest.param(1, 2, "reset", "reset", False, id="h-behind-owed-reset-unchanged"),
+        pytest.param(3, 2, "reset", "reset", False, id="h-ahead-owed-reset-unchanged"),
+        pytest.param(3, 2, "start", "start", False, id="h-ahead-owed-start-unchanged"),
+        pytest.param(3, 2, None, None, False, id="h-ahead-owed-none-unchanged"),
+        pytest.param(None, 2, "reset", "reset", False, id="missing-key-skips-the-rule"),
+        pytest.param(None, 2, None, None, False, id="missing-key-owed-none-skips-the-rule"),
+    ],
+)
+async def test_the_hello_rule_moves_the_owed_state_by_the_hosts_reset_epoch(
+    engine, router, h, t, owed, expected, rows_lost
+):
+    world = World(engine, router)
+    world.open_position([])
+    _due_session(world, epoch=t, owed=owed)
+    row_id = epoch_reset_message_id(world.sid, t, 0)
+    world.add(row_id, kind="session.reset", state=OutboxState.ACCEPTED)
+    world.host.hello_reset_epoch = h
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+
+    assert world.session().reset_owed == expected
+    assert world.states()[row_id] == (OutboxState.LOST if rows_lost else OutboxState.ACCEPTED)
+
+
+async def test_hello_current_with_a_reset_owed_loses_the_pending_reset_row_of_the_epoch(engine, router):
+    """CR-013: h == t and a reset owed moves to start and the epoch's reset rows are lost at once, so a pending row
+    is never sent after the host already holds the reset."""
+    world = World(engine, router)
+    world.open_position([])
+    _due_session(world, epoch=2, owed="reset")
+    row_id = epoch_reset_message_id(world.sid, 2, 0)
+    world.add(row_id, kind="session.reset", state=OutboxState.PENDING)
+    world.host.hello_reset_epoch = 2
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+
+    assert world.session().reset_owed == "start"
+    assert world.states()[row_id] == OutboxState.LOST
+
+
+async def test_a_hello_without_a_reset_epoch_logs_a_warning_and_skips_the_rule(engine, router, codemie_logs):
+    world = World(engine, router)
+    world.open_position([])
+    _due_session(world, epoch=1, owed="reset")
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+
+    assert world.session().reset_owed == "reset"
+    assert "without a reset_epoch" in codemie_logs.text()
+
+
+async def test_a_hello_behind_loses_the_reset_rows_and_an_old_done_is_ignored(engine, router):
+    world = World(engine, router)
+    world.open_position([])
+    _due_session(world, epoch=2, owed=None)
+    first = epoch_reset_message_id(world.sid, 2, 0)
+    world.add(first, kind="session.reset", state=OutboxState.ACCEPTED)
+    world.host.hello_reset_epoch = 1
+
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+    assert world.session().reset_owed == "reset" and world.states()[first] == OutboxState.LOST
+
+    # a replayed done of the lost row changes nothing
+    assert not pending_reset.on_reset_done(engine, world.sid, {"reset_id": first, "reset_epoch": 2})
+    assert world.session().reset_owed == "reset"
+
+
+async def test_after_a_hello_behind_a_waiting_input_gets_reset_row_n_plus_1_on_the_wire(engine, router):
+    """AC7: the hello rule loses the epoch's reset rows; the next pass writes row n + 1 and sends it."""
+    world = World(engine, router)
+    world.open_position([])
+    _due_session(world, epoch=2, owed=None)
+    first = epoch_reset_message_id(world.sid, 2, 0)
+    second = epoch_reset_message_id(world.sid, 2, 1)
+    world.add(first, kind="session.reset", state=OutboxState.ACCEPTED)
+    world.host.hello_reset_epoch = 1
+    assert await world.runner.run_hello(world.sid) == HelloOutcome.CLAIMED
+    assert world.session().reset_owed == "reset" and world.states()[first] == OutboxState.LOST
+
+    world.add("m-1")
+    await world.channel.deliver(world.sid)
+
+    assert [m["message_id"] for m in world.host.received if m["kind"] == "session.reset"] == [second]
+    assert world.states()[second] == OutboxState.ACCEPTED and world.states()["m-1"] == OutboxState.PENDING

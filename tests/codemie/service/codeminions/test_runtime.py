@@ -97,7 +97,6 @@ def _config(monkeypatch, endpoint: str, pki: TestPki | None = None, **overrides)
         "CODEMINIONS_SUBSTRATE_CA_PATH": pki.ca_path if pki else "",
         "CODEMINIONS_SUBSTRATE_BUNDLE_PATH": pki.bundle_path if pki else "",
         "CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME": TEST_SERVER_NAME,
-        "CODEMINIONS_SUBSTRATE_VERSION": "v1.0.0",
         "CODEMINIONS_SUBSTRATE_READ_DEADLINE_S": 5,
         "CODEMINIONS_SUBSTRATE_MUTATION_DEADLINE_S": 30,
         "CODEMINIONS_SUBSTRATE_PROBE_DEADLINE_S": 3,

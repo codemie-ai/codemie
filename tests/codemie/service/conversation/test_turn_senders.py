@@ -152,3 +152,20 @@ def test_a_text_only_message_is_not_refused_for_files():
     from codemie.service.conversation import turn_senders as ts
 
     ts.refuse_unsupported(_message(_sent(text="hi")), {ts.PART_TEXT})
+
+
+def test_reset_and_effective_model_are_optional_sender_methods_not_registries():
+    """AR-14: a sender that has them answers the Clear and the effective model; ``continue_after`` is read the same
+    way. No registry of either is left."""
+    for name in ("_RESETTERS", "_EFFECTIVE_MODELS", "register_reset", "register_effective_model", "resetters_for"):
+        assert not hasattr(turn_senders, name)
+
+
+def test_a_sender_is_found_by_its_assistant_type_or_value_with_the_default_for_any_other(monkeypatch):
+    plain, default = object(), object()
+    monkeypatch.setattr(turn_senders, "_SENDERS", {"CodeMinion": plain})
+    monkeypatch.setattr(turn_senders, "_DEFAULT", [default])
+
+    assert turn_senders.sender_of_type("CodeMinion") is plain
+    assert turn_senders.sender_of_type(SimpleNamespace(value="CodeMinion")) is plain
+    assert turn_senders.sender_of_type("Standard") is default

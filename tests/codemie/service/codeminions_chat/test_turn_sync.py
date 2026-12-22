@@ -46,7 +46,7 @@ from codemie.service.codeminions_chat.workspace_delivery import SandboxEvent, Se
 from codemie.service.codeminions_chat import workspace_sync
 from codemie.service.codeminions_chat.workspace_sync import TurnSync
 from tests.codemie.repository.test_agent_workspace_repository import _create_schema, _patch_engine
-from tests.codemie.service.codeminions_chat.test_turn_sender import FakeUserSessions, _message, _view
+from tests.codemie.service.codeminions_chat.test_turn_sender import FakeUserSessions, _message, _pick, _view
 
 ROOT = fc.WORKSPACE_ROOT
 CONVERSATION = "conv-turn"
@@ -100,6 +100,7 @@ class FakeOps:
         self.sent: list[str] = []
         self.snapshot_parts: list[dict] = []
         self.snapshot_outcome = SendOutcome.SENT
+        self.snapshot_request_id: str | None = None
 
     def emit(self, kind: str, payload: dict) -> None:
         self.events.append(SandboxEvent(len(self.events) + 1, kind, payload))
@@ -113,8 +114,9 @@ class FakeOps:
     async def send(self, kind: str, payload: dict) -> SendOutcome:
         self.sent.append(kind)
         if kind == fc.SNAPSHOT and self.snapshot_outcome is SendOutcome.SENT:
+            self.snapshot_request_id = f"req-{len(self.sent)}"
             for part in self.snapshot_parts:
-                self.emit(fc.EVENT_SNAPSHOT, part)
+                self.emit(fc.EVENT_SNAPSHOT, {**part, "request_id": self.snapshot_request_id})
         return self.snapshot_outcome
 
 
@@ -218,7 +220,7 @@ async def test_a_snapshot_split_over_drains_settles_only_once_it_is_complete(rep
 
     await turn.drain()
     assert repository.get_file(workspace_id, "gone.txt").sync_state == "synced"  # part 1 not yet here
-    ops.emit(fc.EVENT_SNAPSHOT, _part([], 1, 2))
+    ops.emit(fc.EVENT_SNAPSHOT, {**_part([], 1, 2), "request_id": ops.snapshot_request_id})
     await turn.drain()
 
     assert repository.get_file(workspace_id, "gone.txt").sync_state == "pending_put"
@@ -279,7 +281,7 @@ async def test_a_turn_that_was_not_resumed_settles_nothing_before_its_message(re
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_session_turn_asks_the_snapshot_like_a_suspended_one(repository):
+async def test_a_stopped_session_turn_asks_the_snapshot_like_a_suspended_one(repository, monkeypatch):
     captured: dict[str, bool] = {}
 
     async def bind(self, ops, *, resumed, cursor=None, user=None):
@@ -287,7 +289,7 @@ async def test_a_stopped_session_turn_asks_the_snapshot_like_a_suspended_one(rep
 
     turn = TurnSync(CONVERSATION, USER, repository=repository, blobs=Blobs())
     with patch.object(TurnSync, "bind", bind):
-        await MinionTurnSender._deliver(FakeUserSessions([_view(state="stopped")]), _message(), turn=turn)
+        await MinionTurnSender._deliver(FakeUserSessions([_view(state="stopped")]), _message(), None, turn, _pick())
 
     assert captured == {"resumed": True}
 
@@ -443,7 +445,7 @@ async def test_a_resumed_session_binds_the_turn_as_resumed_before_delivery(monke
     turn = FakeTurn()
     sender = MinionTurnSender(user_sessions=lambda message: service, shutdown=asyncio.Event)
 
-    await sender._deliver(service, _message(), None, turn)
+    await sender._deliver(service, _message(), None, turn, _pick())
 
     assert turn.binds == [(True, None)]
 
@@ -455,7 +457,7 @@ async def test_a_new_session_binds_the_turn_from_ordinal_zero(monkeypatch):
     # the engine is mocked in this module; the minion-notes read is not what this test checks
     monkeypatch.setattr(AgentWorkspaceRepository, "take_minion_notes", lambda self, workspace_id: [])
 
-    await MinionTurnSender._deliver(service, _message(), None, turn)
+    await MinionTurnSender._deliver(service, _message(), None, turn, _pick())
 
     assert turn.binds == [(False, 0)]
 

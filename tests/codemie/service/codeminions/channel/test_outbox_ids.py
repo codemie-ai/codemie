@@ -15,6 +15,7 @@
 """Every message id the backend builds fits the runtime's 128-byte limit and is a UUID (one case per builder)."""
 
 from __future__ import annotations
+from codemie.service.codeminions.channel.delivery import DeliveryResult
 
 import asyncio
 from uuid import UUID, uuid4
@@ -36,7 +37,7 @@ def _admin_message_id() -> str:
             captured.append(message_id)
 
     async def _deliver(session_id):
-        return None
+        return DeliveryResult()
 
     channel = OutboxHostChannel(_Client(), lambda *_: None)  # type: ignore[arg-type]
     channel._version_of = lambda sid: 1  # type: ignore[method-assign]

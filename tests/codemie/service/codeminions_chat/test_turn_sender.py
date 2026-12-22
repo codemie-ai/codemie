@@ -36,6 +36,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.codeminions.channel.content import FilePart, MessageContent, TextPart
 from codemie.rest_api.models.codeminions import CodeMinionsSession, SessionState
 from codemie.service.codeminions.sessions.events import append_llm_refused
+from codemie.service.codeminions.sessions.refusals import StaleAfterReset
 from codemie.service.codeminions.sessions.user_kinds import AgentContext
 from codemie.configs import config
 from codemie.service.codeminions.sessions.refusals import (
@@ -51,7 +52,7 @@ from codemie.service.codeminions.sessions.service import MAX_START_BYTES
 from codemie.service.codeminions_chat import turn_claim, turn_sender as sender_module
 from codemie.service.codeminions_chat.feed_minion_decisions import MINION_DECISIONS
 from codemie.service.codeminions_chat.feed_minion_source import minion_state
-from codemie.service.codeminions_chat.turn_sender import MinionTurnSender
+from codemie.service.codeminions_chat.turn_sender import MinionTurnSender, _Pick
 from codemie.service.codeminions_chat.workspace_sync import TurnSync
 from codemie.service.conversation import feed_service as feed_service_module
 from codemie.service.conversation.feed_service import KEEP_ALIVE_LINE
@@ -117,6 +118,7 @@ def _view(**changes) -> UserSessionView:
         "pending_approvals": 0,
         "open_question_id": None,
         "last_seq": 12,
+        "model": "start-model",  # the model the session was started with
     }
     return UserSessionView(**{**fields, **changes})
 
@@ -134,6 +136,11 @@ class FakeUserSessions:
         self.accepting = True
         self.order: list[str] = []
         self.released: list[tuple[str, str | None]] = []
+        self.start_models: list[str | None] = []
+        self.epoch = 3  # the Clear epoch the session is at
+        self.epochs: list[int | None] = []  # the epoch each delivery carried
+        self.stale: set[str] = set()  # the questions asked before a Clear
+        self.fall_back = False  # an answer after sleep whose host does not ask the question again: a message goes
 
     async def wait_accepting(self, session_id, timeout_s=30.0):
         self.order.append("wait")
@@ -160,20 +167,36 @@ class FakeUserSessions:
         live = [view for view in self.found if view.state not in ("stopped", "failed")]
         return live[0].id if live else None
 
-    async def start(self, user, assistant_id, content, conversation_id, hold=False):
+    async def start(self, user, assistant_id, content, conversation_id, hold=False, model=None):
         self.holds.append(hold)
+        self.start_models.append(model)
         return self._go("start", assistant_id, content, conversation_id)
 
-    async def message(self, user, session_id, content):
+    async def refuse_stale(self, session_id, question_id):
+        self.reads.append(f"refuse_stale:{question_id}")
+        if question_id in self.stale:
+            raise StaleAfterReset("asked before the Clear")
+
+    async def input_epoch(self, session_id):
+        self.reads.append("input_epoch")
+        return self.epoch
+
+    async def message(self, user, session_id, content, epoch=None):
+        self.epochs.append(epoch)
         return self._go("message", session_id, content)
 
-    async def answer_after_sleep(self, user, session_id, question_id, answer, fallback):
+    async def answer_after_sleep(self, user, session_id, question_id, answer, fallback, epoch=None):
+        self.epochs.append(epoch)
+        if self.fall_back and callable(fallback):  # the host did not ask the question again: a message goes
+            fallback = await fallback()
         return self._go("answer_after_sleep", session_id, question_id, answer, fallback)
 
-    async def answer(self, user, session_id, question_id, answer):
+    async def answer(self, user, session_id, question_id, answer, epoch=None):
+        self.epochs.append(epoch)
         return self._go("answer", session_id, question_id, answer)
 
-    async def continue_(self, user, session_id, content=None):
+    async def continue_(self, user, session_id, content=None, epoch=None):
+        self.epochs.append(epoch)
         return self._go("continue", session_id, content)
 
     async def stop(self, user, session_id, *, after_step=False):
@@ -182,6 +205,7 @@ class FakeUserSessions:
 
 
 CONTENT = MessageContent.of_text("fix the test")
+CONTENT_WITH_MODEL = CONTENT.with_options({"model": "assistant-default"})  # every message carries the model
 _RUNNING = SourceState(reply="running", can_stop=True, input="message", status="work")
 
 
@@ -233,6 +257,10 @@ def enabled(monkeypatch):
     monkeypatch.setattr(live_hub, "_hub", live_hub.WakeHub())  # the feed serves only with a reliable hub (no listener)
 
 
+def _pick() -> _Pick:
+    return _Pick(model="m-1", explicit=False, stored=None)
+
+
 class FakeClaim:
     """The bridge's turn claim: records each claimed conversation in ``log``; ``error`` makes it raise instead."""
 
@@ -250,6 +278,43 @@ class FakeClaim:
 def no_files_to_send(monkeypatch) -> None:
     """No database here: a new session's first message has no files unless a test says so."""
     monkeypatch.setattr(sender_module, "_has_files_to_send", lambda message: False)
+
+
+class FakeModels:
+    """The chat's stored pick and the model resolver, without a database or a catalog: ``allowed`` are the models the
+    resolver keeps as they are (it returns each one's canonical id, ``canonical``), ``default`` the assistant's."""
+
+    def __init__(self) -> None:
+        self.stored: str | None = None
+        self.written: list[str] = []
+        self.allowed = {"gpt-4o", "claude-4", "stored-pick"}
+        self.canonical = {"gpt-4o-alias": "gpt-4o"}
+        self.default = "assistant-default"
+
+
+@pytest.fixture(autouse=True)
+def models(monkeypatch) -> FakeModels:
+    """No database and no catalog here: the stored pick, its write and the resolver are ``FakeModels``."""
+    from codemie.service.assistant_service import AssistantService  # noqa: PLC0415
+
+    fake = FakeModels()
+    monkeypatch.setattr(Conversation, "read_llm_model", classmethod(lambda cls, id_: fake.stored))
+    monkeypatch.setattr(
+        Conversation, "write_llm_model", classmethod(lambda cls, id_, model: fake.written.append(model))
+    )
+    monkeypatch.setattr(
+        AssistantService,
+        "resolve_requested_model",
+        classmethod(
+            lambda cls, assistant, name, user=None: fake.canonical.get(name, name)
+            if fake.canonical.get(name, name) in fake.allowed
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        AssistantService, "resolve_default_model", classmethod(lambda cls, assistant, user=None: fake.default)
+    )
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -279,9 +344,9 @@ async def _read(lines) -> list[str]:
     ("found", "call", "after"),
     [
         ([], ("start", "a-minion", CONTENT, "c-1"), 0),
-        ([_view()], ("message", "s-1", CONTENT), 12),
+        ([_view()], ("message", "s-1", CONTENT_WITH_MODEL), 12),
         ([_view(open_question_id="q-1")], ("answer", "s-1", "q-1", "fix the test"), 12),
-        ([_view(state="stopped", status="stopped")], ("continue", "s-1", CONTENT), 12),
+        ([_view(state="stopped", status="stopped")], ("continue", "s-1", CONTENT_WITH_MODEL), 12),
     ],
 )
 async def test_the_session_decides_the_delivery_and_the_start_position(found, call, after, monkeypatch):
@@ -293,6 +358,62 @@ async def test_the_session_decides_the_delivery_and_the_start_position(found, ca
     assert await sender.send(_message()) == "stream"
     assert service.calls == [call]
     assert positions == [after]
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        [_view()],
+        [_view(open_question_id="q-1")],
+        [_view(asleep_question_id="q-1", state="suspended")],
+        [_view(state="stopped", status="stopped")],
+    ],
+)
+async def test_every_delivery_of_an_existing_session_carries_the_epoch_read_before_the_files(found, monkeypatch):
+    service = FakeUserSessions(found)
+    sender = _sender(service)
+    monkeypatch.setattr(sender, "frames", lambda message, start: "stream")
+
+    async def delivery(user_sessions, user, session_id, conversation_id, text, **_):
+        assert service.reads == ["list", "input_epoch"]  # captured before the files are put
+        return MessageContent.of_text(text)
+
+    monkeypatch.setattr(sender_module, "deliver_before_message", delivery)
+
+    await sender.send(_message())
+
+    assert service.epochs == [3]
+
+
+async def test_a_clear_that_committed_at_capture_refuses_the_input_and_delivers_nothing(monkeypatch):
+    service = FakeUserSessions([_view()])
+    sender = _sender(service)
+
+    async def running(session_id):
+        raise StaleAfterReset("cleared")
+
+    service.input_epoch = running
+
+    with pytest.raises(ExtendedHTTPException) as raised:
+        await sender.send(_message())
+
+    assert (raised.value.code, raised.value.details) == (409, {"reason": "stale_after_reset"})
+    assert service.calls == []
+
+
+async def test_a_form_answer_is_409_stale_after_reset_when_a_clear_committed():
+    service = FakeUserSessions([_view(open_question_id="q-1")])
+
+    async def running(session_id):
+        raise StaleAfterReset("cleared")
+
+    service.input_epoch = running
+
+    with pytest.raises(ExtendedHTTPException) as raised:
+        await _sender(service).send(_form_answer("q-1"))
+
+    assert (raised.value.code, raised.value.details) == (409, {"reason": "stale_after_reset"})
+    assert service.calls == []
 
 
 async def test_the_message_goes_with_the_content_the_workspace_delivery_returns(monkeypatch):
@@ -310,7 +431,7 @@ async def test_the_message_goes_with_the_content_the_workspace_delivery_returns(
     monkeypatch.setattr(sender, "frames", lambda message, start: "stream")
 
     assert await sender.send(_message()) == "stream"
-    assert service.calls == [("message", "s-1", delivered)]
+    assert service.calls == [("message", "s-1", delivered.with_options({"model": "assistant-default"}))]
 
 
 class _SleptEvents:
@@ -384,6 +505,7 @@ def test_the_chat_state_of_the_slept_question_is_waiting_for_an_answer():
 
 async def test_a_text_reply_to_the_slept_question_wakes_the_session_and_answers_it():
     service = FakeUserSessions([_slept_view("agent.question")])
+    service.fall_back = True
 
     await _sender(service).send(_message("go with a"))
 
@@ -394,6 +516,7 @@ async def test_a_text_reply_to_the_slept_question_wakes_the_session_and_answers_
 
 async def test_a_reply_to_the_slept_question_delivers_the_pending_files_first(monkeypatch):
     service = FakeUserSessions([_slept_view("agent.question")])
+    service.fall_back = True
     delivered = MessageContent(parts=(TextPart("go with a"), TextPart("Workspace files:\n- b.txt was delivered")))
     order = []
 
@@ -422,6 +545,7 @@ async def test_a_second_reply_while_the_first_wakes_the_session_is_a_422_and_sen
 
 async def test_a_form_answer_of_a_waking_session_whose_question_is_still_asked_is_answered_after_the_wake():
     service = FakeUserSessions([_slept_view("agent.question", "resuming")])
+    service.fall_back = True
 
     await _sender(service).send(_form_answer("q-1"))
 
@@ -465,7 +589,7 @@ async def test_an_answer_to_a_question_that_closed_before_the_send_is_sent_as_a_
     monkeypatch.setattr(sender, "frames", lambda message, start: positions.append(start) or "stream")
 
     assert await sender.send(_message()) == "stream"
-    assert service.calls == [("answer", "s-1", "q-1", "fix the test"), ("message", "s-1", CONTENT)]
+    assert service.calls == [("answer", "s-1", "q-1", "fix the test"), ("message", "s-1", CONTENT_WITH_MODEL)]
     assert positions == [12]
 
 
@@ -516,6 +640,19 @@ async def test_a_form_for_a_surface_that_is_not_the_open_question_is_a_422_and_s
 
     assert raised.value.code == 422
     assert raised.value.details == {"reason": "question_not_open"}
+    assert service.calls == []
+
+
+@pytest.mark.parametrize("surface", ["q-old", "agent:q-old"])
+@pytest.mark.parametrize("view", [_view(open_question_id=None), _view(state="suspended", open_question_id=None)])
+async def test_a_form_of_a_question_asked_before_a_clear_is_409_stale_and_sends_nothing(view, surface):
+    service = FakeUserSessions([view])
+    service.stale = {"q-old"}
+
+    with pytest.raises(ExtendedHTTPException) as raised:
+        await _sender(service).send(_form_answer(surface))
+
+    assert (raised.value.code, raised.value.details) == (409, {"reason": "stale_after_reset"})
     assert service.calls == []
 
 
@@ -612,8 +749,7 @@ async def test_blank_or_oversized_text_is_refused_before_delivery(text, code):
     ("parts", "refused"),
     [
         ({"file_names": ["report.pdf"]}, ["attachments"]),
-        ({"llm_model": "gpt-4o"}, ["model"]),
-        ({"file_names": ["report.pdf"], "llm_model": "gpt-4o"}, ["attachments", "model"]),
+        ({"file_names": ["report.pdf"], "llm_model": "gpt-4o"}, ["attachments"]),
     ],
 )
 async def test_a_part_other_than_text_is_refused_not_dropped(parts, refused, monkeypatch):
@@ -680,7 +816,7 @@ async def test_the_chat_ui_default_body_is_not_refused(monkeypatch):
     monkeypatch.setattr(sender, "frames", lambda message, start: "stream")
 
     assert await sender.send(message) == "stream"
-    assert service.calls == [("message", "s-1", CONTENT)]
+    assert service.calls == [("message", "s-1", CONTENT_WITH_MODEL)]
 
 
 async def test_a_message_to_another_codeminion_than_the_chats_is_refused():
@@ -712,7 +848,7 @@ async def test_a_message_after_a_stored_llm_refusal_is_delivered(engine, events,
     messages = stored._messages(sessions, events, stored.IngestingChannel(engine, events))
 
     class _Real(FakeUserSessions):
-        async def message(self, user, session_id, content):
+        async def message(self, user, session_id, content, epoch=None):
             await messages.send_message(session_id, content, record=True)
             return _view()
 
@@ -1208,7 +1344,8 @@ async def test_a_new_sandbox_gets_its_pending_files_after_the_start_and_their_no
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
     turn = sender_module.TurnSync("c-1", USER.id)
 
-    assert await MinionTurnSender._deliver(service, _message(), None, turn) == 0
+    after, _ = await MinionTurnSender._deliver(service, _message(), None, turn, _pick())
+    assert after == 0
 
     assert service.calls == [("start", "a-minion", CONTENT, "c-1")]
     assert turn.take_notices() == ["b.txt was refused by the sandbox; it stays pending"]
@@ -1269,12 +1406,20 @@ async def test_attachments_are_registered_as_workspace_files_before_the_delivery
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
     service = FakeUserSessions([_view()])
 
-    await MinionTurnSender._deliver(service, _message(file_names=["report.pdf"]))
+    await MinionTurnSender._deliver(
+        service, _message(file_names=["report.pdf"]), None, TurnSync("c-1", USER.id), _pick()
+    )
 
     assert order == ["register", "deliver"]
     # the stored message keeps the attachment names, so the chat shows them again when it is reopened (AC4)
     assert service.calls == [
-        ("message", "s-1", MessageContent.of_text("fix the test").with_extra({"file_names": ["report.pdf"]}))
+        (
+            "message",
+            "s-1",
+            MessageContent.of_text("fix the test")
+            .with_extra({"file_names": ["report.pdf"]})
+            .with_options({"model": "m-1"}),
+        )
     ]
 
 
@@ -1293,7 +1438,7 @@ async def test_a_resumed_session_settles_its_snapshot_before_the_first_delivery(
     service = FakeUserSessions([_view(state=SessionState.SUSPENDED)])
     turn = TurnSync("c-1", USER.id)
 
-    await MinionTurnSender._deliver(service, _message(), turn=turn)
+    await MinionTurnSender._deliver(service, _message(), None, turn, _pick())
 
     assert order == ["settle", "deliver"]
 
@@ -1311,10 +1456,10 @@ async def test_the_first_message_after_a_stopped_session_is_delivered_before_it_
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
     service = FakeUserSessions([_view(state=SessionState.STOPPED)])
 
-    await MinionTurnSender._deliver(service, _message())
+    await MinionTurnSender._deliver(service, _message(), None, TurnSync("c-1", USER.id), _pick())
 
     assert order == ["deliver"]
-    assert service.calls == [("continue", "s-1", delivered)]
+    assert service.calls == [("continue", "s-1", delivered.with_options({"model": "m-1"}))]
 
 
 async def test_a_new_session_whose_first_message_has_files_is_started_to_take_files_first(monkeypatch):
@@ -1326,7 +1471,7 @@ async def test_a_new_session_whose_first_message_has_files_is_started_to_take_fi
 
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
 
-    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"), _pick())
 
     assert service.holds == [True]
 
@@ -1334,7 +1479,7 @@ async def test_a_new_session_whose_first_message_has_files_is_started_to_take_fi
 async def test_a_new_session_with_no_files_is_started_without_the_hold():
     service = FakeUserSessions([])
 
-    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+    await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"), _pick())
 
     assert service.holds == [False]
 
@@ -1357,7 +1502,7 @@ async def test_a_files_first_start_puts_the_files_after_the_sandbox_is_ready_and
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
     turn = sender_module.TurnSync("c-1", "u-1")
 
-    await MinionTurnSender._deliver(service, _message(), None, turn)
+    await MinionTurnSender._deliver(service, _message(), None, turn, _pick())
 
     assert service.order == ["wait", "deliver", "release"]  # the files go in while the task is held
     [(session_id, task)] = service.released
@@ -1376,7 +1521,7 @@ async def test_a_sandbox_not_ready_in_time_releases_the_task_and_keeps_the_files
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
     turn = sender_module.TurnSync("c-1", "u-1")
 
-    await MinionTurnSender._deliver(service, _message(), None, turn)
+    await MinionTurnSender._deliver(service, _message(), None, turn, _pick())
 
     assert service.order == ["wait", "release"]
     assert service.released == [("s-1", None)]
@@ -1393,6 +1538,6 @@ async def test_a_failing_delivery_still_releases_the_task(monkeypatch):
     monkeypatch.setattr(sender_module, "deliver_before_message", fake_delivery)
 
     with pytest.raises(RuntimeError):
-        await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"))
+        await MinionTurnSender._deliver(service, _message(), None, sender_module.TurnSync("c-1", "u-1"), _pick())
 
     assert service.released == [("s-1", None)]

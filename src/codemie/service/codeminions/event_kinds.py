@@ -32,6 +32,7 @@ SETUP_PHASE = "setup.phase"
 SESSION_PHASE = "session.phase"
 SESSION_STOPPED = "session.stopped"
 MESSAGE_REFUSED = "message.refused"
+RESET_DONE = "session.reset.done"  # the host forgot its agent session (the answer to ``session.reset``)
 PROCESS_STARTED = "process.started"
 PROCESS_ENDED = "process.ended"
 

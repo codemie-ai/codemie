@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import html
+import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -76,8 +77,10 @@ from codemie.rest_api.security.user import User
 from codemie.service.agent_workspace_service import AgentWorkspaceService
 from codemie.service.assistant.assistant_repository import AssistantRepository, AssistantScope
 from codemie.service.chat_naming_service import ChatNamingService
-from codemie.service.conversation.history_materializer import materialize
+from codemie.service.conversation import clear_participants
+from codemie.service.conversation.history_materializer import current_bounds, materialize
 from codemie.service.conversation.history_write_guard import update_unless_fenced
+from codemie.service.feed_wake import conversation_key, mark
 from codemie.service.llm_service.llm_service import LLMService, llm_service
 from codemie.service.monitoring.conversation_monitoring_service import ConversationMonitoringService
 from codemie.service.monitoring.headroom_monitoring_service import HeadroomMonitoringService
@@ -402,6 +405,131 @@ def _summed_usage_so_far(answers: Sequence[UsageSoFar | None]) -> UsageSoFar | N
         sum((answer.figure for answer in rows), Decimal(0)),
         _summed_ledger_usage([answer.usage for answer in rows]),
     )
+
+
+_UNBOUNDED_META_SQL = """
+    SELECT
+        id, conversation_id, conversation_name, llm_model, folder, pinned,
+        user_id, user_name, assistant_ids, assistant_data, initial_assistant_id,
+        final_user_mark, final_operator_mark, project, mcp_server_single_usage,
+        is_workflow_conversation, conversation_details, assistant_details,
+        user_abilities, date, update_date, finished_at, attributes,
+        jsonb_array_length(COALESCE(history, '[]'::jsonb)) AS total_count,
+        (SELECT MIN((elem->>'date')::timestamptz)
+         FROM jsonb_array_elements(COALESCE(history, '[]'::jsonb)) AS elem
+         WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_first_msg_at,
+        (SELECT MAX((elem->>'date')::timestamptz)
+         FROM jsonb_array_elements(COALESCE(history, '[]'::jsonb)) AS elem
+         WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_last_msg_at
+    FROM conversations
+    WHERE conversation_id = :cid
+"""
+
+_BOUNDED_META_SQL = """
+    SELECT
+        c.id, c.conversation_id, c.conversation_name, c.llm_model, c.folder, c.pinned,
+        c.user_id, c.user_name, c.assistant_ids, c.assistant_data, c.initial_assistant_id,
+        c.final_user_mark, c.final_operator_mark, c.project, c.mcp_server_single_usage,
+        c.is_workflow_conversation, c.conversation_details, c.assistant_details,
+        c.user_abilities, c.date, c.update_date, c.finished_at, c.attributes,
+        jsonb_array_length(s.history) AS total_count,
+        (SELECT MIN((elem->>'date')::timestamptz)
+         FROM jsonb_array_elements(s.history) AS elem
+         WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_first_msg_at,
+        (SELECT MAX((elem->>'date')::timestamptz)
+         FROM jsonb_array_elements(s.history) AS elem
+         WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_last_msg_at
+    FROM conversations c
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(jsonb_agg(h.elem ORDER BY h.ord), '[]'::jsonb) AS history
+        FROM jsonb_array_elements(COALESCE(c.history, '[]'::jsonb)) WITH ORDINALITY AS h(elem, ord)
+        WHERE NOT (
+            CASE
+                WHEN (CAST(:bounds_json AS jsonb) ->> (h.elem->'history_ref'->>'kind')) IS NOT NULL
+                     AND COALESCE(h.elem->'history_ref'->>'ref', '') ~ ':[0-9]+$'
+                THEN substring(h.elem->'history_ref'->>'ref' from ':([0-9]+)$')::numeric
+                     > (CAST(:bounds_json AS jsonb) ->> (h.elem->'history_ref'->>'kind'))::numeric
+                ELSE false
+            END
+        )
+    ) AS s
+    WHERE c.conversation_id = :cid
+"""
+
+_UNBOUNDED_SLICE_SQL: dict[SortOrder | None, str] = {
+    SortOrder.DESC: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+        ORDER BY (elem->>'date')::timestamptz DESC NULLS LAST, ord ASC
+        OFFSET :off LIMIT :lim
+    """,
+    SortOrder.ASC: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+        ORDER BY (elem->>'date')::timestamptz ASC NULLS LAST, ord ASC
+        OFFSET :off LIMIT :lim
+    """,
+    None: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+        ORDER BY ord
+        OFFSET :off LIMIT :lim
+    """,
+}
+
+_BOUNDED_SLICE_SQL: dict[SortOrder | None, str] = {
+    SortOrder.DESC: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+          AND NOT (
+              CASE
+                  WHEN (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind')) IS NOT NULL
+                       AND COALESCE(t.elem->'history_ref'->>'ref', '') ~ ':[0-9]+$'
+                  THEN substring(t.elem->'history_ref'->>'ref' from ':([0-9]+)$')::numeric
+                       > (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind'))::numeric
+                  ELSE false
+              END
+          )
+        ORDER BY (elem->>'date')::timestamptz DESC NULLS LAST, ord ASC
+        OFFSET :off LIMIT :lim
+    """,
+    SortOrder.ASC: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+          AND NOT (
+              CASE
+                  WHEN (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind')) IS NOT NULL
+                       AND COALESCE(t.elem->'history_ref'->>'ref', '') ~ ':[0-9]+$'
+                  THEN substring(t.elem->'history_ref'->>'ref' from ':([0-9]+)$')::numeric
+                       > (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind'))::numeric
+                  ELSE false
+              END
+          )
+        ORDER BY (elem->>'date')::timestamptz ASC NULLS LAST, ord ASC
+        OFFSET :off LIMIT :lim
+    """,
+    None: """
+        SELECT elem FROM conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
+        WHERE c.conversation_id = :cid
+          AND NOT (
+              CASE
+                  WHEN (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind')) IS NOT NULL
+                       AND COALESCE(t.elem->'history_ref'->>'ref', '') ~ ':[0-9]+$'
+                  THEN substring(t.elem->'history_ref'->>'ref' from ':([0-9]+)$')::numeric
+                       > (CAST(:bounds_json AS jsonb) ->> (t.elem->'history_ref'->>'kind'))::numeric
+                  ELSE false
+              END
+          )
+        ORDER BY ord
+        OFFSET :off LIMIT :lim
+    """,
+}
 
 
 class ConversationService:
@@ -1882,23 +2010,47 @@ class ConversationService:
         return conversation
 
     @classmethod
-    def clear_conversation_history(cls, conversation: Conversation):
-        from codemie.core.workflow_models.workflow_execution import WorkflowExecution  # noqa: PLC0415 — deferred to break circular import
+    def clear_conversation(cls, conversation_id: str) -> Conversation:
+        """Clear a chat in ONE transaction: the clear participants of its kind, then the history itself.
 
+        Lock order: what the participants lock (a session row, then executions), then the conversation row. The
+        references of the removed reference entries become tombstones before the history is emptied. 404 when there is
+        no such chat, 409 when it is finished.
+        """
+        with Session(Conversation.get_engine()) as db:
+            conversation = db.exec(select(Conversation).where(Conversation.id == conversation_id)).first()
+            if conversation is None:
+                _raise_conversation_not_found(conversation_id)
+            for participant in clear_participants.participants_for(conversation):
+                participant.clear_in(db, conversation)
+            conversation = db.exec(
+                select(Conversation)
+                .where(Conversation.id == conversation_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).one()
+            _guard_finished(conversation)
+            refs = [m.history_ref.model_dump() for m in conversation.history if m.history_ref is not None]
+            if refs:
+                Conversation.add_history_tombstones_in(db, conversation_id, refs)
+            conversation.history = []
+            conversation.legacy_ide_model_selection_pending = False
+            conversation.update_conversation_assistants()
+            conversation.update_date = datetime.now()
+            db.add(conversation)
+            mark(db, conversation_key(conversation_id))
+            db.commit()
+            db.refresh(conversation)
+            return conversation
+
+    @classmethod
+    def clear_conversation_history(cls, conversation: Conversation):
+        """``clear_conversation`` for a loaded chat; the loaded object shows the cleared state and is returned."""
         _guard_finished(conversation)
-        _tombstone(conversation, conversation.history)
+        cls.clear_conversation(conversation.id)
         conversation.history = []
         conversation.legacy_ide_model_selection_pending = False
         conversation.update_conversation_assistants()
-        # Persist the emptied history before deleting workflow executions.
-        # Two-transaction split is deliberate: update() opens its own session, and
-        # WorkflowExecution.delete_by_conversation_ids needs another. A crash
-        # between the two leaves executions behind an empty conversation —
-        # recoverable (executions can be reaped; history is already gone).
-        conversation.update()
-        with Session(WorkflowExecution.get_engine()) as session:
-            WorkflowExecution.delete_by_conversation_ids(session, [conversation.id])
-            session.commit()
         return conversation
 
     @classmethod
@@ -2552,49 +2704,27 @@ class ConversationService:
             first message timestamp, last message timestamp).
         """
         offset = page * per_page
+        # Inside a live read (``history_materializer.bounded``) the entries whose input lies beyond the cursor belong to
+        # the stream: they are left out before the rows are counted and sliced, so they take no slot of the page.
+        bounds = {kind: int(position) for kind, position in current_bounds().items()}
+        bound_params = {"bounds_json": json.dumps(bounds)} if bounds else {}
+        meta_sql = _BOUNDED_META_SQL if bounds else _UNBOUNDED_META_SQL
+        slice_table = _BOUNDED_SLICE_SQL if bounds else _UNBOUNDED_SLICE_SQL
+        slice_sql = slice_table.get(sort_order, slice_table[None])
 
         with get_session() as session:
             # Retrieve metadata, total count, and true chronological boundary timestamps in one query.
             # MIN/MAX subqueries scan the JSONB array for true first/last by date value,
             # matching the semantics of the Python get_timestamp_bounds() used in other paths.
-            meta_stmt = text("""
-                SELECT
-                    id, conversation_id, conversation_name, llm_model, folder, pinned,
-                    user_id, user_name, assistant_ids, assistant_data, initial_assistant_id,
-                    final_user_mark, final_operator_mark, project, mcp_server_single_usage,
-                    is_workflow_conversation, conversation_details, assistant_details,
-                    user_abilities, date, update_date, finished_at, attributes,
-                    jsonb_array_length(COALESCE(history, '[]'::jsonb)) AS total_count,
-                    (SELECT MIN((elem->>'date')::timestamptz)
-                     FROM jsonb_array_elements(COALESCE(history, '[]'::jsonb)) AS elem
-                     WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_first_msg_at,
-                    (SELECT MAX((elem->>'date')::timestamptz)
-                     FROM jsonb_array_elements(COALESCE(history, '[]'::jsonb)) AS elem
-                     WHERE NULLIF(TRIM(elem->>'date'), '') IS NOT NULL) AS very_last_msg_at
-                FROM conversations
-                WHERE conversation_id = :cid
-            """).bindparams(cid=conversation_id)
+            meta_stmt = text(meta_sql).bindparams(cid=conversation_id, **bound_params)
             meta_row = session.exec(meta_stmt).first()
 
             if not meta_row:
                 return None, 0, None, None
 
-            # Map sorting preferences to SQL clauses. Fallback to original JSONB array order.
-            order_clauses = {
-                SortOrder.DESC: "ORDER BY (elem->>'date')::timestamptz DESC NULLS LAST, ord ASC",
-                SortOrder.ASC: "ORDER BY (elem->>'date')::timestamptz ASC NULLS LAST, ord ASC",
-            }
-            order_clause: str = order_clauses.get(sort_order, "ORDER BY ord")
-
             # Execute DB-level pagination.
             # CROSS JOIN LATERAL unpacks only the necessary slice via LIMIT and OFFSET.
-            slice_stmt = text(f"""
-                SELECT elem FROM conversations c
-                CROSS JOIN LATERAL jsonb_array_elements(c.history) WITH ORDINALITY AS t(elem, ord)
-                WHERE c.conversation_id = :cid
-                {order_clause}
-                OFFSET :off LIMIT :lim
-            """).bindparams(cid=conversation_id, off=offset, lim=per_page)
+            slice_stmt = text(slice_sql).bindparams(cid=conversation_id, off=offset, lim=per_page, **bound_params)
             rows = session.exec(slice_stmt).all()
 
         raw_messages = [row[0] if hasattr(row, "__getitem__") else row for row in rows]

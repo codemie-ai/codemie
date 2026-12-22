@@ -31,7 +31,9 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
+    CodeMinionsSessionEvent,
     CodeMinionsSessionSnapshot,
+    EventOrigin,
     OutboxState,
     SessionPhase,
     SessionState,
@@ -49,6 +51,7 @@ from codemie.service.codeminions.channel.outbox import (
     STOP_KIND,
     agent_message_id,
     control_message_id,
+    host_holds_agent,
 )
 from codemie.service.encryption.encryption_factory import EncryptionFactory
 from tests.codemie.service.codeminions.channel.fake_host import FakeRouter, failure
@@ -63,6 +66,7 @@ TABLES = [
     CodeMinionsChannelPosition.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsSessionEvent.__table__,  # read after an accepted reset or start row
 ]
 ACTOR = "cm-actor-1"
 
@@ -210,6 +214,20 @@ async def test_other_host_4xx_refuses_the_row_and_later_rows_still_go(world, sta
     assert result.error is None and result.refused == ("m-1",)
 
 
+async def test_send_names_the_row_it_wrote_even_when_this_pass_sent_nothing(world):
+    """The wake: the host has not said hello, so nothing is sent now and a later pass delivers the row. The caller
+    waits for answers naming this id, so the result must carry it (the accepted list is empty)."""
+    world.update_binding(hello_due=True)
+
+    result = await world.channel.send(world.uid, "session.workspace.snapshot", {})
+
+    assert result.accepted == () and result.message_id is not None
+    assert world.states() == {result.message_id: "pending"}
+    world.update_binding(hello_due=False)
+    later = await world.channel.deliver(world.uid)
+    assert later.accepted == (result.message_id,)
+
+
 async def test_send_writes_the_row_and_delivers_it(world):
     await world.channel.send(world.uid, "session.message", {"content": [{"type": "text", "text": "hi"}], "options": {}})
 
@@ -263,6 +281,20 @@ async def test_rows_of_an_ended_snapshot_and_a_foreign_agent_row_turn_lost(world
     }
     assert world.host.received_kinds() == [AGENT_KIND]
     assert set(result.lost) == {"old-control", "old-agent"}
+
+
+async def test_the_agent_row_of_the_current_epoch_reaches_the_host_and_the_one_of_epoch_zero_is_lost(world):
+    world.update_session(reset_epoch=2)
+    world.add(agent_message_id(world.binding_id, 0), kind=AGENT_KIND)
+    world.add(agent_message_id(world.binding_id, 2), kind=AGENT_KIND)
+
+    await world.channel.deliver(world.uid)
+
+    assert world.states() == {
+        agent_message_id(world.binding_id, 0): OutboxState.LOST,
+        agent_message_id(world.binding_id, 2): OutboxState.ACCEPTED,
+    }
+    assert world.host.received_kinds() == [AGENT_KIND]
 
 
 async def test_fenced_answer_keeps_the_row_pending_and_is_returned(world):
@@ -463,3 +495,98 @@ async def test_a_step_begun_between_the_reads_leaves_its_control_row_held_then_s
     await world.channel.deliver(world.uid)
     assert world.states() == {"stop-1": OutboxState.ACCEPTED}
     assert world.host.received_kinds() == [STOP_KIND]
+
+
+async def test_a_session_that_owes_nothing_is_still_decided_under_the_session_lock(world, monkeypatch):
+    """CR-001: a Clear committing after the first read must be seen, so the lock is taken whatever ``reset_owed`` is."""
+    world.add("m-1")
+    locked: list[bool] = []
+    real_refresh = Session.refresh
+
+    def refresh(self, instance, *args, **kwargs):
+        locked.append(bool(kwargs.get("with_for_update")))
+        return real_refresh(self, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "refresh", refresh)
+
+    await world.channel.deliver(world.uid)
+
+    assert world.states() == {"m-1": OutboxState.ACCEPTED}
+    assert any(locked)
+
+
+async def test_a_session_that_owes_a_reset_is_decided_under_the_session_lock(world, monkeypatch):
+    world.update_session(reset_epoch=1, reset_owed="reset")
+    world.add("m-1")
+    locked: list[bool] = []
+    real_refresh = Session.refresh
+
+    def refresh(self, instance, *args, **kwargs):
+        locked.append(bool(kwargs.get("with_for_update")))
+        return real_refresh(self, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "refresh", refresh)
+
+    await world.channel.deliver(world.uid)
+
+    assert any(locked)
+
+
+def _state_event(world, ordinal: int, state: str, generation: int = 1) -> None:
+    with Session(world.engine) as db:
+        db.add(
+            CodeMinionsSessionEvent(
+                session_id=world.sid,
+                origin=EventOrigin.HOST,
+                time=utcnow(),
+                source="agent",
+                kind="agent.state",
+                ordinal=ordinal,
+                seq=ordinal,
+                generation=generation,
+                payload={"state": state, "turn": "t"},
+            )
+        )
+        db.commit()
+
+
+def _holds(world) -> bool:
+    with Session(world.engine) as db:
+        return host_holds_agent(db, db.get(CodeMinionsSession, world.sid))
+
+
+def test_host_holds_agent_is_true_for_the_newest_agent_state_in_work(world):
+    _state_event(world, 1, "idle")
+    _state_event(world, 2, "work")
+
+    assert _holds(world) is True
+
+
+def test_host_holds_agent_is_false_without_an_agent_state_event(world):
+    assert _holds(world) is False
+
+
+def test_host_holds_agent_is_false_when_the_newest_agent_state_is_not_work(world):
+    _state_event(world, 1, "work")
+    _state_event(world, 2, "idle")
+
+    assert _holds(world) is False
+
+
+def test_host_holds_agent_is_false_for_a_snapshot_of_a_previous_generation(world):
+    with Session(world.engine) as db:
+        position = db.get(CodeMinionsChannelPosition, world.sid)
+        position.generation = 2
+        db.add(position)
+        db.commit()
+    _state_event(world, 1, "work", generation=1)
+
+    assert _holds(world) is False
+
+
+@pytest.mark.parametrize("state", [SessionState.STOPPED, SessionState.SUSPENDED])
+def test_host_holds_agent_is_false_for_a_stopped_or_suspended_session(world, state):
+    _state_event(world, 1, "work")
+    world.update_session(state=state)
+
+    assert _holds(world) is False

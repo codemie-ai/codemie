@@ -29,6 +29,7 @@ from __future__ import annotations
 from sqlmodel import Session
 
 from codemie.configs.logger import logger
+from codemie.repository.conversation_decision_repository import CLOSED_BY_RESET
 from codemie.rest_api.models.conversation_decision import ConversationDecision, DecisionSource
 from codemie.service.codeminions import feature
 from codemie.service.codeminions.approvals import (
@@ -37,6 +38,7 @@ from codemie.service.codeminions.approvals import (
     decided_in,
 )
 from codemie.service.codeminions.sessions.events import BackendEventRefused
+from codemie.service.codeminions.sessions.refusals import StaleAfterReset
 from codemie.service.conversation.decisions import DecisionNotPending
 
 MINION_DECISIONS = DecisionSource.CODEMINION.value
@@ -57,3 +59,7 @@ class MinionDecisionHooks:
         except (ApprovalConflict, ApprovalNotFound, BackendEventRefused) as exc:  # ended, revoked, gone or refused
             logger.info(f"CodeMinions approval decision refused: approval={row.id} error={type(exc).__name__}")
             raise DecisionNotPending("The decision is no longer pending") from exc
+
+    def not_pending_reason(self, row: ConversationDecision) -> str | None:
+        """A decision a Clear of the chat closed is stale, not just closed."""
+        return StaleAfterReset.reason if row.decided_by == CLOSED_BY_RESET else None

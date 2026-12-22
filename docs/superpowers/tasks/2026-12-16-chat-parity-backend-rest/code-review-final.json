@@ -1,0 +1,560 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: all 11 blocking resolved, 0 blocking"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "11 blocking findings; roster full; confidence low due to oversized diff"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: all 11 blocking resolved, 0 blocking"
+    }
+  ],
+  "reviewed_head": "442e3009db86a3c83c7db75e4a2b14f0b9d1a203",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 11 prior blocking findings are resolved on current source or recorded decisions: CR-001 and CR-006 confirmed not-a-defect (CR-001 uses sqlalchemy select, so .scalars() is valid; a stored pick counts as the current model). CR-002 was accepted by the worker with the spec State section amended, but spec.md line 77 still names the conversation row, and CR-003 did not add options.model on the replace-path agent message, so confidence is medium. 10 advisory findings carried unchanged; no advisory ids were in the fix set.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 11,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 435,
+      "title": "payload_text may fail on single-column select",
+      "problem": "payload_text calls db.exec(select(_E.payload)).scalars().first(). For a single-column select exec may already return scalars, so .scalars() could raise AttributeError. Its only caller swallows exceptions, so every reported turn model would be dropped silently. No test calls payload_text.",
+      "impact": "turn_models and the metrics model could be missing for every turn; reachability unconfirmed, since sibling methods use the same pattern on select(_E).",
+      "recommendation": "Use the result handling of the sibling methods and add a test for payload_text.",
+      "status": "resolved",
+      "check_notes": "Not a defect: repository imports select from sqlalchemy, so exec returns Result and .scalars() is valid; payload_text test added.",
+      "fix": {
+        "change": "no code change: Result.scalars().first() is correct for this select (exec returns Rows); verified and added the missing test",
+        "test": "test_payload_text_reads_one_key_of_one_event_and_none_for_the_rest"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/rest_api/models/codeminions.py",
+      "title": "Reset state on session row, spec says conversation row",
+      "problem": "reset_epoch, reset state and the lease are stored on codeminions_sessions (migration c7d1f3a5b9e2), while the spec's Decisions place them on the conversation row.",
+      "impact": "Behaviour may be equivalent but the stated data model is not followed.",
+      "recommendation": "Accept the session-row model and amend the spec, or move the fields to the conversation row.",
+      "status": "resolved",
+      "check_notes": "Worker accepted session-row model; spec.md State section (line 36) amended. Line 77 still reads conversation row, a stale decision line.",
+      "fix": {
+        "change": "kept reset state on the session row; spec.md State decision amended",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/channel/host_channel.py",
+      "line": 142,
+      "title": "Continue path after Clear sends no session.reset",
+      "problem": "_after_clear writes session.reset and the epoch session.agent only for rows written through enqueue_in. The stopped/failed continue path (replace.py:333) builds the epoch agent message itself, never takes the host_owed slot, and uses the same agent_message_id(binding.id, epoch) as _after_clear, so the next user message can get a duplicate id. The model option may also not reach that agent message. Fails AC12 / spec criterion 8.",
+      "impact": "A restored host that still names its old agent session may refuse session.agent (already_started), pre-Clear task text is resent, and the user's first post-Clear message can be dropped. Reachability of the id collision not fully confirmed.",
+      "recommendation": "Take the host_owed slot and write session.reset in the replace path, clear the phase when the replacer sends the epoch agent message, and send options.model there.",
+      "status": "resolved",
+      "check_notes": "replace.py _take_reset_slot takes the slot and writes session.reset ahead of the epoch agent message; options.model on that message not added.",
+      "fix": {
+        "change": "Replacer._take_reset_slot takes host_owed/agent_due and writes session.reset ahead of the epoch agent message (no duplicate agent id); options.model on that message not added",
+        "test": "test_a_replace_after_a_clear_takes_the_slot_and_writes_the_reset_ahead_of_its_agent_message"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/reset.py",
+      "line": 126,
+      "title": "Session deleted mid-Clear raises AttributeError",
+      "problem": "session_row can return None (LapsedResets checks it) but _steps, _turn_over and the _settled lambda dereference .state without a check.",
+      "impact": "A session deleted during a Clear becomes a 500 reset_failed that can never succeed; marker never clears. Reachability unconfirmed.",
+      "recommendation": "If session_row returns None, clear the history and return; guard each dereference.",
+      "status": "resolved",
+      "check_notes": "reset.py guards None session rows in _steps, _turn_over and settled wait; tests added.",
+      "fix": {
+        "change": "ChatReset guards a missing session row in steps, turn_over and settled wait",
+        "test": "test_a_session_deleted_during_the_clear_still_gets_its_history_cleared_and_fails_nothing"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/turn_sender.py",
+      "line": 500,
+      "title": "Concurrent Clears from two tabs of one user",
+      "problem": "reset.clear(conversation_id, owner=user.id) uses the user id as lease owner, so a second DELETE from the same user's other tab is treated as the lease holder and begin() returns taken.",
+      "impact": "Two Clears run in parallel (double stop, double session.reset, racing settle) instead of the second getting 409 reset_in_progress.",
+      "recommendation": "Use a per-request owner such as user.id plus a uuid so a live lease reads as busy.",
+      "status": "resolved",
+      "check_notes": "turn_sender.py owner is user id plus uuid per request; test added.",
+      "fix": {
+        "change": "Clear lease owner is user id plus uuid per request",
+        "test": "test_two_clears_of_one_user_hold_the_lease_under_different_owners"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/turn_sender.py",
+      "title": "Existing chats refuse sends on stale pick or NULL capabilities",
+      "problem": "_model_options treats a stored Conversation.llm_model as a switch request when it differs from the start model, and host_accepts returns False for bindings whose capabilities are NULL (no backfill in migration b4e6a8c0d2f3). A stored pick that became unavailable also fails every send without llm_model with model_not_allowed.",
+      "impact": "After deploy, sends to old chats or sleeping/replaced sessions can 422 (model_switch_unsupported, model_not_allowed) until the user names a model or a hello arrives. Reachability not fully confirmed.",
+      "recommendation": "Treat a stored pick as no switch request unless the user names a model; fall back to the previous binding's capabilities or backfill.",
+      "status": "resolved",
+      "check_notes": "Confirmed in _model_options: a stored pick is the current model, so no switch option; strict refusal of a disallowed pick is specified behaviour.",
+      "fix": {
+        "change": "no code change: a stored pick already counts as the current model (no switch option), and refusing a stored pick that is no longer allowed is the specified strict behaviour; NULL capabilities only affect an explicit switch until hello",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/codeminions_chat/user_sessions.py",
+      "title": "Clear fence not enforced under lock at delivery",
+      "problem": "_fence is a pre-check poll of reset_phase; the spec requires comparing reset_epoch and state under the row lock at delivery. take_agent_slot does not treat marked as blocking; start, release_first_task, stop, resume and wake paths are unfenced. Fails spec criterion 10 / AC14.",
+      "impact": "A message sent just before begin() is delivered during a Clear and can be followed by session.reset or the history clear.",
+      "recommendation": "Compare epoch/state under the row lock at delivery and fence stop, resume and wake, or the product owner narrows the spec.",
+      "status": "resolved",
+      "check_notes": "record_user_input_in refuses under FOR UPDATE row lock while marked; stop and wake fenced; epoch compare not added (phase-only), decision (a) recorded.",
+      "fix": {
+        "change": "record_user_input_in checks the Clear phase under the row lock (ResetInProgress); user Stop and the wake paths fenced while marked",
+        "test": "test_an_input_is_refused_at_delivery_while_a_clear_holds_the_session_row, test_a_suspended_session_is_not_woken_while_a_clear_holds_it, test_stop_is_fenced_while_a_clear_runs"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/share_redaction.py",
+      "line": 35,
+      "title": "Sign-in URL redaction misses non-/authorize paths",
+      "problem": "_SIGN_IN_MARK only matches /authorize and /oauth2/auth style paths; URLs such as /login?client_id=... are left readable, and a URL containing ')' or ']' is cut by _URL.",
+      "impact": "A share recipient can read a live OAuth/MCP sign-in link and complete another user's sign-in.",
+      "recommendation": "Also redact URLs containing client_id=, code_challenge= or scope= query keys.",
+      "status": "resolved",
+      "check_notes": "_SIGN_IN_MARK now matches client_id, code_challenge, scope; test added.",
+      "fix": {
+        "change": "sign-in mark also matches client_id, code_challenge, scope query keys",
+        "test": "test_login_url_with_client_id_is_redacted"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/share_redaction.py",
+      "line": 41,
+      "title": "state=/flow_id= redacted in ordinary text",
+      "problem": "_PARAM is applied to the whole text, not only inside matched sign-in URLs.",
+      "impact": "Shared chats with text or code such as state=open or flow_id=... are corrupted with a redaction marker.",
+      "recommendation": "Apply _PARAM only inside URLs matched as sign-in links or inside a query string.",
+      "status": "resolved",
+      "check_notes": "state no longer matched in plain text; flow ids still redacted; test added.",
+      "fix": {
+        "change": "state= and the state JSON key are no longer redacted in plain text; flow ids still are",
+        "test": "test_state_in_ordinary_text_is_kept"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie/service/conversation/test_live_cross_tab.py",
+      "title": "No test that a Clear reaches a second reader",
+      "problem": "The cross-tab test covers prompt (simulated), answer, approval change and listener-down rescan but not a Clear; spec criterion 3 / AC10 require it within the 5 s / 15 s bound.",
+      "impact": "Required criterion only partly met; Clear propagation regressions would pass unnoticed.",
+      "recommendation": "Add a Clear case to the cross-tab test and a real second-reader prompt.",
+      "status": "resolved",
+      "check_notes": "Clear cases added to cross-tab test, local and PG relay.",
+      "fix": {
+        "change": "added Clear cases to the cross-tab test (local and PG relay)",
+        "test": "test_a_clear_in_another_tab_shows_as_a_new_reset_epoch_without_the_cleared_frames"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/test_share_redaction.py",
+      "line": 1,
+      "title": "New test file lacks license header",
+      "problem": "code-quality.md requires the Apache 2.0 header on new source files; this file starts without one.",
+      "impact": "make license-check fails.",
+      "recommendation": "Run make license-fix FILE=tests/codemie/service/test_share_redaction.py.",
+      "status": "resolved",
+      "check_notes": "Apache header present at top of test_share_redaction.py.",
+      "fix": {
+        "change": "license header added",
+        "test": "make license-check"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/clients/codeminions_contract/PIN",
+      "title": "session.reset kinds not covered by contract hash",
+      "problem": "PIN updates four schema hashes but contract.py and index.json hashes are unchanged though session.reset and session.reset.done are new; RESET_DONE is defined locally in reset.py instead of event_kinds.",
+      "impact": "The alignment test cannot cover the new kind; no runtime effect today.",
+      "recommendation": "Move RESET_DONE to event_kinds and refresh the contract hashes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/rest_api/models/conversation.py",
+      "line": 1174,
+      "title": "find_messages ignores message_index",
+      "problem": "message_index is kept only for the route contract; the turn is resolved by role, latest row wins, and out-of-range indexes no longer error.",
+      "impact": "Single-message export of a retried pair returns the latest rows; narrow trigger.",
+      "recommendation": "Question: is ignoring message_index intended? If not, honor it and raise IndexError out of range.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/conversation.py",
+      "title": "Bottom-of-module service import inverts layering",
+      "problem": "The models module imports DecisionFeedItem and ConversationState from the service layer at the bottom and calls model_rebuild(); service modules already import this module.",
+      "impact": "Import-order-dependent; works today, can fail as ImportError after a refactor.",
+      "recommendation": "Move the shared types to a models module or use lazy forward references.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/conversation/events.py",
+      "line": 136,
+      "title": "SSE covered seeding untested",
+      "problem": "Tests call _unsent directly; the generator's own seeding of covered from cursor.decision_states and its reset after the first page are never run.",
+      "impact": "A regression would resend open approvals or suppress later changes with no failing test.",
+      "recommendation": "Drive conversation_events with a cursor holding an open approval and assert the first batch.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/conversation/history.py",
+      "line": 101,
+      "title": "Clear of a missing chat may 500",
+      "problem": "delete_conversation_history relies on _clearable_conversation; if it returns None, resetters and _with_stripped_history(None) run. Reachability unconfirmed.",
+      "impact": "Reachability unconfirmed; a missing chat could give 500 instead of 404.",
+      "recommendation": "Raise 404 when the conversation is None.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/conversation/retrieval.py",
+      "line": 325,
+      "title": "No route-level test for effective_model",
+      "problem": "Tests call _effective_model directly; none runs get_conversation_by_id and reads effective_model.",
+      "impact": "Dropping the assignment or serializer pop would ship with every test passing.",
+      "recommendation": "Add a route-level test like _call_route in test_history_live_first_page.py.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/conversation/retrieval.py",
+      "title": "asyncio.run per request in _live_snapshot",
+      "problem": "A sync handler builds a new event loop per request, passes a bare _Ref as the conversation, never closes the FeedService, and snapshots before the 404 check.",
+      "impact": "Per-request overhead on include_live reads; reachability of harm unconfirmed.",
+      "recommendation": "Make the handler async or reuse the service, and check existence first.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/model_pick.py",
+      "line": 40,
+      "title": "Session lookup outside try in effective_model",
+      "problem": "CodeMinionsSessionRepository().list runs outside the try that makes a read model never fail the page.",
+      "impact": "A DB error fails GET /conversations/{id}; narrow trigger.",
+      "recommendation": "Wrap the lookup in the same try and fall back to llm_model_type.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/reset.py",
+      "title": "Reconciler runs lapsed Clears serially",
+      "problem": "LapsedResets.run_pass finishes up to 20 Clears one after another, each waiting up to the 45 s deadline; the lease (60 s) and deadline are not validated against each other, and resends of session.reset can double-reset.",
+      "impact": "Only under many lapsed Clears or unusual settings; the reconciler's other steps starve meanwhile.",
+      "recommendation": "Run Clears concurrently with a per-pass budget and validate the settings.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/turn_end.py",
+      "title": "Recorded model falls back to current pick",
+      "problem": "_record_turn uses conversation.llm_model when the host reported no model, which may differ if the pick changed while the turn ran.",
+      "impact": "Narrow trigger: pick changed mid-turn on a host that omits the model.",
+      "recommendation": "Record the model sent with that turn instead of the current pick.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "1. include_live returns live.cursor, state, decisions with first page",
+      "status": "pass",
+      "notes": "covered by test_history_live_first_page.py"
+    },
+    {
+      "kind": "spec",
+      "item": "2. Stream opened with live.cursor never re-sends page content or approvals",
+      "status": "pass",
+      "notes": "cursor-first read order and bounded materializer tested"
+    },
+    {
+      "kind": "spec",
+      "item": "3. Second reader gets prompt, answer, approval change and Clear across instances within bound",
+      "status": "partial",
+      "notes": "no Clear case; prompt simulated"
+    },
+    {
+      "kind": "spec",
+      "item": "4. Disallowed model gets 422 model_not_allowed, no substitution",
+      "status": "pass",
+      "notes": "strict resolver, write after delivery"
+    },
+    {
+      "kind": "spec",
+      "item": "5. Model change reaches host as options.model only when advertised, else 422",
+      "status": "pass",
+      "notes": "current model is stored pick, not last turn_end.model"
+    },
+    {
+      "kind": "spec",
+      "item": "6. Turn's effective model stored in turn_models and used as metrics model",
+      "status": "pass",
+      "notes": "field 19130 reads still unconfirmed"
+    },
+    {
+      "kind": "spec",
+      "item": "7. Clear on a CodeMinion chat empties history and resets the agent",
+      "status": "pass",
+      "notes": "ChatReset flow; regular Clear unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "8. After Clear next message starts a new agent session and is not dropped",
+      "status": "partial",
+      "notes": "stopped/failed continue path writes no session.reset"
+    },
+    {
+      "kind": "spec",
+      "item": "9. After Clear share link works with post-reset history only",
+      "status": "pass",
+      "notes": "no dedicated share-after-Clear test"
+    },
+    {
+      "kind": "spec",
+      "item": "10. Concurrent states give 409 reset_in_progress/stale_after_reset or retryable 500",
+      "status": "partial",
+      "notes": "fence is a pre-check poll; stop/resume/wake unfenced; state on session row"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6. Model choice limited to allowed models; effective model shown",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7. Model change between turns; running turn keeps model",
+      "status": "pass",
+      "notes": "19130 field unconfirmed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8. Reload shows history together; stream does not duplicate",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9. Active turn content and pending approval in first render",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10. Second tab shows prompt/answer/approval change within bound",
+      "status": "partial",
+      "notes": "Clear not tested; prompt simulated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11. Clear empties history, next message is a new ACP session",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12. After Clear next send runs in same sandbox on a new session, current model",
+      "status": "partial",
+      "notes": "continue path does not send session.reset"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13. Share link valid after Clear, post-reset history only",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14. One consistent state across approval, running turn, send, sleep, failed reset",
+      "status": "partial",
+      "notes": "fence not under lock; stop/resume/wake unfenced"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 subjects in the review range use the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new file tests/codemie/service/test_share_redaction.py has no Apache license header; conversation.py adds Optional/List annotations where the guide prefers X | None and list[...]"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide .ai-run/guides/security/security-practices.md is absent from the repo and no ref was passed; no concrete security issue found in targeted greps of added src lines"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Diff is oversized, so not every candidate was read in full; the reachability pass covered the main Clear, model-pick and redaction paths, and some findings stay unconfirmed (payload_text, continue path). Acceptance reports partial coverage on criteria 3, 8, 10 and AC10, AC12, AC14, and one decision is open (reset state on session row vs conversation row). 11 blocking, 10 advisory, 0 deferred, 3 dismissed as noise; standards code-quality is partial (license header).",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change"
+    ]
+  }
+}

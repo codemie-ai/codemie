@@ -615,6 +615,7 @@ def test_turn_end_records_the_turn_id_and_file_names_on_the_assistant_reference(
     assert (assistant["request_id"], assistant["file_names"]) == (boundary.turn_id, ["tok-1"])
     assert assistant["turn_ids"] == [boundary.turn_id]
     assert set(assistant) <= _REFERENCE_KEYS | {"file_names", "turn_ids"}
+    assert "turn_models" not in assistant  # the model goes to the metrics only (AR-9)
     assert "file_names" not in user and "request_id" not in user
 
 
@@ -827,3 +828,49 @@ async def test_a_turn_end_that_keeps_failing_is_given_up_after_its_deferrals():
 
     assert turn_end.calls == [3, 3, 3]  # the first run and two deferred ones
     assert any("given up" in call.args[0] for call in log.warning.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("cleared_before", "outcome", "written"), [(0, PairOutcome.ALREADY_WRITTEN, 0), (-1, PairOutcome.WRITTEN, 2)]
+)
+def test_a_pair_is_judged_against_the_session_row_read_for_share_in_the_write(
+    engine, world, cleared_before, outcome, written
+):
+    session, feed, writer, _ = world
+    _chat(engine)
+    feed(("user.message", {"text": "hello"}))
+    [ordinal] = _inputs(writer, session.id)
+    with Session(engine) as db:  # a Clear marked the stored row; the writer's own read of the session is stale
+        db.get(CodeMinionsSession, session.id).reset_seq = ordinal + cleared_before
+        db.commit()
+    stale = session.model_copy(update={"reset_seq": None})
+    racing = HistoryPairWriter(writer._events, lambda _id: stale, NoConversationLock(), engine=engine)
+
+    assert racing.write(session.id) is outcome
+
+    assert len(_stored(engine)) == written
+
+
+def test_the_writer_reads_the_session_row_for_share_before_it_locks_the_chat_row(engine, world, monkeypatch):
+    """The fence of a Clear in flight (CR-002): the session row FOR SHARE first, the chat row FOR UPDATE second, as a
+    Clear takes them. SQLite ignores both, so the statements are compiled for PostgreSQL."""
+    from sqlalchemy.dialects import postgresql
+
+    session, feed, writer, _ = world
+    feed(("user.message", {"text": "hello"}))
+    seen: list[str] = []
+    real_exec = Session.exec
+
+    def recording_exec(self, statement, *args, **kwargs):
+        seen.append(str(statement.compile(dialect=postgresql.dialect())).replace("\n", " "))
+        return real_exec(self, statement, *args, **kwargs)
+
+    _chat(engine)
+    monkeypatch.setattr(Session, "exec", recording_exec)
+
+    assert writer.write(session.id) is PairOutcome.WRITTEN
+
+    locks = [sql for sql in seen if "FOR SHARE" in sql or "FOR UPDATE" in sql]
+    assert len(locks) == 2
+    assert "codeminions_sessions" in locks[0].split("FROM")[1] and locks[0].rstrip().endswith("FOR SHARE")
+    assert "conversations" in locks[1].split("FROM")[1] and locks[1].rstrip().endswith("FOR UPDATE")

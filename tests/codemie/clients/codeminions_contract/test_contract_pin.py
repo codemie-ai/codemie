@@ -159,7 +159,7 @@ def test_recorded_agent_state_validates_against_a_schema_that_defines_it(sample:
 
 
 RUNTIME_COMMIT = (
-    "cde943252a404a2c434914a8838cd2d738144cf3"  # the runtime HEAD with the workspace contract (EPMCDME-18557)
+    "aa81094a08d50cb97ac8b9298be142df2f60f23c"  # the runtime HEAD whose reset text names reset_epoch and reset_id
 )
 WORKSPACE_EVENTS = {
     "workspace.file.put",
@@ -226,3 +226,39 @@ def test_vendored_index_publishes_the_workspace_limits_the_adapter_uses() -> Non
     }
 
     assert pinned == {name: getattr(fc.LIMITS, name) for name in pinned}
+
+
+def _props(name: str, kind: str) -> dict:
+    return json.loads((PKG / f"schemas/v1/{name}").read_text())["$defs"][kind]["properties"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("session.reset.done", {"reset_id", "reset_epoch"}),
+        ("agent.start", {"input_message_id"}),
+        ("workspace.snapshot", {"request_id"}),
+    ],
+)
+def test_vendored_events_schema_carries_the_explicit_correlation_fields(kind: str, fields: set[str]) -> None:
+    assert fields <= set(_props("e3-events.schema.json", kind))
+
+
+def test_vendored_hello_schema_carries_reset_epoch_and_agent_session() -> None:
+    hello = json.loads((PKG / "schemas/v1/e2-hello.schema.json").read_text())
+
+    assert json.dumps(hello).count('"reset_epoch"') >= 1
+    assert '"agent_session"' in json.dumps(hello)
+
+
+def test_vendored_error_event_documents_a_cause() -> None:
+    assert '"cause"' in (PKG / "schemas/v1/e3-events.schema.json").read_text()
+
+
+def test_vendored_session_reset_text_names_reset_epoch() -> None:
+    reset = json.loads((PKG / "schemas/v1/e2-messages.schema.json").read_text())["$defs"]["session.reset"]
+    done = _e3_defs()["session.reset.done"]
+
+    assert "reset_epoch" in reset["description"]
+    assert "reset_id" in done["description"]
+    assert "reset_epoch" in done["description"]

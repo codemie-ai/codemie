@@ -126,6 +126,7 @@ def test_backend_sources_map():
         USER_ANSWER: "user",
         SESSION_STATUS: "platform",
         LLM_REFUSED: "gateway",
+        "message.refused": "platform",
     }
 
 

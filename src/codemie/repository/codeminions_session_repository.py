@@ -38,12 +38,13 @@ commit), so they are safe to use detached.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import Engine, and_, case, column, exists, func, or_, table, update
+from sqlalchemy import Engine, and_, case, column, exists, func, or_, table, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import ScalarSelect
@@ -440,12 +441,33 @@ def _write_snapshot_messages(  # noqa: PLR0913  # the rows of one winning begin
             db, session_id, control_message_id(snapshot_id), message.kind, message.payload, snapshot_id=snapshot_id
         )
     if agent_binding_id is not None:
-        agent = agent_message(agent_binding_id, agent_task)
-        insert_message(db, session_id, agent.message_id, agent.kind, agent.payload)
+        # A Clear bumps ``reset_epoch`` in any state, so one during setup leaves the session past epoch 0: the agent row
+        # carries the epoch read here, in the winning transaction, or delivery would drop it as foreign. While that
+        # Clear is unsettled (``reset_owed`` set) the task is the discarded prompt: no startup row, the user's next
+        # message takes the start slot (as ``replace._bind_write`` does).
+        epoch, owed = db.exec(select(_S.reset_epoch, _S.reset_owed).where(_S.id == session_id)).first() or (0, None)
+        if owed is None:
+            agent = agent_message(agent_binding_id, agent_task, epoch or 0)
+            insert_message(db, session_id, agent.message_id, agent.kind, agent.payload)
 
 
 def _won(result) -> bool:
     return result.rowcount == 1
+
+
+_CLEAR_CREATE_LOCK_NAMESPACE = "codeminions-clear-create:"
+
+
+def lock_conversation_session_in(db: Session, conversation_id: str) -> None:
+    """Transaction-scoped PostgreSQL advisory lock per conversation, taken before both the first session insert and
+    Clear's session lookup so they serialize even before a session row exists (no-op on SQLite)."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    digest = hashlib.blake2b(f"{_CLEAR_CREATE_LOCK_NAMESPACE}{conversation_id}".encode(), digest_size=8).digest()
+    k1 = int.from_bytes(digest[:4], "big", signed=True)
+    k2 = int.from_bytes(digest[4:], "big", signed=True)
+    db.exec(text("SELECT pg_advisory_xact_lock(:k1, :k2)").bindparams(k1=k1, k2=k2))
 
 
 def _touched(db: Session, session_id: str) -> None:
@@ -941,6 +963,9 @@ class CodeMinionsSessionRepository:
         if public_hosts is not None:
             row.public_hosts = public_hosts
         with get_session(self._engine) as db:
+            if conversation_id is not None:
+                # Serialize with CodeMinionClear.clear_in even before the session row commits.
+                lock_conversation_session_in(db, conversation_id)
             db.add(row)
             if actor_name is not None:
                 db.flush()
@@ -1015,23 +1040,42 @@ class CodeMinionsSessionRepository:
             db.commit()
             return _won(result)
 
-    def record_hello(self, binding_id: str, version: int, *, supports_files: bool, start_id: str | None = None) -> bool:
+    def record_hello(  # noqa: PLR0913
+        self,
+        binding_id: str,
+        version: int,
+        *,
+        supports_files: bool,
+        start_id: str | None = None,
+        reset_epoch: int | None = None,
+    ) -> bool:
         """A ``hello`` was answered on this binding at contract ``version``: store the version and whether the host
         takes files (the ``file`` capability of its answer, read by REST without waking the sandbox), keep the first
-        ``claimed_at`` (or set it now), clear ``hello_due``. False when no such binding exists."""
-        return self._update_binding(
-            binding_id,
-            claimed_at=func.coalesce(_B.claimed_at, utcnow()),
-            hello_due=False,
-            contract_version=version,
-            supports_files=supports_files,
-            # The first hello of a binding has nothing to reconcile: it is the baseline a later restart differs from.
-            **(
-                {"start_id": start_id, "mirrored_start_id": func.coalesce(_B.mirrored_start_id, start_id)}
-                if start_id is not None
-                else {}
-            ),
-        )
+        ``claimed_at`` (or set it now), clear ``hello_due``, and apply the hello rule to the session's owed reset by
+        the host's ``reset_epoch`` (None: unknown, the rule is skipped) under the session row lock, in the same
+        transaction. False when no such binding exists.
+
+        Lock order: the session row (``on_hello``, ``FOR UPDATE``, with the outbox rows it loses), then the binding row
+        (the UPDATE below). A host that sends no ``reset_epoch`` is an unsupported old image (see ``on_hello``)."""
+        # Deferred: ``pending_reset`` reads the outbox repository, a sibling of this module.
+        from codemie.service.codeminions.channel import pending_reset  # noqa: PLC0415
+
+        values: dict[str, Any] = {
+            "claimed_at": func.coalesce(_B.claimed_at, utcnow()),
+            "hello_due": False,
+            "contract_version": version,
+            "supports_files": supports_files,
+        }
+        if start_id is not None:  # the first hello of a binding has nothing to reconcile: it is the mirror baseline
+            values.update(start_id=start_id, mirrored_start_id=func.coalesce(_B.mirrored_start_id, start_id))
+        with get_session(self._engine) as db:
+            session_id = db.exec(select(_B.session_id).where(_B.id == binding_id)).first()
+            if session_id is None:
+                return False
+            pending_reset.on_hello(db, session_id, reset_epoch)  # the session row lock first
+            db.exec(update(_B).where(_B.id == binding_id).values(**values).execution_options(synchronize_session=False))
+            db.commit()
+            return True
 
     def mark_mirrored(self, binding_id: str) -> bool:
         """The chat workspace was reconciled with the sandbox under the binding's current start id."""

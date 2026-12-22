@@ -70,7 +70,7 @@ from codemie.core.error_constants import ErrorCode
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import BaseModelResponse
 from codemie.rest_api.middleware.disconnect import detached_request
-from codemie.service.conversation import feed_sources, turn_senders, turns
+from codemie.service.conversation import clear_participants, feed_sources, turn_senders, turns
 from codemie.service.conversation.assistant_frame_stamping import LineStamper, frame_stamper
 from codemie.service.conversation.assistant_live_text import ASSISTANT_SOURCE, AssistantTextStream
 from codemie.service.conversation.feed_sources import FeedConversation, FeedReader, SourcePage, SourceState
@@ -113,6 +113,10 @@ class AssistantFeedSource:
         if row.turn_id is None or row.source != ASSISTANT_SOURCE or not turns.alive(row):
             return SourcePage(position=position)
         return SourcePage(position=position, state=_STOPPING if row.stop_requested else _RUNNING)
+
+    def tail_position(self, conversation: FeedConversation, reader: FeedReader) -> int | None:  # noqa: ARG002  # NOSONAR - signature fixed by the LiveSource Protocol
+        """None: this source keeps no items, so it has no position."""
+        return None
 
     def open(self) -> AssistantTextStream:
         """A new per-stream tap on the live text of the conversation's running assistant turn owned here (the feed
@@ -627,9 +631,21 @@ def turn_alive(row: TurnRow) -> bool:
     return process_lock.owner_alive(row)
 
 
+class WorkflowChatClear:
+    """Clear participant of a workflow chat: its executions go in the clear's transaction."""
+
+    def clear_in(self, db: Any, conversation: Any) -> None:
+        from codemie.core.workflow_models.workflow_execution import WorkflowExecution  # noqa: PLC0415 — deferred to break circular import
+
+        WorkflowExecution.delete_by_conversation_ids(db, [conversation.id])
+
+
 def register() -> None:
-    """Register the ``assistant`` live source, the default turn sender and the liveness check of assistant turns
-    (``turn_alive``); calling it again replaces them."""
+    """Register the ``assistant`` live source, the default turn sender, the liveness check of assistant turns
+    (``turn_alive``) and the clear participant of workflow chats; calling it again replaces them."""
+    clear_participants.register(
+        "workflow", lambda conversation: bool(conversation.is_workflow_conversation), WorkflowChatClear()
+    )
     feed_sources.register(ASSISTANT_SOURCE, AssistantFeedSource())
     turn_senders.set_default(AssistantTurnSender())
     turns.register_liveness(ASSISTANT_SOURCE, turn_alive)

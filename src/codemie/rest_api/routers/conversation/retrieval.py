@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List, Optional
+from contextlib import nullcontext
+from dataclasses import dataclass
+from typing import Annotated, List, Optional
 
+import anyio.from_thread
 from codemie_tools.base.models import Tool
 from fastapi import APIRouter, Depends, status, Query
 
@@ -27,18 +30,22 @@ from codemie.rest_api.models.conversation import (
     Conversation,
     AssistantDetails,
     ConversationHistoryPaginationData,
+    ConversationLive,
     ConversationResponse,
     ConversationSearchResponse,
 )
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.routers.feedback import CONVERSATION_NOT_FOUND_MESSAGE, CONVERSATION_NOT_FOUND_HELP
-from codemie.rest_api.routers.conversation._common import refuse_before_expansion
+from codemie.rest_api.routers.conversation._common import initial_assistant_type, refuse_before_expansion
 from codemie.rest_api.routers.utils import raise_access_denied
 from codemie.utils.datetime_utils import get_timestamp_bounds
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
 from codemie.service.workspace_source import sandbox_takes_files
+from codemie.service.conversation import history_materializer, turn_senders
+from codemie.service.conversation.feed_cursor import encode_cursor
+from codemie.service.conversation.feed_service import FeedService, LiveSnapshot
 from codemie.service.conversation_service import ConversationService, with_entry_keys
 from codemie.service.constants import (
     DEFAULT_HISTORY_ITEMS_PER_PAGE,
@@ -229,16 +236,59 @@ def _enrich_conversation_with_assistant_or_workflow_data(
     return None
 
 
+def _effective_model(conversation: Conversation, user: User) -> turn_senders.ModelReport | None:
+    """The model the next turn of the chat would use (``ConversationResponse.effective_model``), for the senders that
+    report one (a CodeMinion chat); None for every other chat."""
+    for details in conversation.assistant_data or []:
+        reader = getattr(turn_senders.sender_of_type(details.assistant_type), "effective_model", None)
+        if reader is not None:
+            found = Assistant.get_by_ids(ids=[details.assistant_id], user=user)
+            return reader(found[0], conversation.llm_model, user) if found else None
+    return None
+
+
+@dataclass(frozen=True)
+class _Ref:
+    id: str
+
+
+def _live_snapshot(conversation_id: str, user: User) -> LiveSnapshot:
+    """The live position (cursor, state, open decisions): the feed's reads are async, so a sync handler, running on an
+    anyio worker thread, hands the call to the server's event loop (no loop is made per request)."""
+    return anyio.from_thread.run(FeedService().live_snapshot, _Ref(conversation_id), user)
+
+
+def _live_snapshot_of(ref: Conversation, user: User) -> LiveSnapshot | None:
+    """The snapshot for a chat whose assistant type has a live feed; None for any other chat, and when the feed
+    fails (logged): the read then answers without ``live``."""
+    if not turn_senders.has_live_feed(initial_assistant_type(ref)):
+        return None
+    try:
+        return _live_snapshot(ref.id, user)
+    except Exception as e:  # the history read does not depend on the live block
+        logger.warning(
+            f"Live snapshot of conversation {ref.id} failed, answering without it. Error: {type(e).__name__}"
+        )
+        return None
+
+
 @router.get(
     "/conversations/{conversation_id}",
     response_model=ConversationResponse,
 )
-def get_conversation_by_id(
+def get_conversation_by_id(  # noqa: PLR0913
     conversation_id: str,
-    user: User = Depends(authenticate),
-    page: Optional[int] = Query(None, ge=0),
-    per_page: Optional[int] = Query(None, ge=1, le=MAX_HISTORY_ITEMS_PER_PAGE),
-    sort_order: Optional[SortOrder] = Query(None),
+    user: Annotated[User, Depends(authenticate)],
+    page: Annotated[Optional[int], Query(ge=0)] = None,
+    per_page: Annotated[Optional[int], Query(ge=1, le=MAX_HISTORY_ITEMS_PER_PAGE)] = None,
+    sort_order: Annotated[Optional[SortOrder], Query()] = None,
+    include_live: Annotated[
+        bool,
+        Query(
+            description="Add `live`: a feed cursor for GET .../events, the conversation state and the open decisions, "
+            "taken before the history is read, so a stream opened with the cursor never repeats this page."
+        ),
+    ] = False,
 ) -> ConversationResponse:
     """
     Get a conversation document by provided conversation id.
@@ -249,12 +299,26 @@ def get_conversation_by_id(
     - per_page: Items per history page. Default 20 when page is provided.
     - sort_order: 'asc' or 'desc' by message date. Omit to keep insertion order.
 
+    - include_live: also return `live` (cursor, state, open decisions). The cursor is taken first and the history
+      read is cut at it, so history and the stream resumed after the cursor do not overlap.
+
     When no new params are provided, response is identical to before (backward compatible).
     """
     refuse_before_expansion(conversation_id, user, Action.READ, lambda: raise_access_denied("view"))
-    conversation, pagination_data, very_first_msg_at, very_last_msg_at = _resolve_conversation_page(
-        conversation_id, page, per_page, sort_order
-    )
+    ref = Conversation.find_owner_ref(conversation_id) if include_live else None
+    if include_live and ref is None:  # no snapshot of a chat that is not there
+        raise ExtendedHTTPException(
+            code=status.HTTP_404_NOT_FOUND,
+            message=CONVERSATION_NOT_FOUND_MESSAGE,
+            details=f"The conversation with ID [{conversation_id}] could not be found in the system.",
+            help=CONVERSATION_NOT_FOUND_HELP,
+        )
+    snapshot = _live_snapshot_of(ref, user) if include_live else None  # the cursor first, then the history
+    bound = history_materializer.bounded(snapshot.cursor.positions) if snapshot else nullcontext()
+    with bound:
+        conversation, pagination_data, very_first_msg_at, very_last_msg_at = _resolve_conversation_page(
+            conversation_id, page, per_page, sort_order
+        )
 
     if not conversation:
         raise ExtendedHTTPException(
@@ -279,10 +343,17 @@ def get_conversation_by_id(
     if is_global:
         response.project = None
     response.history = with_entry_keys(strip_history_for_conversation(conversation))
+    report = _effective_model(conversation, user)
+    if report is not None:
+        response.effective_model = report.model
 
     response.pagination = pagination_data
     response.very_first_msg_at = very_first_msg_at
     response.very_last_msg_at = very_last_msg_at
+    if snapshot is not None:
+        response.live = ConversationLive(
+            cursor=encode_cursor(snapshot.cursor, conversation_id), state=snapshot.state, decisions=snapshot.decisions
+        )
 
     return response
 

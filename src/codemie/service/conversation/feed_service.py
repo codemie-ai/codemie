@@ -78,6 +78,7 @@ from codemie.service.conversation.decisions import (
 )
 from codemie.service.conversation.feed_cursor import FeedCursor
 from codemie.service.conversation.feed_sources import (
+    ConversationState,
     ConversationStateItem,
     FeedConversation,
     FeedItem,
@@ -106,6 +107,17 @@ Due = Literal["scan", "drain", "idle"]
 
 class ListenerDown(Exception):
     """The feed's wakes are not reliable (no hub, or its listener is down): the stream ends and the client resyncs."""
+
+
+@dataclass(frozen=True)
+class LiveSnapshot:
+    """The conversation's live position as of now, for a first history page: ``cursor`` is valid for the stream
+    (every source's tail position, the state marker and the open decisions' ids and marker), ``state`` is what
+    ``/state`` returns and ``decisions`` the open decision items."""
+
+    cursor: FeedCursor
+    state: ConversationState
+    decisions: list[DecisionFeedItem]
 
 
 @dataclass(frozen=True)
@@ -199,10 +211,9 @@ class FeedService:
         self._live_hub(shutdown)  # before anything is read: no keys, no scan for a feed that is not live
         live = dict(self._sources())
         decision_reader = self._decisions()
-        keys = [conversation_key(conversation.id), *await asyncio.to_thread(_wake_keys, live, conversation)]
         while True:
             hub = self._live_hub(shutdown)
-            armed = [hub.arm(key) for key in keys] if hub is not None else []
+            armed = await self._arm_keys(hub, live, conversation)
             kept = False
             try:
                 armed.extend(self._attach_streams(live, conversation, hub))
@@ -221,6 +232,29 @@ class FeedService:
                     return page
             finally:
                 _release_waiters(hub, armed, kept)
+
+    async def _arm_keys(
+        self, hub: WakeHub | None, live: Mapping[str, LiveSource], conversation: FeedConversation
+    ) -> list[Armed]:
+        """Arm the conversation waiter, then discover the wake keys and arm them, so a wake of the conversation during
+        the discovery is not lost. Read on each pass: a wake can be the creation of a source's session (a new chat's
+        first turn), whose own key the waiters kept for the next call must carry. When that waiter fired during the
+        discovery, the keys are read once more and the added ones armed: at most one extra read per pass."""
+        conversation_waiter = hub.arm(conversation_key(conversation.id)) if hub is not None else None
+        armed = [conversation_waiter] if conversation_waiter is not None else []
+        try:
+            keys = await asyncio.to_thread(_wake_keys, live, conversation)
+            if hub is None:
+                return armed
+            armed.extend(hub.arm(key) for key in keys)
+            if cast(Armed, conversation_waiter).event.is_set():
+                known = set(keys)
+                extra = [key for key in await asyncio.to_thread(_wake_keys, live, conversation) if key not in known]
+                armed.extend(hub.arm(key) for key in extra)
+        except BaseException:  # a failed or cancelled discovery: the waiters armed so far have no owner to release them
+            _release_waiters(hub, armed, False)
+            raise
+        return armed
 
     def _due_page(  # noqa: PLR0913 - the collaborators of one scan's decision
         self,
@@ -292,13 +326,36 @@ class FeedService:
     async def current_state(self, conversation: FeedConversation, reader: FeedReader) -> ConversationStateItem:
         """The conversation state item as of now, built as a page builds it (same sources, same open decisions, same
         ``_state_item``) on a cursor with no marker, so it is always produced, ``idle`` included."""
+        item, _opened, _cursor, _decided = await self._build_state(conversation, reader, FeedCursor())
+        return item
+
+    async def live_snapshot(self, conversation: FeedConversation, reader: FeedReader) -> LiveSnapshot:
+        """The conversation's live position: each source's tail position is taken first (the cursor), then the state
+        and the open decisions are read on it by the same builder ``current_state`` uses. A stream opened with the
+        snapshot's cursor sends nothing the cursor covers, and the history read after this call (cut at the tail
+        positions) holds nothing the stream sends."""
         live = dict(self._sources())
-        _items, states, cursor, _more = await asyncio.to_thread(
-            self._assemble, live, conversation, reader, FeedCursor(), 0
+        positions = await asyncio.to_thread(_tail_positions, live, conversation, reader)
+        item, _opened, cursor, decided = await self._build_state(conversation, reader, FeedCursor(positions=positions))
+        cursor = replace(cursor, positions={**cursor.positions, **positions})  # the tail, whatever a state read saw
+        return LiveSnapshot(cursor=cursor, state=item.state, decisions=decided)
+
+    async def _build_state(
+        self, conversation: FeedConversation, reader: FeedReader, cursor: FeedCursor
+    ) -> tuple[ConversationStateItem, OpenItems, FeedCursor, list[DecisionFeedItem]]:
+        """The one state builder: the sources' states (no items), the open decisions and the state item on ``cursor``
+        (which keeps its positions and gets the state and decision markers)."""
+        live = dict(self._sources())
+        assembled: tuple[list[FeedItem], dict[str, SourceState], FeedCursor, bool] = await asyncio.to_thread(
+            self._assemble, live, conversation, reader, cursor, 0
         )
-        opened, _decided, cursor, _changed = await _decision_items(self._decisions(), conversation, reader, cursor)
-        item, _cursor = _state_item(states, opened, cursor)
-        return cast(ConversationStateItem, item)  # a cursor with no marker always gets the item
+        states: dict[str, SourceState] = assembled[1]
+        opened, decided, scanned, _changed = await _decision_items(
+            self._decisions(), conversation, reader, assembled[2]
+        )
+        unmarked = cast(FeedCursor, replace(scanned, state_marker=None))
+        item, marked = _state_item(states, opened, unmarked)
+        return cast(ConversationStateItem, item), opened, marked, decided  # a cursor with no marker always gets it
 
     def close(self) -> None:
         """Release the waiters the last call kept (after a page with items while coalescing, or after any idle wait)
@@ -505,6 +562,7 @@ async def _decision_items(
         cursor,
         seen_decision_ids=tuple(sorted({item.item_id for item in opened.items})),
         decision_marker=marker,
+        decision_states={item.item_id: item.state for item in opened.items},
     )
     changed = bool(closed) or marker != cursor.decision_marker
     return opened, [DecisionFeedItem(item=item) for item in [*opened.items, *closed]], advanced, changed
@@ -519,6 +577,18 @@ def _open_marker(items: list[PendingDecision]) -> str | None:
         return None
     rows = sorted((item.item_id, item.state) for item in items)
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def _tail_positions(
+    live: Mapping[str, LiveSource], conversation: FeedConversation, reader: FeedReader
+) -> dict[str, int]:
+    """Each source's tail position (a source with none is left out)."""
+    positions: dict[str, int] = {}
+    for name, source in live.items():
+        tail = source.tail_position(conversation, reader)
+        if tail is not None:
+            positions[name] = tail
+    return positions
 
 
 def _wake_keys(live: Mapping[str, LiveSource], conversation: FeedConversation) -> list[str]:

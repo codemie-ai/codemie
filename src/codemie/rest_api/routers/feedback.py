@@ -170,7 +170,16 @@ async def final_feedback(
     chat.update()
 
     # Send metric for final feedback
-    ConversationMonitoringService.send_final_feedback_metric(conversation_id, request, user)
+    ConversationMonitoringService.send_feedback_metric(
+        conversation_id=conversation_id,
+        assistant_id=chat.initial_assistant_id,
+        mark=request.mark,
+        message_index=-1,
+        feedback_id=None,
+        comments=request.comments,
+        user=user,
+        request_type="final",
+    )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,

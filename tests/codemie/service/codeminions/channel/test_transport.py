@@ -54,7 +54,6 @@ def _base_settings(router_base_url: str = "") -> SubstrateSettings:
         ca_path="",
         bundle_path="",
         tls_server_name="",
-        version="v1.0.0",
         read_deadline_s=5.0,
         mutation_deadline_s=30.0,
         probe_deadline_s=3.0,

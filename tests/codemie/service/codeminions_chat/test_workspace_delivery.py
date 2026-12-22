@@ -41,6 +41,7 @@ from codemie.service.codeminions_chat.workspace_sync import TurnSync
 from codemie.service.codeminions_chat.workspace_delivery import (
     PUT_DEADLINE_S,
     SendOutcome,
+    SessionFileOps,
     WorkspaceFileDelivery,
     deliver_before_message,
 )
@@ -699,3 +700,31 @@ async def test_a_sync_event_during_delivery_is_applied_by_the_turn_sync(reposito
     assert (stored.sync_state, stored.source, stored.confirmed_sha256) == ("synced", "sandbox", _sha(other))
     assert blobs.store[(f"workspace-{workspace_id}", "other.txt")] == other
     assert _state(repository, workspace_id, "notes/a.txt").sync_state == "synced"
+
+
+class _StubFileService:
+    def __init__(self, result: DeliveryResult) -> None:
+        self._result = result
+
+    async def file_op(self, user, session_id, kind, payload):
+        return self._result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "outcome", "request_id"),
+    [
+        (DeliveryResult(accepted=("msg-1",)), SendOutcome.SENT, "msg-1"),
+        (DeliveryResult(refused=("msg-1",)), SendOutcome.REFUSED, None),
+        (DeliveryResult(held="msg-1"), SendOutcome.NOT_SENT, None),
+        # a row another delivery pass sends later (the wake: the host is not up yet): the id of the row written
+        (DeliveryResult(message_id="msg-1"), SendOutcome.SENT, "msg-1"),
+    ],
+    ids=["accepted", "refused", "held", "written-and-delivered-by-another-pass"],
+)
+async def test_session_file_ops_records_the_accepted_snapshot_message_id_as_the_request_id(result, outcome, request_id):
+    ops = SessionFileOps(_StubFileService(result), User(id=USER, username="u1", name="U1"), "sess-1")
+
+    assert await ops.send(fc.SNAPSHOT, {}) == outcome
+
+    assert ops.snapshot_request_id == request_id

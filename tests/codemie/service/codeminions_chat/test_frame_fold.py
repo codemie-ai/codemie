@@ -31,7 +31,7 @@ import pytest
 
 from codemie.chains.base import StreamedGenerationResult
 from codemie.service.codeminions_chat.chat_projection import PageContext, project, project_page
-from codemie.service.codeminions_chat.frame_fold import fold_frames
+from codemie.service.codeminions_chat.frame_fold import fold_frames, turn_answer
 from codemie.service.codeminions_chat.page_context import page_context
 from codemie.service.codeminions_chat.user_sessions import UserEvent
 
@@ -268,3 +268,40 @@ def test_a_setup_run_cut_at_any_page_boundary_folds_like_one_page(cuts):
 
     assert paged == one_page
     _assert_folds_to(paged, case["expected"]["thoughts"])
+
+
+# Answer cases of the shared fixture: a turn whose text runs are text thoughts and whose closing frame carries the last
+# main run in ``generated``. Stored and live, the answer is shown once and that run is not among the thoughts.
+
+ANSWER_CASES = {case["name"]: case for case in FIXTURE.get("answer_cases", [])}
+_TEXT_THEN_GENERATED = "text_run_then_closing_generated"
+
+
+def test_the_fixture_holds_the_answer_case():
+    assert set(ANSWER_CASES) == {_TEXT_THEN_GENERATED}
+
+
+def test_answer_case_frames_are_what_the_projection_gives():
+    case = ANSWER_CASES[_TEXT_THEN_GENERATED]
+
+    projected = [frame for frames in project_page(_stored(case), PageContext()) for frame in frames or []]
+
+    assert len(projected) == len(case["frames"])
+    for got, want in zip(projected, case["frames"], strict=True):
+        dumped = got.model_dump()
+        if "thought" in want:
+            assert {key: dumped["thought"][key] for key in want["thought"]} == want["thought"]
+        else:
+            assert {key: dumped[key] for key in want} == want
+            assert dumped["generated_chunk"] in (None, "")
+
+
+def test_answer_case_gives_the_answer_once_and_leaves_the_last_text_run_out_of_the_thoughts():
+    case = ANSWER_CASES[_TEXT_THEN_GENERATED]
+
+    chunks, thoughts, _envelopes = fold_frames(_case_frames(case))
+    answer, kept = turn_answer(chunks, thoughts)
+
+    assert answer == case["expected"]["answer"]
+    _assert_folds_to(kept, case["expected"]["thoughts"])
+    assert "agent:text:6" not in [thought["id"] for thought in kept]

@@ -134,7 +134,12 @@ async def decide(
     try:
         outcome = await asyncio.to_thread(service.decide, item, body.action, user.id)
     except DecisionNotPending as exc:
-        raise ExtendedHTTPException(code=status.HTTP_409_CONFLICT, message=DECISION_NOT_PENDING_MSG) from exc
+        reason = await asyncio.to_thread(service.not_pending_reason, item)
+        raise ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT,
+            message=DECISION_NOT_PENDING_MSG,
+            details={"reason": reason} if reason else None,
+        ) from exc
     except DecisionItemNotFound:
         _decision_not_found(body.item_id)
     lines, failure = await _continue(outcome, assistant, DecisionContext(user, raw_request, conversation.id))

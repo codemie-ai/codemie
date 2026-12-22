@@ -118,3 +118,77 @@ async def test_a_lower_lease_epoch_than_accepted_is_stale_and_changes_nothing(ho
     assert (await host.handle("hello", {CHANNEL_HEADER: TOKEN}, body, None))[0] == 200
     assert await sender.send("session.stop", {}) == 409  # lease_epoch 1 < 5
     assert host.received == [] and host.lease_epoch == 5
+
+
+async def test_a_bare_interrupt_ends_the_running_turn_cancelled_and_keeps_the_agent_session(host, sender):
+    await _hello(host)
+    await sender.send("session.start", {"egress": {}})
+    host.turn_active = True
+    assert await sender.send("session.interrupt", {}) == 202
+    ends = [e["payload"] for e in host.events if e["kind"] == "agent.turn_end"]
+    assert ends == [{"stopReason": "cancelled"}]
+    assert host.turn_active is False
+    assert host.phase == "setup_done"  # the agent session lives on: no stop
+    assert _refusals(host) == []
+
+
+async def test_an_interrupt_of_an_idle_host_ends_no_turn(host, sender):
+    await _hello(host)
+    await sender.send("session.start", {"egress": {}})
+    assert await sender.send("session.interrupt", {}) == 202
+    assert [e for e in host.events if e["kind"] == "agent.turn_end"] == []
+
+
+def _kinds(host: FakeHost) -> list[str]:
+    return [e["kind"] for e in host.events]
+
+
+async def test_a_session_agent_with_no_scripted_start_does_nothing(host, sender):
+    await _hello(host)
+    assert await sender.send("session.agent", {"content": [], "options": {}}) == 202
+    assert host.events == []
+
+
+async def test_a_scripted_failed_start_emits_the_failure_sequence_and_a_retry_starts_again(host, sender):
+    await _hello(host)
+    host.script_agent_start("failed", "ready")
+    await sender.send("session.agent", {})
+    assert _kinds(host) == ["agent.start", "session.phase", "agent.turn_end"]
+    assert host.events[0]["payload"]["state"] == "failed" and host.events[0]["payload"]["mode"] == "new"
+    assert host.events[2]["payload"] == {"stopReason": "error", "input_message_id": "m-1"}
+
+    await sender.send("session.agent", {})
+    assert host.events[-1]["payload"]["state"] == "ready" and host.events[-1]["payload"]["mode"] == "new"
+
+
+async def test_a_failed_start_that_recorded_the_agent_session_refuses_the_retry_until_a_reset(host, sender):
+    await _hello(host)
+    host.script_agent_start("failed_recorded", "ready")
+    await sender.send("session.agent", {})
+    await sender.send("session.agent", {})
+    assert [r["error"]["code"] for r in _refusals(host)] == ["already_started"]
+
+    await sender.send("session.reset", {})
+    await sender.send("session.agent", {})
+    assert host.events[-1]["payload"]["state"] == "ready" and host.events[-1]["payload"]["mode"] == "new"
+
+
+async def test_a_reset_during_an_outstanding_snapshot_is_refused_busy_with_cause_snapshot_until_it_finishes(
+    host, sender
+):
+    await _hello(host)
+    host.agent_recorded, host.snapshot_outstanding = True, True
+    await sender.send("session.reset", {})
+    [refusal] = _refusals(host)
+    assert refusal["error"] == {
+        "code": "busy",
+        "message": "a workspace snapshot is outstanding",
+        "retryable": True,
+        "cause": "snapshot",
+    }
+    assert host.agent_recorded is True  # the refused reset changed nothing
+
+    host.finish_snapshot()
+    assert _kinds(host)[-1] == "workspace.snapshot" and host.snapshot_outstanding is False
+    await sender.send("session.reset", {})
+    assert host.agent_recorded is False and len(_refusals(host)) == 1

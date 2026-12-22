@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 89,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Multiple subsystems in the codemie backend: codeminions channel, sessions and chat services, conversation services, share redaction, message exporter, models, and a vendored contract. Several new abstractions (Clear lifecycle marker and lease, reset_seq/reset_epoch feed state). Scored XL." },
+    { "dimension": "requirements_clarity", "reason": "Five capabilities are specified (share/export, history live cursor, model picker, model recording, Clear lifecycle) with enumerated acceptance criteria. Review-finding commits show iteration on edge behaviour. Scored M." },
+    { "dimension": "technical_risk", "reason": "Share redaction is security-sensitive (leakage of redacted content in export). The Clear lifecycle adds lease and epoch concurrency state, and two alembic migrations are irreversible once deployed. Scored XL." },
+    { "dimension": "file_change_estimate", "reason": "89 files changed (4612 insertions, 232 deletions) per diffstat, which is 16+ modified files. The exact modified/new split was not verifiable in this session because no shell or git access was available and the changed_files list was not supplied as explicit paths. Scored XXL from the diffstat alone." },
+    { "dimension": "affected_layers", "reason": "API, Service, DB-Persistence (models and two alembic migrations), and the codeminions channel/contract integration. No UI in this backend-only scope. Bumped from L to XL by the schema red flag." }
+  ],
+  "red_flags_applied": [
+    "Affected Layers bumped from L to XL: significant schema change (two alembic migrations on conversation and session state)",
+    "Borderline total 26 resolved to XL (26 to 27 boundary): Component Scope and Technical Risk are both XL",
+    "Technical Risk held at XL under the security flag: share redaction affects exported content"
+  ],
+  "split_recommendation": "strategy=by-dependency; secondary=by-feature; single repo codemie, so every slice is component=codemie. Order: (1) clear-lifecycle (foundation: marker, lease, session.reset, epoch id, reset_seq/reset_epoch, migration) -> (2) history-live-cursor (depends on reset_seq/epoch) ; (3) model-selection (model picker and recording, independent of cursor); (4) share-export (redaction and exporter, independent). Dependency inferred from the task description and the commit history, not verified against file contents."
+}

@@ -433,6 +433,7 @@ class SessionFileOps:
         self._user = user
         self._session_id = session_id
         self._put_messages: dict[str, str] = {}  # message id of each put chunk sent -> its file id
+        self.snapshot_request_id: str | None = None  # message id of the last accepted session.workspace.snapshot
 
     def cursor(self) -> int:
         return self._service.event_cursor(self._session_id)
@@ -465,6 +466,8 @@ class SessionFileOps:
             return SendOutcome.REFUSED
         if result.held is not None or result.error is not None:
             return SendOutcome.NOT_SENT
+        if kind == fc.SNAPSHOT:  # the parts that answer it carry the id of the row written, delivered now or later
+            self.snapshot_request_id = result.message_id or (result.accepted[0] if result.accepted else None)
         return SendOutcome.SENT
 
 

@@ -42,6 +42,7 @@ from codemie.rest_api.models.assistant import (
     ToolKitDetails,
     get_current_time,
 )
+from codemie.core.exceptions import ModelNotWhitelistedException, NoDefaultModelException
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.index import IndexInfo
 from codemie.rest_api.security.user import User
@@ -61,7 +62,13 @@ from codemie.service.assistant.agent_build_policy import (
 from codemie.service.assistant.assistant_user_mapping_service import assistant_user_mapping_service
 from codemie.service.external_agent.kinds import RunPath, ensure_runs, path_for_build
 from codemie.service.aws_bedrock.bedrock_orchestration_service import BedrockOrchestratorService
-from codemie.service.llm.model_availability_service import ModelAvailabilityService, resolve_assistant_model
+from codemie.service.llm.model_availability_service import (
+    ModelAvailabilityService,
+    catalog_base_name,
+    is_known_model,
+    model_aliases,
+    resolve_assistant_model,
+)
 from codemie.service.headroom.scope import WorkflowHeadroomLayers, resolve_headroom_config
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.server_instructions import (
@@ -155,7 +162,12 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         substitution, so this pre-build resolution does not log or count it again.
         """
         conversation = Conversation.find_by_id(request.conversation_id) if request.conversation_id else None
-        user_pick = cls._user_model_pick(request, conversation)
+        return cls._resolve_pick(assistant, cls._user_model_pick(request, conversation), user)
+
+    @staticmethod
+    def _resolve_pick(assistant: Assistant, user_pick: str | None, user: User | None) -> str | None:
+        """The model ``assistant`` runs on for ``user_pick`` (None: its own): the user's override first, then the
+        project's policy. Silent: it never logs or counts a substitution."""
         user_override_model = ModelAvailabilityService.resolve_user_override_model(
             user_pick or assistant.llm_model_type,
             getattr(user, "id", None),
@@ -164,6 +176,36 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             report=False,
         )
         return user_override_model or resolve_assistant_model(assistant, user_pick, report_fallback=False)
+
+    @classmethod
+    def resolve_requested_model(cls, assistant: Assistant, requested: str, user: User | None = None) -> str | None:
+        """The canonical id of ``requested`` when the resolver keeps it as it is, else None.
+
+        Strict, for a caller that refuses where ``resolve_execution_model`` would substitute: None when the model is
+        unknown or disabled on the platform, is not allowed to the user or the project, or resolves to another model
+        (the project default, the user's default). The canonical id is the catalog's base name."""
+        # The resolver falls from a model the override leaves out to the project default, which may be that model.
+        if (
+            user
+            and not assistant.is_global
+            and ModelAvailabilityService.user_override_allows_model(requested, user.id, assistant.project) is False
+        ):
+            return None
+        try:
+            resolved = cls._resolve_pick(assistant, requested, user)
+        except (ModelNotWhitelistedException, NoDefaultModelException):
+            return None
+        if not resolved or not is_known_model(requested):
+            return None
+        if requested not in model_aliases(resolved) and resolved not in model_aliases(requested):
+            return None
+        return catalog_base_name(resolved)
+
+    @classmethod
+    def resolve_default_model(cls, assistant: Assistant, user: User | None = None) -> str | None:
+        """The model ``assistant`` runs on when nothing picks one: its own, resolved through the user's override and
+        the project's policy (the resolver's substitution is the rule here, not an error)."""
+        return cls._resolve_pick(assistant, None, user)
 
     @classmethod
     def get_tools_info(cls, user: User, show_for_ui: bool = False):

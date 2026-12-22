@@ -36,6 +36,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from codemie.chains.base import StreamedGenerationResult, Thought
+from codemie.service.codeminions_chat.chat_projection import is_main_text
 
 _APPROVAL_KIND = "codeminion_approval"
 _GATEWAY_ORIGIN = "gateway"
@@ -138,6 +139,19 @@ def fold_origin_frames(
     _drop_dangling_parents(thoughts)
     _break_cycles(thoughts)
     return "".join(chunks), list(thoughts.values()), envelopes
+
+
+def turn_answer(chunks: str, thoughts: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """The answer of a folded turn and its thoughts as saved. A turn with ``generated_chunk`` text has that text as its
+    answer. A CodeMinion turn has none: its text runs are text thoughts, and the answer is the main agent's last run
+    (the thought with the highest ``agent:text:<seq>`` id), which is then left out of the thoughts so it is shown once.
+    The live merge applies the same rule when a closing frame carries ``generated``."""
+    if chunks:
+        return chunks, thoughts
+    text = next((thought for thought in reversed(thoughts) if is_main_text(thought.get("id"))), None)
+    if text is None:
+        return "", thoughts
+    return text.get("message") or "", [thought for thought in thoughts if thought is not text]
 
 
 def nest_thoughts(thoughts: Sequence[Thought]) -> list[Thought]:

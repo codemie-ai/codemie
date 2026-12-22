@@ -49,7 +49,7 @@ from codemie.rest_api.models.codeminions import (
     SnapshotStep,
 )
 from codemie.service.codeminions.sessions.user_kinds import FailureReason
-from codemie.service.codeminions.channel import fence, files_contract, tokens
+from codemie.service.codeminions.channel import fence, files_contract, pending_reset, tokens
 from codemie.service.codeminions.channel.client import UNKNOWN_LEASE_EPOCH, ChannelClient, HelloAnswer
 from codemie.service.codeminions.channel.errors import (
     ChannelError,
@@ -257,6 +257,7 @@ class HelloRunner:
             answer.version,
             supports_files=files_contract.supports_files(answer),
             start_id=answer.start_id,
+            reset_epoch=answer.reset_epoch,
         )
         return HelloOutcome.CLAIMED
 
@@ -427,12 +428,23 @@ class HelloRunner:
         def lose_accepted(db: Session) -> None:
             counts.append((0, outbox_repo.lose_accepted(db, sid)))
 
-        then = None
+        writes = []
         if restart.requeue and restored is not None:
-            then = requeue
+            writes.append(requeue)
         elif ctx.reclaim is not None and not restart.requeue:
-            then = lose_accepted
-        if not self._events.open_generation(sid, ctx.generation, stream, restart.after_seq, then=then):
+            writes.append(lose_accepted)
+        if ctx.generation != 0 and stream != ctx.stream:  # a new stream ends a wait for ``agent.start`` (AC2.12)
+            writes.append(lambda db: pending_reset.release_agent_start(db, sid))
+
+        def then(db: Session) -> None:
+            # Lock the session row before requeue/lose_accepted updates outbox rows, matching Clear's lock order.
+            db.exec(select(CodeMinionsSession.id).where(CodeMinionsSession.id == sid).with_for_update()).first()
+            for write in writes:
+                write(db)
+
+        if not self._events.open_generation(
+            sid, ctx.generation, stream, restart.after_seq, then=then if writes else None
+        ):
             logger.warning(f"CodeMinions generation moved by another writer: session={sid} from={ctx.generation}")
         elif counts:
             requeued, lost = counts[0]
@@ -448,6 +460,7 @@ class HelloRunner:
             answer.version,
             supports_files=files_contract.supports_files(answer),
             start_id=answer.start_id,
+            reset_epoch=answer.reset_epoch,
         )
 
     def _fail_sync(self, sid: str) -> None:

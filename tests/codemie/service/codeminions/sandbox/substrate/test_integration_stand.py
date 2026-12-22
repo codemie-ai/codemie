@@ -16,11 +16,11 @@
 
 Skipped unless all of these are set; nothing is contacted otherwise:
   CODEMINIONS_IT_ENDPOINT, CODEMINIONS_IT_ATESPACE, CODEMINIONS_IT_CA_PATH,
-  CODEMINIONS_IT_BUNDLE_PATH, CODEMINIONS_IT_VERSION  (optional: CODEMINIONS_IT_TLS_SERVER_NAME)
+  CODEMINIONS_IT_BUNDLE_PATH  (optional: CODEMINIONS_IT_TLS_SERVER_NAME)
 
 Run it explicitly:
   CODEMINIONS_IT_ENDPOINT=... CODEMINIONS_IT_ATESPACE=... CODEMINIONS_IT_CA_PATH=... \\
-  CODEMINIONS_IT_BUNDLE_PATH=... CODEMINIONS_IT_VERSION=... \\
+  CODEMINIONS_IT_BUNDLE_PATH=... \\
   poetry run pytest tests/codemie/service/codeminions/sandbox/substrate/test_integration_stand.py -n 0 -q -rs
 
 The test only lists and diffs. It never creates, suspends, resumes, snapshots or deletes anything.
@@ -48,7 +48,6 @@ _REQUIRED = (
     "CODEMINIONS_IT_ATESPACE",
     "CODEMINIONS_IT_CA_PATH",
     "CODEMINIONS_IT_BUNDLE_PATH",
-    "CODEMINIONS_IT_VERSION",
 )
 
 pytestmark = [
@@ -71,7 +70,6 @@ def _provider_env(monkeypatch) -> None:
             "CODEMINIONS_SUBSTRATE_CA_PATH": env["CODEMINIONS_IT_CA_PATH"],
             "CODEMINIONS_SUBSTRATE_BUNDLE_PATH": env["CODEMINIONS_IT_BUNDLE_PATH"],
             "CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME": env.get("CODEMINIONS_IT_TLS_SERVER_NAME", ""),
-            "CODEMINIONS_SUBSTRATE_VERSION": env["CODEMINIONS_IT_VERSION"],
             "CODEMINIONS_SUBSTRATE_READ_DEADLINE_S": 10,
             "CODEMINIONS_SUBSTRATE_MUTATION_DEADLINE_S": 30,
             "CODEMINIONS_SUBSTRATE_PROBE_DEADLINE_S": 10,

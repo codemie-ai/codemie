@@ -76,6 +76,10 @@ class FakeService:
         self.outcome: DecideOutcome | None = None
         self.error: Exception | None = None
         self.decided: list[tuple] = []
+        self.reason: str | None = None
+
+    def not_pending_reason(self, item):
+        return self.reason
 
     def resolve(self, item_id):
         found = self.rows.get(item_id)
@@ -326,6 +330,18 @@ def test_not_pending_is_409(as_user, sources):
     as_user(OWNER)
 
     assert _post(CONV_A, "a-1").status_code == 409
+
+
+def test_a_decision_a_clear_closed_is_409_stale_after_reset(as_user, sources):
+    assistant, _ = sources
+    assistant.error = DecisionNotPending("closed")
+    assistant.reason = "stale_after_reset"
+    as_user(OWNER)
+
+    response = _post(CONV_A, "a-1")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["details"] == {"reason": "stale_after_reset"}
 
 
 def test_an_item_gone_since_resolve_is_404(as_user, sources):

@@ -30,8 +30,15 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.sql.dml import Insert
 from sqlmodel import Session
 
+from codemie.core.lease import db_now
 from codemie.rest_api.models.codeminions import CodeMinionsOutboxMessage, CodeMinionsSession, OutboxState, utcnow
-from codemie.service.codeminions.channel.outbox import CONTROL_KINDS, LOST_ON_MOVE
+from codemie.service.codeminions.channel.outbox import (
+    APPROVAL_KIND,
+    CONTROL_KINDS,
+    INTERRUPT_KIND,
+    LOST_ON_MOVE,
+    RESET_KIND,
+)
 
 _M = CodeMinionsOutboxMessage
 _ANSWERED = frozenset({OutboxState.ACCEPTED, OutboxState.REFUSED})
@@ -52,8 +59,9 @@ def insert_message(  # noqa: PLR0913  # the row's column values of one guarded i
     now: datetime | None = None,
 ) -> bool:
     """Write a ``pending`` row; ``False`` when (session, message id) already exists (nothing changes then). ``now``
-    stamps ``created_at``/``updated_at`` when the caller's write shares one instant with the row (default: now)."""
-    now = now or utcnow()
+    stamps ``created_at``/``updated_at`` when the caller's write shares one instant with the row (default: the
+    database's clock in UTC, ``core.lease.db_now``, so a stamp compared with it never depends on a pod's clock)."""
+    now = now or db_now(db.get_bind().dialect.name)
     statement = (
         _insert(db, _M.__table__)
         .values(
@@ -108,7 +116,7 @@ def set_state(
     answered, covered or requeued meanwhile.
     """
     ordinal = row if isinstance(row, int) else row.ordinal
-    values: dict[str, Any] = {"state": str(state), "updated_at": utcnow()}
+    values: dict[str, Any] = {"state": str(state), "updated_at": db_now(db.get_bind().dialect.name)}
     if state in _ANSWERED:
         values["attempts"] = _M.attempts + 1
     statement = (
@@ -188,13 +196,50 @@ def lose_open(db: Session, session_id: str) -> int:
     return db.exec(statement).rowcount
 
 
-def lose_accepted(db: Session, session_id: str) -> int:
-    """Turn the session's ``accepted`` rows ``lost``: a reclaim with no restored position (a forced snapshot) opens a
-    fresh host that holds none of them, and no position says which to send again. ``pending``, ``covered``,
-    ``refused`` and ``lost`` rows are untouched. Returns how many."""
+def lose_inputs(db: Session, session_id: str) -> int:
+    """Turn the session's ``pending``, ``accepted`` and ``covered`` input rows (``session.message``,
+    ``session.answer``, ``session.approval``) ``lost``: a Clear of the chat closed what they answered, so none may
+    reach (or be re-sent to) the host. Other kinds and states are untouched. Returns how many."""
     statement = (
         update(_M)
-        .where(_M.session_id == session_id, _M.state == OutboxState.ACCEPTED)
+        .where(
+            _M.session_id == session_id,
+            _M.kind.in_(["session.message", "session.answer", APPROVAL_KIND]),
+            _M.state.in_([OutboxState.PENDING, OutboxState.ACCEPTED, OutboxState.COVERED]),
+        )
+        .values(state=OutboxState.LOST, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    return db.exec(statement).rowcount
+
+
+def lose_reset_rows(db: Session, session_id: str) -> int:
+    """Turn every ``pending`` or ``accepted`` ``session.reset`` and ``session.interrupt`` row of the session ``lost``:
+    a new Clear owes one reset of its own, so no earlier one may be sent or answered for it. Returns how many."""
+    statement = (
+        update(_M)
+        .where(
+            _M.session_id == session_id,
+            _M.kind.in_([RESET_KIND, INTERRUPT_KIND]),
+            _M.state.in_([OutboxState.PENDING, OutboxState.ACCEPTED]),
+        )
+        .values(state=OutboxState.LOST, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    return db.exec(statement).rowcount
+
+
+def lose_accepted(db: Session, session_id: str, *, kinds: Iterable[str] | None = None) -> int:
+    """Turn the session's ``accepted`` rows ``lost`` (filtered to ``kinds`` when given): a reclaim with no restored
+    position (a forced snapshot) or a reset settlement opens a fresh context that holds none of them, and no position
+    says which to send again. ``pending``, ``covered``, ``refused`` and ``lost`` rows are untouched. Returns how
+    many."""
+    clauses = [_M.session_id == session_id, _M.state == OutboxState.ACCEPTED]
+    if kinds is not None:
+        clauses.append(_M.kind.in_(list(kinds)))
+    statement = (
+        update(_M)
+        .where(*clauses)
         .values(state=OutboxState.LOST, updated_at=utcnow())
         .execution_options(synchronize_session=False)
     )

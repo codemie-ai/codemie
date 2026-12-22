@@ -272,6 +272,15 @@ class CodeMinionsSession(SQLModel, table=True):
     )
     # The random id of the turn in progress; every LLM call of a turn carries it as its codemie_request_id.
     current_turn_id: str | None = Field(default_factory=_new_id)
+    # The chat's Clear (``service/codeminions_chat/clear_participant.py``). ``reset_epoch`` counts the Clears and names
+    # the agent message of the session; ``reset_seq`` is the newest event ordinal at the last Clear (the feed starts
+    # after it).
+    reset_epoch: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    reset_seq: int | None = Field(default=None)
+    # What the host still owes after a Clear (``channel/pending_reset.py``): None, ``reset`` (a ``session.reset`` and
+    # the ``session.agent`` after it) or ``start`` (the reset is confirmed; the next message starts the agent session).
+    # The rows of the current epoch in the outbox say how far it went. Delivery reads this column only.
+    reset_owed: str | None = Field(default=None, sa_column=Column("reset_owed", Text, nullable=True))
 
 
 class CodeMinionsBinding(SQLModel, table=True):

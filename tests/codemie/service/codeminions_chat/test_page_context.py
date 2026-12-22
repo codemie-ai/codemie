@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from tests.codemie.codeminions_approval_rows import approval_row
 from codemie.configs import config
 from codemie.service.codeminions_chat.chat_projection import SETUP_DONE, TURN_END, project_page
+from codemie.service.codeminions.channel.outbox import reset_message_id
 from codemie.service.codeminions_chat.page_context import page_context
 from codemie.service.codeminions.sessions.user_kinds import BUDGET_EXCEEDED, REFUSAL_WINDOW_CLOSERS, VISIBLE_KINDS
 from codemie.service.codeminions_chat.user_sessions import UserEvent, visible_page
@@ -365,6 +366,24 @@ def test_hidden_events_payload_blanked():
     assert "Spend=" not in json.dumps([event.model_dump(mode="json") for event in events])
     assert [dict(row.payload) for row in repo.rows] == stored_payloads  # the stored rows keep the original payload
     assert repo.rows[3].payload["update"]["content"]["text"] == _RAW_429
+
+
+def test_a_refusal_naming_a_reset_message_is_not_visible_but_one_naming_an_input_is():
+    """AC5: a refused ``session.reset`` (deferred or live) neither ends a turn's stream nor renders; the backend's own
+    failure of a held input does."""
+    failed = {"message_id": "m-1", "reason": "x"}
+    rows = [
+        _stored(1, "user.message", "user", {"text": "go"}),
+        _stored(2, "message.refused", "gateway", {"message_id": reset_message_id(), "error": {"code": "busy"}}),
+        _stored(3, "message.refused", "platform", failed),
+        _stored(4, "message.refused", "gateway", {"message_id": reset_message_id("x/retry"), "error": {"code": "x"}}),
+    ]
+
+    events, _ = visible_page(
+        _Stored(rows), _Approvals(), "s-1", 0, 100, aliases=_no_aliases, with_previews=False, repositories=lambda: []
+    )
+
+    assert [(event.seq, event.kind) for event in events] == [(1, "user.message"), (3, "message.refused")]
 
 
 # --- text runs: a page that starts inside a run continues it and its turn's answer ---------------------------------

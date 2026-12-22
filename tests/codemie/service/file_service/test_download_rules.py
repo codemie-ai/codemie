@@ -88,6 +88,13 @@ def test_share_grants_sharers_own_token_in_history(mocker) -> None:
     assert can_download(_file("sharer", "abc_doc.pdf"), _user(), "share-token", "tok", _repo()) is True
 
 
+def test_share_refuses_file_of_another_chat_of_the_sharer(mocker) -> None:
+    """The sharer's own file whose token is not in the shared chat's history is not reachable with this share."""
+    _share(mocker, {"tok"})
+
+    assert can_download(_file("sharer", "other_chat.pdf"), _user(), "share-token", "other-tok", _repo()) is False
+
+
 def test_share_refuses_foreign_user_token_pasted_into_history(mocker) -> None:
     _share(mocker, {"tok"})
 

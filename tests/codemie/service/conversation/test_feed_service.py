@@ -84,10 +84,13 @@ class FakeSource:
         self.scans = 0
         self.key_reads = 0
         self.on_scan = None
+        self.on_wake_keys = None
         self.state: SourceState | None = None
 
     def wake_keys(self, conversation):
         self.key_reads += 1
+        if self.on_wake_keys is not None:
+            self.on_wake_keys(self)
         return self.keys
 
     def page(self, conversation, reader, position, limit):
@@ -332,6 +335,64 @@ async def test_a_detach_while_waiting_on_kept_waiters_raises_without_a_scan(coal
     assert source.scans == 1
     service.close()
     assert hub._waiters == {}
+
+
+async def test_a_session_created_during_key_discovery_wakes_the_call():
+    hub = WakeHub()
+    source = FakeSource()
+    seen = []
+
+    def created(src):  # a session is created while the keys are discovered: its key is new, the conversation marked
+        if src.key_reads == 1:
+            src.keys = ["session:s-1", "session:s-2"]
+            hub.wake(conversation_key(CONVERSATION.id))
+
+    def scanned(src):
+        seen.append(set(hub._waiters))
+        src.ready = src.scans >= 2
+
+    source.on_wake_keys = created
+    source.on_scan = scanned
+    service = _service(source, hub)
+    began = time.monotonic()
+
+    page = await service.page(CONVERSATION, READER, QUIET, limit=100, wait=5)
+
+    assert time.monotonic() - began < 2
+    assert [item.seq for item in page.items] == [2]
+    assert {"session:s-2", conversation_key(CONVERSATION.id)} <= seen[0]  # the new key is armed for the first wait
+    service.close()
+
+
+async def test_a_failed_key_discovery_releases_the_conversation_waiter_it_armed():
+    hub = WakeHub()
+    source = FakeSource()
+
+    def failed(src):
+        raise RuntimeError("discovery failed")
+
+    source.on_wake_keys = failed
+    service = _service(source, hub)
+
+    with pytest.raises(RuntimeError):
+        await service.page(CONVERSATION, READER, QUIET, limit=100, wait=0.1)
+
+    assert not hub._waiters
+    service.close()
+
+
+async def test_key_discovery_rescans_at_most_once_per_pass():
+    hub = WakeHub()
+    source = FakeSource()
+    reads_at_scan = []
+    source.on_wake_keys = lambda src: hub.wake(conversation_key(CONVERSATION.id))  # marked on every discovery
+    source.on_scan = lambda src: reads_at_scan.append(src.key_reads)
+    service = _service(source, hub)
+
+    await service.page(CONVERSATION, READER, QUIET, limit=100, wait=0.1)
+
+    assert reads_at_scan[0] == 2  # one discovery, one extra after the conversation waiter fired; no more
+    service.close()
 
 
 @pytest.mark.parametrize("coalesce", [False, True])
@@ -614,6 +675,42 @@ async def test_a_wake_between_two_calls_is_not_lost():
 
     assert time.monotonic() - began < 0.5
     assert source.scans == 2
+    service.close()
+
+
+async def test_a_session_that_appears_while_the_call_waits_is_woken_by_its_own_key_afterwards():
+    """A feed opened before the chat's session exists waits on the conversation key alone; the session's creation wakes
+    it, and the session's own key must be armed from then on (the first turn of a new chat)."""
+    source = FakeSource(keys=[])
+    hub = WakeHub()
+    service = _coalescing(source, hub)
+    service_state = SourceState(reply="running", status="working")
+
+    async def session_appears():
+        await asyncio.sleep(0.1)
+        source.keys = ["session:s-1"]  # the row exists now
+        source.state = service_state
+        hub.wake(conversation_key(CONVERSATION.id))  # the creation marks the conversation key
+
+    creating = asyncio.create_task(session_appears())
+    first = await service.page(CONVERSATION, READER, QUIET, limit=100, wait=5)
+    await creating
+    assert first.items[0].type == "conversation_state"
+    assert first.items[0].state.reply == "running"
+
+    async def session_ends():
+        await asyncio.sleep(0.1)
+        source.state = SourceState(reply="idle", status="working")
+        hub.wake("session:s-1")  # a write of the session row
+
+    ending = asyncio.create_task(session_ends())
+    began = time.monotonic()
+    second = await service.page(CONVERSATION, READER, first.cursor, limit=100, wait=5)
+    await ending
+
+    assert time.monotonic() - began < 2
+    assert second.items[0].type == "conversation_state"
+    assert second.items[0].state.reply == "idle"
     service.close()
 
 

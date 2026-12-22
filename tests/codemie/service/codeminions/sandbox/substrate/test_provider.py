@@ -49,7 +49,6 @@ def _substrate_env(substrate_fake, substrate_pki) -> dict[str, object]:
         "CODEMINIONS_SUBSTRATE_CA_PATH": substrate_pki.ca_path,
         "CODEMINIONS_SUBSTRATE_BUNDLE_PATH": substrate_pki.bundle_path,
         "CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME": TEST_SERVER_NAME,
-        "CODEMINIONS_SUBSTRATE_VERSION": "v1.0.0",
     }
 
 

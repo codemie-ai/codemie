@@ -28,7 +28,7 @@ SESSION = SimpleNamespace(step_message_id="live-step")
 
 
 def _row(kind: str, snapshot_id: str | None = None, message_id: str = "m-1") -> SimpleNamespace:
-    return SimpleNamespace(kind=kind, snapshot_id=snapshot_id, message_id=message_id)
+    return SimpleNamespace(kind=kind, snapshot_id=snapshot_id, message_id=message_id, payload={})
 
 
 @pytest.mark.parametrize("kind", [CHECKPOINT_KIND, STOP_KIND, INTERRUPT_KIND])

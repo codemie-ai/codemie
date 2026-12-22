@@ -20,8 +20,10 @@ at start-up (the CodeMinion bridge registers ``CodeMinion``; app start-up sets t
 message, refusing with an ``ExtendedHTTPException`` before any byte is streamed, starts the turn on the server and
 returns its frames as NDJSON lines in the assistant streaming format. It continues a turn whose decision group was
 completed (``continue_after``, the one continuation path of ``/decisions``, AC19); a sender that has no such method
-streams nothing there (a registered sender may predate it). It also stops whatever it runs in a conversation
-(``stop``): the stop route asks every sender (``all_senders``), so a stop stops whoever is answering (AR-4).
+streams nothing there (a registered sender may predate it). The same holds for the optional ``reset`` (the Clear of a
+chat that has more to end than its history) and ``effective_model`` (the model the next turn would use). It also
+stops whatever it runs in a conversation (``stop``): the stop route asks every sender (``all_senders``), so a stop
+stops whoever is answering (AR-4).
 
 A message is the whole typed chat request (``TurnMessage.chat``: text, attachments, model and options), handed to the
 sender unchanged. A sender that cannot honour a part refuses the message (``refuse_unsupported``) instead of dropping
@@ -35,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from codemie.core.exceptions import ExtendedHTTPException
 
@@ -146,8 +148,20 @@ class TurnSender(Protocol):
         ``ExtendedHTTPException`` to refuse it."""
         ...
 
+    # Optional, read with ``getattr`` like ``continue_after`` (a sender without it has no such step):
+    #
+    # ``effective_model(assistant, stored_pick, user) -> ModelReport``: the model the next turn of a
+    #     chat of this sender's assistant type would use (``ConversationResponse.effective_model``).
+
+
+class ModelReport(NamedTuple):
+    """The model the next turn of a chat would use."""
+
+    model: str | None
+
 
 _SENDERS: dict[str, TurnSender] = {}
+_LIVE_FEEDS: set[str] = set()
 _DEFAULT: list[TurnSender] = []
 _DECIDES_DURING_OWN_TURN: set[str] = set()
 
@@ -160,6 +174,16 @@ def register(assistant_type: str, sender: TurnSender, *, decides_during_own_turn
         _DECIDES_DURING_OWN_TURN.add(assistant_type)
     else:
         _DECIDES_DURING_OWN_TURN.discard(assistant_type)
+
+
+def register_live_feed(assistant_type: str) -> None:
+    """Mark chats of ``assistant_type`` as having a live feed (``GET /conversations/{id}?include_live``)."""
+    _LIVE_FEEDS.add(assistant_type)
+
+
+def has_live_feed(assistant_type: Any) -> bool:
+    """Whether chats of ``assistant_type`` (a type or its value) have a live feed."""
+    return getattr(assistant_type, "value", assistant_type) in _LIVE_FEEDS
 
 
 def allow_decisions_during_own_turn(source: str) -> None:
@@ -178,12 +202,17 @@ def set_default(sender: TurnSender) -> None:
     _DEFAULT[:] = [sender]
 
 
-def sender_for(assistant: Any) -> TurnSender | None:
-    """The sender registered for the assistant's type, else the default; None when there is neither."""
-    value = getattr(assistant, "type", None)
-    value = getattr(value, "value", value)
+def sender_of_type(assistant_type: Any) -> TurnSender | None:
+    """The sender registered for ``assistant_type`` (a type or its value), else the default; None when there is
+    neither."""
+    value = getattr(assistant_type, "value", assistant_type)
     found = _SENDERS.get(value) if isinstance(value, str) else None
     return found or (_DEFAULT[0] if _DEFAULT else None)
+
+
+def sender_for(assistant: Any) -> TurnSender | None:
+    """The sender registered for the assistant's type, else the default; None when there is neither."""
+    return sender_of_type(getattr(assistant, "type", None))
 
 
 def all_senders() -> list[TurnSender]:

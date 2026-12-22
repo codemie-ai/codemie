@@ -323,3 +323,29 @@ def test_admin_cannot_write_on_foreign_conversation(world):
     assert response.status_code == 403
     assert world.alice_conversation.history[0].user_mark is None
     assert world.saved_ids == []
+
+
+def test_final_feedback_returns_200_and_emits_the_feedback_metric(world, monkeypatch):
+    chat = world.alice_conversation
+    chat.initial_assistant_id = "assistant-1"
+    updated: list[object] = []
+    sent: list[dict] = []
+    monkeypatch.setattr(Conversation, "get_by_fields", classmethod(lambda cls, fields: chat))
+    monkeypatch.setattr(Conversation, "update", lambda self, *a, **k: updated.append(self))
+    monkeypatch.setattr(
+        router_mod.ConversationMonitoringService,
+        "send_feedback_metric",
+        classmethod(lambda cls, **kwargs: sent.append(kwargs)),
+    )
+
+    response = world.client_as(ALICE).post(
+        f"/v1/conversations/{chat.id}/feedback", json={"author": "user", "mark": "correct", "comments": "thanks"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"user_id": ALICE, "conversation_id": chat.id}
+    assert updated == [chat] and chat.final_user_mark.mark == MarkEnum.CORRECT
+    [metric] = sent
+    assert (metric["conversation_id"], metric["assistant_id"]) == (chat.id, "assistant-1")
+    assert (metric["message_index"], metric["request_type"], metric["comments"]) == (-1, "final", "thanks")
+    assert metric["mark"] == MarkEnum.CORRECT and metric["feedback_id"] is None

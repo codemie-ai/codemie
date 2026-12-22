@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, status, Response, Query, Request
 from starlette.responses import StreamingResponse
@@ -44,7 +45,7 @@ from codemie.rest_api.routers.utils import raise_access_denied, raise_forbidden
 from codemie.rest_api.security.authentication import admin_access_only, authenticate
 from codemie.rest_api.security.user import User
 from codemie.service.conversation import MessageExporter
-from codemie.service.conversation_service import ConversationService
+from codemie.service.conversation_service import ConversationService, _guard_finished
 from codemie.service.constants import (
     DEFAULT_CONVERSATIONS_PER_PAGE,
     MAX_CONVERSATIONS_PER_PAGE,
@@ -80,14 +81,8 @@ def delete_conversation_history_by_index(
     return _with_stripped_history(updated_conversation)
 
 
-@router.delete(
-    "/conversations/{conversation_id}/history",
-    response_model=Conversation,
-)
-def delete_conversation_history(conversation_id: str, user: User = Depends(authenticate)) -> Conversation:
-    """
-    Clear conversation history
-    """
+def _clearable_conversation(conversation_id: str, user: User) -> Conversation:
+    """The conversation a Clear is asked on, after the access checks of every write."""
     refuse_before_expansion(conversation_id, user, Action.WRITE, lambda: raise_access_denied("write"))
     conversation = Conversation.get_by_id(conversation_id)
 
@@ -96,8 +91,26 @@ def delete_conversation_history(conversation_id: str, user: User = Depends(authe
 
     if not conversation:
         logger.info(f"Conversation with given id {conversation_id} is not found")
+    return conversation
 
-    updated_conversation = ConversationService.clear_conversation_history(conversation)
+
+@router.delete(
+    "/conversations/{conversation_id}/history",
+)
+async def delete_conversation_history(
+    _request: Request, conversation_id: str, user: Annotated[User, Depends(authenticate)]
+) -> Conversation:
+    """
+    Clear conversation history.
+
+    One database transaction clears every chat (``ConversationService.clear_conversation``): the kind's clear
+    participants end what the chat has besides its history, then the history is emptied.
+    """
+    conversation = await asyncio.to_thread(_clearable_conversation, conversation_id, user)
+    if conversation is None:
+        raise ExtendedHTTPException(code=404, message="Conversation not found")
+    _guard_finished(conversation)  # before any participant runs
+    updated_conversation = await asyncio.to_thread(ConversationService.clear_conversation, conversation_id)
 
     return _with_stripped_history(updated_conversation)
 

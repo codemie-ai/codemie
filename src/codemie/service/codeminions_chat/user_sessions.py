@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -37,22 +37,37 @@ from pydantic import BaseModel, Field
 
 from codemie.chains.base import StreamedGenerationResult
 from codemie.configs import config
+from codemie.repository.codeminions_turn_boundaries import open_openers
 from codemie.core.ability import Ability, Action
 from codemie.core.models import ToolCallPolicy
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
+from codemie.repository import codeminions_outbox_repository as outbox
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.codeminions import CodeMinionsSession, SessionState
-from codemie.service.codeminions.event_kinds import AGENT_QUESTION, AGENT_TURN_END, USER_ANSWER, USER_MESSAGE
+from codemie.service.codeminions.channel.outbox import is_reset_message_id
+from codemie.service.codeminions.event_kinds import (
+    AGENT_QUESTION,
+    AGENT_TURN_END,
+    MESSAGE_REFUSED,
+    USER_ANSWER,
+    USER_MESSAGE,
+)
 from codemie.service.codeminions_chat.workspace_instructions import with_workspace_instructions
 from codemie.service.codeminions_chat import sleep_answer
 from codemie.service.codeminions_chat.chat_projection import SETUP_DONE, project_page
 from codemie.service.codeminions_chat.page_context import page_context
 from codemie.service.codeminions.channel.content import MessageContent
+from codemie.service.codeminions.channel.reset_marks import ResetStore
+from codemie.service.codeminions.sessions.events import input_epoch_of, refuse_stale_question_in
 from codemie.service.codeminions.projects import is_project_enabled
 from codemie.service.codeminions.sessions.errors import CodeMinionsSessionError, SessionNotFound
-from codemie.service.codeminions.sessions.refusals import ProjectNotEnabled, TooManySessions, stop_requested
+from codemie.service.codeminions.sessions.refusals import (
+    ProjectNotEnabled,
+    TooManySessions,
+    stop_requested,
+)
 from codemie.service.codeminions.sessions.messages import SessionMessages
 from codemie.service.codeminions.sessions.service import STOP_REASON_USER, CodeMinionsSessionService, StartRequest
 from codemie.service.codeminions.sessions.setup_result import bounded_setup_result
@@ -168,6 +183,8 @@ class UserSessionView(BaseModel):
     # The session's recovery marks (a lost host restored from a snapshot): read by the chat state, not the user API.
     recovery_snapshot_time: datetime | None = Field(default=None, exclude=True)
     recovered_at: datetime | None = Field(default=None, exclude=True)
+    # The model the session was started with: read by the chat's send, not part of the user API.
+    model: str | None = Field(default=None, exclude=True)
 
 
 class UserEvent(BaseModel):
@@ -194,6 +211,11 @@ def user_event(row: Any) -> UserEvent:
     )
 
 
+def refuses_a_reset(row: Any) -> bool:
+    """A ``message.refused`` that names a ``session.reset`` message (``is_reset_message_id``)."""
+    return row.kind == MESSAGE_REFUSED and is_reset_message_id((row.payload or {}).get("message_id"))
+
+
 # the two repositories, the position and the page's three read options
 def visible_page(  # noqa: PLR0913
     events: CodeMinionsEventRepository,
@@ -213,6 +235,7 @@ def visible_page(  # noqa: PLR0913
     approval rows are two more queries, whatever the page's size. A hidden event's response
     copy loses its payload; the stored row keeps the original."""
     rows, cursor = events.scan_visible(session_id, after, limit, config.CODEMINIONS_EVENTS_SCAN_MAX)
+    rows = [row for row in rows if not refuses_a_reset(row)]  # a reset's refusal neither ends a stream nor renders
     if not rows:
         return [], cursor
     page = [user_event(row) for row in rows]
@@ -260,10 +283,11 @@ class CodeMinionUserSessions:
         self._conversations = conversations or ChatConversations()
         self._project_enabled = project_enabled or is_project_enabled
         self._messages = messages
+        self._marks = ResetStore(getattr(repository, "engine", None))
 
     # --- start ------------------------------------------------------------------------------------------------------
 
-    async def start(
+    async def start(  # noqa: PLR0913
         self,
         user: User,
         assistant_id: str,
@@ -271,12 +295,14 @@ class CodeMinionUserSessions:
         conversation_id: str | None,
         *,
         hold: bool = False,
+        model: str | None = None,
     ) -> UserSessionView:
         """Checks in order: the CodeMinion (404), its project (403), the live cap (429), the given chat (404, or 422
         for another assistant's). Then the chat is created when none is given, named from the text, and the S0 start
         runs with the assistant's configuration and the text as its task; a created chat is deleted when no session
         was inserted for it. The task is stored on the session row as text and sent again to every new binding, so a
-        first message stays text until that row holds content."""
+        first message stays text until that row holds content. ``model`` is the session's start model (the effective
+        model of the first send); None starts it on the assistant's own."""
         text = content.text
         assistant = await asyncio.to_thread(self._admit_start, user, assistant_id, conversation_id)
         created: str | None = None
@@ -286,7 +312,9 @@ class CodeMinionUserSessions:
             )
         inserted = False
         try:
-            started = await self._sessions.start(user, start_request(assistant, text, conversation_id, hold=hold))
+            started = await self._sessions.start(
+                user, start_request(assistant, text, conversation_id, hold=hold, model=model)
+            )
             inserted = True
         finally:
             if created is not None and not inserted:
@@ -355,33 +383,64 @@ class CodeMinionUserSessions:
 
     # --- act --------------------------------------------------------------------------------------------------------
 
-    async def message(self, user: User, session_id: str, content: MessageContent) -> UserSessionView:
-        """Send ``content`` as a message, stored as ``user.message``; a suspended session is woken."""
+    async def input_epoch(self, session_id: str) -> int:
+        """The Clear epoch an input is admitted at, to pass to every later write of that input: the session's
+        ``reset_epoch``; a Clear that commits after it makes the write ``StaleAfterReset`` (409)."""
+        return await asyncio.to_thread(input_epoch_of, self._marks, session_id)
+
+    async def refuse_stale(self, session_id: str, question_id: str) -> None:
+        """``StaleAfterReset`` (409) when ``question_id`` was asked before the chat's last Clear: an explicit answer
+        to it is refused before any wake or fallback."""
+
+        def check() -> None:
+            with self._events.unit_of_work() as db:
+                refuse_stale_question_in(db, session_id, question_id)
+
+        await asyncio.to_thread(check)
+
+    async def message(
+        self, user: User, session_id: str, content: MessageContent, epoch: int | None = None
+    ) -> UserSessionView:
+        """Send ``content`` as a message, stored as ``user.message``; a suspended session is woken. ``epoch`` is the
+        one the input was admitted at (None: read now); a Clear that began since refuses it."""
         await asyncio.to_thread(self._owned_readable, user, session_id)
-        await self._require_messages().send_message(session_id, content, record=True)
+        epoch = await self.input_epoch(session_id) if epoch is None else epoch
+        await self._require_messages().send_message(session_id, content, record=True, epoch=epoch)
         return await asyncio.to_thread(self._view_by_id, session_id)
 
-    async def answer(self, user: User, session_id: str, question_id: str, answer: str) -> UserSessionView:
-        """Answer the open question, stored as ``user.answer``."""
+    async def answer(
+        self, user: User, session_id: str, question_id: str, answer: str, epoch: int | None = None
+    ) -> UserSessionView:
+        """Answer the open question, stored as ``user.answer``; ``epoch`` as for ``message``. A question asked before
+        a Clear is ``StaleAfterReset``."""
         await asyncio.to_thread(self._owned_readable, user, session_id)
-        await self._require_messages().send_answer(session_id, question_id, answer, record=True)
+        epoch = await self.input_epoch(session_id) if epoch is None else epoch
+        await self.refuse_stale(session_id, question_id)
+        await self._require_messages().send_answer(session_id, question_id, answer, record=True, epoch=epoch)
         return await asyncio.to_thread(self._view_by_id, session_id)
 
-    async def answer_after_sleep(
-        self, user: User, session_id: str, question_id: str, answer: str, fallback: MessageContent
+    async def answer_after_sleep(  # noqa: PLR0913  # the answer, its fallback and the epoch it was admitted at
+        self,
+        user: User,
+        session_id: str,
+        question_id: str,
+        answer: str,
+        fallback: sleep_answer.Fallback,
+        epoch: int | None = None,
     ) -> UserSessionView:
         """The answer to a question the session fell asleep on (``sleep_answer.answer_after_sleep``): the session is
         resumed when suspended, and the answer goes to the question once the woken host asks it again, else
         ``fallback`` goes as a message."""
         session = await asyncio.to_thread(self._owned_readable, user, session_id)
+        epoch = await self.input_epoch(session_id) if epoch is None else epoch
+        await self.refuse_stale(session_id, question_id)  # before the wake and before any fallback message
         await sleep_answer.answer_after_sleep(
             session_id=session_id,
-            question_id=question_id,
-            answer=answer,
-            fallback=fallback,
+            reply=sleep_answer.SleepReply(question_id=question_id, answer=answer, fallback=fallback),
             messages=self._require_messages(),
             resume=(lambda: self._sessions.resume(session_id)) if session.state == SessionState.SUSPENDED else None,
             reported=lambda: self._question_state(session_id, question_id),
+            epoch=epoch,
         )
         return await asyncio.to_thread(self._view_by_id, session_id)
 
@@ -423,6 +482,36 @@ class CodeMinionUserSessions:
         ``task`` in place of the stored one when given."""
         await asyncio.to_thread(self._repo.release_first_task, session_id, task)
 
+    def session_in_chat(self, conversation_id: str) -> CodeMinionsSession | None:
+        """The chat's session (one per chat), or None."""
+        found = self._repo.list(conversation_id=conversation_id)
+        return found[0] if found else None
+
+    def session_row(self, session_id: str) -> CodeMinionsSession | None:
+        """The session row; None for none."""
+        return self._repo.get(session_id)
+
+    def open_turns(self, session_id: str) -> int:
+        """How many turn openers of the session are open (a turn runs while there is one)."""
+        with self._events.unit_of_work() as db:
+            return len(open_openers(db, session_id))
+
+    def host_claimed(self, session_id: str) -> bool:
+        """Whether the session's open binding has said hello (the host can be sent to now)."""
+        binding = self._repo.open_binding(session_id)
+        return binding is not None and binding.claimed_at is not None and not binding.hello_due
+
+    async def send_interrupt(self, session_id: str) -> None:
+        """``session.interrupt`` to the session's host (unrecorded): ends the running turn, the session stays."""
+        await self._require_messages().send_interrupt(session_id)
+
+    def lose_inputs(self, session_id: str) -> None:
+        """Lose the inputs of the session's outbox (pending, accepted and covered messages and answers): a Clear has
+        emptied what they belong to, so a later wake or a re-send cannot deliver them."""
+        with self._events.unit_of_work() as db:
+            outbox.lose_inputs(db, session_id)
+            db.commit()
+
     def host_restarted(self, session_id: str) -> bool:
         """Whether the session's host process restarted since the chat workspace was last mirrored: its binding's start
         id from the last hello differs from the one the mirror was made under. Unknown (a host with no start id, or a
@@ -453,11 +542,14 @@ class CodeMinionUserSessions:
         await self._sessions.stop(session_id, stop_reason=STOP_REASON_USER, after_step=after_step)
         return await asyncio.to_thread(self._view_by_id, session_id)
 
-    async def continue_(self, user: User, session_id: str, content: MessageContent | None = None) -> UserSessionView:
+    async def continue_(
+        self, user: User, session_id: str, content: MessageContent | None = None, epoch: int | None = None
+    ) -> UserSessionView:
         """The S0 continue of a stopped session, with ``content`` as its message; also re-checks the project's
-        enablement (403)."""
+        enablement (403). ``epoch`` as for ``message``."""
         await asyncio.to_thread(self._owned_readable, user, session_id, project=True)
-        await self._sessions.continue_session(session_id, content)
+        epoch = await self.input_epoch(session_id) if epoch is None else epoch
+        await self._sessions.continue_session(session_id, content, epoch=epoch)
         return await asyncio.to_thread(self._view_by_id, session_id)
 
     def _require_messages(self) -> SessionMessages:
@@ -518,7 +610,7 @@ def session_views(
     last = events.last_ordinals(ids)
     contexts = events.agent_contexts(ids)
     setups = events.latest_of_kinds(failed, (SETUP_DONE,))
-    asleep = _asleep_questions(events, [s.id for s in sessions if s.state in _SLEEPING])
+    asleep = _asleep_questions(events, [s.id for s in sessions if s.state in _SLEEPING], contexts)
     return [
         _build(
             session,
@@ -537,9 +629,12 @@ _SLEEPING = (SessionState.SUSPENDED, SessionState.RESUMING)
 _QUESTION_CLOSERS = (USER_MESSAGE, USER_ANSWER, AGENT_TURN_END)
 
 
-def _asleep_questions(events: CodeMinionsEventRepository, session_ids: list[str]) -> dict[str, str]:
+def _asleep_questions(
+    events: CodeMinionsEventRepository, session_ids: list[str], contexts: Mapping[str, AgentContext]
+) -> dict[str, str]:
     """Per sleeping session, the id of the question it fell asleep on: the newest ``agent.question`` when no reply and
-    no turn end follows it (one grouped read of the newest event of those kinds; none for a session awake)."""
+    no turn end follows it (one grouped read of the newest event of those kinds; none for a session awake), unless a
+    Clear closed it (``contexts``: the same stale rule as the view's open questions)."""
     if not session_ids:
         return {}
     newest = events.latest_of_kinds(session_ids, (AGENT_QUESTION, *_QUESTION_CLOSERS))
@@ -547,7 +642,8 @@ def _asleep_questions(events: CodeMinionsEventRepository, session_ids: list[str]
     for session_id, row in newest.items():
         payload = row.payload if row.kind == AGENT_QUESTION and isinstance(row.payload, dict) else {}
         question_id = payload.get("question_id")
-        if isinstance(question_id, str) and question_id:
+        context = contexts.get(session_id)
+        if isinstance(question_id, str) and question_id and not (context is not None and context.is_stale(question_id)):
             asked[session_id] = question_id
     return asked
 
@@ -576,13 +672,19 @@ def _start_policy(assistant: Assistant, floor: ToolCallPolicy | None) -> ToolCal
     return policy if floor is None else ToolCallPolicy.stricter(policy, floor)
 
 
-def start_request(
-    assistant: Assistant, text: str, conversation_id: str, floor: ToolCallPolicy | None = None, *, hold: bool = False
+def start_request(  # noqa: PLR0913
+    assistant: Assistant,
+    text: str,
+    conversation_id: str,
+    floor: ToolCallPolicy | None = None,
+    *,
+    hold: bool = False,
+    model: str | None = None,
 ) -> StartRequest:
     """The S0 start of ``assistant``'s configuration: repositories and setup script, setup and work settings (setup
     falls back to the work ones), setup and work public host group ids (snapshotted as given), project, the tool-call
-    policy (``floor`` can only tighten it), the model, the instructions (the system prompt) and the plugins; ``text``
-    is the task and the first ``user.message``."""
+    policy (``floor`` can only tighten it), the model (``model``, else the assistant's own), the instructions (the
+    system prompt) and the plugins; ``text`` is the task and the first ``user.message``."""
     codeminion = assistant.codeminion
     work = list(codeminion.integrations)
     setup = list(codeminion.setup_integrations) if codeminion.setup_integrations is not None else work
@@ -599,7 +701,7 @@ def start_request(
         tool_call_policy=_start_policy(assistant, floor).value,
         assistant_id=assistant.id,
         conversation_id=conversation_id,
-        model=assistant.llm_model_type,
+        model=model or assistant.llm_model_type,
         first_message=text,
         instructions=with_workspace_instructions(assistant.system_prompt),
         plugins=[plugin.model_dump() for plugin in codeminion.plugins],
@@ -680,4 +782,5 @@ def _build(  # noqa: PLR0913 - the session and what each grouped read says about
         stop_requested=stop_requested(session),
         recovery_snapshot_time=_aware(session.recovery_snapshot_time) if session.recovery_snapshot_time else None,
         recovered_at=_aware(session.recovered_at) if session.recovered_at else None,
+        model=session.model,
     )

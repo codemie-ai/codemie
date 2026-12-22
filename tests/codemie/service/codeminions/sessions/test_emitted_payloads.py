@@ -76,7 +76,7 @@ async def test_session_start_sent_by_start_conforms(service, fake_host, configur
 
 
 async def test_session_agent_conforms():
-    message = agent_message("b-1", "fix the build")
+    message = agent_message("b-1", "fix the build", 0)
 
     _check(message.kind, message.payload)
 

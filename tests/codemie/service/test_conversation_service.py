@@ -16,7 +16,7 @@ import contextvars
 from contextlib import ExitStack
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from fastapi import BackgroundTasks
 
@@ -1238,27 +1238,73 @@ def test_upsert_chat_history_appends_variants_for_explicit_history_index(
     assert mock_sync_uploaded_files.call_count == 2
 
 
-@patch("codemie.service.conversation_service.Conversation.update")
+@pytest.fixture
+def clear_db(mock_conversation, monkeypatch):
+    """One mocked session under ``clear_conversation``, the workflow participant the only one registered."""
+    from codemie.service.conversation import clear_participants
+    from codemie.service.conversation.assistant_turns import WorkflowChatClear
+
+    monkeypatch.setattr(clear_participants, "_PARTICIPANTS", {})
+    clear_participants.register("workflow", lambda c: bool(c.is_workflow_conversation), WorkflowChatClear())
+    db = MagicMock()
+    db.exec.return_value.first.return_value = mock_conversation
+    db.exec.return_value.one.return_value = mock_conversation
+    with (
+        patch("codemie.service.conversation_service.Session") as session_cls,
+        patch("codemie.service.conversation_service.Conversation.get_engine"),
+    ):
+        session_cls.return_value.__enter__.return_value = db
+        yield db
+
+
+@pytest.mark.parametrize("is_workflow", [False, True])
 @patch("codemie.core.workflow_models.workflow_execution.WorkflowExecution.delete_by_conversation_ids")
-@patch("codemie.service.conversation_service.Session")
-@patch("codemie.core.workflow_models.workflow_execution.WorkflowExecution.get_engine")
-def test_clear_conversation_history_cascades_to_workflow_executions(
-    mock_get_engine,
-    mock_session_cls,
-    mock_delete_by_conv_ids,
-    mock_update,
-    mock_conversation,
+def test_clear_conversation_empties_history_and_a_workflow_chat_deletes_its_executions_in_the_same_transaction(
+    mock_delete_executions, clear_db, mock_conversation, is_workflow
 ):
-    mock_update.return_value = True
-    mock_session_instance = MagicMock()
-    mock_session_cls.return_value.__enter__ = MagicMock(return_value=mock_session_instance)
-    mock_session_cls.return_value.__exit__ = MagicMock(return_value=False)
+    mock_conversation.is_workflow_conversation = is_workflow
 
-    result = ConversationService.clear_conversation_history(mock_conversation)
+    result = ConversationService.clear_conversation("456")
 
-    mock_delete_by_conv_ids.assert_called_once_with(mock_session_instance, ["456"])
-    mock_session_instance.commit.assert_called_once()
     assert result.history == []
+    assert mock_delete_executions.call_args_list == ([call(clear_db, ["456"])] if is_workflow else [])
+    clear_db.commit.assert_called_once()
+
+
+@patch("codemie.service.conversation_service.mark")
+@patch("codemie.service.conversation_service.Conversation.add_history_tombstones_in")
+def test_clear_conversation_tombstones_the_references_before_the_history_is_emptied_and_marks_the_chat(
+    mock_tombstones, mock_mark, clear_db, mock_conversation
+):
+    from codemie.rest_api.models.conversation import HistoryRef
+    from codemie.service.feed_wake import conversation_key
+
+    ref = HistoryRef(kind="codeminion", ref="s1:0")
+    mock_conversation.history[0].history_ref = ref
+    seen_history: list[int] = []
+    mock_tombstones.side_effect = lambda *_a, **_k: seen_history.append(len(mock_conversation.history))
+
+    ConversationService.clear_conversation("456")
+
+    mock_tombstones.assert_called_once_with(clear_db, "456", [ref.model_dump()])
+    assert seen_history == [2]
+    assert mock_conversation.history == []
+    assert mock_mark.call_args.args[0] is clear_db
+    assert mock_mark.call_args_list == [call(clear_db, conversation_key("456"))]
+
+
+@patch("codemie.core.workflow_models.workflow_execution.WorkflowExecution.delete_by_conversation_ids")
+def test_clear_conversation_gives_409_for_a_finished_chat_and_commits_nothing(
+    mock_delete_executions, clear_db, mock_conversation
+):
+    mock_conversation.finished_at = datetime(2026, 8, 11, 12, 0, 0)
+
+    with pytest.raises(ExtendedHTTPException) as exc_info:
+        ConversationService.clear_conversation("456")
+
+    assert exc_info.value.code == 409
+    clear_db.commit.assert_not_called()
+    assert len(mock_conversation.history) == 2
 
 
 @patch("codemie.core.workflow_models.workflow_config.WorkflowConfig.get_by_id")

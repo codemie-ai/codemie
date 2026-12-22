@@ -133,6 +133,7 @@ async def conversation_events(
     shutdown = live_runtime.shutdown()
     deadline = time.monotonic() + STREAM_MAX_S
     sent: dict[str, str] = {}
+    covered = dict(cursor.decision_states)  # open items the client already holds, in the state it holds them
     yield f"retry: {RETRY_MS}\n\n"
     try:
         while True:
@@ -143,7 +144,8 @@ async def conversation_events(
                 yield RESYNC
                 return
             cursor = page.cursor
-            fresh = _unsent(page.items, sent)
+            fresh = _unsent(page.items, sent, covered)
+            covered = {}  # only the first page can repeat what the cursor held
             yield sse_batch(fresh, encode_cursor(cursor, conversation.id)) if fresh else KEEP_ALIVE
             if time.monotonic() >= deadline or shutdown.is_set():
                 return
@@ -151,15 +153,21 @@ async def conversation_events(
         service.close()
 
 
-def _unsent(items: Sequence[FeedItem | DecisionFeedItem], sent: dict[str, str]) -> list[FeedItem | DecisionFeedItem]:
-    """The items to send: every live item, and each decision item whose JSON differs from the one last sent."""
+def _unsent(
+    items: Sequence[FeedItem | DecisionFeedItem], sent: dict[str, str], covered: dict[str, str] | None = None
+) -> list[FeedItem | DecisionFeedItem]:
+    """The items to send: every live item, and each decision item whose JSON differs from the one last sent. A decision
+    item the cursor covered (``covered``: id -> state the client holds) is not sent while it is in that state."""
     fresh: list[FeedItem | DecisionFeedItem] = []
     for item in items:
         if isinstance(item, DecisionFeedItem):
             shown = item.model_dump_json()
+            held = covered is not None and covered.get(item.item.item_id) == item.item.state
             if sent.get(item.item.item_id) == shown:
                 continue
             sent[item.item.item_id] = shown
+            if held:
+                continue
         fresh.append(item)
     return fresh
 

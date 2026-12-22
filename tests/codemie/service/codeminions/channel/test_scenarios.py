@@ -30,6 +30,7 @@ import asyncio
 import base64
 import gzip
 from dataclasses import replace
+from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -66,6 +67,7 @@ from codemie.service.codeminions.channel.outbox import (
     stop_step_message_id,
 )
 from codemie.service.codeminions.channel.owner import OwnerParams, OwnerSupervisor
+from codemie.service.codeminions_chat.clear_participant import CodeMinionClear
 from codemie.service.codeminions.sessions.reconcile_channel import ChannelSteps
 from codemie.service.codeminions.sessions.service import StartRequest
 from codemie.service.codeminions.sandbox.capabilities import Capabilities
@@ -463,6 +465,134 @@ async def test_started_session_reaches_session_agent(stand):
     assert len(stand.rows(sid, AGENT)) == 1
     # The gateway's own events (generation 0: the phase switch's session.status) sort before the host's.
     assert [kind for _, _, kind in stand.stored(sid)] == ["session.status", "setup.done", "checkpoint.done"]
+
+
+# --- AR-1: the first agent start after a Clear fails, the next message starts it again -----------------------------
+
+
+async def test_a_failed_first_agent_start_after_a_clear_is_retried_by_the_next_message_without_a_second_reset(stand):
+    api = stand.pod("api")
+    await stand.pod("pod-a").start()
+    sid = await start_session(api)
+    await drive_to_work(stand, sid)
+    host, messages = stand.host(sid), api.wiring.session_messages()
+    host.answers_reset = True
+    host.script_agent_start("failed", "ready")
+    with Session(stand.engine) as db:  # the chat was cleared: the host owes its reset
+        row = db.get(CodeMinionsSession, sid)
+        row.reset_epoch, row.reset_owed = 1, "reset"
+        db.add(row)
+        db.commit()
+
+    await messages.send_message(sid, MessageContent.of_text("first after the clear"))
+    await until(lambda: "agent.turn_end" in [k for _, _, k in stand.stored(sid)])
+    assert [m["kind"] for m in host.received][-2:] == ["session.reset", "session.agent"]
+    await until(lambda: stand.session(sid).reset_owed == "start")
+
+    await messages.send_message(sid, MessageContent.of_text("second"))
+    await until(lambda: len(received(host, "session.agent")) == 3)  # the first start, the failed one, the retry
+    await until(lambda: stand.session(sid).reset_owed is None)
+
+    first, second = received(host, "session.agent")[1:]
+    assert first["message_id"] != second["message_id"]
+    assert len(received(host, "session.reset")) == 1  # no second reset
+    assert received(host, "session.message") == []  # nothing went as a message before the agent was ready
+
+
+# --- S1 (AC3): a Clear and a send while the host runs a requested snapshot ---------------------------------------
+
+
+AGENT_WORKING = {"state": "work", "turn": "idle", "open_question_ids": []}
+
+
+async def clear_chat(stand: Stand, sid: str) -> None:
+    """The chat's Clear, as the clear participant does it in the caller's transaction."""
+    with Session(stand.engine) as db:
+        row = db.get(CodeMinionsSession, sid)
+        row.conversation_id = "conv-" + sid
+        db.add(row)
+        db.commit()
+    with Session(stand.engine) as db:
+        CodeMinionClear().clear_in(db, SimpleNamespace(id="conv-" + sid))
+        db.commit()
+
+
+async def work_host_with_agent(stand: Stand, api: Pod, sid: str):
+    await drive_to_work(stand, sid)
+    host = stand.host(sid)
+    host.answers_reset = True
+    host.agent_recorded = True  # the host holds the agent the first start made
+    host.emit("agent.state", AGENT_WORKING)
+    await until(lambda: "agent.state" in [k for _, _, k in stand.stored(sid)])
+    return host
+
+
+async def test_a_clear_then_a_send_during_a_requested_snapshot_ends_with_the_agent_started(stand):
+    api = stand.pod("api")
+    await stand.pod("pod-a").start()
+    sid = await start_session(api)
+    host = await work_host_with_agent(stand, api, sid)
+    host.script_agent_start("ready")
+    host.snapshot_outstanding = True  # a requested workspace snapshot is running
+
+    await clear_chat(stand, sid)
+    await api.wiring.session_messages().send_message(sid, MessageContent.of_text("first after the clear"))
+    await until(
+        lambda: "message.refused" in [k for _, _, k in stand.stored(sid)]
+    )  # the reset was refused: busy, snapshot
+
+    assert len(received(host, "session.agent")) == 1  # only the session's first start: nothing went after the refusal
+    assert stand.session(sid).reset_owed == "reset"
+    host.finish_snapshot()  # the snapshot's own events arrive: row n + 1 goes
+    await until(lambda: len(received(host, "session.agent")) == 2)
+    await until(lambda: stand.session(sid).reset_owed is None)
+
+    resets = received(host, "session.reset")
+    assert len(resets) == 2 and resets[0]["message_id"] != resets[1]["message_id"]  # row n + 1, not the refused id
+    assert received(host, "session.message") == []
+    assert [m["kind"] for m in host.received][-2:] == ["session.reset", "session.agent"]
+
+
+async def test_a_clear_of_a_sleeping_chat_then_a_send_starts_the_agent(stand):
+    api = stand.pod("api")
+    await stand.pod("pod-a").start()
+    sid = await start_session(api)
+    await drive_to_work(stand, sid)
+    host = stand.host(sid)
+    host.answers_reset = True
+    host.script_agent_start("ready")
+    # the host reports no ``work`` agent (asleep or woken): the Clear writes no reset row for it
+    await clear_chat(stand, sid)
+    assert received(host, "session.reset") == []
+
+    await api.wiring.session_messages().send_message(sid, MessageContent.of_text("first after the clear"))
+    await until(lambda: len(received(host, "session.agent")) == 2)
+    await until(lambda: stand.session(sid).reset_owed is None)
+
+    assert len(received(host, "session.reset")) == 1
+    assert [m["kind"] for m in host.received][-2:] == ["session.reset", "session.agent"]
+
+
+async def test_a_failed_first_start_after_a_clear_during_a_snapshot_recovers_with_the_next_message(stand):
+    api = stand.pod("api")
+    await stand.pod("pod-a").start()
+    sid = await start_session(api)
+    host = await work_host_with_agent(stand, api, sid)
+    host.script_agent_start("failed", "ready")
+    host.snapshot_outstanding = True
+    messages = api.wiring.session_messages()
+
+    await clear_chat(stand, sid)
+    await messages.send_message(sid, MessageContent.of_text("first after the clear"))
+    await until(lambda: "message.refused" in [k for _, _, k in stand.stored(sid)])
+    host.finish_snapshot()
+    await until(lambda: "agent.turn_end" in [k for _, _, k in stand.stored(sid)])
+    await until(lambda: stand.session(sid).reset_owed == "start")  # the reset is done, the start failed
+
+    await messages.send_message(sid, MessageContent.of_text("second"))
+    await until(lambda: len(received(host, "session.agent")) == 3)  # the first start, the failed one, the retry
+    await until(lambda: stand.session(sid).reset_owed is None)
+    assert len({m["message_id"] for m in received(host, "session.reset")}) == 2  # the refused row and row n + 1
 
 
 # --- AC2: an owner killed mid-poll or between ingest and routing (A4) -------------------------------------------

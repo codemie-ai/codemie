@@ -55,6 +55,12 @@ CODEMINIONS_MODELS = [
 LATER_REVISION_COLUMNS = {
     # Added by revision a9c4e7b2d5f1 (EPMCDME-18557), after the consolidated baseline 8b1d5e6f2a90.
     "codeminions_bindings": {"supports_files", "start_id", "mirrored_start_id"},
+    # ... and by revision c7d1f3a5b9e2 (EPMCDME-19144): the chat Clear.
+    "codeminions_sessions": {
+        "reset_epoch",
+        "reset_seq",
+        "reset_owed",
+    },
 }
 
 

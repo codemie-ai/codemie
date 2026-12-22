@@ -293,7 +293,6 @@ def substrate_settings(substrate_fake, substrate_pki) -> SubstrateSettings:
         ca_path=substrate_pki.ca_path,
         bundle_path=substrate_pki.bundle_path,
         tls_server_name=TEST_SERVER_NAME,
-        version="v1.0.0",
         read_deadline_s=5.0,
         mutation_deadline_s=30.0,
         probe_deadline_s=3.0,

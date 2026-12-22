@@ -193,7 +193,13 @@
     },
     "session.interrupt": {
       "type": "object",
-      "description": "Open object"
+      "description": "Open object",
+      "properties": {
+        "drop_approvals": {
+          "type": "boolean",
+          "description": "true: queued approval notes are dropped like queued messages; absent or false: they are kept and run next"
+        }
+      }
     },
     "session.checkpoint": {
       "type": "object",
@@ -229,6 +235,16 @@
     "session.stop": {
       "type": "object",
       "description": "Open object; no git operation"
+    },
+    "session.reset": {
+      "type": "object",
+      "description": "Forgets the agent session so the next session.agent starts a new one; the payload is {reset_epoch?}. Not a turn input. Refused busy (retryable, nothing changes) while a turn runs, an input is queued, the agent starts or loads (a pending agent start), the host is idle, in setup or setup_failed, or updates are not being emitted (the client cannot see that beforehand); while a requested session.workspace.snapshot listing runs it is refused busy with error.cause: \"snapshot\"",
+      "properties": {
+        "reset_epoch": {
+          "type": "integer",
+          "description": "Optional. The backend's reset generation for this reset; the host echoes it on session.reset.done and the hello answer. Absent from a sender that predates it"
+        }
+      }
     },
     "session.workspace.put": {
       "type": "object",

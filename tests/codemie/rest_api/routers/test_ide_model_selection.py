@@ -281,10 +281,13 @@ def test_clearing_history_then_importing_it_cannot_restore_legacy_allowance(ide_
         history=[GeneratedMessage(role="Assistant", message="Previous answer", history_index=0)],
     )
     ide_api.stored["chat-123"] = conversation
-    with (
-        patch("codemie.service.conversation_service.Session"),
-        patch("codemie.core.workflow_models.workflow_execution.WorkflowExecution.delete_by_conversation_ids"),
-    ):
+
+    def cleared(conversation_id):  # what the clear transaction leaves in the stored chat
+        conversation.history = []
+        conversation.legacy_ide_model_selection_pending = False
+        return conversation
+
+    with patch("codemie.service.conversation_service.ConversationService.clear_conversation", side_effect=cleared):
         response = ide_api.client.delete(f"/v1/conversations/chat-123/{delete_path}")
 
     assert response.status_code == 200

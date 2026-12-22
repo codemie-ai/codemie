@@ -275,3 +275,39 @@ def test_llm_context_uses_the_resolved_model():
     assert set_ctx.call_args.args[0] is parent
     assert set_ctx.call_args.args[1] is None
     assert set_ctx.call_args.args[3] == "D"
+
+
+class TestOverrideDeniedRequestedModel:
+    """The user's override leaves out M, which is the project default."""
+
+    @pytest.fixture
+    def _no_user_model_override(self):
+        """Replaces the module's autouse stub: these tests run the real override resolution."""
+        llm = "codemie.service.llm_service.llm_service.llm_service"
+        availability = "codemie.service.llm.model_availability_service"
+        project = Mock(id="proj", allowed_models=["M", "D"], default_model="M")
+        override = Mock(allowed_models=["D"], default_model=None)
+        with (
+            patch("codemie.configs.customer_config.CustomerConfig.is_feature_enabled", return_value=True),
+            patch(f"{availability}.load_user_override", return_value=override),
+            patch(f"{availability}.Application.get_by_id", return_value=project),
+            patch(f"{llm}.get_all_llm_model_info", return_value=[Mock(base_name="M", deployment_name="M")]),
+            patch(f"{llm}.get_llm_routers", return_value=[]),
+            patch(f"{llm}.is_disabled_for_execution", return_value=False),
+        ):
+            yield
+
+    def test_requested_model_is_refused(self):
+        assistant = _assistant("a", own_model="M")
+
+        assert AssistantService.resolve_requested_model(assistant, "M", _user()) is None
+
+    def test_global_assistant_ignores_the_override(self):
+        assistant = _assistant("a", own_model="M", is_global=True)
+
+        assert AssistantService.resolve_requested_model(assistant, "M", _user()) == "M"
+
+    def test_default_model_still_falls_to_the_project_default(self):
+        assistant = _assistant("a", own_model="M")
+
+        assert AssistantService.resolve_default_model(assistant, _user()) == "M"

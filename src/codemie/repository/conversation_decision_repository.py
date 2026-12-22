@@ -62,6 +62,9 @@ from codemie.service.feed_wake import conversation_key, mark, session_key
 
 _D = ConversationDecision
 
+# ``decided_by`` of a decision a Clear of the chat closed: a later attempt to decide it is ``stale_after_reset``.
+CLOSED_BY_RESET = "session-reset"
+
 BeforeCommit = Callable[[Session, list[ConversationDecision]], None]
 GroupComplete = Callable[[Session, list[ConversationDecision]], Any]
 DecideStatus = Literal["recorded", "repeated", "conflict", "not_found"]
@@ -501,20 +504,33 @@ class ConversationDecisionRepository:
         mark_changed(db, rows)
         return len(rows)
 
+    @staticmethod
+    def cancel_pending_in(db: Session, decided_by: str, *, session_id: str, include_approved: bool = False) -> int:
+        """Every ``pending`` row of a session -> ``cancelled`` with ``decided_by`` and ``decided_at`` now, in the
+        caller's transaction (no commit); with ``include_approved`` also the ``approved`` rows not used yet (a Clear
+        must not leave an approval another turn could consume). The number of rows cancelled (0 when none)."""
+        states = [DecisionState.PENDING, DecisionState.APPROVED] if include_approved else [DecisionState.PENDING]
+        guard = [_D.session_id == session_id, _D.state.in_(states)]
+        if include_approved:
+            guard.append(_D.consumed_at.is_(None))
+        rows = list(db.exec(select(_D).where(*guard)).all())
+        if not rows:
+            return 0
+        result = db.exec(
+            update(_D)
+            .where(*guard)
+            .values(state=DecisionState.CANCELLED, decided_by=decided_by, decided_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        mark_changed(db, rows)
+        return result.rowcount or 0
+
     def cancel_pending(self, decided_by: str, *, session_id: str) -> int:
-        """Every ``pending`` row of a session -> ``cancelled`` with ``decided_by`` and ``decided_at`` now, in one short
-        transaction. The number of rows cancelled (0 when none is pending)."""
+        """``cancel_pending_in`` in one short transaction of its own."""
         with get_session(self._engine) as db:
-            rows = list(db.exec(select(_D).where(_D.session_id == session_id, _D.state == DecisionState.PENDING)).all())
-            if not rows:
+            count = self.cancel_pending_in(db, decided_by, session_id=session_id)
+            if count:
+                db.commit()
+            else:
                 db.rollback()
-                return 0
-            result = db.exec(
-                update(_D)
-                .where(_D.session_id == session_id, _D.state == DecisionState.PENDING)
-                .values(state=DecisionState.CANCELLED, decided_by=decided_by, decided_at=utcnow())
-                .execution_options(synchronize_session=False)
-            )
-            mark_changed(db, rows)
-            db.commit()
-            return result.rowcount or 0
+            return count

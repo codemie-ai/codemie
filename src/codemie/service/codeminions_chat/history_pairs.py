@@ -22,7 +22,8 @@ written once an event of an opening kind exists). Both entries carry ``history_r
 (the materializer replaces it on read). No turn content is written: the materializer expands the pair on read.
 
 Position. The pair takes the chat's next ``history_index`` (``Conversation.next_history_index``, the rule the
-conversation service numbers a saved turn by), under the row lock; the input's identity lives only in the reference.
+conversation service numbers a saved turn by), under the row lock (the session row is read FOR SHARE just
+before it, so a Clear is seen or waited for); the input's identity lives only in the reference.
 A pair whose one role is held gets the other role at the held entry's index.
 
 Deletes. A deleted reference entry leaves its reference in ``conversations.history_tombstones``; the writer never
@@ -60,8 +61,9 @@ from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
 from codemie.core.constants import ChatRole
 from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_END
-from codemie.rest_api.models.codeminions import CodeMinionsSessionEvent
+from codemie.rest_api.models.codeminions import CodeMinionsSession, CodeMinionsSessionEvent
 from codemie.service.codeminions.event_kinds import AGENT_UPDATE, APPROVAL_REQUESTED
+from codemie.service.codeminions.sessions.session_model import is_after_clear
 from codemie.service.codeminions.sessions.user_kinds import AGENT_QUESTION, USER_ANSWER, USER_MESSAGE
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
@@ -72,7 +74,6 @@ from codemie.service.codeminions_chat.codeminion_turn_materializer import (
 
 if TYPE_CHECKING:
     from codemie.repository.codeminions_turn_boundaries import Boundary
-    from codemie.rest_api.models.codeminions import CodeMinionsSession
     from codemie.rest_api.models.conversation import Conversation, GeneratedMessage
 
 # The kinds that show a session with no input event has started its virtual entry.
@@ -160,6 +161,12 @@ class HistoryPairWriter:
         from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
 
         with Session(Conversation.get_engine()) as db:
+            # A Clear locks the session row before the chat row: read the session row FOR SHARE first (a Clear in
+            # flight is waited for, one done is seen), then lock the chat row; judge every input by that session row.
+            statement = select(CodeMinionsSession).where(CodeMinionsSession.id == session.id).with_for_update(read=True)
+            session = db.exec(statement).scalars().first()
+            if session is None or not session.conversation_id:
+                return PairOutcome.NO_CHAT
             statement = select(Conversation).where(Conversation.id == session.conversation_id).with_for_update()
             conversation = db.exec(statement).scalars().first()
             refused = chat_refusal(conversation, session)
@@ -168,12 +175,7 @@ class HistoryPairWriter:
             history = list(conversation.history or [])
             held = held_refs(history)
             gone = tombstoned_refs(conversation.history_tombstones)
-            missing = [
-                ordinal
-                for ordinal in inputs
-                if (ref := input_ref(session.id, ordinal)) not in gone
-                and any((ref, role) not in held for role in _ROLES)
-            ]
+            missing = [ordinal for ordinal in inputs if _is_missing(session, ordinal, held, gone)]
             if not missing:
                 return PairOutcome.ALREADY_WRITTEN
             added = _pairs(db, session, missing, held, Conversation.next_history_index(history))
@@ -184,6 +186,34 @@ class HistoryPairWriter:
             db.add(conversation)
             db.commit()
         return PairOutcome.WRITTEN
+
+
+def _is_missing(
+    session: CodeMinionsSession, ordinal: int, held: Mapping[tuple[str, ChatRole], int | None], gone: Collection[str]
+) -> bool:
+    """Whether the input at ``ordinal`` still needs its pair: after the last Clear, not tombstoned, a role not held."""
+    ref = input_ref(session.id, ordinal)  # an input before the last Clear is not written back
+    return is_after_clear(session, ordinal) and ref not in gone and any((ref, role) not in held for role in _ROLES)
+
+
+def _conversation_row(session: CodeMinionsSession) -> Conversation | None:
+    """The session's chat row, read raw (no lock, never through the expanding loader)."""
+    from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
+
+    with Session(Conversation.get_engine()) as db:
+        statement = select(Conversation).where(Conversation.id == session.conversation_id)
+        return db.exec(statement).scalars().first()
+
+
+def awaits_ref(session: CodeMinionsSession, ordinal: int) -> bool:
+    """Whether the pair writer will still write the input at ``ordinal`` into the session's chat: the chat takes the
+    session's entries (``chat_refusal``) and the input's pair is missing (the rule of ``_append``)."""
+    conversation = _conversation_row(session)
+    if chat_refusal(conversation, session) is not None:
+        return False
+    return _is_missing(
+        session, ordinal, held_refs(conversation.history or []), tombstoned_refs(conversation.history_tombstones)
+    )
 
 
 def held_refs(history: Sequence[GeneratedMessage]) -> dict[tuple[str, ChatRole], int | None]:

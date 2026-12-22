@@ -44,6 +44,11 @@ def test_live_snapshot_is_used_whole():
     assert agent_view(_LIVE) == AgentView("work", "awaiting_reply", "m-1", ("q-1", "q-2"))
 
 
+def test_questions_asked_before_a_clear_are_not_open():
+    assert agent_view(replace(_LIVE, stale=frozenset({"q-1"}))).open_question_ids == ("q-2",)
+    assert agent_view(replace(_LIVE, all_stale=True)).open_question_ids == ()
+
+
 def test_no_snapshot_or_no_position_is_none():
     assert agent_view(replace(_LIVE, snapshot=None)) is None
     assert agent_view(replace(_LIVE, generation=None)) is None

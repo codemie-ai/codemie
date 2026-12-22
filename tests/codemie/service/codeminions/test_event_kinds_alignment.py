@@ -72,7 +72,7 @@ def test_the_paired_input_kinds_map_onto_the_published_turn_input_kinds():
 def test_the_pinned_runtime_defines_agent_state_and_it_is_named():
     first = (ROOT / "PIN").read_text().splitlines()[0]
 
-    assert first == "commit cde943252a404a2c434914a8838cd2d738144cf3"
+    assert first == "commit aa81094a08d50cb97ac8b9298be142df2f60f23c"
     assert event_kinds.AGENT_STATE == "agent.state"
     assert event_kinds.AGENT_STATE in _schema_kinds()
 
@@ -83,6 +83,18 @@ def test_the_workspace_event_kinds_the_adapter_parses_are_in_the_vendored_schema
     adapter = {fc.EVENT_PUT, fc.EVENT_DELETED, fc.EVENT_CHANGED, fc.EVENT_SKIPPED, fc.EVENT_SNAPSHOT}
     assert adapter <= _schema_kinds()
     assert adapter <= set(fc._EVENT_PARSERS)
+
+
+def test_the_reset_kinds_are_checked_against_the_hashed_vendored_schemas():
+    """``session.reset.done`` is an E3 event and ``session.reset`` an E2 message: nothing vendored changes for them."""
+    from codemie.service.codeminions.channel.outbox import RESET_KIND
+
+    index = json.loads((ROOT / "index.json").read_text())
+    messages = json.loads((ROOT / "schemas" / f"v{index['current']}" / "e2-messages.schema.json").read_text())
+
+    assert event_kinds.RESET_DONE == "session.reset.done"
+    assert event_kinds.RESET_DONE in _schema_kinds()
+    assert RESET_KIND in messages["$defs"]
 
 
 def _index_where(name: str) -> str:

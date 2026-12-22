@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "task": "Backend slice of EPMCDME-19144 CodeMinions chat parity in the codemie repo: share/export fixes, per-turn model picker backend, history first-page cursor with pending approvals, Clear Chat lifecycle for CodeMinion chats (epoch fence, session.reset, checkpoint retirement), and model recording on turn_end.",
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope": { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk": { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies": { "score": 5, "label": "XL" },
+    "affected_layers": { "score": 5, "label": "XL" }
+  },
+  "total": 32,
+  "size": "XXL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the share and export services and routers, the conversation history and events routes, turn_sender and the model resolver, user_sessions start binding, the reset flow with checkpoint and transcript retirement, the reconciler and restore paths, and turn_end analytics. A new durable epoch fence spans send, approval, answer, continue/wake, stop/resume and late history writes. Consumes the runtime session.reset and options.model contract, so it is cross-system, although this slice is a single repo." },
+    { "dimension": "requirements_clarity", "reason": "The 14 ACs are detailed and the decisions D1-D7 are settled, but several design points are open: the cross-tab time bound (AC10, proposed 5 s and 15 s), the field names for cursor, effective_model and pending approvals, whether a cross-instance delivery mechanism exists (unverified), and the field EPMCDME-19130 reads for model recording (to be confirmed through the coordinator). The epoch fence and the reset ordering are unmade architectural decisions." },
+    { "dimension": "technical_risk", "reason": "Scored at the XXL cap. Durable epoch fence and reset ordering with retry semantics have no existing precedent. Checkpoint and transcript retirement is hard to reverse. Security-sensitive share grants require recipients to be read-only and denied OAuth/MCP sign-in completion and owner endpoints. Stale approvals from other tabs must be rejected. The base pattern is the regular assistant Clear, which only writes history and does not cover the lifecycle. The runtime contract is not yet merged and open MRs (EPMCDME-18557) touch the same files." },
+    { "dimension": "file_change_estimate", "reason": "Expected to modify well over 16 existing files across routers, services, repositories, the turn sender, user session, turn_end, feed source, chat projection, share and export services, the message exporter, and the vendored contract with its PIN file. Expected to add 6 or more new files, including the reset service, the epoch marker model and migration, tests and a fixture. Spans several directories and shared foundations." },
+    { "dimension": "dependencies", "reason": "No new third-party packages. The vendored CodeMinions contract (make codeminions-contract, PIN file, drift test) must be updated after the runtime first commit. Add-only contract changes or a version bump need compatibility checks. Open MR EPMCDME-18557 changes the same PIN and contract files, so conflicts and re-vendoring are likely." },
+    { "dimension": "affected_layers", "reason": "API (history, share, conversation and send routes), Service (share, export, turn_sender, resolver, reset flow), DB-Persistence (durable reset marker and epoch, history tombstones, transcript generation tag, persisted effective model and migration), Infrastructure (sandbox session lifecycle and snapshots), and External (runtime host contract over the session protocol)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at XXL: security-sensitive share grant and recipient denial of owner actions, bumped on the Security and Authorization red flags (already at cap, no further bump)",
+    "Technical Risk at XXL: acceptance criteria enumerate edge cases (stale epoch approvals, failed reset retry, send during reset, running turn stop) with no existing defensive test template for epoch fences, so the bump applies (already at cap)",
+    "Affected Layers at XL: significant database schema change (durable reset marker, epoch and transcript generation tag, persisted effective model), bumped on the schema red flag",
+    "Dependencies at XL: a vendored cross-repo protocol contract with conflicts likely against unmerged EPMCDME-18557 (PIN and contract files)"
+  ],
+  "split_recommendation": {
+    "strategy": "by-feature",
+    "secondary_strategy": "by-dependency",
+    "ordering_note": "All slices live in the codemie repo. Share/export and history/stream are independent and can start now without the vendored contract. Model picker and model recording come next, since recording depends on the persisted effective model. Clear lifecycle comes last, since it needs the vendored session.reset contract and the model picker for the next session start.",
+    "slices": [
+      {
+        "title": "Share and export fixes",
+        "slice_slug": "share-export",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Recipient read-only grant (AC2, AC3) covering OAuth/MCP completion denial and owner endpoints, copy and export pairing fixes (AC4, AC5) including unanswered user messages, tool-only turns, JSON-only standalone notes and individual response resolution. Existing endpoints only, no new routes. Starters need no backend change.",
+        "depends_on": null
+      },
+      {
+        "title": "History first page with cursor, pending approvals and open-turn content",
+        "slice_slug": "history-stream",
+        "component": "codemie",
+        "feature": null,
+        "scope": "First history page carries a stream cursor, pending approvals and questions, and saved open-turn content (AC8, AC9). Records the cross-tab time bound proposal and whether a cross-instance delivery mechanism exists (AC10). Field names announced to the UI worker first.",
+        "depends_on": null
+      },
+      {
+        "title": "Per-turn model picker and effective model persistence",
+        "slice_slug": "model-picker",
+        "component": "codemie",
+        "feature": null,
+        "scope": "turn_sender resolves the model through the existing resolver (chat pick, then project policy, checked against the allowed set) with typed model_not_allowed refusal and no substitution (AC6). Effective model is persisted on the conversation and readable for reload and second tab (AC7). Client sends options.model only when the runtime advertises it.",
+        "depends_on": "history-stream"
+      },
+      {
+        "title": "Model recording on turn_end",
+        "slice_slug": "model-recording",
+        "component": "codemie",
+        "feature": null,
+        "scope": "On agent.turn_end store the effective model from the payload next to the turn and use it for turn-end metrics instead of the assistant's configured model (AC7). Confirm the exact field EPMCDME-19130 reads through the coordinator.",
+        "depends_on": "model-picker"
+      },
+      {
+        "title": "Clear Chat lifecycle for CodeMinion chats",
+        "slice_slug": "clear-lifecycle",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Durable reset epoch fence over send, approval, answer, continue/wake, stop/resume and late history writes (AC14). Ordered reset flow with idempotent retry, typed reset_in_progress and reset_failed responses, and session.reset to the live host or a resume marker for sleeping sessions (AC11). Retire old checkpoints and transcript rows for restore, keep share token with post-reset history only, regular assistant Clear unchanged (AC12, AC13).",
+        "depends_on": "model-picker"
+      }
+    ]
+  }
+}

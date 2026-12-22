@@ -69,6 +69,13 @@
             "input_message_id": {
               "$ref": "common.schema.json#/$defs/message_id",
               "description": "E2 message_id of the input this turn served: session.agent, session.message or session.approval (the approval note); session.answer is not an input. The host always sends it; readers fall back to FIFO when absent (older hosts)"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The model the turn ran with, null when none is set; for a queued input cancelled before it ran, the session's current model. Absent from older hosts"
             }
           }
         },
@@ -236,6 +243,10 @@
             },
             "retryable": {
               "type": "boolean"
+            },
+            "cause": {
+              "type": "string",
+              "description": "Optional finer reason for the code, for example the state that made a busy refusal; readers ignore values they do not know"
             }
           }
         }
@@ -450,11 +461,15 @@
         "agent",
         "model"
       ],
-      "description": "For display only (session.phase is the session's state; nothing keys on agent.start): the agent session starting and coming up: started (the host starts the adapter and opens or loads the session), then ready (it takes prompts; session.phase work follows) or failed (session.phase setup_done and an error agent.turn_end per accepted input follow). A stop during the start emits neither ready nor failed. Never carries the marker",
+      "description": "Mode new is the start outcome: ready or failed (session.phase is the session's state; mode load is for display only). The agent session starting and coming up: started (the host starts the adapter and opens or loads the session), then ready (it takes prompts; session.phase work follows) or failed (session.phase setup_done and an error agent.turn_end per accepted input follow; after a refused model with more inputs queued, only the asking input ends and the host retries with started, without setup_done). A stop during the start emits neither ready nor failed. Never carries the marker",
       "properties": {
         "state": {
           "type": "string",
           "description": "Documented values: \"started\", \"ready\", \"failed\". Readers ignore other values"
+        },
+        "input_message_id": {
+          "type": ["string", "null"],
+          "description": "The message_id of the session.agent or session.message input that caused this start; null or absent when none (a start by session.resume)"
         },
         "mode": {
           "type": "string",
@@ -596,6 +611,25 @@
         "hold": {
           "type": "boolean",
           "description": "Echo of session.start hold: true only on the live setup's setup.done (ok and failed: ...) when the request carried hold true. Absent means unknown: no echo on a setup.done owed after a host restart (result restarted), none after a restore, and none from a host that predates hold"
+        }
+      }
+    },
+    "session.reset.done": {
+      "type": "object",
+      "description": "The agent session is forgotten after session.reset {reset_epoch?}; the event carries {reset_id, reset_epoch?, previous_agent_session_id?}; session.phase setup_done and agent.state precede it. Never carries the marker",
+      "properties": {
+        "previous_agent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The agent session that was forgotten; absent when there was none"
+        },
+        "reset_id": {
+          "type": ["string", "null"],
+          "description": "The message_id of the session.reset this answers; null or absent when the host cannot name it"
+        },
+        "reset_epoch": {
+          "type": "integer",
+          "description": "The reset_epoch the session.reset carried, echoed; absent when it carried none"
         }
       }
     },
@@ -746,6 +780,10 @@
       "type": "object",
       "description": "The host's listing of the workspace folder, emitted on resume and in answer to a session.workspace.snapshot request. Chunked: each part lists some of the files, part is 0-based of parts. Paths are absolute; no content and no secret or escaping link is listed",
       "properties": {
+        "request_id": {
+          "type": ["string", "null"],
+          "description": "The message_id of the session.workspace.snapshot request this answers; null or absent for a snapshot emitted on resume"
+        },
         "files": {
           "type": "array",
           "description": "The files of this part",

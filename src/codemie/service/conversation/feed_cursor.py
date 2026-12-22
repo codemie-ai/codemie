@@ -41,6 +41,7 @@ _KEY_SEEN_DECISIONS = "d"
 _KEY_STATE_MARKER = "s"
 _KEY_DECISION_MARKER = "h"
 _KEY_CONVERSATION = "c"
+_KEY_DECISION_STATES = "o"
 # The most decision ids a cursor may carry; far above the open and recently closed items of one conversation.
 MAX_SEEN_DECISIONS = 1000
 MAX_SOURCES = 32
@@ -56,6 +57,9 @@ class FeedCursor:
     state_marker: str | None = None
     # Short hash of the open decision items (id, state) last delivered; None when none were open.
     decision_marker: str | None = None
+    # State of each decision item open when the cursor was issued (item id -> state): a stream resumed on it does not
+    # send an open item again while its state is the one the client holds.
+    decision_states: dict[str, str] = field(default_factory=dict)
 
 
 def _invalid(details: str) -> ExtendedHTTPException:
@@ -78,6 +82,8 @@ def encode_cursor(cursor: FeedCursor, conversation_id: str | None = None) -> str
         payload[_KEY_STATE_MARKER] = cursor.state_marker
     if cursor.decision_marker is not None:
         payload[_KEY_DECISION_MARKER] = cursor.decision_marker
+    if cursor.decision_states:
+        payload[_KEY_DECISION_STATES] = dict(sorted(cursor.decision_states.items()))
     body = bytes([CURSOR_VERSION]) + json.dumps(payload, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(body).rstrip(b"=").decode("ascii")
 
@@ -91,6 +97,24 @@ def _positions(value: object) -> dict[str, int]:
         if not isinstance(name, str) or isinstance(position, bool) or not isinstance(position, int) or position < 0:
             raise _invalid("bad positions")
     return dict(value)
+
+
+def _seen_ids(seen: object) -> list[str]:
+    if not isinstance(seen, list) or not all(isinstance(i, str) for i in seen):
+        raise _invalid("bad decision ids")
+    if len(seen) > MAX_SEEN_DECISIONS:
+        raise _invalid("too many decision ids")
+    return seen
+
+
+def _decision_states(states: object) -> dict[str, str]:
+    if (
+        not isinstance(states, dict)
+        or len(states) > MAX_SEEN_DECISIONS
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in states.items())
+    ):
+        raise _invalid("bad decision states")
+    return states
 
 
 def decode_cursor(token: str, conversation_id: str | None = None) -> FeedCursor:
@@ -112,11 +136,7 @@ def decode_cursor(token: str, conversation_id: str | None = None) -> FeedCursor:
         raise _invalid("bad payload")
 
     positions = _positions(payload.get(_KEY_POSITIONS))
-    seen = payload.get(_KEY_SEEN_DECISIONS, [])
-    if not isinstance(seen, list) or not all(isinstance(i, str) for i in seen):
-        raise _invalid("bad decision ids")
-    if len(seen) > MAX_SEEN_DECISIONS:
-        raise _invalid("too many decision ids")
+    seen = _seen_ids(payload.get(_KEY_SEEN_DECISIONS, []))
     if conversation_id is not None and payload.get(_KEY_CONVERSATION) != _conversation_tag(conversation_id):
         raise _invalid("issued for another conversation")
     marker = payload.get(_KEY_STATE_MARKER)
@@ -125,9 +145,11 @@ def decode_cursor(token: str, conversation_id: str | None = None) -> FeedCursor:
     decision_marker = payload.get(_KEY_DECISION_MARKER)
     if decision_marker is not None and not isinstance(decision_marker, str):
         raise _invalid("bad decision marker")
+    states = _decision_states(payload.get(_KEY_DECISION_STATES, {}))
     return FeedCursor(
         positions=positions,
         seen_decision_ids=tuple(sorted(set(seen))),
         state_marker=marker,
         decision_marker=decision_marker,
+        decision_states=dict(states),
     )

@@ -26,6 +26,7 @@ from codemie.service.codeminions.sessions import reconcile_channel as core_recon
 from codemie.service.codeminions.sessions import session_inserted as core_session_inserted
 from codemie.service.codeminions_chat import wiring as chat_wiring
 from codemie.service.codeminions_chat.assistant_kind import CODEMINION_KIND
+from codemie.service.codeminions_chat.clear_participant import CodeMinionClear
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
     materialize_codeminion_costs,
@@ -35,7 +36,7 @@ from codemie.service.codeminions_chat.feed_minion_decisions import MINION_DECISI
 from codemie.service.codeminions_chat.feed_minion_source import MINION_SOURCE, MinionFeedSource
 from codemie.service.codeminions_chat import turn_claim
 from codemie.service.codeminions_chat.turn_sender import MinionTurnSender
-from codemie.service.conversation import decisions, feed_sources, history_materializer, turn_senders
+from codemie.service.conversation import clear_participants, decisions, feed_sources, history_materializer, turn_senders
 from codemie.service.external_agent import kinds
 
 
@@ -55,9 +56,12 @@ def register() -> None:
     history_materializer.register(CODEMINION_REF_KIND, materialize_codeminion_turns, light=materialize_codeminion_costs)
     feed_sources.register(MINION_SOURCE, MinionFeedSource())
     decisions.register(MINION_DECISIONS, MinionDecisionHooks())
-    turn_senders.register(CODEMINION_KIND.name, MinionTurnSender())
+    sender = MinionTurnSender()
+    turn_senders.register(CODEMINION_KIND.name, sender)
+    turn_senders.register_live_feed(CODEMINION_KIND.name)
     turn_senders.allow_decisions_during_own_turn(MINION_SOURCE)
     turn_claim.register()
+    clear_participants.register("codeminion", lambda _conversation: True, CodeMinionClear())
     conversation_hooks.on_deleted(chat_wiring.stop_sessions_of_deleted_chats)
     core_wiring.set_chat_stops_factory(chat_wiring.chat_stops_for)
     core_wiring.set_history_repairs_factory(chat_wiring.history_repairs_for)

@@ -47,7 +47,6 @@ def _config(tmp_path, **overrides):
         "CODEMINIONS_SUBSTRATE_CA_PATH": str(ca),
         "CODEMINIONS_SUBSTRATE_BUNDLE_PATH": str(bundle),
         "CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME": TLS_NAME,
-        "CODEMINIONS_SUBSTRATE_VERSION": "v1.0.3",
         "CODEMINIONS_SUBSTRATE_READ_DEADLINE_S": 10,
         "CODEMINIONS_SUBSTRATE_MUTATION_DEADLINE_S": 30,
         "CODEMINIONS_SUBSTRATE_PROBE_DEADLINE_S": 3,
@@ -69,7 +68,7 @@ def test_valid_settings_have_no_verdict(tmp_path):
 def test_from_env_carries_every_setting(tmp_path):
     s = _settings(tmp_path)
     assert (s.endpoint, s.atespace, s.template, s.tls_server_name) == (ENDPOINT, ATESPACE, "tmpl-secret-name", TLS_NAME)
-    assert (s.version, s.router_base_url) == ("v1.0.3", ROUTER)
+    assert s.router_base_url == ROUTER
     assert (s.read_deadline_s, s.mutation_deadline_s, s.probe_deadline_s, s.reprobe_interval_s) == (10, 30, 3, 30)
 
 
@@ -97,12 +96,6 @@ def test_sentinel_is_a_dns_label():
     [
         ({"CODEMINIONS_SUBSTRATE_ENDPOINT": ""}, "CODEMINIONS_SUBSTRATE_ENDPOINT"),
         ({"CODEMINIONS_SUBSTRATE_ENDPOINT": "   "}, "CODEMINIONS_SUBSTRATE_ENDPOINT"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": ""}, "CODEMINIONS_SUBSTRATE_VERSION"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": "v1.1.0"}, "CODEMINIONS_SUBSTRATE_VERSION"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": "v2.0.1"}, "CODEMINIONS_SUBSTRATE_VERSION"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": "v1.0."}, "CODEMINIONS_SUBSTRATE_VERSION"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": "v1.0.x"}, "CODEMINIONS_SUBSTRATE_VERSION"),
-        ({"CODEMINIONS_SUBSTRATE_VERSION": "v1.0.3-rc1"}, "CODEMINIONS_SUBSTRATE_VERSION"),
         ({"CODEMINIONS_SUBSTRATE_ATESPACE": ""}, "CODEMINIONS_SUBSTRATE_ATESPACE"),
         ({"CODEMINIONS_SUBSTRATE_ATESPACE": SENTINEL_ATESPACE}, "CODEMINIONS_SUBSTRATE_ATESPACE"),
     ],
@@ -146,10 +139,9 @@ def test_static_verdict_unusable_file(tmp_path, setting, kind):
     assert str(path) not in reason
 
 
-def test_check_order_endpoint_before_version_before_atespace_before_files(tmp_path):
+def test_check_order_endpoint_before_atespace_before_files(tmp_path):
     bad = {
         "CODEMINIONS_SUBSTRATE_ENDPOINT": "",
-        "CODEMINIONS_SUBSTRATE_VERSION": "nope",
         "CODEMINIONS_SUBSTRATE_ATESPACE": "",
         "CODEMINIONS_SUBSTRATE_CA_PATH": "/missing/ca",
         "CODEMINIONS_SUBSTRATE_BUNDLE_PATH": "/missing/bundle",
@@ -162,7 +154,6 @@ def test_check_order_endpoint_before_version_before_atespace_before_files(tmp_pa
 
 def test_reasons_never_contain_setting_values(tmp_path):
     secret_endpoint_cases = [
-        {"CODEMINIONS_SUBSTRATE_VERSION": "v9.9.9-secret"},
         {"CODEMINIONS_SUBSTRATE_ATESPACE": SENTINEL_ATESPACE},
         {"CODEMINIONS_SUBSTRATE_CA_PATH": "/nonexistent/ca-secret.pem"},
         {"CODEMINIONS_SUBSTRATE_BUNDLE_PATH": "/nonexistent/bundle-secret.pem"},

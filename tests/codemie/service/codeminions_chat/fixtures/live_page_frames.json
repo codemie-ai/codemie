@@ -1049,5 +1049,156 @@
         }
       ]
     }
+  ],
+  "answer_cases_comment": "The answer of a CodeMinion turn: its text runs are text thoughts (agent:text:<seq of the run's first chunk>), the turn end's closing frame (last true) carries the main agent's LAST run in generated and no generated_chunk. The stored turn and the client merge must give the answer once: the answer is generated (= that run), and that run's thought (the highest-seq main agent:text:<n>, not a subagent '<parent>:text:<n>' one) is NOT among the thoughts; earlier text runs stay as thoughts. Each case holds its stored events, the frames the server projects for them in one page (only the keys named are compared) and the result.",
+  "answer_cases": [
+    {
+      "name": "text_run_then_closing_generated",
+      "comment": "Two text runs split by a tool call, then the turn end: the answer is the second run, shown once; the first run and the tool step stay as thoughts.",
+      "events": [
+        {
+          "seq": 3,
+          "kind": "agent.update",
+          "source": "agent",
+          "payload": {
+            "sessionId": "s-1",
+            "update": {
+              "sessionUpdate": "agent_message_chunk",
+              "content": {
+                "type": "text",
+                "text": "Let me "
+              }
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "kind": "agent.update",
+          "source": "agent",
+          "payload": {
+            "sessionId": "s-1",
+            "update": {
+              "sessionUpdate": "agent_message_chunk",
+              "content": {
+                "type": "text",
+                "text": "look."
+              }
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "kind": "agent.update",
+          "source": "agent",
+          "payload": {
+            "sessionId": "s-1",
+            "update": {
+              "sessionUpdate": "tool_call",
+              "toolCallId": "tc-1",
+              "title": "Read"
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "kind": "agent.update",
+          "source": "agent",
+          "payload": {
+            "sessionId": "s-1",
+            "update": {
+              "sessionUpdate": "agent_message_chunk",
+              "content": {
+                "type": "text",
+                "text": "Found "
+              }
+            }
+          }
+        },
+        {
+          "seq": 7,
+          "kind": "agent.update",
+          "source": "agent",
+          "payload": {
+            "sessionId": "s-1",
+            "update": {
+              "sessionUpdate": "agent_message_chunk",
+              "content": {
+                "type": "text",
+                "text": "it."
+              }
+            }
+          }
+        },
+        {
+          "seq": 8,
+          "kind": "agent.turn_end",
+          "source": "agent",
+          "payload": {
+            "stopReason": "end_turn"
+          }
+        }
+      ],
+      "frames": [
+        {
+          "thought": {
+            "id": "agent:text:3",
+            "author_type": "Agent",
+            "message": "Let me ",
+            "in_progress": true
+          }
+        },
+        {
+          "thought": {
+            "id": "agent:text:3",
+            "author_type": "Agent",
+            "message": "look.",
+            "in_progress": true
+          }
+        },
+        {
+          "thought": {
+            "id": "agent:tc-1",
+            "author_type": "Tool",
+            "message": "",
+            "in_progress": true
+          }
+        },
+        {
+          "thought": {
+            "id": "agent:text:6",
+            "author_type": "Agent",
+            "message": "Found ",
+            "in_progress": true
+          }
+        },
+        {
+          "thought": {
+            "id": "agent:text:6",
+            "author_type": "Agent",
+            "message": "it.",
+            "in_progress": true
+          }
+        },
+        {
+          "generated": "Found it.",
+          "last": true
+        }
+      ],
+      "expected": {
+        "answer": "Found it.",
+        "thoughts": [
+          {
+            "id": "agent:text:3",
+            "message": "Let me look.",
+            "in_progress": false
+          },
+          {
+            "id": "agent:tc-1",
+            "message": "",
+            "in_progress": false
+          }
+        ]
+      }
+    }
   ]
 }

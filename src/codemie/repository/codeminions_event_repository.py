@@ -427,6 +427,15 @@ class CodeMinionsEventRepository:
         with get_session(self._engine) as db:
             return boundaries(db.exec(statement).all())
 
+    def payload_text(self, session_id: str, ordinal: int, key: str) -> str | None:
+        """The text of ``key`` in the payload of the session's event at ``ordinal``; None for a missing event or key,
+        or a value that is not a non-empty string (one row by the (session, ordinal) key)."""
+        statement = select(_E.payload).where(_E.session_id == session_id, _E.ordinal == ordinal)
+        with get_session(self._engine) as db:
+            payload = db.exec(statement).scalars().first()
+        value = payload.get(key) if isinstance(payload, dict) else None
+        return value if isinstance(value, str) and value else None
+
     def turn_start_ordinal(self, session_id: str, turn_index: int) -> int | None:
         """The first ordinal of turn ``turn_index`` (0-based): one past the ordinal of the previous turn boundary
         (``finished_turns``; turn 0 starts at 1; turn N, N = finished turns, is the open one). None when fewer than

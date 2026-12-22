@@ -59,25 +59,42 @@ def test_guard_finished_noop_when_not_finished():
     _guard_finished(conversation)  # must not raise
 
 
-def test_find_messages():
+def test_find_messages_resolves_the_variant_the_index_names_with_its_own_user_row():
     conversation = Conversation(
         conversation_id="test_id",
         history=[
-            GeneratedMessage(history_index=10, message="Other Msg", role="User"),
-            GeneratedMessage(history_index=10, message="Other Msg", role="User"),
-            GeneratedMessage(history_index=20, message="User Msg 1", role="User"),
-            GeneratedMessage(history_index=20, message="AI Msg 1", role="User"),
-            GeneratedMessage(history_index=20, message="User Msg 2", role="User"),
-            GeneratedMessage(history_index=20, message="AI Msg 2", role="User"),
+            GeneratedMessage(history_index=10, message="Other Msg", role=ChatRole.USER),
+            GeneratedMessage(history_index=20, message="AI note-like first", role=ChatRole.ASSISTANT),
+            GeneratedMessage(history_index=20, message="User Msg 1", role=ChatRole.USER),
+            GeneratedMessage(history_index=20, message="AI Msg 1", role=ChatRole.ASSISTANT),
+            GeneratedMessage(history_index=20, message="User Msg 2", role=ChatRole.USER),
+            GeneratedMessage(history_index=20, message="AI Msg 2", role=ChatRole.ASSISTANT),
         ],
     )
 
-    user_message, ai_message = conversation.find_messages(20, 1)
+    assert [conversation.find_messages(20, n)[1].message for n in range(3)] == [
+        "AI note-like first",
+        "AI Msg 1",
+        "AI Msg 2",
+    ]
+    assert conversation.find_messages(20, 1)[0].message == "User Msg 2"  # the n-th user row
+    user_message, ai_message = conversation.find_messages(20, 2)
+    assert (user_message.message, ai_message.message) == ("User Msg 2", "AI Msg 2")  # no third user row: the latest
+    assert conversation.turn_rows(20) == (user_message, ai_message)  # the whole-chat rule stays latest-wins
+    for out_of_range in (-1, 3):
+        with pytest.raises(IndexError):
+            conversation.find_messages(20, out_of_range)
 
-    assert user_message.history_index == 20
-    assert user_message.message == "User Msg 2"
-    assert ai_message.history_index == 20
-    assert ai_message.message == "AI Msg 2"
+
+def test_find_messages_without_answer_raises_index_error():
+    conversation = Conversation(
+        conversation_id="test_id",
+        history=[GeneratedMessage(history_index=1, message="Q", role=ChatRole.USER)],
+    )
+
+    assert conversation.turn_rows(1)[1] is None
+    with pytest.raises(IndexError):
+        conversation.find_messages(1, 0)
 
 
 def test_update_chat_history_replaces_only_latest_variant_for_same_turn():

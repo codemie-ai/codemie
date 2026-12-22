@@ -45,8 +45,9 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.service.codeminions.channel.answers import contract_for, speaking_version
+from codemie.service.codeminions.channel.reset_marks import ResetStore
 from codemie.service.codeminions.sessions.errors import MessageTooBig, SessionNotFound
-from codemie.service.codeminions.sessions.refusals import QuestionClosed
+from codemie.service.codeminions.sessions.refusals import QuestionClosed, StaleAfterReset
 from codemie.service.codeminions.sessions.user_kinds import (
     BACKEND_SOURCES,
     LLM_REFUSED,
@@ -284,6 +285,14 @@ def open_question_in(db: Session, session_id: str) -> tuple[str, ...]:
     return () if view is None else view.open_question_ids
 
 
+def refuse_stale_question_in(db: Session, session_id: str, question_id: str) -> None:
+    """``StaleAfterReset`` when ``question_id`` was asked before the chat's last Clear (``AgentContext.is_stale``), read
+    in the caller's transaction ``db``. Checked before any openness check, wake or fallback of an explicit answer."""
+    context = agent_contexts_in(db, [session_id]).get(session_id)
+    if context is not None and context.is_stale(question_id):
+        raise StaleAfterReset(f"Question {question_id} of session {session_id} was asked before the chat was cleared")
+
+
 def record_user_input_in(  # noqa: PLR0913  # the user event, the host message and the caller's transaction
     db: Session,
     host: HostChannel,
@@ -292,14 +301,22 @@ def record_user_input_in(  # noqa: PLR0913  # the user event, the host message a
     message: tuple[str, dict[str, Any]],
     *,
     question_id: str | None = None,
+    epoch: int | None = None,
 ) -> None:
-    """Record one user input inside the caller's transaction ``db``; never commits: take the event counter lock,
-    re-read the open questions when ``question_id`` is given (``QuestionClosed`` unless it is still among them),
+    """Record one user input inside the caller's transaction ``db``; never commits: refuse (``StaleAfterReset``) while
+    with ``epoch`` (the one captured when the input was admitted) a Clear began since; take the event counter lock,
+    re-read the open questions when ``question_id`` is given (``StaleAfterReset`` when a Clear closed it,
+    ``QuestionClosed`` unless it is still among them),
     write the host ``message`` (kind, payload) as an outbox row (``HostChannel.enqueue_in``, whose refusals the
     caller maps) and append the backend-only ``event`` (kind, payload plus the row's ``message_id``; over
     ``event_max_bytes`` is ``MessageTooBig``). Under the lock two answers to one question cannot both pass, and the
     event's ordinal is taken before any host event the delivery after the commit can bring in."""
+    current = ResetStore.epoch_locked(db, session_id)  # under the row lock the Clear's transaction takes too
+    if epoch is not None and epoch != current:
+        raise StaleAfterReset(f"The chat of session {session_id} was cleared")
     CodeMinionsEventRepository().lock_counter_in(db, session_id)
+    if question_id is not None:
+        refuse_stale_question_in(db, session_id, question_id)
     if question_id is not None and question_id not in open_question_in(db, session_id):
         raise QuestionClosed(f"Question {question_id} of session {session_id} is not open")
     message_id = host.enqueue_in(db, session_id, *message)
@@ -308,3 +325,10 @@ def record_user_input_in(  # noqa: PLR0913  # the user event, the host message a
         append_user_event_in(db, session_id, kind, {**payload, "message_id": message_id})
     except BackendEventRefused:  # the kind is a backend kind and the message passed strict JSON: only size is left
         raise MessageTooBig("Message is too large") from None
+
+
+def input_epoch_of(marks: ResetStore, session_id: str) -> int:
+    """The Clear epoch an input is admitted at: the session's ``reset_epoch`` (0 for none), read under the session row
+    lock (``ResetStore.epoch`` -> ``epoch_locked``) so an input sent while Clear is running waits for Clear to finish
+    and takes the new epoch. A Clear that commits after admission still refuses the input (``StaleAfterReset``)."""
+    return marks.epoch(session_id)

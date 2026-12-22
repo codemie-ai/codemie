@@ -715,7 +715,7 @@ def test_agent_contexts_read_snapshot_position_mark_and_answered_ids_grouped(rep
         finally:
             event.remove(engine, "before_cursor_execute", count)
 
-        assert len(statements) <= 3
+        assert len(statements) <= 4
         assert set(contexts) == {sid, other, bare}
         main = contexts[sid]
         assert (main.state, main.generation, main.retired) == ("starting", 2, None)
@@ -733,3 +733,68 @@ def test_agent_contexts_read_snapshot_position_mark_and_answered_ids_grouped(rep
         with Session(engine) as db:
             db.exec(delete(CodeMinionsSession).where(CodeMinionsSession.id.in_([other, bare])))
             db.commit()
+
+
+def _question(seq: int, question_id: str) -> dict:
+    return {
+        "seq": seq,
+        "time": f"2026-12-16T00:00:{seq:02d}Z",
+        "kind": "agent.question",
+        "source": "agent",
+        "payload": {"question_id": question_id},
+    }
+
+
+def _set_clear(engine, session_id: str, **columns) -> None:
+    with Session(engine) as db:
+        db.exec(update(CodeMinionsSession).where(CodeMinionsSession.id == session_id).values(**columns))
+        db.commit()
+
+
+def test_agent_contexts_mark_a_question_first_asked_at_or_before_the_clear_as_stale(repo, engine, sid):
+    other = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    try:
+        repo.open_generation(sid, 0, "st-1", 0)
+        repo.store_events(sid, 1, [_question(1, "q-old")])
+        _set_clear(engine, sid, reset_epoch=1, reset_seq=repo.last_ordinals([sid])[sid])
+        repo.store_events(sid, 1, [_question(2, "q-old"), _question(3, "q-new")])  # q-old is asked again after it
+        repo.open_generation(other, 0, "st-1", 0)
+        repo.store_events(other, 1, [_question(1, "q-other")])  # a session that was never cleared
+
+        contexts = repo.agent_contexts([sid, other])
+
+        assert contexts[sid].stale == {"q-old"}
+        assert contexts[sid].all_stale is False
+        assert contexts[sid].is_stale("q-old") and not contexts[sid].is_stale("q-new")
+        assert not contexts[sid].is_stale("q-without-a-row")  # an id the journal never asked is not stale
+        assert contexts[other].stale == frozenset()
+    finally:
+        with Session(engine) as db:
+            db.exec(delete(CodeMinionsSession).where(CodeMinionsSession.id == other))
+            db.commit()
+
+
+@pytest.mark.parametrize("owed", ["reset", "start"])
+def test_agent_contexts_make_every_question_stale_while_the_reset_is_owed_or_not_yet_started(repo, engine, sid, owed):
+    repo.open_generation(sid, 0, "st-1", 0)
+    repo.store_events(sid, 1, [_question(1, "q-1")])
+    _set_clear(engine, sid, reset_epoch=1, reset_seq=0, reset_owed=owed)
+
+    context = repo.agent_contexts([sid])[sid]
+
+    assert context.all_stale is True
+    assert context.is_stale("q-1") and context.is_stale("q-without-a-row")
+
+
+def test_payload_text_reads_one_key_of_one_event_and_none_for_the_rest(repo, sid):
+    repo.open_generation(sid, 0, "st-1", 0)
+    events = _events(1, 2)
+    events[0]["payload"] = {"model": "gpt-4o", "empty": "", "n": 1}
+    repo.store_events(sid, 1, events)
+    first = repo.last_ordinals([sid])[sid] - 1
+
+    assert repo.payload_text(sid, first, "model") == "gpt-4o"
+    assert repo.payload_text(sid, first, "empty") is None
+    assert repo.payload_text(sid, first, "n") is None
+    assert repo.payload_text(sid, first, "missing") is None
+    assert repo.payload_text(sid, 999, "model") is None

@@ -15,6 +15,7 @@
 from collections.abc import AsyncIterator, Callable
 
 from codemie.core.ability import Ability, Action
+from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.security.user import User
 from codemie.service.assistant.tool_output_visibility import strip_history_for_conversation
@@ -45,6 +46,18 @@ def refuse_before_expansion(conversation_id: str, user: User, action: Action, de
     ref = Conversation.find_owner_ref(conversation_id)
     if ref is not None and not Ability(user).can(action, ref):
         deny()
+
+
+def initial_assistant_type(conversation: Conversation | None) -> str | None:
+    """The type value of the assistant the chat was created with (``initial_assistant_id``, never rewritten after
+    creation); None for a chat with none, a workflow's or one whose assistant is gone."""
+    assistant_id = getattr(conversation, "initial_assistant_id", None)
+    try:
+        assistant = Assistant.find_by_id(assistant_id) if assistant_id else None
+    except KeyError:  # a virtual (IDE) assistant or a workflow id has no assistant row
+        assistant = None
+    value = getattr(assistant, "type", None)
+    return getattr(value, "value", value)
 
 
 def _with_stripped_history(conversation: Conversation) -> Conversation:

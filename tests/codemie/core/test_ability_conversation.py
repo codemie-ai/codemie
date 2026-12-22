@@ -246,3 +246,12 @@ class TestConversationOwnershipMethods:
         The share functionality works independently through ShareConversationService.
         """
         assert conversation.is_shared_with(other_user) is False
+
+
+def test_share_recipient_holds_no_conversation_ability(other_user, conversation):
+    """A user who only holds a share token is not the owner: READ and WRITE on the conversation are refused,
+    the share read and the token file download go through the token, not the Ability."""
+    ability = Ability(user=other_user)
+
+    assert ability.can(Action.READ, conversation) is False
+    assert ability.can(Action.WRITE, conversation) is False

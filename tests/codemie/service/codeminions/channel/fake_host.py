@@ -40,7 +40,17 @@ A ``FakeHost`` models one host process:
   ``sandbox.probe.run`` is refused ``session.unavailable`` (both as ``message.refused`` events after the 202). Nothing
   is refused before ``session.start``: the runtime never said so.
 - **turn**: ``turn_active`` models the agent's running turn (tests set it True). A ``session.interrupt`` is recorded in
-  ``interrupts`` (its message id) and cancels the turn, so the next checkpoint is answered rather than refused ``busy``.
+  ``interrupts`` (its message id) and cancels the turn (a running one ends with ``agent.turn_end {stopReason: cancelled}``; the agent session stays), so the next checkpoint is answered rather than refused ``busy``.
+- **agent start**: ``script_agent_start(*outcomes)`` queues what each ``session.agent`` does (none queued: nothing, as
+  before). ``ready`` emits ``agent.start {state: ready, mode: new, input_message_id}``. ``failed`` emits ``agent.start {state: failed,
+  mode: new, input_message_id}``, ``session.phase setup_done`` and ``agent.turn_end {stopReason: error, input_message_id}`` (the host has
+  no agent session after it). ``failed_recorded`` is ``failed`` after the agent session was recorded
+  (``agent_recorded``), so the next ``session.agent`` is refused ``already_started``; a ``session.reset`` forgets the
+  agent session; with ``answers_reset`` it also emits ``session.reset.done``.
+- **snapshot outstanding**: while ``snapshot_outstanding`` is set (a requested workspace snapshot is running) a
+  ``session.reset`` is refused with the retryable ``busy`` and ``error.cause: snapshot`` and changes nothing, but the
+  id is remembered, so a repeat of it is answered 202 and not processed (as the real host does);
+  ``finish_snapshot()`` releases it and emits the snapshot's own ``workspace.snapshot`` event.
 - **scripted answers**: ``script(call, status, body)`` queues an answer for the next request of ``call``
   (``hello``, ``messages``, ``events``, ``ack``, ``health``) ahead of the model; ``script_error(call, exc)`` queues an
   exception raised by the transport (e.g. ``HostUnavailable``). Use ``failure(code, **fields)`` for a contract failure
@@ -82,6 +92,9 @@ _CALLS = {
 }
 
 
+_AGENT_START = {"agent": "claude", "model": None}  # the fields the contract requires beside state and mode
+
+
 def failure(code: str, **fields: Any) -> dict[str, Any]:
     """A contract failure body, e.g. ``failure("invalid_request", detail="x")`` or ``failure("fenced")``."""
     return {"code": code, **fields}
@@ -120,11 +133,18 @@ class FakeHost:
     epoch: int = 0
     lease_epoch: int = 0
     parts: list[str] | None = None  # the hello answer's capability names; None leaves the key out (a text-only host)
+    options: list[str] | None = None  # a hello of the older contract names these; the client ignores them
+    capabilities: list[str] | None = None  # ditto
+    hello_reset_epoch: int | None = None  # the hello answer's ``reset_epoch``; None leaves the key out (an old host)
     fenced: bool = False
     fence_on_checkpoint: bool = True
     phase: str | None = None
     turn_active: bool = False
     interrupts: list[str] = field(default_factory=list)
+    agent_recorded: bool = False
+    answers_reset: bool = False  # a ``session.reset`` is answered with ``session.reset.done`` (and forgets the agent)
+    snapshot_outstanding: bool = False  # a requested snapshot is running: ``session.reset`` is refused busy (snapshot)
+    agent_starts: deque[str] = field(default_factory=deque)
     oldest_seq: int = 1
     acked_seq: int = 0
     long_poll_s: float = 0.0
@@ -143,6 +163,15 @@ class FakeHost:
 
     def script(self, call: str, status: int, body: Any = None) -> None:
         self._scripted.setdefault(call, deque()).append(_Scripted(status=status, body=body))
+
+    def script_agent_start(self, *outcomes: str) -> None:
+        """What the next ``session.agent`` messages do: ``ready``, ``failed`` or ``failed_recorded``."""
+        self.agent_starts.extend(outcomes)
+
+    def finish_snapshot(self, request_id: str = "s-1") -> None:
+        """The outstanding snapshot ends: a ``session.reset`` is accepted again; its own event is emitted."""
+        self.snapshot_outstanding = False
+        self.emit("workspace.snapshot", {"request_id": request_id})
 
     def script_error(self, call: str, error: BaseException) -> None:
         self._scripted.setdefault(call, deque()).append(_Scripted(error=error))
@@ -222,7 +251,10 @@ class FakeHost:
             "stream": self.stream,
             "acp": None,
             "event_max_bytes": 1048576,
+            **({"reset_epoch": self.hello_reset_epoch} if self.hello_reset_epoch is not None else {}),
             **({"parts": self.parts} if self.parts is not None else {}),
+            **({"options": self.options} if self.options is not None else {}),
+            **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
         }
 
     def _accept_claim(self, token: str | None, reclaim: dict[str, str] | None) -> bool:
@@ -266,12 +298,58 @@ class FakeHost:
                 self.phase = "setup_done"
         elif kind == STOP_KIND:
             self.phase = "stopped"
+        elif kind == "session.reset":
+            if self.snapshot_outstanding:
+                self._refuse(message, "busy", "a workspace snapshot is outstanding", retryable=True, cause="snapshot")
+                # the id stays in ``_seen``, as in the real host: a repeat of it is answered 202 and never processed
+                return
+            self.agent_recorded = False
+            if self.answers_reset:
+                self.emit(
+                    "session.reset.done",
+                    {
+                        "reset_id": message["message_id"],
+                        "reset_epoch": (message.get("payload") or {}).get("reset_epoch"),
+                    },
+                )
+        elif kind == "session.agent":
+            self._start_agent(message)
         elif kind == "session.interrupt":
             self.interrupts.append(message["message_id"])
-            self.turn_active = False
+            if self.turn_active:
+                self.turn_active = False
+                self.emit("agent.turn_end", {"stopReason": "cancelled"})
 
-    def _refuse(self, message: dict, code: str, text: str) -> None:
-        error = {"code": code, "message": text, "retryable": False}
+    def _start_agent(self, message: dict) -> None:
+        if self.agent_recorded:
+            self._refuse(message, "already_started", "the agent session is already started")
+            return
+        if not self.agent_starts:
+            return
+        outcome = self.agent_starts.popleft()
+        input_id = message["message_id"]  # the command that started the agent, named in the answer
+        if outcome == "ready":
+            self.agent_recorded = True
+            self.emit("agent.start", {**_AGENT_START, "state": "ready", "mode": "new", "input_message_id": input_id})
+            return
+        self.agent_recorded = outcome == "failed_recorded"
+        self.emit(
+            "agent.start",
+            {
+                **_AGENT_START,
+                "state": "failed",
+                "mode": "new",
+                "error": "the agent could not start",
+                "input_message_id": input_id,
+            },
+        )
+        self.emit("session.phase", {"phase": "setup_done"})
+        self.emit("agent.turn_end", {"stopReason": "error", "input_message_id": input_id})
+
+    def _refuse(
+        self, message: dict, code: str, text: str, *, retryable: bool = False, cause: str | None = None
+    ) -> None:
+        error = {"code": code, "message": text, "retryable": retryable, **({"cause": cause} if cause else {})}
         self.emit("message.refused", {"message_id": message["message_id"], "error": error})
 
     async def _events(self, token: str | None, _body: Any, params: dict) -> tuple[int, Any]:

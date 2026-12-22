@@ -21,7 +21,9 @@ in conversation history into their full materialized form (thoughts, output, etc
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from codemie.configs import logger
@@ -47,6 +49,7 @@ Materializer = Callable[[list[GeneratedMessage], "Conversation"], list[Generated
 WORKFLOW_KIND = "workflow"
 
 _MATERIALIZERS: dict[str, Materializer] = {}
+_BOUNDS: ContextVar[Mapping[str, int]] = ContextVar("history_materializer_bounds", default={})
 _LIGHT_MATERIALIZERS: dict[str, Materializer] = {}
 
 
@@ -59,6 +62,30 @@ def register(kind: str, materializer: Materializer, *, light: Materializer | Non
         _LIGHT_MATERIALIZERS.pop(kind, None)
     else:
         _LIGHT_MATERIALIZERS[kind] = light
+
+
+@contextmanager
+def bounded(bounds: Mapping[str, int]) -> Iterator[None]:
+    """Within the block, the materializer of each kind in ``bounds`` expands its open entry only up to the given
+    position (``bound_of``): the position a live cursor was taken at, so a history page and the stream resumed after
+    that cursor do not overlap. A kind not named is not bounded. Scoped to the calling context (thread or task)."""
+    token = _BOUNDS.set(dict(bounds))
+    try:
+        yield
+    finally:
+        _BOUNDS.reset(token)
+
+
+def bound_of(kind: str) -> int | None:
+    """The position the materializer of ``kind`` expands up to inside ``bounded``, else None (no bound)."""
+    return _BOUNDS.get().get(kind)
+
+
+def current_bounds() -> Mapping[str, int]:
+    """The positions of the enclosing ``bounded`` block by kind (empty outside one). A reference entry of a bounded kind
+    is inside the snapshot only while its ref's last ``:``-separated part, the position of its input, is at most the
+    bound; a page of the history leaves the others out (``ConversationService.get_conversation_history_slice``)."""
+    return _BOUNDS.get()
 
 
 def reference_kind(message: GeneratedMessage) -> str | None:

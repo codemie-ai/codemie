@@ -41,8 +41,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 # sessions, markers, the turn pairing (its rule rows and outbox rows), visible events, approvals by id, tool-call
-# ordinals; an alias lookup would be the eighth.
-_MAX_STATEMENTS = 7
+# ordinals of the page's tagged children and, apart, those of the entry's tool steps (the late-frame homes); an alias
+# lookup would be the ninth.
+_MAX_STATEMENTS = 8
 
 
 @pytest.fixture
@@ -78,7 +79,8 @@ def _expand(engine, entries: int) -> tuple[list[str], float]:
     assert len(answers[0].turn_ids) == 2
     first_cards = [thought for thought in answers[0].thoughts if thought.id.startswith("apr-")]
     assert [card.message for card in first_cards] == ["Allowed"]  # the decided approval was read
-    assert any(thought.parent_id == "agent:tc-0" for thought in answers[0].thoughts)  # the tag was resolved
+    [tool] = [thought for thought in answers[0].thoughts if thought.id == "agent:tc-0"]  # kept: it has arguments
+    assert [child.parent_id for child in tool.children] == ["agent:tc-0"]  # the tag was resolved: nested under it
     return statements, elapsed
 
 

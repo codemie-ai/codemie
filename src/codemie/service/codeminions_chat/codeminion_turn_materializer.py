@@ -32,8 +32,9 @@ approval card names a setting). The events are projected in one pass (``project_
 markers before them, then folded per entry (``fold_origin_frames``). An entry that is finished (a later input exists, or
 a turn boundary after its input) closes every approval card still waiting; the open entry is never closed.
 
-The answer of an entry is its main agent's last run of text (``chat_projection.TextSegments``); every other run is a
-text thought in its place. An entry with an answer chunk (a budget failure) keeps that text as the answer.
+The answer of a finished entry is its main agent's last run of text (``chat_projection.TextSegments``); every other run
+is a text thought in its place. While an entry is unfinished its last run stays a text thought and the answer is empty.
+An entry with an answer chunk (a budget failure) keeps that text as the answer.
 
 The light materializer (``materialize_codeminion_costs``, a load that does not render history) reads nothing: each
 Assistant entry gets the cost fields of its stored ``turn_ids`` and ``request_id`` (written by the turn-end step).
@@ -51,6 +52,7 @@ from typing import TYPE_CHECKING, Any
 
 from codemie.core import tool_step_states
 from codemie.core.constants import ChatRole
+from codemie.rest_api.models.conversation_decision import DecisionState
 from codemie.repository.codeminions_turn_boundaries import (
     ENTRY_OPENING_KINDS,
     SESSION_STOPPED,
@@ -73,14 +75,14 @@ from codemie.service.codeminions_chat.answer_links import drop_file_links
 from codemie.service.codeminions_chat.chat_projection import (
     SETUP_DONE,
     is_closing_status,
-    is_main_text,
     is_setup_top,
     project_page,
 )
 from codemie.service.codeminions_chat.entry_frames import homes, relocate_late_frames, tool_step_ids
-from codemie.service.codeminions_chat.frame_fold import fold_origin_frames, nest_thoughts
+from codemie.service.codeminions_chat.frame_fold import fold_origin_frames, nest_thoughts, turn_answer
 from codemie.service.codeminions_chat.page_context import build_context, configured_repositories
-from codemie.service.codeminions_chat.user_sessions import UserEvent, user_event
+from codemie.service.conversation.history_materializer import bound_of
+from codemie.service.codeminions_chat.user_sessions import UserEvent, refuses_a_reset, user_event
 
 if TYPE_CHECKING:
     from codemie.chains.base import StreamedGenerationResult, Thought
@@ -347,25 +349,48 @@ def _read(
     first = min(span.key for found in wanted.values() for span in found)
     ends = [span.end for found in wanted.values() for span in found]
     upto = None if any(end is None for end in ends) else max(end for end in ends if end is not None) - 1
+    if (bound := bound_of(CODEMINION_REF_KIND)) is not None:  # a live cursor was taken first: stop where it stands
+        upto = bound if upto is None else min(upto, bound)
     rows = sources.events.visible_between(list(wanted), first - 1, upto)
     events_of: dict[str, list[UserEvent]] = {}
     for row in rows:
+        if refuses_a_reset(row):  # a reset's refusal neither ends a turn nor renders
+            continue
         events_of.setdefault(row.session_id, []).append(user_event(row))
     folds: dict[tuple[str, int], _Fold] = {}
     for session_id, found in wanted.items():
-        session = sessions[session_id]
-        start = min(span.key for span in found)
-        events = [event for event in events_of.get(session_id, []) if event.seq >= start]
-        frames = _project(sources, session, markers.get(session_id, []), start, events, entry_starts(spans[session_id]))
-        owned = {
-            span.key: [(event, page) for event, page in zip(events, frames, strict=True) if span.holds(event.seq)]
-            for span in found
-        }
-        wanted = tool_step_ids(owned)
-        opened = sources.events.tool_call_ordinals(session_id, sorted(wanted)) if wanted else {}
-        relocate_late_frames(owned, homes(opened, spans[session_id], wanted))
-        for span in found:
-            folds[(session_id, span.key)] = _fold(session, span, spans[session_id], owned[span.key], events)
+        session_events = events_of.get(session_id, [])
+        folds |= _fold_session(
+            sources, sessions[session_id], found, markers.get(session_id, []), session_events, spans[session_id]
+        )
+    return folds
+
+
+def _fold_session(  # noqa: PLR0913
+    sources: HistorySources,
+    session: Any,
+    found: Sequence[EntrySpan],
+    markers: Sequence[EventMarker],
+    session_events: Sequence[UserEvent],
+    spans: Sequence[EntrySpan],
+) -> dict[tuple[str, int], _Fold]:
+    """The folds of the wanted entry ``found`` spans of one session, from its visible events and markers."""
+    start = min(span.key for span in found)
+    events = [event for event in session_events if event.seq >= start]
+    frames = _project(sources, session, markers, start, events, entry_starts(spans))
+    owned = {
+        span.key: [(event, page) for event, page in zip(events, frames, strict=True) if span.holds(event.seq)]
+        for span in found
+    }
+    wanted = tool_step_ids(owned)
+    opened = sources.events.tool_call_ordinals(session.id, sorted(wanted)) if wanted else {}
+    relocate_late_frames(owned, homes(opened, spans, wanted))
+    folds: dict[tuple[str, int], _Fold] = {}
+    for span in found:
+        fold = _fold(session, span, spans, owned[span.key], events)
+        if fold.finished:
+            close_waiting_cards(fold.thoughts, _still_pending(sources.approvals, session.id, fold.thoughts))
+        folds[(session.id, span.key)] = fold
     return folds
 
 
@@ -418,15 +443,11 @@ def _fold(
     chunks, thoughts, envelopes = fold_origin_frames(
         (frame, event.source) for event, page in own for frame in page or []
     )
-    answer = chunks
-    if not answer:
-        text = next((thought for thought in reversed(thoughts) if is_main_text(thought.get("id"))), None)
-        if text is not None:
-            answer = text.get("message") or ""
-            thoughts = [thought for thought in thoughts if thought is not text]
     finished = span.finished or _ended_by_status([event for event, _ in own])
     if finished:
-        close_waiting_cards(thoughts)
+        answer, thoughts = turn_answer(chunks, thoughts)
+    else:
+        answer = chunks
     turn_ids = span.turn_ids
     if not span.finished and span is newest_span(spans) and session.current_turn_id is not None:
         turn_ids = (session.current_turn_id,)
@@ -448,12 +469,29 @@ def _ended_by_status(events: Sequence[UserEvent]) -> bool:
     return bool(statuses) and is_closing_status(statuses[-1])
 
 
-def close_waiting_cards(thoughts: list[dict[str, Any]]) -> None:
+def _is_waiting_card(thought: dict[str, Any]) -> bool:
+    metadata = thought.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("kind") == _APPROVAL_KIND and bool(thought.get("interrupted"))
+
+
+def _still_pending(approvals: Any, session_id: str, thoughts: Sequence[dict[str, Any]]) -> frozenset[str]:
+    """The ids of the waiting cards among ``thoughts`` whose approval row is still ``pending`` (one query, none when
+    no card waits)."""
+    ids = sorted({str(thought["id"]) for thought in thoughts if _is_waiting_card(thought)})
+    if not ids:
+        return frozenset()
+    rows = approvals.by_ids(session_id, ids)
+    return frozenset(approval_id for approval_id, row in rows.items() if row.state == DecisionState.PENDING)
+
+
+def close_waiting_cards(thoughts: list[dict[str, Any]], pending: Collection[str] = ()) -> None:
     """Every approval card still waiting when its entry finished is closed: cancelled, ``metadata.state``
-    ``closed``. A later decision belongs to a later entry, so a finished entry keeps the state it ended with."""
+    ``closed``, except one whose approval is still pending (``pending``, its ids): a decision made now still resumes
+    the session, so the card stays waiting, as ``live.decisions`` lists it. A decision made after the entry was
+    closed belongs to a later entry, so a finished entry keeps the state it ended with."""
     for thought in thoughts:
         metadata = thought.get("metadata")
-        if isinstance(metadata, dict) and metadata.get("kind") == _APPROVAL_KIND and thought.get("interrupted"):
+        if _is_waiting_card(thought) and thought.get("id") not in pending and isinstance(metadata, dict):
             thought.update(tool_step_states.cancelled(thought))
             thought["metadata"] = {**metadata, "state": CLOSED_STATE}
 
@@ -518,17 +556,22 @@ def persisted_thoughts(thoughts: Sequence[dict[str, Any]], replay_v2: bool) -> l
         if thought.get("id") not in keep:
             persisted.extend(turns.filter_thoughts([thought], replay_v2))
             continue
-        # `aborted` only lets the filter pass it; the stored value is put back.
+        # `aborted` only lets the filter pass it; the stored value is put back, with `in_progress` that the legacy
+        # mode of the filter does not carry.
         [kept] = turns.filter_thoughts([{**thought, "aborted": True}], replay_v2)
-        persisted.append(kept.model_copy(update={"aborted": thought.get("aborted", False)}))
+        persisted.append(
+            kept.model_copy(
+                update={"aborted": thought.get("aborted", False), "in_progress": thought.get("in_progress", False)}
+            )
+        )
     return nest_thoughts(persisted)
 
 
 def setup_ancestors_to_keep(thoughts: Sequence[dict[str, Any]]) -> frozenset[str]:
-    """The setup thoughts (run tops and steps) the thought filter would drop although it keeps a thought under them,
-    by the ``parent_id`` chain, so the stored tree has no orphan: a quiet clone step keeps its ``gw:`` record's
-    parent, and every kept step keeps its top. A setup thought with nothing kept under it stays dropped. The replay
-    mode is read only when the turn holds a setup top."""
+    """The setup thoughts (run tops and steps) the thought filter would drop although the live feed shows them: every
+    setup thought of the turn (an empty run, a quiet step) and, by the ``parent_id`` chain, each setup parent of a kept
+    thought, so the stored tree has no orphan (a quiet clone step keeps its ``gw:`` record's parent, every kept step its
+    top). The replay mode is read only when the turn holds a setup top."""
     if not any(is_setup_top(thought.get("id")) for thought in thoughts):
         return frozenset()
     return _setup_ancestors(thoughts, _replay_v2())
@@ -541,7 +584,11 @@ def _setup_ancestors(thoughts: Sequence[dict[str, Any]], replay_v2: bool) -> fro
     from codemie.service.external_agent import turns  # noqa: PLC0415
 
     parents = {thought.get("id"): thought.get("parent_id") for thought in thoughts}
-    keep: set[str] = set()
+    keep: set[str] = {
+        thought_id
+        for thought in thoughts
+        if isinstance(thought_id := thought.get("id"), str) and _is_setup_id(thought_id)
+    }
     for kept in turns.filter_thoughts(list(thoughts), replay_v2):
         parent = kept.parent_id
         while isinstance(parent, str) and parent in parents and parent not in keep and _is_setup_id(parent):

@@ -62,6 +62,13 @@ class Stopped(SessionConflict):
     reason = "stopped"
 
 
+class StaleAfterReset(SessionConflict):
+    """The input belongs to a chat that was cleared since it was admitted, or the question
+    it names was asked before the Clear (409). Not a ``QuestionClosed``: nothing falls back to a message."""
+
+    reason = "stale_after_reset"
+
+
 class SessionRevoked(SessionConflict):
     """The session is revoked, so it takes no message and cannot be continued (409). A stop is never refused so."""
 

@@ -99,7 +99,6 @@ async def test_default_settings_start_unavailable_without_any_grpc_call(monkeypa
 @pytest.mark.asyncio
 async def test_unreadable_ca_path_completes_startup_and_names_the_setting(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ENDPOINT", "substrate.example:443")
-    monkeypatch.setenv("CODEMINIONS_SUBSTRATE_VERSION", "v1.0.0")
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ATESPACE", "space-a")
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_CA_PATH", str(tmp_path / "missing-ca.pem"))
     app = FastAPI()

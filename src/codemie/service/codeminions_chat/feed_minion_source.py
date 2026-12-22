@@ -49,6 +49,7 @@ from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, 
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions import feature
 from codemie.service.codeminions.event_kinds import AGENT_UPDATE
+from codemie.service.codeminions.sessions.session_model import is_after_clear
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
     EntrySpan,
@@ -58,6 +59,7 @@ from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     newest_span,
     span_of,
 )
+from codemie.service.codeminions_chat import history_pairs
 from codemie.service.codeminions_chat.page_context import configured_repositories
 from codemie.service.codeminions_chat.user_sessions import (
     UserEvent,
@@ -77,7 +79,7 @@ from codemie.service.conversation.feed_sources import (
 from codemie.service.feed_wake import session_key
 from codemie.service.workspace_source import takes_files
 
-MINION_SOURCE = "codeminion"
+MINION_SOURCE = CODEMINION_REF_KIND
 
 
 @dataclass
@@ -116,6 +118,7 @@ def _origin(event: UserEvent) -> str:
 
 _ENDED = frozenset({SessionState.STOPPED.value, SessionState.FAILED.value})
 _REVOKED = "revoked"
+_AFTER_ALL = 2**31 - 1  # "before ordinal" that no event reaches
 _SEVERAL_ENTRIES = 2  # a late completion can belong to an earlier entry only when there are two
 
 
@@ -193,11 +196,26 @@ def minion_state(view: UserSessionView, openers: Sequence[Opener], *, supports_f
     )
 
 
+def _reset_seq(session: Any) -> int:
+    """The newest event ordinal when the chat was last cleared (0 for a chat never cleared)."""
+    return getattr(session, "reset_seq", None) or 0
+
+
+def _tab_epoch(session: Any) -> int:
+    """The ``reset_epoch`` the tabs are told: the column itself, which the Clear's one transaction writes together with
+    the empty history."""
+    return getattr(session, "reset_epoch", 0) or 0
+
+
+def _entry_key(spans: Sequence[EntrySpan], seq: int) -> int:
+    """The key of the entry that holds the event ``seq`` (``span_of``; the first entry for an event before every
+    start)."""
+    return (span_of(spans, seq) or spans[0]).key
+
+
 def _entry_ref(session_id: str, spans: Sequence[EntrySpan], seq: int) -> dict[str, str]:
-    """The history reference of the entry that holds the event ``seq`` (``span_of``; the first entry for an event
-    before every start)."""
-    span = span_of(spans, seq) or spans[0]
-    return {"kind": CODEMINION_REF_KIND, "ref": input_ref(session_id, span.key)}
+    """The history reference of the entry that holds the event ``seq``."""
+    return {"kind": CODEMINION_REF_KIND, "ref": input_ref(session_id, _entry_key(spans, seq))}
 
 
 def _tool_step_homes(
@@ -233,6 +251,28 @@ class MinionFeedSource:
         session = self._session(self._deps(), conversation.id)
         return [session_key(session.id)] if session is not None else []
 
+    def tail_position(self, conversation: FeedConversation, reader: FeedReader) -> int | None:
+        """The ordinal of the session's newest visible event (0 for a session with none yet); None without a session
+        visible to ``reader`` or while the CodeMinions flag is off."""
+        if not feature.codeminions_enabled():
+            return None
+        deps = self._deps()
+        session = self._session(deps, conversation.id)
+        if session is None or not visible_to(session, reader.id):
+            return None
+        newest = deps.events.visible_tail(session.id, _AFTER_ALL, 1)
+        tail = max(newest[-1].ordinal if newest else 0, _reset_seq(session))
+        # The open turn whose history reference is not written yet is no part of the first history page (the writer
+        # may land between the cursor and the page): the stream from the cursor delivers it whole.
+        pairing = deps.events.pairings([session.id])[session.id]
+        opener = pairing.open[-1] if pairing.open else None
+        if opener is not None and history_pairs.awaits_ref(session, opener.ordinal):
+            spans = entry_extents(deps.events.markers([session.id], ENTRY_OPENING_KINDS), pairing)
+            span = next((span for span in spans if span.key == opener.ordinal), None)
+            if span is not None and span.start is not None:
+                return min(tail, max(span.start - 1, _reset_seq(session)))
+        return tail
+
     def page(self, conversation: FeedConversation, reader: FeedReader, position: int | None, limit: int) -> SourcePage:
         if not feature.codeminions_enabled():
             return SourcePage(position=position)
@@ -247,6 +287,11 @@ class MinionFeedSource:
         state = (
             minion_state(view, list(pairing.open), supports_files=takes_files(binding)) if view is not None else None
         )
+        if state is not None:
+            state.reset_epoch = _tab_epoch(session)
+        # A Clear leaves the events of the chat as they were but the feed starts after them: no cursor, old or new,
+        # replays a frame of a cleared turn (``reset_seq`` is the newest ordinal when the Clear was marked).
+        position = max(position, _reset_seq(session)) if position is not None else position
         items, cursor, more = self._items(deps, session, spans, position, limit)
         return SourcePage(items=items, position=cursor, state=state, more=more)
 
@@ -259,7 +304,7 @@ class MinionFeedSource:
             after = position
         else:
             first = newest.start if newest else spans[-1].key
-            after = max(first - 1, 0)
+            after = max(first - 1, _reset_seq(session), 0)
         page, cursor = visible_page(
             deps.events,
             deps.approvals,
@@ -283,7 +328,9 @@ class MinionFeedSource:
                 chat=event.chat,
             )
             for event in page
-            if event.chat is not None
+            # A frame stored after the Clear was marked (``begin``) can still belong to a cleared entry (the turn was
+            # stopping): the entry's key, not the frame's ordinal, says whether it is after the Clear.
+            if event.chat is not None and is_after_clear(session, _entry_key(spans, homes.get(event.seq, event.seq)))
         ]
         # The scan stopped at its row limit (events with no frames are rows but not items), or read only hidden rows
         # and moved on: more rows may follow, and a quiet session sends no wake for them.

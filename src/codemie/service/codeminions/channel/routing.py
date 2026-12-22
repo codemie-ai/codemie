@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Protocol
 
 from sqlalchemy import Engine, func
@@ -52,13 +53,15 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsSessionEvent,
     CodeMinionsSessionSnapshot,
 )
-from codemie.service.codeminions.channel import fence
+from codemie.service.codeminions.channel import fence, pending_reset
 from codemie.service.codeminions.channel.outbox import BUSY_CODE, CHECKPOINT_KIND, is_checkpoint_step_message
 from codemie.service.codeminions.event_kinds import (
+    AGENT_START,
     AGENT_TURN_END,
     AGENT_UPDATE,
     MESSAGE_REFUSED,
     PROCESS_ENDED,
+    RESET_DONE,
     SESSION_STOPPED,
     SETUP_DONE,
 )
@@ -123,6 +126,9 @@ class EventRouter:
             CHECKPOINT_DONE: self._checkpoint_done,
             SESSION_STOPPED: self._session_stopped,
             MESSAGE_REFUSED: self._message_refused,
+            RESET_DONE: self._reset_done,
+            AGENT_START: self._agent_start,
+            AGENT_TURN_END: self._agent_turn_end,
         }
 
     async def route_window(self, session_id: str) -> int | None:
@@ -192,21 +198,51 @@ class EventRouter:
             result = None
         await self._hooks.setup_done(await self._actor(session_id), ok=result == "ok", result=result)
 
+    async def _reset_done(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
+        """``session.reset.done`` confirms the reset by the ``reset_id`` of an epoch row and the ``reset_epoch`` it
+        echoes (``pending_reset.on_reset_done``)."""
+        await asyncio.to_thread(pending_reset.on_reset_done, self._engine, session_id, row.payload)
+
+    async def _agent_start(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
+        """``agent.start`` names the command it answers (``input_message_id``): ``ready`` for a new agent session
+        settles the agent start of a Clear, ``failed`` ends its row (``pending_reset.on_agent_start``)."""
+        await asyncio.to_thread(pending_reset.on_agent_start, self._engine, session_id, row.payload)
+
+    async def _agent_turn_end(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
+        """The turn end naming the recorded agent start ends the wait for ``agent.start`` (it failed, or was lost)."""
+        input_id = (row.payload or {}).get("input_message_id")
+        stop_reason = (row.payload or {}).get("stopReason")
+        await asyncio.to_thread(pending_reset.on_turn_end, self._engine, session_id, input_id, stop_reason)
+
     async def _message_refused(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
-        """A ``busy`` refusal of the session's live checkpoint step message (``is_checkpoint_step_message``, the rule
-        the reconciler's redrive shares) reaches ``checkpoint_busy``; any other refusal (``stopped`` included: final,
-        not retried) is only stored."""
+        """A refusal naming the session's pending ``session.reset`` is the reset's (``pending_reset.on_refused``). Else
+        a ``busy`` refusal of the live checkpoint step message (``is_checkpoint_step_message``, the rule the
+        reconciler's redrive shares) reaches ``checkpoint_busy``; any other refusal (``stopped`` included: final, not
+        retried) is only stored."""
         payload = row.payload or {}
-        error = payload.get("error")
-        code = error.get("code") if isinstance(error, dict) else None
+        code = pending_reset.refusal_code(payload)
+        message_id = payload.get("message_id")
+        if await asyncio.to_thread(
+            partial(
+                pending_reset.on_refused,
+                self._engine,
+                session_id,
+                message_id,
+                code,
+                cause=pending_reset.refusal_cause(payload),
+            )
+        ):
+            return
+        if await asyncio.to_thread(pending_reset.on_agent_refused, self._engine, session_id, message_id, code):
+            return
         if code != BUSY_CODE:
             return
-        message_id = payload.get("message_id")
         session = await asyncio.to_thread(self._sessions.get, session_id)
         if session is not None and is_checkpoint_step_message(session, message_id):
             await self._hooks.checkpoint_busy(await self._actor(session_id), message_id)
 
     async def _session_stopped(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
+        await asyncio.to_thread(self._release_agent_start, session_id)
         await self._hooks.session_stopped(await self._actor(session_id), position=(row.generation, row.seq))
 
     async def _checkpoint_done(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
@@ -216,6 +252,11 @@ class EventRouter:
         covered = await asyncio.to_thread(self._cover, session_id, position)
         if covered:
             logger.info(f"CodeMinions session {session_id} covered {covered} outbox rows at seq {row.seq}")
+
+    def _release_agent_start(self, session_id: str) -> None:
+        with get_session(self._engine) as db:
+            pending_reset.release_agent_start(db, session_id)
+            db.commit()
 
     def _snapshot_at(self, session_id: str, position: tuple[int, int]) -> str | None:
         """Id of the session's snapshot row whose checkpoint is ``position``, or None."""

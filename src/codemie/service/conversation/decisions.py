@@ -47,57 +47,32 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from codemie.configs import logger
 from codemie.core.text_redaction import redact_values
 from codemie.core.tool_call_pending import ToolCallPendingEvent
-from codemie.repository.conversation_decision_repository import ConversationDecisionRepository, OpenFlags, is_open
+from codemie.repository.conversation_decision_repository import (
+    ConversationDecisionRepository,
+    OpenFlags,
+    is_open,
+)
 from codemie.repository.conversation_pause_repository import ConversationPauseRepository
 from codemie.repository.decision_expiry import AtDbTime, lapsed
 from codemie.rest_api.models.conversation_decision import ConversationDecision, DecisionSource, DecisionState
-from codemie.service.conversation.feed_sources import FeedConversation, FeedReader
 
-State = Literal["pending", "approved", "denied", "expired", "closed"]
+# The decision item types live with the models (``ConversationLive`` uses them) and are re-exported here.
+from codemie.rest_api.models.conversation_feed import (  # noqa: F401  # re-exported under their old names
+    DecisionFeedItem,
+    PathStep,
+    PendingDecision,
+    RequestedBy,
+    State,
+)
+from codemie.service.conversation.feed_sources import FeedConversation, FeedReader
 
 _ACTION_STATES: dict[str, str] = {"allow": DecisionState.APPROVED, "deny": DecisionState.DENIED}
 _UNKNOWN_KIND = "unknown"
-
-
-class PathStep(BaseModel):
-    kind: str
-    id: str
-
-
-class RequestedBy(BaseModel):
-    """Who asked: ``kind`` is the decision source's name (open: a new kind adds a value, never a field)."""
-
-    kind: str
-    id: str
-    name: str
-    path: list[PathStep] = Field(default_factory=list)
-
-
-class PendingDecision(BaseModel):
-    item_id: str
-    requested_by: RequestedBy
-    card: ToolCallPendingEvent
-    access: Literal["read", "write", "unknown"] = "unknown"
-    preview: str | None = None
-    state: State
-    decision_scope: Literal["once"] = "once"
-    turn_index: int | None = None
-    updated_at: str
-    # When an approved item lapses (``expired``); None for an item that never does.
-    expires_at: str | None = None
-
-
-class DecisionFeedItem(BaseModel):
-    """A decision on the conversation feed: the same shape for every kind."""
-
-    type: Literal["decision"] = "decision"
-    item: PendingDecision
 
 
 class DecisionNotPending(Exception):
@@ -182,6 +157,11 @@ class SourceHooks(Protocol):
     def on_group_complete(self, db: Session, group: list[ConversationDecision]) -> None:
         """Run in the deciding transaction once the group has nothing pending; what it raises rolls the decision back
         (``DecisionNotPending`` for a decision the kind refuses)."""
+        ...
+
+    def not_pending_reason(self, row: ConversationDecision) -> str | None:
+        """Optional. The reason the row is no longer pending, for the 409 of a decision made on it (e.g. a Clear
+        closed it); None for no reason."""
         ...
 
 
@@ -349,6 +329,16 @@ class DecisionService:
         if row is None or not row.conversation_id or not _enabled(row.source):
             return None
         return ResolvedItem(row.conversation_id, row.id, row.source, row.assistant_id, row.group_id)
+
+    def not_pending_reason(self, item: ResolvedItem) -> str | None:
+        """Why the item is no longer pending, when its kind says (``SourceHooks.not_pending_reason`` of its row);
+        None when the kind has no hook, the row is gone or the hook gives none."""
+        hooks = hooks_of(item.source)
+        reason = getattr(hooks, "not_pending_reason", None)
+        if reason is None:
+            return None
+        row = self._repository().get(item.decision_id)
+        return reason(row) if row is not None else None
 
     def decide(self, resolved: ResolvedItem, action: Literal["allow", "deny"], decided_by: str) -> DecideOutcome:
         """Record the decision; ``DecisionNotPending`` when the row is past pending (a same-action repeat on a row not

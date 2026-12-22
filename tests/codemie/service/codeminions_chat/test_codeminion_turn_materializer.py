@@ -181,11 +181,17 @@ class _Approvals:
 
     def __init__(self) -> None:
         self.asked: list[list[str]] = []
+        self.pending: set[str] = set()  # the ids whose row is still waiting for a decision
 
     def by_ids(self, session_id: str, approval_ids: list[str]) -> dict[str, Any]:
         self.asked.append(list(approval_ids))
         return {
             approval_id: approval_row(
+                id=approval_id,
+                state="pending",
+            )
+            if approval_id in self.pending
+            else approval_row(
                 kind="git.push",
                 scope={"ref": "main"},
                 tool_call_id=None,
@@ -236,11 +242,11 @@ class _World:
             aliases=self._aliases,
         )
 
-    def materializer(self) -> CodeMinionTurnMaterializer:
-        return CodeMinionTurnMaterializer(self.sources, replay_v2=lambda: True)
+    def materializer(self, replay_v2: bool = True) -> CodeMinionTurnMaterializer:
+        return CodeMinionTurnMaterializer(self.sources, replay_v2=lambda: replay_v2)
 
-    def expand(self, entries: list[GeneratedMessage], conversation: Conversation | None = None):
-        return self.materializer()(entries, conversation or _conversation())
+    def expand(self, entries: list[GeneratedMessage], conversation: Conversation | None = None, replay_v2: bool = True):
+        return self.materializer(replay_v2)(entries, conversation or _conversation())
 
 
 def _pair(ordinal: int, index: int = 0, session_id: str = _SESSION, text: str = "stored") -> list[GeneratedMessage]:
@@ -403,6 +409,50 @@ def test_a_finished_turn_keeps_the_gateway_origin_and_nests_setup_records_under_
     assert [thought.id for thought in answer.thoughts if thought.id.startswith("gw:")] == []
 
 
+@pytest.mark.parametrize("replay_v2", [True, False])
+@pytest.mark.parametrize(
+    "setup_rows, children",
+    [
+        ([], []),
+        ([("clone", "started"), ("clone", "done")], ["setup:clone:market"]),
+        ([("script", "started"), ("script", "done")], ["setup:script"]),
+    ],
+    ids=["no repositories and no script", "a clone step", "a script step"],
+)
+def test_the_setup_stage_of_a_finished_turn_is_stored_as_the_live_feed_shows_it(replay_v2, setup_rows, children):
+    """The live feed shows the Setup top of every run; the reload keeps it too, also for a run with no steps."""
+    rows = [_message(1, "hello")]
+    for ordinal, (phase, state) in enumerate(setup_rows, start=2):
+        extra = (
+            {"input": {"name": "market", "url": "https://example.com/m.git"}}
+            if phase == "clone"
+            else {"command": "make"}
+        )
+        rows.append(_setup_phase(ordinal, phase, state, "market" if phase == "clone" else "", **extra))
+    rows += [_row(10, "setup.done", {"result": "ok"}, "host"), _chunk(11, "Hi there"), _turn_end(12, turn_id="turn-0")]
+
+    with patch("codemie.service.external_agent.turns.is_replay_v2_enabled", return_value=replay_v2):
+        _, answer = _World(rows).expand(_pair(1))
+
+    [setup] = [thought for thought in answer.thoughts if thought.id == "setup"]
+    assert [child.id for child in setup.children] == children
+    assert setup.in_progress is False
+
+
+@pytest.mark.parametrize("replay_v2", [True, False])
+def test_the_setup_card_of_a_running_turn_keeps_in_progress_in_both_replay_modes(replay_v2):
+    """A started-only setup (no ``setup.done``, no turn end) is still running; the legacy filter must not clear it."""
+    rows = [
+        _message(1, "hello"),
+        _setup_phase(2, "clone", "started", "market", input={"name": "market", "url": "https://example.com/m.git"}),
+    ]
+
+    _, answer = _World(rows).expand(_pair(1), replay_v2=replay_v2)
+
+    [setup] = [thought for thought in answer.thoughts if thought.id == "setup"]
+    assert setup.in_progress is True
+
+
 def _status_row(ordinal: int, status: str, **extra: Any) -> SimpleNamespace:
     return _row(ordinal, "session.status", {"status": status, **extra}, "platform")
 
@@ -443,6 +493,28 @@ def test_a_turn_waiting_on_an_approval_is_not_finished_by_a_sleeping_session():
 
     assert answer.in_progress is True
     assert _cards(answer)["apr-1"].interrupted is True
+
+
+def test_a_finished_entry_keeps_the_card_of_an_approval_that_is_still_pending():
+    """A decision made after the turn ended still resumes the session (and ``live.decisions`` lists it): its card
+    stays waiting, the others of the entry are closed."""
+    world = _World(_FINISHED_TURN)
+    world.approvals.pending = {"apr-2"}
+
+    _, answer = world.expand(_pair(1))
+
+    card = _cards(answer)["apr-2"]
+    assert card.interrupted is True
+    assert card.aborted is False
+    assert (card.metadata or {}).get("state") != "closed"
+    assert answer.in_progress is False
+
+
+def test_a_finished_entry_closes_the_card_whose_approval_is_no_longer_pending():
+    _, answer = _World(_FINISHED_TURN).expand(_pair(1))
+
+    card = _cards(answer)["apr-2"]
+    assert (card.metadata or {}).get("state") == "closed"
 
 
 def test_the_answer_is_not_repeated_as_a_thought():
@@ -594,7 +666,8 @@ def test_a_follow_up_queued_behind_an_open_turn_is_empty_until_that_turn_closes(
 
     _, a, b_user, b = world.expand([*_pair(1, 0), *_pair(2, 1)])
 
-    assert (a.message, a.in_progress, a.request_id) == ("a so far", True, "turn-live")
+    assert (a.message, a.in_progress, a.request_id) == ("", True, "turn-live")
+    assert _texts(a) == {"agent:text:3": "a so far"}
     assert (b_user.message, b.message, b.in_progress, b.request_id) == ("b", "", True, None)
 
 
@@ -604,11 +677,58 @@ def test_open_last_entry_is_live_and_carries_the_current_turn_id():
 
     user, answer = world.expand(_pair(3))
 
-    assert (user.message, answer.message) == ("go on", "partial")
+    assert (user.message, answer.message) == ("go on", "")
+    assert _texts(answer) == {"agent:text:4": "partial"}
     assert answer.in_progress is True
     assert answer.status is None
     assert answer.request_id == "turn-live"
     assert _cards(answer)["apr-9"].interrupted is True  # still waiting: nothing finished the entry
+
+
+def _texts(entry) -> dict[str, str]:
+    return {thought.id: thought.message for thought in entry.thoughts if thought.id.startswith("agent:text:")}
+
+
+_RUNS = [_message(1, "go"), _chunk(2, "Reading "), _chunk(3, "files"), _tool_call(4, "tc-1"), _chunk(5, "So far")]
+
+
+@pytest.mark.parametrize("replay_v2", [True, False])
+def test_an_unfinished_turn_keeps_its_last_text_run_as_a_thought_and_has_no_answer(replay_v2):
+    _, answer = _World(list(_RUNS)).expand(_pair(1), replay_v2=replay_v2)
+
+    assert answer.message == ""
+    assert answer.in_progress is True
+    assert answer.status is None
+    assert _texts(answer) == {"agent:text:2": "Reading files", "agent:text:5": "So far"}
+
+
+@pytest.mark.parametrize("replay_v2", [True, False])
+def test_a_finished_turn_still_answers_with_its_last_text_run(replay_v2):
+    _, answer = _World([*_RUNS, _turn_end(6, "t0")]).expand(_pair(1), replay_v2=replay_v2)
+
+    assert answer.message == "So far"
+    assert _texts(answer) == {"agent:text:2": "Reading files"}
+
+
+@pytest.mark.parametrize("replay_v2", [True, False])
+def test_a_failed_session_without_a_turn_end_folds_its_text_into_the_answer(replay_v2):
+    rows = [*_RUNS, _status_row(6, "failed", reason="host_lost")]
+
+    _, answer = _World(rows).expand(_pair(1), replay_v2=replay_v2)
+
+    assert answer.in_progress is False
+    assert answer.message == "So far"
+    assert "agent:text:5" not in _texts(answer)
+
+
+@pytest.mark.parametrize("replay_v2", [True, False])
+def test_an_unfinished_budget_failure_keeps_the_error_text_as_the_answer(replay_v2):
+    refused = {"reason": "budget_exceeded", "scope": "project", "model": "gpt-x"}
+    rows = [_message(1, "go"), _chunk(2, "thinking"), _row(3, "llm.refused", refused, "gateway")]
+
+    _, answer = _World(rows).expand(_pair(1), replay_v2=replay_v2)
+
+    assert answer.message == config.LITELLM_MSG_BUDGET_EXCEEDED
 
 
 def test_the_answer_is_the_last_run_of_main_text_and_earlier_runs_stay_thoughts():
@@ -639,7 +759,8 @@ def test_no_reader_gets_approval_previews():
     _, answer = world.expand(_pair(1))
 
     assert all("request" not in (thought.metadata or {}) for thought in answer.thoughts)
-    assert world.approvals.asked == [["apr-1"]]  # only decided rows are read, never the requested ones' previews
+    # the decided rows give the previews' state; the one still waiting is only asked for whether its row is pending
+    assert world.approvals.asked == [["apr-1"], ["apr-2"]]
 
 
 # --- what stays raw -------------------------------------------------------------------------------------------------
@@ -804,7 +925,7 @@ def test_registration_registers_the_codeminion_kind_with_its_light_form(monkeypa
 
 
 def test_the_virtual_entry_survives_a_later_input():
-    rows = [_chunk(1, "Working"), _turn_end(2, "t0"), _message(3, "thanks"), _chunk(4, "welcome")]
+    rows = [_chunk(1, "Working"), _turn_end(2, "t0"), _message(3, "thanks"), _chunk(4, "welcome"), _turn_end(5, "t1")]
     world = _World(rows)
 
     expanded = world.expand([*_pair(0, 0), *_pair(3, 1)])
@@ -906,3 +1027,16 @@ def test_answer_shows_a_markdown_link_to_a_file_path_as_its_label():
     [_, answer] = world.expand(_pair(1))
 
     assert answer.message == "Saved q3, see [docs](https://example.com/d)"
+
+
+def test_a_refused_reset_does_not_render_on_reload():
+    from codemie.service.codeminions.channel.outbox import reset_message_id
+
+    refusal = _row(
+        5, "message.refused", {"message_id": reset_message_id(), "reason": "x"}, "platform", session_id=_SESSION
+    )
+    clean = _World(_FINISHED_TURN).expand(_pair(1))
+    with_refusal = _World([*_FINISHED_TURN[:4], refusal, *_FINISHED_TURN[4:]]).expand(_pair(1))
+
+    assert [m.message for m in with_refusal] == [m.message for m in clean]
+    assert [t.id for m in with_refusal for t in m.thoughts or []] == [t.id for m in clean for t in m.thoughts or []]

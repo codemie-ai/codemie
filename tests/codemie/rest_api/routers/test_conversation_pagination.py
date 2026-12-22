@@ -424,7 +424,9 @@ def test_export_concise_mode_omits_thought_content_end_to_end(
     text = response.content.decode("utf-8")
     assert "Search Tool" not in text
     assert "ran search tool" not in text
-    assert "Run a tool silently" not in text  # empty pair's user message must not appear: pair fully skipped
+    assert (
+        "Run a tool silently" in text
+    )  # AC5: the prompt of a tool-only turn is kept; only the empty answer is dropped
     assert "Here is the explanation." in text  # surviving pair's assistant message still present
 
 
@@ -448,7 +450,9 @@ def test_export_concise_mode_explicit_false_omits_thought_content_end_to_end(
     text = response.content.decode("utf-8")
     assert "Search Tool" not in text
     assert "ran search tool" not in text
-    assert "Run a tool silently" not in text  # empty pair's user message must not appear: pair fully skipped
+    assert (
+        "Run a tool silently" in text
+    )  # AC5: the prompt of a tool-only turn is kept; only the empty answer is dropped
     assert "Here is the explanation." in text  # surviving pair's assistant message still present
 
 

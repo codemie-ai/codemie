@@ -74,6 +74,16 @@ class AgentContext:
     snapshot: Any | None  # the newest agent.state row by ordinal: generation, seq, payload
     # user.answer ids with ordinal above the current generation's first host row, outbox not refused or lost
     answered: frozenset[str]
+    # Questions the chat's Clear closed: ids whose first ``agent.question`` ordinal is at or below the session's
+    # ``reset_seq`` (an id the journal never asked is not among them); ``all_stale`` is the owed reset (phase
+    # ``host_owed`` or ``agent_due``): history was cleared and the host still holds its old agent session, or has not
+    # started the new one, so no question is current.
+    stale: frozenset[str] = frozenset()
+    all_stale: bool = False
+
+    def is_stale(self, question_id: str) -> bool:
+        """Whether ``question_id`` was asked before the chat's last Clear."""
+        return self.all_stale or question_id in self.stale
 
 
 _HOSTLESS_STATES = frozenset({SessionState.SUSPENDED, SessionState.RESUMING, SessionState.STOPPED, SessionState.FAILED})
@@ -90,10 +100,12 @@ def agent_view(context: AgentContext) -> AgentView | None:
 
     ``open_question_ids`` is the snapshot's ``open_question_ids`` (which never carries the oversize marker, so it
     survives when ``open_questions`` is replaced by it) in ask order, minus ``context.answered``: the ids a
-    ``user.answer`` of the current generation already answers. A generation starts at its first host row, so an answer
-    counts from the ordinal above it; an answer is admitted only against a snapshot of the current generation. The
-    runtime gives every ask a fresh question id and never reuses one, so an id stays closed even if a later snapshot
-    still lists it, and reopens only when its answer's outbox row is refused or lost (it then is not in ``answered``).
+    ``user.answer`` of the current generation already answers, and minus the ids ``context.is_stale`` (asked before
+    the chat's last Clear: a re-listed old question is no question). A generation starts at its first host row, so an
+    answer counts from the ordinal above it; an answer is admitted only against a snapshot of the current
+    generation. The runtime gives every ask a fresh question id and never reuses one, so an id stays closed even if a
+    later snapshot still lists it, and reopens only when its answer's outbox row is refused or lost (it then is not in
+    ``answered``).
     """
     snapshot = context.snapshot
     if snapshot is None or context.generation is None or snapshot.generation != context.generation:
@@ -105,7 +117,9 @@ def agent_view(context: AgentContext) -> AgentView | None:
     payload = snapshot.payload
     ids = payload.get("open_question_ids")
     open_ids = (
-        tuple(i for i in ids if isinstance(i, str) and i not in context.answered) if isinstance(ids, list) else ()
+        tuple(i for i in ids if isinstance(i, str) and i not in context.answered and not context.is_stale(i))
+        if isinstance(ids, list)
+        else ()
     )
     input_message_id = payload.get("input_message_id")
     return AgentView(
@@ -125,6 +139,7 @@ BACKEND_SOURCES: dict[str, str] = {
     USER_ANSWER: "user",
     SESSION_STATUS: "platform",
     LLM_REFUSED: "gateway",
+    MESSAGE_REFUSED: "platform",  # the backend's own failure of an input (``pending_reset.fail_held``)
 }
 
 VISIBLE_KINDS: frozenset[str] = frozenset(

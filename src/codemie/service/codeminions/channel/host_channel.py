@@ -32,7 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import replace, dataclass, field
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,10 +52,11 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsSessionSnapshot,
     OutboxState,
 )
-from codemie.service.codeminions.channel import delivery
+from codemie.service.codeminions.channel import delivery, pending_reset
 from codemie.service.codeminions.channel.answers import speaking_version
 from codemie.service.codeminions.channel.client import UNKNOWN_LEASE_EPOCH, ChannelClient
 from codemie.service.codeminions.channel.errors import ChannelError, ChannelProtocolError
+from codemie.service.codeminions.channel.outbox import AGENT_KIND, RESET_KIND, reset_message_id
 from codemie.service.codeminions.channel.identity import AddressOf, CallIdentity, call_identity
 from codemie.service.codeminions.sandbox.values import ChannelAddress
 from codemie.service.codeminions.sessions.states import STEP_TRAITS
@@ -76,6 +78,7 @@ class _Outgoing:
     kind: str
     payload: dict[str, Any]
     snapshot_id: str | None = None
+    starts_agent: bool = False  # a stored ``session.message`` that goes as the ``session.agent`` (``reset_owed`` start)
 
 
 @dataclass(frozen=True)
@@ -117,19 +120,21 @@ class OutboxHostChannel:
         """Check the message at the version of the session's current binding (raising ``InvalidRequest``/
         ``MessageTooLarge`` before any row is written), write its row with no snapshot, then deliver the session's
         rows."""
-        message_id = str(uuid4())
+        message_id = _new_message_id(kind)
         version = await asyncio.to_thread(self._version_of, str(session_id))
         self._client.check_message(message_id, kind, payload, version=version)
         await asyncio.to_thread(self._insert, str(session_id), message_id, kind, payload)
-        return await self.deliver(session_id)
+        return replace(await self.deliver(session_id), message_id=message_id)
 
     def enqueue_in(self, db: Session, session_id: UUID | str, kind: str, payload: dict[str, Any], /) -> str:
         """``send``'s check and row write inside the caller's transaction ``db``: check the message at the version of
         the session's current binding (read through ``db``; ``InvalidRequest``/``MessageTooLarge``/
         ``ContractNotServed`` before anything is written), then insert its ``pending`` row with no snapshot. Does not
         commit and does not deliver: the caller commits, then calls ``deliver``. Returns the row's message id."""
-        sid, message_id = str(session_id), str(uuid4())
-        self._client.check_message(message_id, kind, payload, version=speaking_version(_open_binding(db, sid)))
+        sid, message_id = str(session_id), _new_message_id(kind)
+        binding = _open_binding(db, sid)
+        version = speaking_version(binding)
+        self._client.check_message(message_id, kind, payload, version=version)
         outbox_repo.insert_message(db, sid, message_id, kind, payload)
         return message_id
 
@@ -153,19 +158,34 @@ class OutboxHostChannel:
                 return tally.result()
             error = await self._send(sid, step.target, step.row)
             if error is not None and not delivery.is_refusal(error):
-                logger.info(
-                    f"CodeMinions outbox row kept pending: session={sid} message={step.row.message_id} "
-                    f"kind={step.row.kind} error={type(error).__name__}"
-                )
-                return tally.result(held=step.row.message_id, error=error)
-            state = OutboxState.ACCEPTED if error is None else OutboxState.REFUSED
-            await asyncio.to_thread(self._set_state, sid, step.row, state)
-            (tally.accepted if error is None else tally.refused).append(step.row.message_id)
-            if error is not None:
-                logger.warning(
-                    f"CodeMinions outbox row refused by the host: session={sid} message={step.row.message_id} "
-                    f"kind={step.row.kind} error={type(error).__name__}"
-                )
+                return self._kept_pending(sid, step.row, tally, error)
+            await self._record_answer(sid, step.row, error, tally)
+
+    def _kept_pending(self, sid: str, row: _Outgoing, tally: _Tally, error: ChannelError) -> delivery.DeliveryResult:
+        """A non-refusal failure leaves the row ``pending``: log it and end the pass holding that row."""
+        logger.info(
+            f"CodeMinions outbox row kept pending: session={sid} message={row.message_id} "
+            f"kind={row.kind} error={type(error).__name__}"
+        )
+        return tally.result(held=row.message_id, error=error)
+
+    async def _record_answer(self, sid: str, row: _Outgoing, error: ChannelError | None, tally: _Tally) -> None:
+        """Write the row's terminal state (accepted, or refused by the host) and tally it. The write moves only a
+        ``pending`` row (``outbox_repo.set_state``): an answer routed before it has settled from the ``pending`` row
+        (``pending_reset.on_reset_done`` / ``on_agent_start`` / ``on_turn_end``), and a row that answer ended (lost,
+        covered, requeued) is not moved back to ``accepted``. Stored events are not read again here."""
+        state = OutboxState.ACCEPTED if error is None else OutboxState.REFUSED
+        await asyncio.to_thread(self._set_state, sid, row, state)
+        if error is not None and row.kind == RESET_KIND:  # an immediate refusal is the reset's final failure
+            await asyncio.to_thread(
+                partial(pending_reset.on_refused, self._engine, sid, row.message_id, None, recorded=True)
+            )
+        (tally.accepted if error is None else tally.refused).append(row.message_id)
+        if error is not None:
+            logger.warning(
+                f"CodeMinions outbox row refused by the host: session={sid} message={row.message_id} "
+                f"kind={row.kind} error={type(error).__name__}"
+            )
 
     async def send_unrecorded(self, session_id: UUID | str, kind: str, payload: dict[str, Any], /) -> None:
         """Best-effort direct send with no row; a failure is logged by type and dropped."""
@@ -174,7 +194,7 @@ class OutboxHostChannel:
         if target is None:
             logger.info(f"CodeMinions unrecorded message not sent (no claimed channel): session={sid} kind={kind}")
             return
-        error = await self._send(sid, target, _Outgoing(0, str(uuid4()), kind, payload))
+        error = await self._send(sid, target, _Outgoing(0, _new_message_id(kind), kind, payload))
         if error is not None:
             logger.info(
                 f"CodeMinions unrecorded message not delivered: session={sid} kind={kind} error={type(error).__name__}"
@@ -215,6 +235,8 @@ class OutboxHostChannel:
         Rows of other kinds (agent, messages) restart nothing."""
         with get_session(self._engine) as db:
             recorded = outbox_repo.set_state(db, row.ordinal, state)
+            # A refused start is ended by that state (no start in flight); ``already_started`` only arrives as an
+            # event, handled by ``pending_reset.on_agent_refused``.
             traits = STEP_TRAITS.get(row.kind)
             if recorded and state == OutboxState.ACCEPTED and traits is not None and traits.clock_from_send:
                 restart_step_clock(db, sid, row.message_id)
@@ -241,24 +263,43 @@ class OutboxHostChannel:
 
     def _next_step(self, sid: str) -> _Step:
         with get_session(self._engine) as db:
-            # Rows first, then the binding, then the session (``delivery`` module docstring, AR-3).
-            rows = outbox_repo.pending_in_order(db, sid)
+            # Binding, then session (unlocked reads to exit early when absent). The locks of the pass: the session row
+            # (below), then the outbox rows it writes; the binding row is never locked or written here.
             binding = _open_binding(db, sid)
             session = db.get(CodeMinionsSession, sid)
             if session is None or binding is None:
                 return _Step()
+            # Lock the session row first (Clear's own lock: CR-001), read the pending rows under it, then refresh
+            # the session once more so any step committed alongside a row insert is visible (AR-3).
+            db.refresh(session, with_for_update=True)
+            rows = outbox_repo.pending_in_order(db, sid)
+            db.refresh(session)
             lost = delivery.rows_to_lose(session, binding, rows, _snapshot_states(db, session, rows))
+            plan = self._pending_reset(db, session, binding, [row for row in rows if row not in lost])
+            lost = [*lost, *plan.lose]
+            if plan.insert is not None or plan.fail or plan.give_up is not None or plan.spent:
+                rows = outbox_repo.pending_in_order(db, sid)
             remaining = [row for row in rows if row not in lost]
-            chosen = delivery.next_deliverable(session, binding, remaining)
-            row = (
-                None
-                if chosen is None
-                else _Outgoing(chosen.ordinal, chosen.message_id, chosen.kind, chosen.payload, chosen.snapshot_id)
-            )
+            chosen = delivery.next_deliverable(session, binding, remaining, plan.start_id)
+            row = None if chosen is None else _outgoing(chosen, starts_agent=chosen.message_id == plan.start_id)
             target = None if row is None else self._target(db, sid, binding)
             lost_ids = tuple(_lose(db, sid, lost))
             db.commit()
             return _Step(lost=lost_ids, row=row, target=target)
+
+    def _pending_reset(
+        self, db: Session, session: CodeMinionsSession, binding: CodeMinionsBinding, rows: list[Any]
+    ) -> pending_reset.Plan:
+        """Decide and write the owed-reset step of the pass (``pending_reset``); the plan to deliver by."""
+        version = speaking_version(binding)
+        plan = pending_reset.decide(db, session, binding, rows)
+        pending_reset.apply(
+            db,
+            session,
+            plan,
+            lambda message_id, kind, payload: self._client.check_message(message_id, kind, payload, version=version),
+        )
+        return plan
 
     def _target(self, db: Session, sid: str, binding: CodeMinionsBinding) -> CallIdentity | None:
         """The call identity of a session with a channel position and a token; None before both exist, and None in a
@@ -270,6 +311,17 @@ class OutboxHostChannel:
         if epoch is None:
             return None
         return call_identity(binding, position, self._address_of, lease_epoch=epoch)
+
+
+def _new_message_id(kind: str) -> str:
+    """A fresh message id; a ``session.reset`` has the id that marks it (``reset_message_id``)."""
+    return reset_message_id() if kind == RESET_KIND else str(uuid4())
+
+
+def _outgoing(chosen: Any, *, starts_agent: bool = False) -> _Outgoing:
+    """The wire form of an outbox row: the message that starts a confirmed reset's agent goes as ``session.agent``."""
+    kind = AGENT_KIND if starts_agent else chosen.kind
+    return _Outgoing(chosen.ordinal, chosen.message_id, kind, chosen.payload, chosen.snapshot_id, starts_agent)
 
 
 def _open_binding(db: Session, sid: str) -> CodeMinionsBinding | None:

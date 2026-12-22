@@ -22,7 +22,6 @@ Every reason is a fixed sentence naming one setting, never a configured value.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +32,6 @@ from codemie.service.codeminions.channel.client import DEFAULT_TIMING
 
 # Atespace placeholder that no real tenant owns; running against it is refused.
 SENTINEL_ATESPACE = "cm-unowned-sentinel"
-_SUPPORTED_VERSION = re.compile(r"v1\.0\.\d+")
 _PREFIX = "CODEMINIONS_SUBSTRATE_"
 _DEFAULT_DEADLINES = {"READ_DEADLINE_S": 10, "MUTATION_DEADLINE_S": 30, "PROBE_DEADLINE_S": 3, "REPROBE_INTERVAL_S": 30}
 # The router timing defaults have one source, the channel's DEFAULT_TIMING.
@@ -61,8 +59,6 @@ class SubstrateEnv(BaseSettings):
     CODEMINIONS_SUBSTRATE_BUNDLE_PATH: str = ""
     # Server name to verify in the Substrate certificate when it differs from the endpoint host.
     CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME: str = ""
-    # Declared Substrate release, v1.0.<patch>. Other releases are refused.
-    CODEMINIONS_SUBSTRATE_VERSION: str = ""
     # Seconds allowed for a read call, a mutating call and a readiness probe.
     CODEMINIONS_SUBSTRATE_READ_DEADLINE_S: int = _DEFAULT_DEADLINES["READ_DEADLINE_S"]
     CODEMINIONS_SUBSTRATE_MUTATION_DEADLINE_S: int = _DEFAULT_DEADLINES["MUTATION_DEADLINE_S"]
@@ -108,7 +104,6 @@ class SubstrateSettings:
     ca_path: str
     bundle_path: str
     tls_server_name: str
-    version: str
     read_deadline_s: float
     mutation_deadline_s: float
     probe_deadline_s: float
@@ -129,7 +124,6 @@ class SubstrateSettings:
             ca_path=_text(env.CODEMINIONS_SUBSTRATE_CA_PATH),
             bundle_path=_text(env.CODEMINIONS_SUBSTRATE_BUNDLE_PATH),
             tls_server_name=_text(env.CODEMINIONS_SUBSTRATE_TLS_SERVER_NAME),
-            version=_text(env.CODEMINIONS_SUBSTRATE_VERSION),
             read_deadline_s=_seconds(env.CODEMINIONS_SUBSTRATE_READ_DEADLINE_S, "READ_DEADLINE_S"),
             mutation_deadline_s=_seconds(env.CODEMINIONS_SUBSTRATE_MUTATION_DEADLINE_S, "MUTATION_DEADLINE_S"),
             probe_deadline_s=_seconds(env.CODEMINIONS_SUBSTRATE_PROBE_DEADLINE_S, "PROBE_DEADLINE_S"),
@@ -153,8 +147,6 @@ def static_verdict(s: SubstrateSettings) -> str | None:
     """Return why the adapter cannot run from settings alone, or None when they look usable."""
     if not s.endpoint:
         return _PREFIX + "ENDPOINT is not set"
-    if not _SUPPORTED_VERSION.fullmatch(s.version):
-        return _PREFIX + "VERSION is missing or is not a supported v1.0.x release"
     if not s.atespace or s.atespace == SENTINEL_ATESPACE:
         return _PREFIX + "ATESPACE is not set to an owned atespace"
     if not _readable(s.ca_path):

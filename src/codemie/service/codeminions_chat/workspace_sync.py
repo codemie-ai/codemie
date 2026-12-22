@@ -379,16 +379,28 @@ class _Action:
     sha256: str | None = None
 
 
+RowStamp = tuple[int, str, str | None]  # (version, checksum, confirmed_sha256): what a row was when captured
+
+
+def capture_row_stamps(rows: Iterable[AgentWorkspaceFile]) -> dict[str, RowStamp]:
+    """The rows as they stand now, by id; taken before the snapshot is asked for, so a row that differs from its stamp
+    when the snapshot is settled changed after the request (by the chat or by the sandbox)."""
+    return {row.id: (row.version, row.checksum, row.confirmed_sha256) for row in rows}
+
+
 def plan_reconcile(
-    rows: Iterable[AgentWorkspaceFile], entries: Mapping[str, fc.SnapshotEntry], requested_at: datetime | None = None
+    rows: Iterable[AgentWorkspaceFile],
+    entries: Mapping[str, fc.SnapshotEntry],
+    captured: Mapping[str, RowStamp] | None = None,
 ) -> list[_Action]:
     """The decisions for the rows, by state, from the sandbox snapshot keyed by absolute path. Pure: it reads only.
 
     ``rows`` are all the workspace's rows; the soft-deleted ones need no action (the user cannot delete files of a
     sandbox chat, so a deleted row is the minion's own deletion).
 
-    ``requested_at`` is when the snapshot was asked for: a row changed after it is newer than the snapshot, which
-    cannot tell its state, so only a row not newer than the snapshot is put again over a different sandbox copy."""
+    ``captured`` is ``capture_row_stamps`` taken before the snapshot was asked for: a row that changed since (its
+    version, checksum or confirmed sha256 differs) or is absent from it is newer than the snapshot, which cannot tell
+    its state, so only a row equal to its stamp is put again over a different sandbox copy."""
     rows = list(rows)
     actions: list[_Action] = []
     held = {row.path for row in rows if row.deleted_at is None and row.sync_state != PENDING_PUT}
@@ -399,27 +411,27 @@ def plan_reconcile(
         entry = entries.get(f"{fc.WORKSPACE_ROOT}/{at}")
         if row.sync_state == PENDING_PUT and row.path in held:
             continue  # the file at this path is the live row's; the staged upload keeps its identity until delivery
-        action = _live_action(row, entry, requested_at) if row.deleted_at is None else None
+        action = _live_action(row, entry, captured) if row.deleted_at is None else None
         if action is not None:
             actions.append(action)
     return actions
 
 
-def _older_copy_in_sandbox(row: AgentWorkspaceFile, entry: fc.SnapshotEntry, requested_at: datetime | None) -> bool:
-    """The sandbox holds another copy than the one the chat confirmed, and the row is not newer than the snapshot: a
-    restore brought back an older file, which the chat's copy replaces (AC14)."""
+def _older_copy_in_sandbox(
+    row: AgentWorkspaceFile, entry: fc.SnapshotEntry, captured: Mapping[str, RowStamp] | None
+) -> bool:
+    """The sandbox holds another copy than the one the chat confirmed, and the row is as it was when the snapshot was
+    asked for: a restore brought back an older file, which the chat's copy replaces (AC14)."""
     if row.confirmed_sha256 is None or entry.sha256 == row.confirmed_sha256 or not _is_chat_workspace_file(row):
         return False
-    if requested_at is None or row.update_date is None:
-        return False
-    return _naive_utc(row.update_date) <= _naive_utc(requested_at)
+    return captured is not None and captured.get(row.id) == (row.version, row.checksum, row.confirmed_sha256)
 
 
 def _live_action(
-    row: AgentWorkspaceFile, entry: fc.SnapshotEntry | None, requested_at: datetime | None = None
+    row: AgentWorkspaceFile, entry: fc.SnapshotEntry | None, captured: Mapping[str, RowStamp] | None = None
 ) -> _Action | None:
     """The decision for a live row, by its state and the snapshot entry at its path."""
-    if row.sync_state == SYNCED and entry is not None and _older_copy_in_sandbox(row, entry, requested_at):
+    if row.sync_state == SYNCED and entry is not None and _older_copy_in_sandbox(row, entry, captured):
         return _Action("reput", row)
     if row.sync_state == SYNCED and entry is None:
         # A file the sandbox once confirmed goes back, chat-made or minion-made (AC14). An artifact copy is never
@@ -461,7 +473,7 @@ class WorkspaceReconciler:
     async def run(self, ops: SandboxFileOps, workspace_id: str) -> ReconcileReport:
         notes: list[str] = []
         cursor = await asyncio.to_thread(ops.cursor)
-        requested_at = datetime.now(UTC)
+        captured = await asyncio.to_thread(self.capture, workspace_id)
         if await ops.send(fc.SNAPSHOT, fc.snapshot_payload()) is not SendOutcome.SENT:
             return ReconcileReport(complete=False, notes=notes)
         deadline = self._clock() + self._deadline_s
@@ -481,8 +493,11 @@ class WorkspaceReconciler:
             if not events:
                 await self._sleep(self._poll_s)
         by_path = {entry.path: entry for entry in entries}
-        await asyncio.to_thread(self.settle, workspace_id, by_path, requested_at)
+        await asyncio.to_thread(self.settle, workspace_id, by_path, captured)
         return ReconcileReport(complete=True, notes=notes)
+
+    def capture(self, workspace_id: str) -> dict[str, RowStamp]:
+        return capture_row_stamps(self._repository.list_files(workspace_id, include_deleted=True))
 
     async def _read_events(
         self,
@@ -506,7 +521,7 @@ class WorkspaceReconciler:
         return entries, cursor
 
     def settle(
-        self, workspace_id: str, by_path: Mapping[str, fc.SnapshotEntry], requested_at: datetime | None = None
+        self, workspace_id: str, by_path: Mapping[str, fc.SnapshotEntry], captured: Mapping[str, RowStamp] | None = None
     ) -> SettleOutcome:
         """Move the rows by state, from the snapshot keyed by absolute path (``plan_reconcile``). Idempotent. A missing
         file is put again only within the delivery caps (the put size limit, the file count); each one that is not
@@ -514,7 +529,7 @@ class WorkspaceReconciler:
         outcome = SettleOutcome()
         held = len(by_path)  # the files the sandbox holds; each file put again adds one (the delivery's count, CR-016)
         rows = self._repository.list_files(workspace_id, include_deleted=True)
-        for action in plan_reconcile(rows, by_path, requested_at):
+        for action in plan_reconcile(rows, by_path, captured):
             row = action.row
             try:
                 if action.kind == "reput":
@@ -701,8 +716,9 @@ class TurnSync:
         self._reconcile_due = False
         self._snapshot_awaited = False
         self._snapshot_sent_at = 0.0
-        self._snapshot_requested_at: datetime | None = None
+        self._snapshot_captured: dict[str, RowStamp] | None = None
         self._snapshot_attempts = 0
+        self._snapshot_request_id: str | None = None
         self._snapshot = channel_files.SnapshotAssembler()
         self._notices: list[str] = []
 
@@ -774,9 +790,17 @@ class TurnSync:
         """One snapshot request; a request that was not sent is asked again by the next drain."""
         self._reconcile_due = False
         self._snapshot_attempts += 1
-        self._snapshot_requested_at = datetime.now(UTC)
+        try:
+            self._snapshot_captured = await asyncio.to_thread(self._reconciler.capture, self._workspace_id or "")
+        except Exception as error:  # noqa: BLE001 - a failed row read must not break the drain; the next drain asks again
+            logger.warning(
+                f"Workspace snapshot capture failed: error={type(error).__name__}; the next drain asks again"
+            )
+            self._reconcile_due = True
+            return
         if await ops.send(fc.SNAPSHOT, fc.snapshot_payload()) is SendOutcome.SENT:
             self._snapshot_awaited = True
+            self._snapshot_request_id = getattr(ops, "snapshot_request_id", None)  # a re-ask replaces the id
             self._snapshot_sent_at = time.monotonic()
         else:
             logger.warning("Workspace snapshot request was not sent; the next drain asks again")
@@ -832,7 +856,11 @@ class TurnSync:
         if not self._snapshot_awaited or self._workspace_id is None:
             return
         try:
-            complete = self._snapshot.feed(fc.parse_event(kind, payload))
+            part = fc.parse_event(kind, payload)
+            if part.request_id is None or part.request_id != self._snapshot_request_id:
+                logger.debug("Workspace snapshot part of another or no request ignored")
+                return
+            complete = self._snapshot.feed(part)
         except (fc.FileContractError, channel_files.FileBoundError) as exc:
             logger.warning(f"Workspace snapshot part refused: {type(exc).__name__}")
             self._snapshot_awaited = False
@@ -844,7 +872,7 @@ class TurnSync:
         self._snapshot_attempts = 0
         self._snapshot = channel_files.SnapshotAssembler()
         outcome = self._reconciler.settle(
-            self._workspace_id, {entry.path: entry for entry in complete}, self._snapshot_requested_at
+            self._workspace_id, {entry.path: entry for entry in complete}, self._snapshot_captured
         )
         self._notices.extend(outcome.notes)
         mark = getattr(self._ops, "mark_mirrored", None)

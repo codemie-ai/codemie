@@ -37,7 +37,11 @@ from codemie.service.codeminions.sessions.messages import SessionMessages
 from codemie.service.codeminions.sessions.reconcile import HistoryPairSweep, SweepPosition
 from codemie.service.codeminions.sessions.refusals import Busy, Failed, Stopped
 from codemie.service.codeminions.sessions.service import STOP_REASON_USER
-from codemie.service.codeminions_chat.conversation_lock import conversation_lock_for
+from codemie.service.codeminions_chat.conversation_lock import (
+    ConversationLock,
+    NoConversationLock,
+    conversation_lock_for,
+)
 from codemie.service.codeminions_chat.history_pairs import HistoryPairWriter, PairScheduler
 from codemie.service.codeminions_chat.history_repair import HistoryPairRepair
 from codemie.service.codeminions_chat.turn_end import TurnEndStep
@@ -91,7 +95,7 @@ def history_repairs_for(core: CodeMinionsWiring) -> HistoryPairSweep:
     behind the repair the reconciler's history pairs step drives (a missing pair, or a turn end with no done
     marker). The lock is chosen by the engine dialect (the PostgreSQL advisory lock, or a no-op on any other
     database)."""
-    lock = conversation_lock_for(core.database_engine())
+    lock = chat_for(core).conversation_lock()
     writer = HistoryPairWriter(core.events, core.sessions.get, lock, engine=core.engine)
     turn_end = TurnEndStep(core.events, core.sessions.get, lock, engine=core.engine)
     repair = HistoryPairRepair(writer, events=core.events, turn_end=turn_end)
@@ -124,10 +128,14 @@ class ChatWiring:
         self.core = core
         self._pair_schedule: PairScheduler | None = None
 
+    def conversation_lock(self) -> ConversationLock | NoConversationLock:
+        """The lock of the history writers and of the Clear's emptying (by the engine dialect)."""
+        return conversation_lock_for(self.core.database_engine())
+
     def _pair_scheduler(self) -> PairScheduler:
         """The post-commit history pair writer and the turn-end step behind one per-session scheduler."""
         core = self.core
-        lock = conversation_lock_for(core.database_engine())
+        lock = self.conversation_lock()
         writer = HistoryPairWriter(core.events, core.sessions.get, lock, engine=core.engine)
         return PairScheduler(writer, turn_end=TurnEndStep(core.events, core.sessions.get, lock, engine=core.engine))
 

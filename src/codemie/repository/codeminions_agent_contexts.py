@@ -13,9 +13,10 @@
 # limitations under the License.
 
 """The grouped read behind ``agent_view`` (EPMCDME-17754): per session, its state, the channel position's generation
-and retire mark, the newest ``agent.state`` row and the question ids the current generation has already answered.
+and retire mark, the newest ``agent.state`` row, the question ids the current generation has already answered and
+the ones a Clear of the chat closed.
 
-Three statements whatever the number of sessions, one per concern. Kept apart from ``codeminions_event_repository``
+Four statements whatever the number of sessions, one per concern. Kept apart from ``codeminions_event_repository``
 because it spans the session, position, event and outbox tables.
 ``CodeMinionsEventRepository.agent_contexts`` wraps it.
 """
@@ -36,7 +37,7 @@ from codemie.rest_api.models.codeminions import (
     EventOrigin,
     OutboxState,
 )
-from codemie.service.codeminions.event_kinds import AGENT_STATE, USER_ANSWER
+from codemie.service.codeminions.event_kinds import AGENT_QUESTION, AGENT_STATE, USER_ANSWER
 from codemie.service.codeminions.sessions.user_kinds import AgentContext
 
 _E = CodeMinionsSessionEvent
@@ -44,7 +45,7 @@ _P = CodeMinionsChannelPosition
 _S = CodeMinionsSession
 _O = CodeMinionsOutboxMessage
 _HOST_ROW = aliased(_E, name="host_row")
-_NOT_ANSWERS = (OutboxState.REFUSED, OutboxState.LOST)  # an answer whose message never reached the host
+NOT_DELIVERED = (OutboxState.REFUSED, OutboxState.LOST)  # an input whose message never reached the host
 
 
 def _first_host_ordinal() -> object:
@@ -88,7 +89,7 @@ def _answered(db: Session, session_ids: list[str]) -> dict[str, set[str]]:
             _E.session_id.in_(session_ids),
             _E.kind == USER_ANSWER,
             _E.ordinal > _first_host_ordinal(),
-            or_(_O.state.is_(None), _O.state.not_in(_NOT_ANSWERS)),
+            or_(_O.state.is_(None), _O.state.not_in(NOT_DELIVERED)),
         )
     )
     answered: dict[str, set[str]] = {}
@@ -98,21 +99,40 @@ def _answered(db: Session, session_ids: list[str]) -> dict[str, set[str]]:
     return answered
 
 
+def _stale(db: Session, session_ids: list[str]) -> dict[str, set[str]]:
+    """Per session, the question ids whose first ``agent.question`` ordinal is at or below the session's ``reset_seq``
+    (asked before its last Clear), in one grouped statement over all of them."""
+    question_id = _E.payload["question_id"].astext
+    statement = (
+        select(_E.session_id, question_id)
+        .join(_S, _S.id == _E.session_id)
+        .where(_E.session_id.in_(session_ids), _E.kind == AGENT_QUESTION, _S.reset_seq.is_not(None))
+        .group_by(_E.session_id, question_id, _S.reset_seq)
+        .having(func.min(_E.ordinal) <= _S.reset_seq)
+    )
+    stale: dict[str, set[str]] = {}
+    for session_id, asked in db.exec(statement).all():
+        if asked is not None:
+            stale.setdefault(session_id, set()).add(asked)
+    return stale
+
+
 def agent_contexts_in(db: Session, session_ids: Collection[str]) -> dict[str, AgentContext]:
     """Per session of ``session_ids`` that exists, the ``AgentContext`` of ``agent_view``, read in the caller's ``db``
-    in three statements whatever the number of sessions: the session and its position, the newest ``agent.state``
-    row, and the answered question ids."""
+    in four statements whatever the number of sessions: the session and its position, the newest ``agent.state``
+    row, the answered question ids and the ones a Clear closed."""
     if not session_ids:
         return {}
     ids = list(session_ids)
     sessions = db.exec(
-        select(_S.id, _S.state, _P.generation, _P.retired_generation, _P.retired_seq)
+        select(_S.id, _S.state, _P.generation, _P.retired_generation, _P.retired_seq, _S.reset_owed)
         .select_from(_S)
         .outerjoin(_P, _P.session_id == _S.id)
         .where(_S.id.in_(ids))
     ).all()
     snapshots = _newest_snapshots(db, ids)
     answered = _answered(db, ids)
+    stale = _stale(db, ids)
     return {
         sid: AgentContext(
             state=state,
@@ -120,6 +140,8 @@ def agent_contexts_in(db: Session, session_ids: Collection[str]) -> dict[str, Ag
             retired=None if retired_generation is None else (retired_generation, retired_seq),
             snapshot=snapshots.get(sid),
             answered=frozenset(answered.get(sid, ())),
+            stale=frozenset(stale.get(sid, ())),
+            all_stale=reset_owed is not None,
         )
-        for sid, state, generation, retired_generation, retired_seq in sessions
+        for sid, state, generation, retired_generation, retired_seq, reset_owed in sessions
     }

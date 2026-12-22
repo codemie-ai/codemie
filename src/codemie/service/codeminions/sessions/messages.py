@@ -43,8 +43,16 @@ from codemie.configs.logger import logger
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions.channel.content import MessageContent
+from codemie.service.codeminions.channel.outbox import INTERRUPT_KIND
 from codemie.service.codeminions.sessions.errors import MessageInvalid, MessageTooBig, message_refusals
-from codemie.service.codeminions.sessions.events import EventRow, open_question_in, record_user_input_in
+from codemie.service.codeminions.sessions.events import (
+    EventRow,
+    input_epoch_of,
+    open_question_in,
+    record_user_input_in,
+    refuse_stale_question_in,
+)
+from codemie.service.codeminions.channel.reset_marks import ResetStore
 from codemie.service.codeminions.sessions.refusals import Failed, QuestionClosed, Stopped, refusal
 from codemie.service.codeminions.sessions.service import (
     CodeMinionsSessionError,
@@ -114,12 +122,16 @@ class SessionMessages:
         self._sessions = sessions
         self._host = host
 
-    async def send_message(self, session_id: str, content: MessageContent, *, record: bool = False) -> SessionView:
+    async def send_message(
+        self, session_id: str, content: MessageContent, *, record: bool = False, epoch: int | None = None
+    ) -> SessionView:
         """Send ``session.message`` with ``content``; with ``record`` also store ``user.message {text, content}`` with
-        it (the user API)."""
+        it (the user API), refused as ``StaleAfterReset`` when a Clear began after ``epoch`` (None: read now)."""
         payload = content.payload()
         if record:
-            return await self._record(session_id, (USER_MESSAGE, content.stored()), ("session.message", payload))
+            return await self._record(
+                session_id, (USER_MESSAGE, content.stored()), ("session.message", payload), epoch=epoch
+            )
         return await self._deliver(session_id, "session.message", payload)
 
     async def send_file_op(self, session_id: str, kind: str, payload: dict[str, Any]) -> DeliveryResult:
@@ -131,13 +143,20 @@ class SessionMessages:
         with message_refusals():
             return await self._host.send(UUID(session_id), kind, payload)
 
-    async def send_answer(self, session_id: str, question_id: str, answer: str, *, record: bool = False) -> SessionView:
+    async def send_interrupt(self, session_id: str) -> None:
+        """A bare ``session.interrupt`` to the host of a live session, unrecorded: it ends the running turn and keeps
+        the agent session. A send that is not delivered is lost (best effort): the turn stays open."""
+        await self._host.send_unrecorded(UUID(session_id), INTERRUPT_KIND, {})
+
+    async def send_answer(
+        self, session_id: str, question_id: str, answer: str, *, record: bool = False, epoch: int | None = None
+    ) -> SessionView:
         """Send ``session.answer``; with ``record`` only to the open question (else ``QuestionClosed``) and with
-        ``user.answer {question_id, answer}`` stored with it (the user API)."""
+        ``user.answer {question_id, answer}`` stored with it (the user API); ``epoch`` as for ``send_message``."""
         payload = {"question_id": question_id, "answer": answer}
         if record:
             return await self._record(
-                session_id, (USER_ANSWER, payload), ("session.answer", payload), question_id=question_id
+                session_id, (USER_ANSWER, payload), ("session.answer", payload), question_id=question_id, epoch=epoch
             )
         return await self._deliver(session_id, "session.answer", payload)
 
@@ -180,15 +199,19 @@ class SessionMessages:
         message: tuple[str, dict[str, Any]],
         *,
         question_id: str | None = None,
+        epoch: int | None = None,
     ) -> SessionView:
-        """A user message or answer: the pre-write checks, the typed admission (busy judged before any wake), then the
-        ``user.*`` event and the outbox row in one transaction (``record_user_input_in``), delivered after the
+        """A user message or answer: the epoch (captured first when the caller has none), the pre-write checks, the
+        typed admission (busy judged before any wake), then the ``user.*`` event and the outbox row in one
+        transaction (``record_user_input_in``, which refuses an input a Clear overtook), delivered after the
         commit."""
+        if epoch is None:
+            epoch = await asyncio.to_thread(input_epoch_of, ResetStore(self._repo.engine), session_id)
         with message_refusals():
             self._host.check(*message)
         await self._admit_typed(session_id, question_id)
         with message_refusals():
-            await asyncio.to_thread(self._write, session_id, event, message, question_id)
+            await asyncio.to_thread(self._write, session_id, event, message, question_id, epoch)
         await self._host.deliver(UUID(session_id))
         logger.info(f"CodeMinions session {session_id} {message[0]} recorded")
         return await asyncio.to_thread(self._sessions.get, session_id)
@@ -199,16 +222,18 @@ class SessionMessages:
         event: tuple[str, dict[str, Any]],
         message: tuple[str, dict[str, Any]],
         question_id: str | None,
+        epoch: int | None,
     ) -> None:
         with self._events.unit_of_work() as db:
-            record_user_input_in(db, self._host, session_id, event, message, question_id=question_id)
+            record_user_input_in(db, self._host, session_id, event, message, question_id=question_id, epoch=epoch)
             db.commit()
 
     async def _admit_typed(self, session_id: str, question_id: str | None) -> None:
         """The user API's admission: the typed refusal of a message on the session as read (``refusals.refusal``),
         before any wake, so a session that is suspending, resuming or busy with a step answers ``Busy`` and only a
-        ``suspended`` one is woken (AC6); an answer to a question that is not the open one is ``QuestionClosed``
-        before the wake too (re-checked under the lock when it is written). After the wake the message is accepted
+        ``suspended`` one is woken (AC6); an answer to a question a Clear closed is ``StaleAfterReset`` and one to a
+        question that is not the open one is ``QuestionClosed``, before the wake too (re-checked under the lock when
+        it is written). After the wake the message is accepted
         unless the wake ended the session or left no binding: it waits in the outbox until the binding is claimed
         (``outbox.deliverable``)."""
         session, binding = await asyncio.to_thread(self._session_and_binding, session_id)
@@ -216,6 +241,8 @@ class SessionMessages:
             raise SessionNotFound(f"Session {session_id} not found")
         if (refused := refusal(session, binding, "message")) is not None:
             raise refused
+        if question_id is not None:
+            await asyncio.to_thread(self._refuse_stale, session_id, question_id)
         if question_id is not None and question_id not in await asyncio.to_thread(self._open_questions, session_id):
             raise QuestionClosed(f"Question {question_id} of session {session_id} is not open")
         if session.state != SessionState.SUSPENDED:
@@ -250,6 +277,10 @@ class SessionMessages:
     def _session_and_binding(self, session_id: str) -> tuple[CodeMinionsSession | None, CodeMinionsBinding | None]:
         """The session row and its open binding, read together (one worker-thread hop)."""
         return self._repo.get(session_id), self._repo.open_binding(session_id)
+
+    def _refuse_stale(self, session_id: str, question_id: str) -> None:
+        with self._events.unit_of_work() as db:
+            refuse_stale_question_in(db, session_id, question_id)
 
     def _open_questions(self, session_id: str) -> tuple[str, ...]:
         with self._events.unit_of_work() as db:

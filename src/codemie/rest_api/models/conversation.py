@@ -42,10 +42,11 @@ from codemie.rest_api.models.base import (
     PydanticType,
     ConversationStatus,
 )
+from codemie.rest_api.models.conversation_feed import ConversationState, DecisionFeedItem
 from codemie.rest_api.models.feedback import MarkEnum
 from codemie.rest_api.security.user import User
 from sqlmodel import Field as SQLField, Session, delete, select, Column, text
-from sqlalchemy import BigInteger, Boolean, bindparam, func, String
+from sqlalchemy import BigInteger, Boolean, bindparam, func, String, update as sa_update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.mutable import MutableList
@@ -212,8 +213,8 @@ class HistoryRef(BaseModel):
 
 #: Fields a `history_ref` entry keeps in the JSONB history. The rest is expanded from the referenced
 #: source on read, so persisting it would store a stale copy. The User text is kept: the writer stores it;
-#: so are the Assistant's `file_names` when the turn published files and its `turn_ids` once a turn ended in it (the
-#: turn-end step records both).
+#: so are the Assistant's `file_names` when the turn published files and its `turn_ids` once a turn
+#: ended in it (the turn-end step records them).
 _HISTORY_REF_PERSISTED_FIELDS = frozenset({"role", "history_index", "date", "request_id", "history_ref"})
 
 
@@ -315,6 +316,22 @@ class GeneratedMessage(ChatMessage):
         if self.role == ChatRole.ASSISTANT and self.turn_ids:
             kept |= {"turn_ids"}
         return {key: value for key, value in data.items() if key in kept}
+
+
+def turn_rows_of(
+    history: Sequence[GeneratedMessage] | None, history_index: int
+) -> tuple[GeneratedMessage | None, GeneratedMessage | None]:
+    """The latest user row and the latest assistant row at `history_index`."""
+    user_row: GeneratedMessage | None = None
+    ai_row: GeneratedMessage | None = None
+    for message in history or []:
+        if message.history_index != history_index:
+            continue
+        if message.role == ChatRole.USER:
+            user_row = message
+        elif message.role == ChatRole.ASSISTANT:
+            ai_row = message
+    return user_row, ai_row
 
 
 class ConversationHistoryEntry(GeneratedMessage):
@@ -598,6 +615,23 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         return max(indexes, default=-1) + 1
 
     @classmethod
+    def read_llm_model(cls, id_: str) -> str | None:
+        """The chat's stored model pick (its ``llm_model`` column) and nothing else; None for none or no such chat."""
+        with Session(cls.get_engine()) as session:
+            return session.exec(select(cls.llm_model).where(cls.id == id_)).first()
+
+    @classmethod
+    def write_llm_model(cls, id_: str, model: str) -> bool:
+        """Set the chat's ``llm_model`` column alone, in one UPDATE (a concurrent history write is never overwritten,
+        and ``update_date`` is not touched). False when there is no such chat."""
+        with Session(cls.get_engine()) as session:
+            result = session.exec(
+                sa_update(cls).where(cls.id == id_).values(llm_model=model).execution_options(synchronize_session=False)
+            )
+            session.commit()
+            return bool(result.rowcount)
+
+    @classmethod
     def add_history_tombstones(cls, id_: str, refs: Sequence[dict[str, str]]) -> list[dict[str, str]] | None:
         """Append the references `refs` the chat's tombstones lack, in one UPDATE, and return the whole list (None:
         no such chat).
@@ -605,20 +639,36 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
         The append is computed in SQL from the row as it stands when the UPDATE takes its lock, so a concurrent
         append or a save from an older read never drops a tombstone.
         """
+        statement = cls._tombstone_statement()
+        with get_session(cls.get_engine()) as session:
+            row = session.execute(statement, {"refs": cls._unique_refs(refs), "id": id_}).first()
+            session.commit()
+        return None if row is None else list(row[0])
+
+    @classmethod
+    def add_history_tombstones_in(
+        cls, db: Session, id_: str, refs: Sequence[dict[str, str]]
+    ) -> list[dict[str, str]] | None:
+        """``add_history_tombstones`` in the caller's transaction (no commit)."""
+        row = db.execute(cls._tombstone_statement(), {"refs": cls._unique_refs(refs), "id": id_}).first()
+        return None if row is None else list(row[0])
+
+    @staticmethod
+    def _unique_refs(refs: Sequence[dict[str, str]]) -> list[dict[str, str]]:
         unique: list[dict[str, str]] = []
         for ref in refs:
             if ref not in unique:
                 unique.append(ref)
-        statement = text(
+        return unique
+
+    @staticmethod
+    def _tombstone_statement():
+        return text(
             "UPDATE conversations SET history_tombstones = conversations.history_tombstones || COALESCE("
             "(SELECT jsonb_agg(item) FROM jsonb_array_elements(:refs) AS item"
             " WHERE NOT conversations.history_tombstones @> jsonb_build_array(item)), '[]'::jsonb)"
             " WHERE id = :id RETURNING history_tombstones"
         ).bindparams(bindparam("refs", type_=JSONB))
-        with get_session(cls.get_engine()) as session:
-            row = session.execute(statement, {"refs": unique, "id": id_}).first()
-            session.commit()
-        return None if row is None else list(row[0])
 
     def get_average_user_rating(self):
         user_ratings = []
@@ -1119,14 +1169,24 @@ class Conversation(BaseModelWithSQLSupport, Owned, table=True):
             ]
             return items, total
 
+    def turn_rows(self, history_index: int) -> tuple[GeneratedMessage | None, GeneratedMessage | None]:
+        """The latest user row and latest assistant row of a turn (see `turn_rows_of`)."""
+        return turn_rows_of(self.history, history_index)
+
     def find_messages(self, history_index: int, message_index: int) -> tuple[GeneratedMessage, GeneratedMessage]:
-        """Find message pair by history and message index"""
-        messages = [
-            history_message for history_message in self.history if history_message.history_index == history_index
-        ]
-        user_message = messages[message_index * 2]
-        ai_message = messages[message_index * 2 + 1]
-        return user_message, ai_message
+        """Find the user and assistant rows of one response variant of a turn.
+
+        `message_index` is the variant the UI shows: the n-th (0-based) assistant row at `history_index`,
+        paired with the n-th user row there, else the latest user row (a retried answer has no user row of
+        its own). A negative or too large index, or a turn with no user row, is an `IndexError` (the export route's
+        422). The whole-chat export resolves a turn by `turn_rows`, latest row wins.
+        """
+        rows = [m for m in self.history or [] if m.history_index == history_index]
+        answers = [m for m in rows if m.role == ChatRole.ASSISTANT]
+        questions = [m for m in rows if m.role == ChatRole.USER]
+        if not 0 <= message_index < len(answers) or not questions:
+            raise IndexError(f"No response {message_index} at history index {history_index}")
+        return questions[min(message_index, len(questions) - 1)], answers[message_index]
 
     def empty_answer_failure_indexes(self) -> set[int]:
         """History indexes whose latest assistant message is an empty-answer failure.
@@ -1344,6 +1404,17 @@ class ConversationListItem(BaseModel):
     finished_at: Optional[datetime] = None
 
 
+class ConversationLive(BaseModel):
+    """The conversation's live position, with the first history page when asked for (``include_live``): ``cursor``
+    is a feed cursor valid for ``GET /conversations/{id}/events`` (``cursor`` / ``Last-Event-ID``), a stream opened
+    with it sends nothing this page holds; ``state`` is what ``/state`` returns; ``decisions`` the open decision items
+    (approvals, agent questions) as the stream sends them."""
+
+    cursor: str
+    state: ConversationState
+    decisions: list[DecisionFeedItem] = Field(default_factory=list)
+
+
 class ConversationResponse(BaseModel):
     """
     Response DTO for GET /v1/conversations/{conversation_id}.
@@ -1358,6 +1429,9 @@ class ConversationResponse(BaseModel):
     conversation_id: str
     conversation_name: Optional[str] = None
     llm_model: Optional[str] = None
+    # The model the next turn would use: the chat's pick, else the assistant's default. Read-only: a client
+    # changes it by sending a message with ``llm_model``.
+    effective_model: str | None = None
     enable_image_generation: Optional[bool] = None
     image_generation_model: Optional[str] = None
     folder: Optional[str] = None
@@ -1388,6 +1462,7 @@ class ConversationResponse(BaseModel):
     attributes: dict[str, str] | None = Field(default=None, description=CONVERSATION_RUN_ATTRIBUTES_RESPONSE_DESC)
 
     pagination: Optional[ConversationHistoryPaginationData] = None
+    live: ConversationLive | None = None
 
     @field_validator("history", mode="before")
     @classmethod
@@ -1410,6 +1485,10 @@ class ConversationResponse(BaseModel):
         data = handler(self)
         if data.get("pagination") is None:
             data.pop("pagination", None)
+        if data.get("live") is None:
+            data.pop("live", None)
+        if data.get("effective_model") is None:  # only a kind that reports one (a CodeMinion chat) has it
+            data.pop("effective_model", None)
         return data
 
 

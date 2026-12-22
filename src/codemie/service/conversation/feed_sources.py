@@ -37,6 +37,15 @@ from pydantic import BaseModel, model_validator
 
 from codemie.chains.base import StreamedGenerationResult
 
+# The conversation's state types live with the models (``ConversationLive`` uses them) and are re-exported here.
+from codemie.rest_api.models.conversation_feed import (  # noqa: F401  # re-exported under their old names
+    ConversationState,
+    InputMode,
+    Reply,
+    SourceState,
+    StopPhase,
+)
+
 if TYPE_CHECKING:
     from codemie.service.live_wake.hub import Armed, WakeHub
 
@@ -117,38 +126,6 @@ def _identified(frame: Any, identity: str) -> Any:
     return frame
 
 
-Reply = Literal["running", "waiting", "idle"]
-InputMode = Literal["message", "answer", "continue", "closed"]
-StopPhase = Literal["after_step", "stopping"]
-
-
-class SourceState(BaseModel):
-    """What one source says about the conversation now. ``reply``: a turn is generating (``running``), paused on a
-    person (``waiting``) or neither. ``can_stop``: a stop would stop something. ``input``: what the next message is
-    (``answer`` to an open question, ``continue`` of a stopped run, ``closed`` when nothing can be sent), None for no
-    opinion. ``status`` is the source's own word for its state (shown as a badge) and ``detail`` its extra fields
-    (a failure, a continue deadline); both are display only. ``stop_phase``: None when no stop is pending,
-    ``after_step`` when a Stop was accepted and runs when the current step ends, ``stopping`` while a stop is in
-    progress; ``can_stop`` is False whenever it is set."""
-
-    reply: Reply = "idle"
-    can_stop: bool = False
-    stop_phase: StopPhase | None = None
-    input: InputMode | None = None
-    status: str | None = None
-    detail: dict[str, Any] | None = None
-
-
-class ConversationState(BaseModel):
-    """The conversation's state for every kind: the sources' states merged (``merge_state``), and each one."""
-
-    reply: Reply = "idle"
-    can_stop: bool = False
-    stop_phase: StopPhase | None = None
-    input: InputMode = "message"
-    sources: dict[str, SourceState] = {}
-
-
 class ConversationStateItem(BaseModel):
     """The conversation's state on the feed; sent first on a stream with no cursor and again on every change."""
 
@@ -177,6 +154,7 @@ def merge_state(states: Mapping[str, SourceState], *, waiting: bool = False) -> 
         ),
         input=max(modes, key=_INPUT_RANK.__getitem__, default="message"),
         sources=dict(states),
+        reset_epoch=max((state.reset_epoch for state in states.values()), default=0),
     )
 
 
@@ -211,6 +189,13 @@ class LiveSource(Protocol):
 
     def wake_keys(self, conversation: FeedConversation) -> list[str]:
         """The wake keys whose marking may bring this source new items for ``conversation``."""
+        ...
+
+    def tail_position(self, conversation: FeedConversation, reader: FeedReader) -> int | None:
+        """The position of this source's newest item for ``reader`` (the position a ``page`` call that has read
+        everything so far would continue from), or None when the source has no position (it keeps no items, or none
+        are visible to ``reader``). A first history page cut at this position and a stream resumed after it never
+        overlap."""
         ...
 
 

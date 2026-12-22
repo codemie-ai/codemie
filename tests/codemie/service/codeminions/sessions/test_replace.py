@@ -22,12 +22,15 @@ import pytest
 from sqlmodel import Session, SQLModel, select
 
 from codemie.configs import config
+from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import BindActor, CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
     CodeMinionsChannelPosition,
+    CodeMinionsEventCounter,
     CodeMinionsSession,
+    CodeMinionsSessionEvent,
     CodeMinionsSessionSnapshot,
     SessionPhase,
     SessionState,
@@ -59,6 +62,8 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsSessionEvent.__table__,
+    CodeMinionsEventCounter.__table__,
 ]
 OLD_NAME = "cm-old-actor"
 
@@ -422,6 +427,114 @@ async def test_finish_in_flight_policy_failure_takes_the_in_flight_failed_outcom
     assert OLD_NAME not in fake_port.actors
     assert _old_binding(engine, session_id).ended_at is not None
     assert fake_host.calls == []
+
+
+# --- the model and the Clear in a replace -------------------------------------------------------------------------
+
+
+def _set_reset(engine, session_id: str, *, epoch: int, owed: str | None) -> None:
+    with Session(engine) as db:
+        stored = db.get(CodeMinionsSession, session_id)
+        stored.reset_epoch, stored.reset_owed = epoch, owed
+        db.add(stored)
+        db.commit()
+
+
+async def test_a_replace_never_infers_a_model_for_the_agent_message(snapshots, repo, engine, fake_port, fake_host):
+    session_id = await _resuming(repo, fake_port)
+    source = _row(engine, session_id, SnapshotReason.PHASE_SWITCH)
+
+    await snapshots.replace(session_id, ReplaceRequest(source, agent_allowed=True))
+
+    [agent] = outbox_rows(engine, session_id, KIND_AGENT)
+    assert agent.payload["options"] == {}  # the model goes with the next message
+
+
+@pytest.mark.parametrize("owed", ["start", "reset"])
+async def test_a_replace_after_a_clear_writes_no_agent_message_and_leaves_the_slot_to_the_next_message(
+    snapshots, repo, engine, fake_port, fake_host, owed
+):
+    session_id = await _resuming(repo, fake_port)
+    _set_reset(engine, session_id, epoch=2, owed=owed)
+    source = _row(engine, session_id, SnapshotReason.PHASE_SWITCH)
+
+    outcome = await snapshots.replace(session_id, ReplaceRequest(source, agent_allowed=True))
+
+    assert outcome == ReplaceOutcome.REPLACED
+    assert outbox_rows(engine, session_id) == []  # no session.agent, no session.reset: no session.task
+    assert fake_host.calls == [("hello", UUID(session_id))]
+    assert repo.get(session_id).state == SessionState.WORK
+    assert repo.get(session_id).reset_owed == owed
+
+
+async def test_a_replace_after_the_agent_restarted_post_clear_sends_the_agent_message_again(
+    snapshots, repo, engine, fake_port, fake_host
+):
+    session_id = await _resuming(repo, fake_port)
+    _checkpoint_event(engine, session_id, 1)
+    _set_reset(engine, session_id, epoch=2, owed=None)  # the user's message after the Clear took the slot
+    source = _checkpoint_row(engine, session_id, generation=1, seq=1, reason=SnapshotReason.PHASE_SWITCH)
+
+    outcome = await snapshots.replace(session_id, ReplaceRequest(source, agent_allowed=True))
+
+    assert outcome == ReplaceOutcome.REPLACED
+    [agent] = outbox_rows(engine, session_id)
+    assert agent.kind == "session.agent"
+    assert agent.message_id == agent_message_id(repo.open_binding(session_id).id, 2)  # the id of the current epoch
+    assert repo.get(session_id).reset_owed is None
+
+
+async def test_a_checkpoint_replace_after_a_clear_leaves_the_slot_as_it_was(
+    snapshots, repo, engine, fake_port, fake_host
+):
+    session_id = await _resuming(repo, fake_port)
+    _checkpoint_event(engine, session_id, 1)
+    _set_reset(engine, session_id, epoch=2, owed=None)  # a checkpoint taken after the Clear
+    source = _checkpoint_row(engine, session_id, generation=1, seq=1)
+
+    await snapshots.replace(session_id, ReplaceRequest(source, agent_allowed=True))
+
+    assert repo.get(session_id).reset_owed is None
+
+
+def _checkpoint_row(
+    engine, session_id: str, *, generation: int | None, seq: int | None, reason: str = SnapshotReason.SUSPEND
+) -> CodeMinionsSessionSnapshot:
+    row = _row(engine, session_id, reason)
+    with Session(engine) as db:
+        stored = db.get(CodeMinionsSessionSnapshot, row.id)
+        stored.checkpoint_generation, stored.checkpoint_seq = generation, seq
+        db.add(stored)
+        db.commit()
+        db.refresh(stored)
+        return stored
+
+
+def _checkpoint_event(engine, session_id: str, seq: int) -> int:
+    """Store a host ``checkpoint.done`` at (generation 1, ``seq``); returns its ordinal."""
+    events = CodeMinionsEventRepository(engine)
+    events.open_generation(session_id, 0, "st-1", 0)
+    event = {"seq": seq, "time": "2026-11-22T10:00:00Z", "kind": "checkpoint.done", "source": "host", "payload": {}}
+    events.store_events(session_id, 1, [event])
+    return events.last_ordinals([session_id])[session_id]
+
+
+@pytest.mark.parametrize("checkpoint", [(1, 1), None], ids=["older-checkpoint", "no-checkpoint"])
+async def test_a_restore_of_a_cleared_session_owes_nothing_the_hello_of_the_new_host_decides(
+    snapshots, repo, engine, fake_port, fake_host, checkpoint
+):
+    session_id = await _resuming(repo, fake_port)
+    if checkpoint is not None:
+        _checkpoint_event(engine, session_id, 1)
+    _set_reset(engine, session_id, epoch=1, owed=None)
+    source = _checkpoint_row(
+        engine, session_id, generation=checkpoint and checkpoint[0], seq=checkpoint and checkpoint[1]
+    )
+
+    outcome = await snapshots.replace(session_id, ReplaceRequest(source, agent_allowed=True))
+
+    assert outcome == ReplaceOutcome.REPLACED
+    assert repo.get(session_id).reset_owed is None
 
 
 # --- finish_in_flight ---------------------------------------------------------------------------------------------

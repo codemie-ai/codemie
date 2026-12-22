@@ -241,6 +241,7 @@ class WorkspaceSnapshot:
     files: tuple[SnapshotEntry, ...]
     part: int
     parts: int
+    request_id: str | None = None  # the message id of the snapshot request it answers; None for an unrequested listing
 
 
 @dataclass(frozen=True)
@@ -327,7 +328,10 @@ def _parse_snapshot(p: dict[str, Any]) -> WorkspaceSnapshot:
     files = p.get("files")
     if not isinstance(files, list):
         raise FileContractError("files of workspace.snapshot is not a list")
-    return WorkspaceSnapshot(files=tuple(_entry(f) for f in files), part=part, parts=parts)
+    request_id = p.get("request_id")
+    if request_id is not None:
+        request_id = _str(request_id, "request_id")
+    return WorkspaceSnapshot(files=tuple(_entry(f) for f in files), part=part, parts=parts, request_id=request_id)
 
 
 _EVENT_PARSERS = {

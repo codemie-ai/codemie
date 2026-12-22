@@ -130,6 +130,10 @@ class UnavailableTransport:
         return None
 
 
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 @dataclass(frozen=True)
 class HelloAnswer:
     version: int
@@ -143,6 +147,10 @@ class HelloAnswer:
     # The host process's start id, drawn once per start: a changed one means the host restarted, the same one with a
     # changed stream a restore. Absent: unknown (a host that predates it).
     start_id: str | None = None
+    # The host's reset generation (``session.reset`` ``reset_epoch`` it persisted; 0 when none) and what it holds of an
+    # agent session (``none``, ``recorded``, ``live``). Absent (None): unknown, the hello rule is skipped.
+    reset_epoch: int | None = None
+    agent_session: str | None = None
 
 
 class ChannelClient:
@@ -208,6 +216,8 @@ class ChannelClient:
             event_max_bytes=answer["event_max_bytes"],
             parts=_names(answer.get("parts")),
             start_id=answer.get("start_id") if isinstance(answer.get("start_id"), str) else None,
+            reset_epoch=_int_or_none(answer.get("reset_epoch")),
+            agent_session=answer.get("agent_session") if isinstance(answer.get("agent_session"), str) else None,
         )
 
     def check_message(  # noqa: PLR0913  # collaborators injected explicitly
@@ -415,7 +425,7 @@ class ChannelClient:
 
 
 def _names(raw: Any) -> tuple[str, ...]:
-    """The capability names of a hello answer; absent, or not a list, is text only."""
+    """The part names of a hello answer; absent, or not a list, is text only."""
     if not isinstance(raw, list):
         return ()
     return tuple(name for name in raw if isinstance(name, str))

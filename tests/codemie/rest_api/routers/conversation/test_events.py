@@ -309,6 +309,41 @@ async def test_an_open_decision_is_sent_again_only_when_it_changes(monkeypatch):
     assert comments == [": keep-alive"]
 
 
+async def _streamed(monkeypatch, cursor: FeedCursor, pages: list[list]) -> list[str]:
+    shutdown = asyncio.Event()
+    monkeypatch.setattr(events_router, "STREAM_MAX_S", 60.0)
+    monkeypatch.setattr(live_runtime, "_shutdown", shutdown)
+    service = PagedService(pages, shutdown)
+    body = "".join(
+        [
+            chunk
+            async for chunk in events_router.conversation_events(
+                Conversation(id="c-1", conversation_id="c-1"), OWNER, cursor, service
+            )
+        ]
+    )
+    events, _ = parse(body)
+    return [json.loads(event["data"])["item"]["state"] for event in events if event.get("event") == "decision"]
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_holding_an_open_approval_does_not_resend_it_and_sends_its_later_change(monkeypatch):
+    """CR-015: the cursor of ``include_live`` seeds the stream with the open approval the page already shows."""
+    cursor = FeedCursor(decision_states={"codeminion:ap-1": "pending"})
+    pending = _decision("pending")
+
+    shown = await _streamed(monkeypatch, cursor, [[pending], [pending], [_decision("approved")]])
+
+    assert shown == ["approved"]  # the first batch repeats what the cursor holds; only the change is sent
+
+
+@pytest.mark.asyncio
+async def test_a_stream_without_a_seeded_cursor_sends_the_open_approval_first(monkeypatch):
+    shown = await _streamed(monkeypatch, FeedCursor(), [[_decision("pending")], [_decision("approved")]])
+
+    assert shown == ["pending", "approved"]
+
+
 @pytest.mark.parametrize("hub", [None, "unreliable"])
 def test_a_feed_that_is_not_live_is_503_before_any_read(as_user, monkeypatch, hub):
     """AC2: no hub, or one whose listener is down, refuses the stream with a retry hint and reads nothing."""

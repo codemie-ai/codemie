@@ -8285,6 +8285,31 @@
         "title": "ConversationListItem",
         "type": "object"
       },
+      "ConversationLive": {
+        "description": "The conversation's live position, with the first history page when asked for (``include_live``): ``cursor``\nis a feed cursor valid for ``GET /conversations/{id}/events`` (``cursor`` / ``Last-Event-ID``), a stream opened\nwith it sends nothing this page holds; ``state`` is what ``/state`` returns; ``decisions`` the open decision items\n(approvals, agent questions) as the stream sends them.",
+        "properties": {
+          "cursor": {
+            "title": "Cursor",
+            "type": "string"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionFeedItem"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConversationState"
+          }
+        },
+        "required": [
+          "cursor",
+          "state"
+        ],
+        "title": "ConversationLive",
+        "type": "object"
+      },
       "ConversationMessageRequest": {
         "description": "The assistant chat request, plus the assistant it addresses. ``conversation_id`` is the path's; the response\nalways streams.",
         "properties": {
@@ -8873,6 +8898,17 @@
             ],
             "title": "Date"
           },
+          "effective_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Model"
+          },
           "enable_image_generation": {
             "anyOf": [
               {
@@ -9008,6 +9044,16 @@
             ],
             "default": false,
             "title": "Is Workflow Conversation"
+          },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationLive"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "llm_model": {
             "anyOf": [
@@ -9199,6 +9245,11 @@
             ],
             "title": "Reply",
             "type": "string"
+          },
+          "reset_epoch": {
+            "default": 0,
+            "title": "Reset Epoch",
+            "type": "integer"
           },
           "sources": {
             "additionalProperties": {
@@ -11220,6 +11271,25 @@
           "action"
         ],
         "title": "DecideRequest",
+        "type": "object"
+      },
+      "DecisionFeedItem": {
+        "description": "A decision on the conversation feed: the same shape for every kind.",
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/PendingDecision"
+          },
+          "type": {
+            "const": "decision",
+            "default": "decision",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "DecisionFeedItem",
         "type": "object"
       },
       "DecisionState": {
@@ -24008,6 +24078,24 @@
         "title": "PatchSchedulerRequest",
         "type": "object"
       },
+      "PathStep": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "PathStep",
+        "type": "object"
+      },
       "PendingCallLocation": {
         "description": "Where a waiting call of a sub-assistant sits: the step of the delegation into it.",
         "properties": {
@@ -24020,6 +24108,93 @@
           "parent_thought_id"
         ],
         "title": "PendingCallLocation",
+        "type": "object"
+      },
+      "PendingDecision": {
+        "properties": {
+          "access": {
+            "default": "unknown",
+            "enum": [
+              "read",
+              "write",
+              "unknown"
+            ],
+            "title": "Access",
+            "type": "string"
+          },
+          "card": {
+            "$ref": "#/components/schemas/ToolCallPendingEvent"
+          },
+          "decision_scope": {
+            "const": "once",
+            "default": "once",
+            "title": "Decision Scope",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/RequestedBy"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired",
+              "closed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "turn_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Index"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "requested_by",
+          "card",
+          "state",
+          "updated_at"
+        ],
+        "title": "PendingDecision",
         "type": "object"
       },
       "Permission": {
@@ -28177,6 +28352,37 @@
         "title": "RequestModel",
         "type": "object"
       },
+      "RequestedBy": {
+        "description": "Who asked: ``kind`` is the decision source's name (open: a new kind adds a value, never a field).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/PathStep"
+            },
+            "title": "Path",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "title": "RequestedBy",
+        "type": "object"
+      },
       "ResourceRef": {
         "properties": {
           "id": {
@@ -31885,6 +32091,11 @@
             ],
             "title": "Reply",
             "type": "string"
+          },
+          "reset_epoch": {
+            "default": 0,
+            "title": "Reset Epoch",
+            "type": "integer"
           },
           "status": {
             "anyOf": [
@@ -71952,7 +72163,7 @@
         ]
       },
       "get": {
-        "description": "Get a conversation document by provided conversation id.\nHandles both assistant conversations and workflow conversations.\n\nOptional pagination/sorting parameters:\n- page: 0-based page index. Default 0 when per_page is provided.\n- per_page: Items per history page. Default 20 when page is provided.\n- sort_order: 'asc' or 'desc' by message date. Omit to keep insertion order.\n\nWhen no new params are provided, response is identical to before (backward compatible).",
+        "description": "Get a conversation document by provided conversation id.\nHandles both assistant conversations and workflow conversations.\n\nOptional pagination/sorting parameters:\n- page: 0-based page index. Default 0 when per_page is provided.\n- per_page: Items per history page. Default 20 when page is provided.\n- sort_order: 'asc' or 'desc' by message date. Omit to keep insertion order.\n\n- include_live: also return `live` (cursor, state, open decisions). The cursor is taken first and the history\n  read is cut at it, so history and the stream resumed after the cursor do not overlap.\n\nWhen no new params are provided, response is identical to before (backward compatible).",
         "operationId": "get_conversation_by_id_v1_conversations__conversation_id__get",
         "parameters": [
           {
@@ -72013,6 +72224,18 @@
                 }
               ],
               "title": "Sort Order"
+            }
+          },
+          {
+            "description": "Add `live`: a feed cursor for GET .../events, the conversation state and the open decisions, taken before the history is read, so a stream opened with the cursor never repeats this page.",
+            "in": "query",
+            "name": "include_live",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Add `live`: a feed cursor for GET .../events, the conversation state and the open decisions, taken before the history is read, so a stream opened with the cursor never repeats this page.",
+              "title": "Include Live",
+              "type": "boolean"
             }
           }
         ],
@@ -72588,7 +72811,7 @@
     },
     "/v1/conversations/{conversation_id}/history": {
       "delete": {
-        "description": "Clear conversation history",
+        "description": "Clear conversation history.\n\nOne database transaction clears every chat (``ConversationService.clear_conversation``): the kind's clear\nparticipants end what the chat has besides its history, then the history is emptied.",
         "operationId": "delete_conversation_history_v1_conversations__conversation_id__history_delete",
         "parameters": [
           {

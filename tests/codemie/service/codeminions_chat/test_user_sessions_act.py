@@ -68,18 +68,21 @@ class RecordingS0(FakeSessionService):
         self.calls.append(("stop", session_id, stop_reason))
         self.after_step = after_step
 
-    async def continue_session(self, session_id, content=None):
+    async def continue_session(self, session_id, content=None, *, epoch=None):
         self.calls.append(("continue", session_id, content))
 
 
 class RecordingMessages:
     def __init__(self):
         self.calls: list[tuple] = []
+        self.epochs: list[int | None] = []
 
-    async def send_message(self, session_id, content, *, record=False):
+    async def send_message(self, session_id, content, *, record=False, epoch=None):
+        self.epochs.append(epoch)
         self.calls.append(("message", session_id, content, record))
 
-    async def send_answer(self, session_id, question_id, answer, *, record=False):
+    async def send_answer(self, session_id, question_id, answer, *, record=False, epoch=None):
+        self.epochs.append(epoch)
         self.calls.append(("answer", session_id, question_id, answer, record))
 
 
@@ -547,6 +550,26 @@ async def test_a_question_the_woken_host_does_not_ask_falls_back_to_the_message(
     assert woken.messages.calls == [("message", row.id, fallback, True)]
 
 
+async def test_a_deferred_fallback_is_built_only_when_it_becomes_a_message(woken, engine):
+    row = _session(engine, SessionState.SUSPENDED)
+    built = []
+
+    async def later():
+        built.append(1)
+        return MessageContent.of_text("Yes").with_options({"model": "m-1"})
+
+    woken.service._question_state = _Reports(True)
+    await woken.service.answer_after_sleep(USER, row.id, "q-1", "Yes", later)
+    assert built == [] and woken.messages.calls == [("answer", row.id, "q-1", "Yes", True)]
+
+    woken.messages.calls.clear()
+    woken.service._question_state = _Reports(False)
+    await woken.service.answer_after_sleep(USER, row.id, "q-1", "Yes", later)
+
+    assert built == [1]
+    assert woken.messages.calls[0][0] == "message" and woken.messages.calls[0][2].options == {"model": "m-1"}
+
+
 async def test_a_host_that_stays_silent_past_the_deadline_falls_back_to_the_message(woken, engine, monkeypatch):
     monkeypatch.setattr(_WAKE_DEADLINE, 0.05)
     row = _session(engine, SessionState.SUSPENDED)
@@ -605,3 +628,81 @@ async def test_a_second_answer_while_the_first_is_waking_the_session_is_refused_
     await first
 
     assert [call[0] for call in woken.messages.calls] == ["answer"]
+
+
+# --- a question asked before a Clear is stale (EPMCDME-19144) -------------------------------------------------------
+
+
+def _asked_then_cleared(world, engine, session_id, *, owed=None):
+    """The session asked ``q-old``, then the chat was cleared (and ``q-old`` listed again after it)."""
+    from sqlalchemy import update  # noqa: PLC0415
+
+    from codemie.rest_api.models.codeminions import CodeMinionsSession  # noqa: PLC0415
+
+    def question(seq, question_id):
+        return {
+            "seq": seq,
+            "time": f"2026-12-16T00:00:{seq:02d}Z",
+            "kind": "agent.question",
+            "source": "agent",
+            "payload": {"question_id": question_id},
+        }
+
+    world.events.open_generation(session_id, 0, "st-1", 0)
+    world.events.store_events(session_id, 1, [question(1, "q-old")])
+    cleared = world.events.last_ordinals([session_id])[session_id]
+    with Session(engine) as db:
+        db.exec(
+            update(CodeMinionsSession)
+            .where(CodeMinionsSession.id == session_id)
+            .values(reset_epoch=1, reset_seq=cleared, reset_owed=owed)
+        )
+        db.commit()
+    world.events.store_events(session_id, 1, [question(2, "q-old")])
+
+
+async def test_a_sleeping_session_does_not_offer_a_question_asked_before_the_clear(world, engine):
+    row = _session(engine, SessionState.SUSPENDED)
+    world.events.open_generation(row.id, 0, "st-1", 0)
+    assert world.service.get(USER, row.id).asleep_question_id is None  # nothing asked yet
+    _asked_then_cleared(world, engine, row.id)
+
+    assert world.service.get(USER, row.id).asleep_question_id is None
+
+
+async def test_an_answer_to_a_question_asked_before_the_clear_is_stale_and_sends_nothing(world, engine):
+    from codemie.service.codeminions.sessions.refusals import StaleAfterReset  # noqa: PLC0415
+
+    row = _session(engine)
+    _asked_then_cleared(world, engine, row.id)
+
+    with pytest.raises(StaleAfterReset):
+        await world.service.answer(USER, row.id, "q-old", "yes")
+
+    assert world.messages.calls == []
+
+
+async def test_an_answer_after_sleep_to_a_stale_question_wakes_nothing_and_falls_back_to_nothing(world, engine):
+    from codemie.service.codeminions.sessions.refusals import StaleAfterReset  # noqa: PLC0415
+
+    row = _session(engine, SessionState.SUSPENDED)
+    _asked_then_cleared(world, engine, row.id)
+
+    with pytest.raises(StaleAfterReset):
+        await world.service.answer_after_sleep(USER, row.id, "q-old", "yes", MessageContent.of_text("yes"))
+
+    assert world.resume.calls == []
+    assert world.messages.calls == []
+
+
+async def test_every_question_is_stale_while_the_reset_is_still_owed(world, engine):
+    from codemie.service.codeminions.sessions.refusals import StaleAfterReset  # noqa: PLC0415
+
+    row = _session(engine, SessionState.SUSPENDED)
+    _asked_then_cleared(world, engine, row.id, owed="reset")
+
+    with pytest.raises(StaleAfterReset):
+        await world.service.answer_after_sleep(USER, row.id, "q-never-listed", "yes", MessageContent.of_text("yes"))
+
+    assert world.messages.calls == []
+    assert world.resume.calls == []

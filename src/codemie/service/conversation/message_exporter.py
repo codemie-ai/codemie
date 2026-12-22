@@ -27,6 +27,7 @@ Key features:
 
 import re
 import tempfile
+from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Iterator
@@ -34,9 +35,8 @@ from typing import Iterator
 import pypandoc
 from markitdown import MarkItDown
 
-from codemie.core.models import ChatRole
 from codemie.rest_api.models.assistant import Assistant
-from codemie.rest_api.models.conversation import Conversation, GeneratedMessage, Thought
+from codemie.rest_api.models.conversation import Conversation, GeneratedMessage, Thought, turn_rows_of
 from codemie.service.conversation.export_utils import ExportUtils
 from codemie.service.conversation.pandoc_nodes import (
     CodeBlock,
@@ -303,6 +303,30 @@ class ProcessorFactory:
 # ============================================================================
 
 
+@dataclass(frozen=True)
+class ExportTurn:
+    """What a document export shows of one turn: decided once, read by the builder.
+
+    `prompt` is always shown. `answer` is None when the turn has no answer text (unanswered, or a tool-only turn),
+    so no answer section is rendered. `activity` holds the visible thoughts, only when the include setting is on.
+    Platform notes are System-author thoughts of the assistant row, so they fall under `activity`.
+    """
+
+    prompt: str
+    answer: str | None = None
+    activity: list[Thought] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, user: GeneratedMessage, ai: GeneratedMessage | None, include_activity: bool) -> "ExportTurn":
+        answer = ai.message if ai is not None and ai.message and ai.message.strip() else None
+        activity = (
+            [t for t in ai.thoughts or [] if ExportUtils.should_include_thought(t)]
+            if include_activity and ai is not None
+            else []
+        )
+        return cls(prompt=user.message, answer=answer, activity=activity)
+
+
 class DocumentBuilder:
     """Build document structure from conversation messages."""
 
@@ -351,7 +375,7 @@ class DocumentBuilder:
         self,
         conversation: Conversation,
         assistant: Assistant | None,
-        message_pairs: list[tuple[GeneratedMessage, GeneratedMessage]],
+        message_pairs: list[tuple[GeneratedMessage, GeneratedMessage | None]],
         include_tool_outputs: bool = True,
     ) -> Document:
         """Build document for full conversation.
@@ -373,16 +397,8 @@ class DocumentBuilder:
         title = f"{conversation.conversation_name or 'Conversation'} - {assistant_name}"
         doc.add(Heading(text=title, level=HeadingLevel.H1))
 
-        # Add each message pair, tracking whether any pair actually contributed content
-        content_added = False
         for user_msg, ai_msg in message_pairs:
-            if self._add_message_pair_to_document(doc, user_msg, ai_msg, include_tool_outputs):
-                content_added = True
-
-        if message_pairs and not content_added:
-            # Concise mode filtered out every pair - avoid returning a document that looks blank
-            # with no signal that content was omitted versus the conversation being empty.
-            doc.add(Paragraph(content="No content to export in concise mode."))
+            self._add_message_pair_to_document(doc, user_msg, ai_msg, include_tool_outputs)
 
         return doc
 
@@ -390,49 +406,22 @@ class DocumentBuilder:
         self,
         doc: Document,
         user_message: GeneratedMessage,
-        ai_message: GeneratedMessage,
+        ai_message: GeneratedMessage | None,
         include_tool_outputs: bool = True,
-    ) -> bool:
-        """Add a single message exchange to document.
+    ) -> None:
+        """Add one turn to the document: the prompt always, the answer when there is one, activity when included."""
+        turn = ExportTurn.of(user_message, ai_message, include_tool_outputs)
 
-        Args:
-            doc: Document to add to
-            message_num: Message number (1-indexed)
-            user_message: The user's message
-            ai_message: The AI's response
-            include_tool_outputs: Whether to render thought/tool-output content and keep
-                otherwise-empty message pairs. Defaults to True (today's full behavior).
-
-        Returns:
-            True if the pair contributed any content to the document, False if it was skipped.
-        """
-        # Concise mode: skip the pair entirely, but only when concise mode is what emptied it -
-        # i.e. at least one thought would have rendered in full mode. A pair with no exportable
-        # thoughts at all is empty in full mode too, so it still renders (never drop the user's message).
-        if (
-            not include_tool_outputs
-            and not (ai_message.message and ai_message.message.strip())
-            and any(ExportUtils.should_include_thought(t) for t in ai_message.thoughts or [])
-        ):
-            return False
-
-        # Add message separator
         doc.add(HorizontalRule())
-
-        # Add user message
         doc.add(Heading(text="User", level=HeadingLevel.H3))
-        doc.add(Paragraph(content=user_message.message))
+        doc.add(Paragraph(content=turn.prompt))
 
-        # Add thoughts if available
-        if include_tool_outputs and ai_message.thoughts:
-            # Add page break before thoughts section
-            self._add_thoughts_to_document(doc, ai_message)
+        for step_counter, thought in enumerate(turn.activity, start=1):
+            self._add_single_thought(doc, thought, step_counter)
 
-        # Add AI message
-        doc.add(Heading(text="CodeMie Assistant", level=HeadingLevel.H3))
-        doc.add(Paragraph(content=ai_message.message))
-
-        return True
+        if turn.answer is not None:
+            doc.add(Heading(text="CodeMie Assistant", level=HeadingLevel.H3))
+            doc.add(Paragraph(content=turn.answer))
 
     def _add_thoughts_to_document(self, doc: Document, ai_message: GeneratedMessage) -> None:
         """Add thoughts section to document.
@@ -635,10 +624,17 @@ class MessageExporter:
     def export_single_message(self):
         """Export a single message exchange.
 
+        The response is resolved on the call, not on the first read of the stream, so an index that names no
+        response (`IndexError`) is raised where the export route can answer it.
+
         Returns:
             Iterator of bytes containing the exported document
         """
         _, ai_message = self.conversation.find_messages(self.history_index, self.message_index)
+        return self._stream_message(ai_message)
+
+    def _stream_message(self, ai_message: GeneratedMessage) -> Iterator[bytes]:
+        """The exported document of ``ai_message``, in chunks."""
         processed_markdown = self._process_markdown(ai_message.message)
         processed_markdown = ExportUtils.replace_sandbox_images(processed_markdown)
 
@@ -702,42 +698,19 @@ class MessageExporter:
         # Export to format
         return self._export_document(document)
 
-    def _filter_assistant_messages(self) -> list[tuple[GeneratedMessage, GeneratedMessage]]:
-        """Filter messages where AI response is from this assistant.
+    def _filter_assistant_messages(self) -> list[tuple[GeneratedMessage, GeneratedMessage | None]]:
+        """Pair each turn's latest user row with its latest assistant row (None when unanswered).
 
-        Groups messages by history_index and pairs user messages with AI responses
-        from this specific assistant. For each history_index, takes the LATEST
-        message (to handle regenerated responses).
-
-        Returns:
-            List of (user_message, ai_message) tuples in chronological order
+        Turns are resolved by `turn_rows_of`, the rule `Conversation.find_messages` uses, in history index order.
+        A turn with no user row is not exported.
         """
+        history = self.conversation.history
+        indexes = sorted({m.history_index for m in history if m.history_index is not None})
         message_pairs = []
-        messages_by_history_index = {}
-
-        # Group messages by history_index
-        for message in self.conversation.history:
-            if message.history_index is not None:
-                if message.history_index not in messages_by_history_index:
-                    messages_by_history_index[message.history_index] = []
-                messages_by_history_index[message.history_index].append(message)
-
-        # Filter and pair messages - taking the LATEST message for each role per history_index
-        for history_index in sorted(messages_by_history_index.keys()):
-            messages = messages_by_history_index[history_index]
-
-            # Find LATEST user message in this turn (last occurrence)
-            user_messages = [m for m in messages if m.role == ChatRole.USER]
-            user_msg = user_messages[-1] if user_messages else None
-
-            # Find LATEST AI message from this specific assistant (last occurrence)
-            ai_messages = [m for m in messages if m.role == ChatRole.ASSISTANT]
-            ai_msg = ai_messages[-1] if ai_messages else None
-
-            # Only include if both user and AI messages exist
-            if user_msg and ai_msg:
+        for history_index in indexes:
+            user_msg, ai_msg = turn_rows_of(history, history_index)
+            if user_msg:
                 message_pairs.append((user_msg, ai_msg))
-
         return message_pairs
 
     def _export_document(self, document: Document) -> Iterator[bytes]:

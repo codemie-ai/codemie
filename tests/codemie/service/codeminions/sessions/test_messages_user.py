@@ -29,6 +29,7 @@ import pytest
 from sqlalchemy import delete
 from sqlmodel import Session, SQLModel, select
 
+from codemie.service.codeminions.channel.delivery import DeliveryResult
 from codemie.service.codeminions.channel.content import MessageContent
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
@@ -49,7 +50,7 @@ from codemie.service.codeminions.channel.errors import MessageTooLarge
 from codemie.service.codeminions.channel.host_channel import OutboxHostChannel
 from codemie.service.codeminions.sessions.events import record_user_input_in
 from codemie.service.codeminions.sessions.messages import MessageTooBig, SessionMessages
-from codemie.service.codeminions.sessions.refusals import Busy, QuestionClosed
+from codemie.service.codeminions.sessions.refusals import Busy, QuestionClosed, StaleAfterReset
 from tests.codemie.service.codeminions.channel.fake_host import FakeRouter
 from tests.codemie.service.codeminions.sessions import test_service_restore as restore
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
@@ -128,6 +129,7 @@ class IngestingChannel(OutboxHostChannel):
         seq = position.stored_seq + 1
         event = {"seq": seq, "time": TIME, "kind": "agent.update", "source": "agent", "payload": {}}
         await asyncio.to_thread(self._events.store_events, sid, position.generation, [event])
+        return DeliveryResult()
 
 
 def _messages(sessions, events, host) -> SessionMessages:
@@ -318,3 +320,230 @@ async def test_continue_text_too_large_changes_nothing(service, repo, snapshots,
 
     assert repo.get(session_id).state == SessionState.STOPPED
     assert fake_port.count("create") == 0
+
+
+def _set_epoch(engine, sid: str, epoch: int) -> None:
+    with Session(engine) as db:
+        session = db.get(CodeMinionsSession, sid)
+        session.reset_epoch = epoch
+        db.add(session)
+        db.commit()
+
+
+async def test_an_input_admitted_before_a_clear_and_written_after_it_is_stale(engine, events, sessions, sid):
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+    _set_epoch(engine, sid, 1)  # a Clear finished between the capture (epoch 0) and the write
+
+    with pytest.raises(StaleAfterReset):
+        await messages.send_message(sid, MessageContent.of_text("hi"), record=True, epoch=0)
+    assert _events(engine, sid) == []
+    assert _outbox(engine, sid) == []
+
+
+async def test_an_input_carries_the_epoch_the_session_is_at(engine, sid, monkeypatch):
+    from codemie.service.codeminions.channel.reset_marks import ResetStore  # noqa: PLC0415
+    from codemie.service.codeminions.sessions.events import input_epoch_of  # noqa: PLC0415
+
+    locked_calls: list[str] = []
+    real_locked = ResetStore.epoch_locked
+
+    def spy_locked(db, session_id: str) -> int:
+        locked_calls.append(session_id)
+        return real_locked(db, session_id)
+
+    monkeypatch.setattr(ResetStore, "epoch_locked", staticmethod(spy_locked))
+    store = ResetStore(engine)
+    assert input_epoch_of(store, sid) == 0
+    _set_epoch(engine, sid, 2)
+    assert input_epoch_of(store, sid) == 2
+    assert locked_calls == [sid, sid]
+
+
+def _store_events(events, sid: str, count: int) -> None:
+    events.open_generation(sid, 0, "st-1", 0)
+    batch = [
+        {"seq": n, "time": TIME, "kind": "agent.note", "source": "agent", "payload": {}} for n in range(1, count + 1)
+    ]
+    events.store_events(sid, 1, batch)
+
+
+def _newest_ordinal(events, sid: str) -> int:
+    return events.last_ordinals([sid])[sid]
+
+
+def _ask_then_clear(engine, events, sid):
+    events.open_generation(sid, 0, "st-1", 0)
+    event = {
+        "seq": 1,
+        "time": TIME,
+        "kind": "agent.question",
+        "source": "agent",
+        "payload": {"question_id": "q-old"},
+    }
+    events.store_events(sid, 1, [event])
+    cleared = events.last_ordinals([sid])[sid]
+    with Session(engine) as db:
+        session = db.get(CodeMinionsSession, sid)
+        session.reset_epoch, session.reset_seq = 1, cleared
+        db.add(session)
+        db.commit()
+
+
+async def test_an_answer_to_a_question_asked_before_a_clear_is_stale_before_any_wake(engine, events, sessions, sid):
+    _ask_then_clear(engine, events, sid)
+    with Session(engine) as db:
+        session = db.get(CodeMinionsSession, sid)
+        session.state = SessionState.SUSPENDED
+        db.add(session)
+        db.commit()
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+
+    with pytest.raises(StaleAfterReset):
+        await messages.send_answer(sid, "q-old", "yes", record=True)
+
+    messages._sessions.resume.assert_not_called()
+    assert _outbox(engine, sid) == []
+
+
+async def test_a_stale_answer_is_refused_at_the_locked_write_too(engine, events, sessions, sid):
+    _ask_then_clear(engine, events, sid)
+    host = IngestingChannel(engine, events)
+
+    with events.unit_of_work() as db, pytest.raises(StaleAfterReset):
+        record_user_input_in(
+            db,
+            host,
+            sid,
+            ("user.answer", {"question_id": "q-old", "answer": "yes"}),
+            ("session.answer", {"question_id": "q-old", "answer": "yes"}),
+            question_id="q-old",
+        )
+
+    assert _outbox(engine, sid) == []
+
+
+async def _send_with_model(messages, sid: str, text: str, model: str | None) -> None:
+    content = MessageContent.of_text(text)
+    await messages.send_message(sid, content.with_options({"model": model}) if model else content, record=True)
+
+
+def _set_columns(engine, sid: str, **columns) -> None:
+    with Session(engine) as db:
+        session = db.get(CodeMinionsSession, sid)
+        for key, value in columns.items():
+            setattr(session, key, value)
+        db.add(session)
+        db.commit()
+
+
+async def test_a_user_message_records_the_model_it_carried(engine, events, sessions, sid):
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+
+    await _send_with_model(messages, sid, "switch", "m-2")
+    await _send_with_model(messages, sid, "plain", None)
+
+    users = [r.payload for r in _events(engine, sid) if r.kind == "user.message"]
+    assert [u.get("options") for u in users] == [{"model": "m-2"}, None]
+
+
+async def test_session_model_is_the_latest_input_that_carried_one_else_none(engine, events, sessions, sid):
+    from codemie.service.codeminions.sessions.session_model import session_model  # noqa: PLC0415
+
+    _set_columns(engine, sid, model="m-start")
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+
+    def read(upto=None):
+        with events.unit_of_work() as db:
+            return session_model(db, sessions.get(sid), upto)
+
+    assert read() is None  # no fallback to the start column
+    await _send_with_model(messages, sid, "a", "m-2")
+    await _send_with_model(messages, sid, "b", None)
+    assert read() == "m-2"
+    await _send_with_model(messages, sid, "c", "m-3")
+    assert read() == "m-3"
+    first = [r.ordinal for r in _events(engine, sid) if r.kind == "user.message"][0]
+    assert read(first) == "m-2"  # the model at the input an earlier turn was sent with
+    assert read(first - 1) is None
+
+
+async def test_session_model_starts_over_after_a_clear(engine, events, sessions, sid):
+    from codemie.service.codeminions.sessions.session_model import session_model  # noqa: PLC0415
+
+    _set_columns(engine, sid, model="m-start")
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+    await _send_with_model(messages, sid, "a", "m-2")
+    cleared = events.last_ordinals([sid])[sid]
+    _set_columns(engine, sid, reset_epoch=1, reset_seq=cleared)
+
+    with events.unit_of_work() as db:
+        assert session_model(db, sessions.get(sid)) is None
+    await _send_with_model(_messages(sessions, events, IngestingChannel(engine, events)), sid, "b", "m-3")
+    with events.unit_of_work() as db:
+        assert session_model(db, sessions.get(sid)) == "m-3"
+
+
+@pytest.mark.parametrize("state", ["refused", "lost"])
+async def test_session_model_skips_an_input_the_host_never_got(engine, events, sessions, sid, state):
+    from codemie.service.codeminions.sessions.session_model import session_model  # noqa: PLC0415
+
+    _set_columns(engine, sid, model="m-start")
+    messages = _messages(sessions, events, IngestingChannel(engine, events))
+    await _send_with_model(messages, sid, "a", "m-2")
+    await _send_with_model(messages, sid, "b", "m-3")
+    with Session(engine) as db:
+        newest = db.exec(
+            select(CodeMinionsOutboxMessage)
+            .where(CodeMinionsOutboxMessage.session_id == sid)
+            .order_by(CodeMinionsOutboxMessage.ordinal.desc())
+        ).first()
+        newest.state = state
+        db.add(newest)
+        db.commit()
+
+    with events.unit_of_work() as db:
+        assert session_model(db, sessions.get(sid)) == "m-2"
+
+
+@pytest.mark.parametrize("state", ["pending", "accepted", "covered"])
+async def test_losing_the_inputs_loses_every_open_message_answer_and_approval_row_and_no_other(engine, sid, state):
+    from codemie.repository import codeminions_outbox_repository as outbox  # noqa: PLC0415
+    from codemie.rest_api.models.codeminions import OutboxState  # noqa: PLC0415
+
+    with Session(engine) as db:
+        outbox.insert_message(db, sid, "m-answer", "session.answer", {"question_id": "q-old", "answer": "x"})
+        outbox.insert_message(db, sid, "m-message", "session.message", {"content": [], "options": {}})
+        outbox.insert_message(
+            db, sid, "m-approval", "session.approval", {"approval_id": "a-old", "decision": "approved"}
+        )
+        outbox.insert_message(db, sid, "m-reset", "session.reset", {})
+        for row in db.exec(select(CodeMinionsOutboxMessage).where(CodeMinionsOutboxMessage.session_id == sid)).all():
+            row.state = state
+            db.add(row)
+        db.commit()
+        assert outbox.lose_inputs(db, sid) == 3
+        db.commit()
+
+    states = {r.kind: r.state for r in _outbox(engine, sid)}
+    assert states == {
+        "session.answer": "lost",
+        "session.approval": "lost",
+        "session.message": "lost",
+        "session.reset": state,
+    }
+    assert OutboxState.LOST == "lost"
+
+
+def test_the_users_lose_inputs_loses_the_stored_inputs_in_a_committed_write(engine, events, sid):
+    from codemie.repository import codeminions_outbox_repository as outbox  # noqa: PLC0415
+    from codemie.service.codeminions_chat.user_sessions import CodeMinionUserSessions  # noqa: PLC0415
+
+    with Session(engine) as db:
+        outbox.insert_message(db, sid, "m-answer", "session.answer", {"question_id": "q-old", "answer": "x"})
+        db.commit()
+    users = CodeMinionUserSessions.__new__(CodeMinionUserSessions)
+    users._events = events
+
+    users.lose_inputs(sid)
+
+    assert {r.kind: r.state for r in _outbox(engine, sid)} == {"session.answer": "lost"}

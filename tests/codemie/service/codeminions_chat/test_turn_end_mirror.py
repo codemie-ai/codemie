@@ -20,7 +20,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from codemie.service.codeminions_chat.turn_end import TurnEndOutcome, TurnEndStep
+from codemie.service.codeminions_chat.turn_end import TurnEndOutcome, TurnEndStep, _Recorded
 
 
 def _step(events) -> TurnEndStep:
@@ -36,7 +36,7 @@ def test_the_files_are_mirrored_before_the_turn_is_recorded():
     events = MagicMock()
     events.finished_turns.return_value = [SimpleNamespace(ordinal=5), SimpleNamespace(ordinal=12)]
     step = _step(events)
-    step._record_turn = lambda session, user, boundary: order.append("record")
+    step._record_turn = lambda session, user, boundary, *_: order.append("record") or _Recorded(None, None)
     session = SimpleNamespace(id="s-1", conversation_id="c-1")
     boundary = SimpleNamespace(ordinal=12, turn_id="t-2")
 
@@ -57,7 +57,7 @@ def test_the_files_are_mirrored_before_the_turn_is_recorded():
 
 def test_a_failing_mirror_never_stops_the_turn_end():
     step = _step(MagicMock())
-    step._record_turn = lambda session, user, boundary: None
+    step._record_turn = lambda session, user, boundary, *_: _Recorded(None, None)
     session = SimpleNamespace(id="s-1", conversation_id="c-1")
 
     with (

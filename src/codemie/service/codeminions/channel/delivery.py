@@ -28,6 +28,13 @@ Pure: every function reads only its arguments. ``OutboxHostChannel`` loads the r
   foreign key is ON DELETE SET NULL): only ``begin_snapshot`` writes these kinds, always with the snapshot, so such a
   row must never go as a snapshot-less row.
 - A ``session.agent`` row whose id is not the one derived from the open binding belongs to another binding.
+- A session that **owes a reset** (``reset_owed``, ``pending_reset``) holds its turn inputs back: while ``reset`` only
+  the obligation rows go; while ``start`` only the message that starts the agent (``start_id``). The rule reads the rows
+  as of the session row lock, so a late input is just another row behind the obligation.
+  The obligation is settled by ids, not by times: ``session.reset.done`` by its ``reset_id`` and ``reset_epoch``,
+  ``agent.start`` and ``agent.turn_end`` by the ``input_message_id`` of the start row, a refusal by the id of the row it
+  names, a ``hello`` by its ``reset_epoch`` (the transition table, ``pending_reset.TRANSITIONS``). A deadline only ends
+  a wait that nothing answered.
 - The row sent is the **oldest** pending row for which ``deliverable`` holds, so an older row that may not go yet never
   holds back a newer one that may (a marker's own control row).
 - A host **refusal** (a ``4xx`` other than ``409 fenced``/``stream_mismatch`` and ``401``) is terminal; any other
@@ -50,12 +57,15 @@ from codemie.service.codeminions.channel.errors import (
     SeqAhead,
     SeqGap,
 )
+from codemie.service.codeminions.channel.reset_marks import OWED_START
 from codemie.service.codeminions.channel.outbox import (
     AGENT_KIND,
     CONTROL_KINDS,
     INTERRUPT_KIND,
+    TURN_INPUT_KINDS,
     agent_message_id,
     deliverable,
+    is_owed_interrupt,
 )
 
 
@@ -68,13 +78,15 @@ _REFUSALS = (InvalidRequest, ContractUnsupported, MessageTooLarge, SeqGap, SeqAh
 @dataclass(frozen=True)
 class DeliveryResult:
     """What one ``deliver`` call did, by message id. ``error`` is the answer that stopped it (the row ``held`` stays
-    ``pending``); None when no deliverable row is left."""
+    ``pending``); None when no deliverable row is left. ``message_id`` is set by ``send`` only: the id of the row it
+    wrote, which this pass may not have sent (the host was not up; another pass delivers it)."""
 
     accepted: tuple[str, ...] = ()
     refused: tuple[str, ...] = ()
     lost: tuple[str, ...] = ()
     held: str | None = None
     error: ChannelError | None = None
+    message_id: str | None = None  # the row ``send`` wrote (its answers name this id), whenever a pass delivers it
 
 
 def is_refusal(error: ChannelError) -> bool:
@@ -99,12 +111,14 @@ def orphan_control_row(session: Any, row: Any) -> bool:
     """True for a control row or a ``session.interrupt`` row with no snapshot (its snapshot row is gone:
     ``snapshot_id`` was set to NULL) that is not the live step's message."""
     snapshot_bound = row.kind in CONTROL_KINDS or row.kind == INTERRUPT_KIND
-    return snapshot_bound and row.snapshot_id is None and not is_step_message(session, row)
+    return (
+        snapshot_bound and row.snapshot_id is None and not is_step_message(session, row) and not is_owed_interrupt(row)
+    )
 
 
-def foreign_agent_row(binding: Any, row: Any) -> bool:
-    """True for a ``session.agent`` row that is not the open binding's own."""
-    return row.kind == AGENT_KIND and row.message_id != agent_message_id(binding.id)
+def foreign_agent_row(binding: Any, row: Any, epoch: int = 0) -> bool:
+    """True for a ``session.agent`` row that is not the open binding's own in the session's reset ``epoch``."""
+    return row.kind == AGENT_KIND and row.message_id != agent_message_id(binding.id, epoch)
 
 
 def rows_to_lose(
@@ -115,12 +129,24 @@ def rows_to_lose(
     return [
         row
         for row in rows
-        if foreign_agent_row(binding, row)
+        if foreign_agent_row(binding, row, getattr(session, "reset_epoch", 0) or 0)
         or orphan_control_row(session, row)
         or snapshot_ended(session, row, snapshot_states.get(row.snapshot_id) if row.snapshot_id else None)
     ]
 
 
-def next_deliverable(session: Any, binding: Any, rows: Sequence[Any]) -> Any | None:
-    """The oldest of ``rows`` (in ``ordinal`` order) that may be sent now, or None."""
-    return next((row for row in rows if deliverable(session, binding, row)), None)
+def next_deliverable(session: Any, binding: Any, rows: Sequence[Any], start_id: str | None = None) -> Any | None:
+    """The oldest of ``rows`` (in ``ordinal`` order) that may be sent now, or None. While the session owes a reset
+    (``reset_owed``) a turn input does not go, except the message ``start_id`` that starts the agent once the reset is
+    confirmed; an older row that may not go never blocks a newer one."""
+    owed = getattr(session, "reset_owed", None)
+    for row in rows:
+        if (
+            owed is not None
+            and row.kind in TURN_INPUT_KINDS
+            and not (owed == OWED_START and row.message_id == start_id)
+        ):
+            continue
+        if deliverable(session, binding, row):
+            return row
+    return None

@@ -85,6 +85,15 @@
           "minimum": 0,
           "description": "Generation of the claim and the fence; raised by every 200 hello"
         },
+        "reset_epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The highest reset_epoch the host has settled; absent from a host that predates it. Separate from epoch, which is the claim generation"
+        },
+        "agent_session": {
+          "type": "string",
+          "description": "Documented values: none (no agent session), recorded (one recorded, not yet loaded), live (one running). Readers ignore other values; absent from a host that predates it"
+        },
         "latest_seq": {
           "$ref": "common.schema.json#/$defs/seq"
         },

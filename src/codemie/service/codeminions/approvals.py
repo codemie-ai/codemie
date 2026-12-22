@@ -49,6 +49,7 @@ from codemie.configs.logger import logger
 from sqlalchemy import func
 from sqlmodel import select
 
+from codemie.repository.conversation_decision_repository import CLOSED_BY_RESET
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository, shown_state
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.repository.codeminions_turn_boundaries import boundary_condition
@@ -70,9 +71,13 @@ from codemie.service.codeminions.event_kinds import APPROVAL_DECIDED, APPROVAL_R
 MAX_SCOPE_BYTES = 16 * 1024
 
 ApprovalAction = Literal["allow", "deny"]
-CloseReason = Literal["stopped", "revoked"]
+CloseReason = Literal["stopped", "revoked", "reset"]
 _SESSION_NOT_FOUND = "Session not found"
-_CLOSED_BY: dict[str, str] = {"stopped": "session-stopped", "revoked": "session-revoked"}
+_CLOSED_BY: dict[str, str] = {
+    "stopped": "session-stopped",
+    "revoked": "session-revoked",
+    "reset": CLOSED_BY_RESET,
+}
 _ENDED_STATES = frozenset({SessionState.STOPPED, SessionState.FAILED})
 _DECIDED_STATES = frozenset({ApprovalState.APPROVED, ApprovalState.DENIED, ApprovalState.CONSUMED})
 _ACCESS: dict[str, str] = {

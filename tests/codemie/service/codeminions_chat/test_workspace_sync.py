@@ -27,6 +27,7 @@ import io
 from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine, update
@@ -43,6 +44,7 @@ from codemie.service.codeminions_chat.workspace_delivery import SandboxEvent, Se
 from codemie.service.codeminions_chat.workspace_sync import (
     ReconcileReport,
     SyncIngest,
+    TurnSync,
     WorkspaceReconciler,
     create_turn_references,
 )
@@ -741,10 +743,12 @@ def test_a_minion_edit_of_a_renamed_upload_updates_that_row_and_drops_the_supers
     assert notes == ["report (2).md was deleted in the sandbox"]
 
 
-def _stale_case(update_date, requested_at):
+def _stale_case(captured_for):
+    """``captured_for(row)`` is the request-time capture of the row, or None for a row absent from it."""
     from codemie.service.codeminions_chat.workspace_sync import plan_reconcile  # noqa: PLC0415
 
     row = AgentWorkspaceFile(
+        id="r1",
         workspace_id="w",
         path="report.md",
         blob_owner="o",
@@ -755,32 +759,26 @@ def _stale_case(update_date, requested_at):
         version=2,
         sync_state="synced",
         confirmed_sha256="new",
-        update_date=update_date,
     )
     entry = fc.SnapshotEntry(path=f"{fc.WORKSPACE_ROOT}/report.md", size=3, sha256="old")
-    return [a.kind for a in plan_reconcile([row], {entry.path: entry}, requested_at)]
+    captured = {} if captured_for(row) is None else {row.id: captured_for(row)}
+    return [a.kind for a in plan_reconcile([row], {entry.path: entry}, captured)]
 
 
-def test_a_restored_older_copy_of_a_file_is_put_again_when_the_row_is_not_newer_than_the_snapshot():
-    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
-
-    asked = datetime.now(UTC)
-
-    assert _stale_case(asked - timedelta(minutes=5), asked) == ["reput"]
+def test_a_restored_older_copy_of_a_file_is_put_again_when_the_row_is_unchanged_since_the_request():
+    assert _stale_case(lambda r: (r.version, r.checksum, r.confirmed_sha256)) == ["reput"]
 
 
-def test_a_row_changed_after_the_snapshot_was_asked_is_not_put_over_the_sandbox_copy():
-    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
-
-    asked = datetime.now(UTC)
-
-    assert _stale_case(asked + timedelta(seconds=2), asked) == []  # the race: the row is newer than the snapshot
+def test_a_row_overwritten_by_the_chat_after_the_request_is_not_put_over_the_sandbox_copy():
+    assert _stale_case(lambda r: (r.version - 1, "older", r.confirmed_sha256)) == []
 
 
-def test_without_a_snapshot_time_a_differing_copy_is_left_alone():
-    from datetime import UTC, datetime  # noqa: PLC0415
+def test_a_row_confirmed_by_the_sandbox_after_the_request_is_not_put_over_the_sandbox_copy():
+    assert _stale_case(lambda r: (r.version, r.checksum, "older-confirmed")) == []
 
-    assert _stale_case(datetime.now(UTC), None) == []
+
+def test_a_row_absent_from_the_request_time_capture_is_left_alone():
+    assert _stale_case(lambda r: None) == []
 
 
 # --- mirror at the turn end (AC2, AC3d) --------------------------------------------------------------------------------
@@ -883,3 +881,215 @@ def test_changed_at_a_path_a_staged_upload_shares_with_a_live_row_updates_the_li
 
     states = {row.id: row.sync_state for row in repository.list_files(workspace_id)}
     assert states == {live.id: "synced", staged.id: "pending_put"}
+
+
+# --- the turn's snapshot is fed only the parts of its own request (EPMCDME-19144, AC10, D7, T13) ----------------------
+
+
+class _TurnOps:
+    """The sandbox side of a TurnSync: each snapshot request gets the next message id; the test emits the parts."""
+
+    def __init__(self) -> None:
+        self.events: list[SandboxEvent] = []
+        self.requests = 0
+        self.snapshot_request_id: str | None = None
+
+    def emit(self, payload: dict) -> None:
+        self.events.append(SandboxEvent(len(self.events) + 1, fc.EVENT_SNAPSHOT, payload))
+
+    def cursor(self) -> int:
+        return len(self.events)
+
+    def events_after(self, after: int) -> list[SandboxEvent]:
+        return [event for event in self.events if event.ordinal > after]
+
+    async def send(self, kind: str, payload: dict) -> SendOutcome:
+        self.requests += 1
+        self.snapshot_request_id = f"req-{self.requests}"
+        return SendOutcome.SENT
+
+
+def _requested(entries: list[dict], request_id: str | None) -> dict:
+    part = _snapshot_part(entries, 0, 1)
+    if request_id is not None:
+        part["request_id"] = request_id
+    return part
+
+
+async def _asked_turn(repository, workspace_id) -> tuple[TurnSync, _TurnOps]:
+    _row(repository, workspace_id, "gone.txt", b"g", confirmed=_sha(b"g"))
+    ops = _TurnOps()
+    turn = TurnSync(CONVERSATION, USER, repository=repository, blobs=FakeBlobs())
+    await turn.bind(ops, resumed=True)
+    await turn.drain()  # asks req-1
+    return turn, ops
+
+
+def _gone_state(repository, workspace_id) -> str:
+    return repository.get_file(workspace_id, "gone.txt").sync_state
+
+
+@pytest.mark.asyncio
+async def test_a_failed_capture_does_not_break_the_drain_and_the_next_drain_asks_again(repository, workspace_id):
+    ops = _TurnOps()
+    turn = TurnSync(CONVERSATION, USER, repository=repository, blobs=FakeBlobs())
+    await turn.bind(ops, resumed=True)
+    calls = {"n": 0}
+    real = turn._reconciler.capture
+
+    def flaky(workspace):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db down")
+        return real(workspace)
+
+    turn._reconciler.capture = flaky
+
+    await turn.drain()  # the capture raises: no request is sent, no error escapes
+    assert calls["n"] == 1 and turn._snapshot_awaited is False
+    await turn.drain()  # asked again
+
+    assert calls["n"] == 2 and turn._snapshot_awaited is True
+
+
+def test_parse_snapshot_exposes_the_request_id_and_none_when_absent():
+    named = fc.parse_event(fc.EVENT_SNAPSHOT, _requested([], "req-1"))
+    unnamed = fc.parse_event(fc.EVENT_SNAPSHOT, _requested([], None))
+
+    assert (named.request_id, unnamed.request_id) == ("req-1", None)
+
+
+@pytest.mark.asyncio
+async def test_a_part_of_the_outstanding_request_settles_the_snapshot(repository, workspace_id):
+    turn, ops = await _asked_turn(repository, workspace_id)
+    ops.emit(_requested([], "req-1"))
+
+    await turn.drain()
+
+    assert _gone_state(repository, workspace_id) == "pending_put"
+
+
+@pytest.mark.asyncio
+async def test_parts_of_another_request_or_without_a_request_id_are_ignored_with_a_debug_log(
+    repository, workspace_id, monkeypatch
+):
+    log = MagicMock()
+    monkeypatch.setattr("codemie.service.codeminions_chat.workspace_sync.logger", log)
+    turn, ops = await _asked_turn(repository, workspace_id)
+    ops.emit(_requested([], "req-0"))  # a late part of an earlier request
+    ops.emit(_requested([], None))  # an unrequested listing (the resume one)
+
+    await turn.drain()
+
+    assert _gone_state(repository, workspace_id) == "synced"
+    assert log.debug.call_count == 2
+    ops.emit(_requested([], "req-1"))  # the awaited answer still settles it
+    await turn.drain()
+    assert _gone_state(repository, workspace_id) == "pending_put"
+
+
+@pytest.mark.asyncio
+async def test_a_re_ask_replaces_the_outstanding_request_id(repository, workspace_id, monkeypatch):
+    turn, ops = await _asked_turn(repository, workspace_id)
+    with monkeypatch.context() as late:
+        late.setattr("codemie.service.codeminions_chat.workspace_sync.RECONCILE_DEADLINE_S", 0.0)
+        await turn.drain()  # no answer in time: asks req-2
+    assert ops.requests == 2
+    ops.emit(_requested([], "req-1"))  # the first request's late answer
+
+    await turn.drain()
+    assert _gone_state(repository, workspace_id) == "synced"
+    ops.emit(_requested([], "req-2"))
+    await turn.drain()
+
+    assert _gone_state(repository, workspace_id) == "pending_put"
+
+
+# --- the request-time capture is wired into the reconcile and the turn's snapshot request (CR-001) --------------------
+
+
+def _stale_row(repository, workspace_id) -> None:
+    _row(repository, workspace_id, "stale.txt", b"chat copy", confirmed=_sha(b"chat copy"))
+
+
+def _stale_entries() -> list[dict]:
+    return [_entry("stale.txt", b"older restored copy")]
+
+
+def _confirm_elsewhere(repository, workspace_id) -> None:
+    """The sandbox confirms another sha256 on the row: it changes between the request and the settle."""
+    row = repository.get_file(workspace_id, "stale.txt")
+    with Session(AgentWorkspaceFile.get_engine()) as session:
+        session.exec(
+            update(AgentWorkspaceFile).where(AgentWorkspaceFile.id == row.id).values(confirmed_sha256="confirmed-later")
+        )
+        session.commit()
+
+
+class _MutatingOps(FakeSandboxOps):
+    def __init__(self, clock: FakeClock, on_send) -> None:
+        super().__init__(clock)
+        self._on_send = on_send
+
+    async def send(self, kind: str, payload: dict) -> SendOutcome:
+        self._on_send()
+        return await super().send(kind, payload)
+
+
+def test_run_puts_again_a_restored_older_copy_of_a_row_unchanged_since_the_request(repository, workspace_id, blobs):
+    clock = FakeClock()
+    _stale_row(repository, workspace_id)
+    ops = FakeSandboxOps(clock)
+    ops.parts_on_send = [_snapshot_part(_stale_entries(), 0, 1)]
+
+    report = asyncio.run(_reconciler(repository, blobs, clock).run(ops, workspace_id))
+
+    assert report.complete is True
+    assert repository.get_file(workspace_id, "stale.txt").sync_state == "pending_put"
+
+
+def test_run_leaves_a_row_that_changed_between_the_request_and_the_settle(repository, workspace_id, blobs):
+    clock = FakeClock()
+    _stale_row(repository, workspace_id)
+    ops = _MutatingOps(clock, lambda: _confirm_elsewhere(repository, workspace_id))
+    ops.parts_on_send = [_snapshot_part(_stale_entries(), 0, 1)]
+
+    report = asyncio.run(_reconciler(repository, blobs, clock).run(ops, workspace_id))
+
+    assert report.complete is True
+    assert repository.get_file(workspace_id, "stale.txt").sync_state == "synced"
+
+
+class _StaleTurnOps(_TurnOps):
+    def __init__(self, on_send=None) -> None:
+        super().__init__()
+        self._on_send = on_send
+
+    async def send(self, kind: str, payload: dict) -> SendOutcome:
+        if self._on_send is not None:
+            self._on_send()
+        return await super().send(kind, payload)
+
+
+async def _stale_turn_answered(repository, workspace_id, on_send=None) -> None:
+    _stale_row(repository, workspace_id)
+    ops = _StaleTurnOps(on_send)
+    turn = TurnSync(CONVERSATION, USER, repository=repository, blobs=FakeBlobs())
+    await turn.bind(ops, resumed=True)
+    await turn.drain()  # asks req-1, capturing the rows first
+    ops.emit(_requested(_stale_entries(), "req-1"))
+    await turn.drain()
+
+
+@pytest.mark.asyncio
+async def test_the_turn_puts_again_a_restored_older_copy_of_a_row_unchanged_since_its_request(repository, workspace_id):
+    await _stale_turn_answered(repository, workspace_id)
+
+    assert repository.get_file(workspace_id, "stale.txt").sync_state == "pending_put"
+
+
+@pytest.mark.asyncio
+async def test_the_turn_leaves_a_row_that_changed_between_its_request_and_the_settle(repository, workspace_id):
+    await _stale_turn_answered(repository, workspace_id, lambda: _confirm_elsewhere(repository, workspace_id))
+
+    assert repository.get_file(workspace_id, "stale.txt").sync_state == "synced"

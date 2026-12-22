@@ -43,6 +43,7 @@ that is not the session owner's chat of its assistant, reports nothing (``histor
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -54,6 +55,7 @@ from codemie.configs.logger import logger
 from codemie.core.constants import ChatRole
 from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_BOUNDARY_KINDS
 from codemie.repository.codeminions_turn_end_repository import CodeMinionsTurnEndRepository
+from codemie.service.codeminions.sessions.session_model import session_model
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
     entry_extents,
@@ -68,6 +70,14 @@ if TYPE_CHECKING:
     from codemie.rest_api.models.codeminions import CodeMinionsSession
     from codemie.rest_api.models.conversation import Conversation
     from codemie.rest_api.security.user import User
+
+
+@dataclass(frozen=True)
+class _Recorded:
+    """What recording a turn gave: why the chat takes nothing (None: it was recorded) and the turn's model."""
+
+    refused: TurnEndOutcome | None
+    model: str | None
 
 
 class TurnEndOutcome(StrEnum):
@@ -230,16 +240,27 @@ class TurnEndStep:
     def _report(self, session: CodeMinionsSession, user: User, assistant: Any, boundary: Boundary) -> TurnEndOutcome:
         """Every part of the turn end, under the conversation lock; raises when one fails."""
         turn_id = boundary.turn_id
+        default_model = getattr(assistant, "llm_model_type", None)
         self._mirror_files(session, user, boundary)
-        refused = self._record_turn(session, user, boundary)
-        if refused is not None:
-            return refused
+        recorded = self._record_turn(session, user, boundary, self._reported_model(session, boundary), default_model)
+        if recorded.refused is not None:
+            return recorded.refused
         conversation = self._chats(session.conversation_id)
         if conversation is None:
             return TurnEndOutcome.NO_CHAT
         self._settle(conversation)
-        _send_metrics(user, assistant, conversation, turn_id)
+        _send_metrics(user, assistant, conversation, turn_id, recorded.model or default_model)
         return TurnEndOutcome.SENT
+
+    def _reported_model(self, session: CodeMinionsSession, boundary: Boundary) -> str | None:
+        """The model the host reported on this turn's ``agent.turn_end`` (None: it reported none, or the boundary is
+        not a turn end, or an older host did not send it)."""
+        try:
+            model = self._events.payload_text(session.id, boundary.ordinal, "model")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Model of the turn not read: {type(exc).__name__}")
+            return None
+        return model if isinstance(model, str) else None
 
     def _mirror_files(self, session: CodeMinionsSession, user: User, boundary: Boundary) -> None:
         """AC2, AC3d: the sandbox's file events of the turn are applied to the workspace before the turn's file cards
@@ -258,10 +279,20 @@ class TurnEndStep:
         except Exception as exc:  # noqa: BLE001 - the turn end is reported whatever the mirror does
             logger.warning(f"Workspace files of the turn not mirrored: {type(exc).__name__}")
 
-    def _record_turn(self, session: CodeMinionsSession, user: User, boundary: Boundary) -> TurnEndOutcome | None:
-        """Append the turn's id to, and put the published file names on, the Assistant reference entry of the history
-        entry that holds the boundary (a raw re-read under ``FOR UPDATE``); returns why the chat takes nothing, or
-        None."""
+    def _record_turn(  # noqa: PLR0913
+        self,
+        session: CodeMinionsSession,
+        user: User,
+        boundary: Boundary,
+        reported_model: str | None = None,
+        default_model: str | None = None,
+    ) -> _Recorded:
+        """Append the turn's id to, and put the published file names on, the Assistant
+        reference entry of the history entry that holds the boundary (a raw re-read under ``FOR UPDATE``). The model
+        is the one the host reported (``reported_model``), else the model of the input the turn was sent with
+        (``session_model``: it stays even when the chat's pick changed while the turn ran), else ``default_model``; it
+        is returned for the turn's metrics and not stored on the entry. Returns why the chat takes nothing, or None,
+        and the turn's model."""
         from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
 
         # heavy, lazy
@@ -271,37 +302,31 @@ class TurnEndStep:
         pairing = self._events.pairings([session.id])[session.id]
         span = span_of(entry_extents(markers, pairing), boundary.ordinal)
         if span is None:
-            return None
+            return _Recorded(None, reported_model or session.model or default_model)
         ref = input_ref(session.id, span.key)
+        with self._events.unit_of_work() as db:
+            sent_model = session_model(db, session, span.key)
         with Session(Conversation.get_engine()) as db:
             statement = select(Conversation).where(Conversation.id == session.conversation_id).with_for_update()
             conversation = db.exec(statement).scalars().first()
             refused = chat_refusal(conversation, session)
             if refused is not None:
-                return TurnEndOutcome(refused.value)
+                return _Recorded(TurnEndOutcome(refused.value), None)
+            model = reported_model or sent_model or default_model
             history = list(conversation.history or [])
             self._reference_turn_files(conversation, user.id, boundary.turn_id, _turn_started_at(history, ref))
             names = ConversationService.turn_generated_file_names(conversation.id, user.id, boundary.turn_id)
-            for position, message in enumerate(history):
-                held = message.history_ref
-                if (
-                    held is not None
-                    and held.kind == CODEMINION_REF_KIND
-                    and held.ref == ref
-                    and message.role == ChatRole.ASSISTANT
-                ):
-                    update = _turn_ids_update(message, boundary.turn_id)
-                    if names:
-                        update["file_names"] = sorted({*(message.file_names or []), *names})
-                    if all(getattr(message, key) == value for key, value in update.items()):
-                        break
+            position = _reference_entry_position(history, ref)
+            if position is not None:
+                message = history[position]
+                update = _entry_update(message, boundary.turn_id, names)
+                if not all(getattr(message, key) == value for key, value in update.items()):
                     # A new entry, not an in-place edit: the row compares the old and new history to see a change.
                     history[position] = message.model_copy(update=update)
                     conversation.history = history
                     db.add(conversation)
                     db.commit()
-                    break
-        return None
+        return _Recorded(None, model)
 
     @staticmethod
     def _reference_turn_files(conversation: Conversation, user_id: str, turn_id: str | None, started_at: Any) -> None:
@@ -338,6 +363,28 @@ def _turn_started_at(history: list[Any], ref: str) -> datetime | None:
     return None
 
 
+def _reference_entry_position(history: list[Any], ref: str) -> int | None:
+    """The position of the Assistant reference entry of the input ``ref`` in the history (None: there is none)."""
+    for position, message in enumerate(history):
+        held = message.history_ref
+        if (
+            held is not None
+            and held.kind == CODEMINION_REF_KIND
+            and held.ref == ref
+            and message.role == ChatRole.ASSISTANT
+        ):
+            return position
+    return None
+
+
+def _entry_update(message: Any, turn_id: str | None, names: list[str]) -> dict[str, Any]:
+    """What the turn changes on its reference entry: its id in ``turn_ids`` and the published file names."""
+    update = _turn_ids_update(message, turn_id)
+    if names:
+        update["file_names"] = sorted({*(message.file_names or []), *names})
+    return update
+
+
 def _turn_ids_update(message: Any, turn_id: str | None) -> dict[str, Any]:
     """The entry's billing fields with ``turn_id`` added once to its ``turn_ids`` (an entry stored before the list
     starts it from its ``request_id``); ``request_id`` keeps the entry's first turn. A boundary stored before turn
@@ -348,9 +395,12 @@ def _turn_ids_update(message: Any, turn_id: str | None) -> dict[str, Any]:
     return {"request_id": turn_ids[0] if turn_ids else None, "turn_ids": turn_ids or None}
 
 
-def _send_metrics(user: User, assistant: Any, conversation: Conversation, turn_id: str | None) -> None:
+def _send_metrics(
+    user: User, assistant: Any, conversation: Conversation, turn_id: str | None, model: str | None = None
+) -> None:
     """The metrics a completed turn sends: pending money under the turn id (the ledger fills it), else the default
-    usage, as the turn copier saved a turn."""
+    usage, as the turn copier saved a turn. ``model`` is the model the turn ran with (the metrics' ``llm_model``),
+    else the assistant's own."""
     from codemie.core.models import TokensUsage  # noqa: PLC0415
     from codemie.rest_api.models.base import ConversationStatus  # noqa: PLC0415
 
@@ -367,7 +417,7 @@ def _send_metrics(user: User, assistant: Any, conversation: Conversation, turn_i
         conversation=conversation,
         tokens_usage=usage,
         time_elapsed=0.0,
-        llm_model=assistant.llm_model_type,
+        llm_model=model or assistant.llm_model_type,
         status=ConversationStatus.SUCCESS,
         request_id=turn_id,
     )
