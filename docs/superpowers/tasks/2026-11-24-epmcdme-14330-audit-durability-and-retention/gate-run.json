@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-14330-Audit-Durability-and-Retention",
+  "head": "1aeeab73a5afa86c50f68053d45c1551f80a847b",
+  "runner": "poetry",
+  "started_at": "2026-11-25T07:52:03Z",
+  "completed_at": "2026-11-25T08:16:33.166Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7071,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 19188,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2559,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 952,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "Not a secret finding: Git Bash rewrote the container config path '/workspace/.gitleaks.toml' to 'C:/Program Files/Git/workspace/.gitleaks.toml' (gitleaks: 'unable to load gitleaks config ... no such file or directory'). Diagnostic only, not the recorded result: MSYS_NO_PATHCONV=1 make gitleaks exited 0 with 'no leaks found' after scanning 82.92 MB in 52.9s."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 986878,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "pytest summary: 247 failed, 34812 passed, 438 skipped, 6 xfailed, 211 errors in 974.94s. Root cause not classified by this runner. Branch-changed file with failures: tests/codemie/rest_api/test_activity_events_retention_scheduler.py (3 FAILED)."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "Skip-if met: no coverage request in the dispatch. Not run."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 285,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' To enable locally, set SONAR_TOKEN (plus the Sonar server settings read by scripts/sonar/run-local-sonar.js) and re-run."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 5111,
+      "command": "make verify",
+      "exit_code": 2,
+      "notes": "Stopped at the gitleaks prerequisite with the same Git Bash path-mangling failure as the gitleaks gate; the test prerequisite did not run. The license prerequisite printed nothing: a LICENSE file exists at the repo root and the Windows filesystem is case-insensitive, so make treated the 'license' target as up to date (silent skip). The separate license gate (make license-check) passed."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 213727,
+      "command": "make test-harness",
+      "exit_code": 0,
+      "notes": "pytest-level result: 187 passed, 3 skipped, 1 rerun. Session cleanup logged a 403 on /v1/admin/cost-centers; exit code unaffected."
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 238,
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[pre-commit] No staged Python files - skipping Ruff format/fix check.' The index is empty, so the staged-only check has nothing to evaluate. The other pre-commit steps (poetry run ruff check, license headers) are covered by the lint and license gates."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 4053,
+      "command": "bash scripts/git-hooks/commit_msg.sh <message-file> (each commit in origin/main..HEAD)",
+      "exit_code": 0,
+      "notes": "Run against all 6 branch commit messages; all accepted."
+    },
+    {
+      "id": "pre-push-alembic",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 871,
+      "command": "python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Always-on step of the pre-push hook, run with the arguments the hook builds. Both alembic trees report OK."
+    },
+    {
+      "id": "pre-push-heavy",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1332,
+      "command": "bash scripts/git-hooks/pre_push.sh",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[pre-push] CODEMIE_PREPUSH_ENABLED=false -> skipping heavy checks.' Opt-in pytest (excluding tests/enterprise, with coverage) and make sonar-local were not run. Enable with CODEMIE_PREPUSH_ENABLED=true. Its alembic step is recorded separately as pre-push-alembic."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "FAIL",
+      "duration_ms": 2857,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 125,
+      "notes": "Scan failed to run, not a secret finding: the same Git Bash path mangling turned the container working directory into 'C:/Program Files/Git/workspace'. Nothing is staged, so even a working run would scan an empty index; the full-tree scan is the gitleaks gate."
+    },
+    {
+      "id": "gitlab-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": ".gitlab-ci.yml include: epm-cdme/codemie-gitlab-templates templates/pre-ci-guard.yml@0.1.2",
+      "exit_code": null,
+      "notes": "Remote template is not reachable from this checkout, so it was not inspected or run. The job only runs on merge_request_event pipelines targeting main. Makefile targets check-deps and ruff-changed are not wired to any local hook or guide gate and were not run. Mismatch: the guide's 'After merge' section says no pipeline runs these gates, but .gitlab-ci.yml exists."
+    }
+  ],
+  "failures": {
+    "gitleaks": "docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 \\\n    dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace\n7:52AM FTL unable to load gitleaks config, err: open C:/Program Files/Git/workspace/.gitleaks.toml: no such file or directory\nmake: *** [Makefile:68: gitleaks] Error 1",
+    "unit": "ERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_verified_calls_service_with_approved\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_pending_calls_service_with_pending_review\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_status_rejected_calls_service_with_rejected\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_response_shape_and_item_fields\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_is_verified_false_for_non_approved\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_page_size_over_100_returns_422\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_pagination_params_forwarded_to_service\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_omitted_page_size_returns_all_rows\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestListMarketplaceAssistants::test_workflow_kind_returns_empty_page\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_blocked_when_critical_finding_present\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_optional_only_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_approve_allowed_with_no_findings\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_reject_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestApproveCriticalGate::test_force_publish_not_blocked_by_critical_finding\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_entity_review_detail_serializes_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestEntityReviewDetailNewFields::test_review_verdict_returns_bucket_reason_and_usage_tier\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_all_four_entries\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestReviewPolishChecks::test_review_polish_checks_returns_none_on_config_failure\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[7-7-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-approve-approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-reject-reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_expected_version_reaches_the_queue_service[None-None-force-publish-force_publish-body2]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[approve-body0]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestDecisionsCarryExpectedVersion::test_negative_expected_version_is_rejected[reject-body1]\nERROR tests/codemie/rest_api/routers/test_marketplace_management_router.py::TestPromptViewedActivityEvent::test_event_carries_the_assistants_project_and_name\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_does_not_leak_prompts_or_credentials\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_masks_sensitive_prompt_variables\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_detail_response_model_declares_the_projection\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_5xx_body_has_no_traceback\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_audit_run_is_rate_limited\nERROR tests/codemie/rest_api/routers/test_marketplace_management_security.py::test_assess_is_rate_limited\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMServiceInitialization::test_litellm_service_initialized_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMServiceInitialization::test_litellm_service_not_initialized_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMModelsInitialization::test_initialize_models_called_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMModelsInitialization::test_initialize_models_not_called_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMBudgetInitialization::test_budget_setup_when_enabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLiteLLMBudgetInitialization::test_budget_setup_skipped_when_disabled\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_litellm_service_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_llm_proxy_client_closed\nERROR tests/codemie/rest_api/test_startup_integration.py::TestLifespanShutdown::test_observability_provider_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestCliAnalyticsRuntimeLifecycle::test_runtime_is_started_on_boot_and_stopped_on_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::TestGlobalServiceRegistry::test_litellm_service_registered_globally\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_initialize_mcp_auth_runs_during_startup\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_initialize_mcp_auth_failure_aborts_startup\nERROR tests/codemie/rest_api/test_startup_integration.py::TestMCPAuthStartupValidation::test_shutdown_mcp_auth_runs_during_shutdown\nERROR tests/codemie/rest_api/test_startup_integration.py::test_lifespan_computes_model_provider_readiness_and_stores_it_on_app_state\n= 247 failed, 34812 passed, 438 skipped, 6 xfailed, 374 warnings, 211 errors in 974.94s (0:16:14) =\nmake: *** [Makefile:31: test] Error 1",
+    "verify": "poetry run ruff format\n3874 files left unchanged\npoetry run ruff check --fix\nAll checks passed!\npoetry run ruff check\nAll checks passed!\ndocker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 \\\n    dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace\n8:11AM FTL unable to load gitleaks config, err: open C:/Program Files/Git/workspace/.gitleaks.toml: no such file or directory\nmake: *** [Makefile:68: gitleaks] Error 1",
+    "codemie-gitleaks": "codemie-gitleaks: scanning staged changes with docker (ghcr.io/gitleaks/gitleaks:v8.30.1)\ndocker: Error response from daemon: the working directory 'C:/Program Files/Git/workspace' is invalid, it needs to be an absolute path\n\nRun 'docker run --help' for more information\n\ncodemie-gitleaks: scan failed to run (exit 125) - this is NOT a secret finding.\nCommon causes: image pull failed (offline), container OOM, or git 'dubious ownership' inside the container.\nFix the environment and retry; do not bypass the secrets gate for scan-run failures."
+  }
+}

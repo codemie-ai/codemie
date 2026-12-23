@@ -37,6 +37,7 @@ for _missing_pkg in (
     "switchyard",
     "switchyard.libsy",
     "clickhouse_connect",
+    "fcntl",
 ):
     try:
         __import__(_missing_pkg)

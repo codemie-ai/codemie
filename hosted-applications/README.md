@@ -559,8 +559,8 @@ identity provider, without a back-channel signal, is bounded by token and sessio
    unavailable` warning, that the validator pod is ready, and that probes and in-cluster callers still
    reach the API.
 4. Decide on audit: grant and share-link changes (share, unshare, link create, revoke and open) are recorded
-   only as platform activity events, which are off by default. Set `ACTIVITY_EVENTS_ENABLED=true` where an
-   operator must be able to tell who was given access by name or by link; renames, publishes and suspensions
+   only as platform activity events, which are on by default. Set `ACTIVITY_EVENTS_ENABLED=false` to disable activity
+   event recording if operators do not need to track who was given access by name or by link; renames, publishes and suspensions
    are in the hosted audit either way.
 5. Pilot private uploads, then selected and everyone-with-access publishing.
 6. Roll out the preview capture with matching images.

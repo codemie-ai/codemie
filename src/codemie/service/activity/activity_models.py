@@ -24,123 +24,38 @@ from sqlalchemy.sql import func
 from sqlmodel import Field, SQLModel
 
 from codemie.configs import logger
-from codemie.service.activity.activity_taxonomy import EVENT_TAXONOMY
+from codemie.service.activity.activity_taxonomy import (
+    EVENT_TAXONOMY,
+    ActivityDomain,
+    ActivityEntityType,
+    AssistantEvent,
+    BudgetManagementEvent,
+    CustomerConfigEvent,
+    HostedApplicationEvent,
+    IntegrationEvent,
+    MarketplaceModerationEvent,
+    ProjectManagementEvent,
+    UserManagementEvent,
+)
 
+__all__ = [
+    "ActivityDomain",
+    "ActivityEntityType",
+    "ActivityEvent",
+    "ActivityEventCreate",
+    "AssistantEvent",
+    "BudgetManagementEvent",
+    "CustomerConfigEvent",
+    "HostedApplicationEvent",
+    "IntegrationEvent",
+    "MarketplaceModerationEvent",
+    "ProjectManagementEvent",
+    "SYSTEM_ACTOR_ID",
+    "UserManagementEvent",
+]
 
 # actor_id of events written by the platform itself; such an actor has no email to snapshot.
 SYSTEM_ACTOR_ID = "system"
-
-
-class ActivityDomain:
-    USER_MANAGEMENT = "user_management"
-    BUDGET_MANAGEMENT = "budget_management"
-    PROJECT_MANAGEMENT = "project_management"
-    CUSTOMER_CONFIG = "customer_config"
-    MARKETPLACE = "marketplace"
-    ASSISTANT = "assistant"
-    HOSTED_APPLICATION = "hosted_application"
-    INTERNAL_INTEGRATIONS = "internal_integrations"
-
-
-class ActivityEntityType:
-    USER = "user"
-    PROJECT = "project"
-    BUDGET = "budget"
-    PROJECT_BUDGET_GROUP = "project_budget_group"
-    USER_BUDGET_ASSIGNMENT = "user_budget_assignment"
-    PROJECT_BUDGET_ASSIGNMENT = "project_budget_assignment"
-    CUSTOMER_CONFIG_SETTING = "customer_config_setting"
-    ASSISTANT = "assistant"
-    HOSTED_APPLICATION = "hosted_application"
-    INTERNAL_INTEGRATIONS = "internal_integrations"
-
-
-class MarketplaceModerationEvent:
-    """Moderation decisions on a marketplace entity (EXECUTION-PLAN 9.3, F-35).
-
-    These replace `mm_marketplace_event`, a table with a free-text actor, a
-    float timestamp and no reader anywhere in the codebase. Each name is the
-    lower-cased legacy `event_type` it supersedes, so the backfill in
-    `a9c1t2i3v4e5` (`'marketplace.assistant.' || lower(e.event_type)`) and the
-    live writer produce the same strings and a reader sees one continuous
-    history across the cut-over.
-    """
-
-    ASSISTANT_SUBMITTED = "marketplace.assistant.submitted"
-    ASSISTANT_RE_SUBMITTED = "marketplace.assistant.re_submitted"
-    ASSISTANT_APPROVED = "marketplace.assistant.approved"
-    ASSISTANT_REJECTED = "marketplace.assistant.rejected"
-    ASSISTANT_FORCE_PUBLISHED = "marketplace.assistant.force_published"
-    ASSISTANT_WITHDRAWN = "marketplace.assistant.withdrawn"
-    ASSISTANT_PROMPT_VIEWED = "marketplace.assistant.prompt_viewed"
-    THRESHOLD_UPDATED = "marketplace.threshold.updated"
-    THRESHOLD_RESET = "marketplace.threshold.reset"
-
-
-class ProjectManagementEvent:
-    PROJECT_CREATED = "project.created"
-    PROJECT_UPDATED = "project.updated"
-    PROJECT_DELETED = "project.deleted"
-    PROJECT_OWNERSHIP_CHANGED = "project.ownership_changed"
-    MEMBER_SPEND_ENFORCEMENT_UPDATED = "project.member_spend_enforcement.updated"
-
-
-class AssistantEvent:
-    GRANT_ADDED = "assistant.grant.added"
-    GRANT_REMOVED = "assistant.grant.removed"
-
-
-class IntegrationEvent:
-    """Audit outcomes for Control Plane project integration requests."""
-
-    RELEASED = "internal_integrations.released"
-    DENIED = "internal_integrations.denied"
-    NOT_FOUND = "internal_integrations.not_found"
-    FAILED = "internal_integrations.failed"
-
-
-class CustomerConfigEvent:
-    SETTING_UPDATED = "customer_config.setting.updated"
-    SETTING_RESET = "customer_config.setting.reset"
-
-
-class UserManagementEvent:
-    USER_CREATED = "user.created"
-    USER_UPDATED = "user.updated"
-    USER_DEACTIVATED = "user.deactivated"
-    USER_REACTIVATED = "user.reactivated"
-    USER_LOGIN = "user.login"
-    USER_LOGOUT = "user.logout"
-    USER_PROJECT_ASSIGNED = "user.project.assigned"
-    USER_PROJECT_REMOVED = "user.project.removed"
-    USER_PROJECT_ROLE_UPDATED = "user.project.role_updated"
-    USER_REMAPPED = "user.remapped"
-    USER_MODEL_OVERRIDE_SET = "user.model_override.set"
-    USER_MODEL_OVERRIDE_REMOVED = "user.model_override.removed"
-
-
-class BudgetManagementEvent:
-    BUDGET_CREATED = "budget.created"
-    BUDGET_UPDATED = "budget.updated"
-    BUDGET_DELETED = "budget.deleted"
-    USER_BUDGET_ASSIGNED = "budget.user_assignment.created"
-    USER_BUDGET_REMOVED = "budget.user_assignment.deleted"
-    PROJECT_BUDGET_ASSIGNED = "budget.project_assignment.created"
-    PROJECT_BUDGET_REMOVED = "budget.project_assignment.deleted"
-    PROJECT_BUDGET_CREATED = "budget.project_budget.created"
-    PROJECT_BUDGET_UPDATED = "budget.project_budget.updated"
-    PROJECT_BUDGET_DELETED = "budget.project_budget.deleted"
-    PROJECT_BUDGET_GROUP_CREATED = "budget.project_budget_group.created"
-    PROJECT_BUDGET_GROUP_UPDATED = "budget.project_budget_group.updated"
-    PROJECT_BUDGET_GROUP_DELETED = "budget.project_budget_group.deleted"
-    MEMBER_ALLOCATION_OVERRIDDEN = "budget.member_allocation.overridden"
-    MEMBER_ALLOCATION_OVERRIDE_CLEARED = "budget.member_allocation.override_cleared"
-    PROJECT_BUDGET_REBALANCED = "budget.project_budget.rebalanced"
-    PROJECT_BUDGET_RESET = "budget.project_budget.reset"
-    PROJECT_BUDGET_GROUP_REBALANCED = "budget.project_budget_group.rebalanced"
-    PROJECT_BUDGET_GROUP_RESET = "budget.project_budget_group.reset"
-    PROJECT_BUDGET_STOPPED = "budget.project_budget.stopped"
-    PROJECT_BUDGET_RESTORED = "budget.project_budget.restored"
 
 
 class ActivityEvent(SQLModel, table=True):

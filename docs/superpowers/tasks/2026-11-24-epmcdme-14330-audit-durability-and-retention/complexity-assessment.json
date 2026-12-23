@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "task": "Add per-group/per-action activity-event retention periods, per-domain purge reporting, a Prometheus failure counter + enriched log for budget audit-save failures, and flip ACTIVITY_EVENTS_ENABLED to default True, in the codemie backend.",
+  "generated": "2026-11-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four distinct components across four layers: config.py (new retention settings + default flip), activity_repository.py (delete_older_than per-domain reporting, insert/async_insert failure-path metric+log), main.py's retention scheduler (per-domain purge invocation/logging), and a new Prometheus counter module following the hosted_applications/observability.py injectable-meter pattern. The insert/async_insert swallow path is a shared utility reused by 50+ call sites across 10+ files and every ActivityDomain, so the change must not regress any of them."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No existing precedent for a dict-valued (per-domain/per-action) Settings field — every retention setting in config.py today is a scalar int, so the shape, env-parsing and .env.example-exclusion of the new setting is genuinely novel. No index covers event_type/(event_type, created_at), so the user.login/user.logout 90-day override inside the 7-year user_management domain filters without dedicated index coverage. Mitigated by two solved precedents: the hosted_applications/observability.py injectable-meter + InMemoryMetricReader pattern for the counter, and the existing marketplace-audit leader-lock/cron scheduler pattern — so risk is concentrated, not diffuse."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Estimated ~6-8 modified files (config.py, activity_repository.py, main.py, metrics_constants.py, plus existing tests in tests/codemie/service/activity/ and tests/codemie/configs/) and 2-3 new files (new observability/counter module + its test, new config-settings test) across 3+ directories (configs/, service/activity/, rest_api/, plus a new observability module and its tests) — no DB migration (AC12 confirms config-only)."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

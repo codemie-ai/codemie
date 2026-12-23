@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-14330-Audit-Durability-and-Retention",
+  "head": "4a6d656b375d37d48e4d8d2733602e742b4ea5d8",
+  "runner": "poetry",
+  "started_at": "2026-12-10T10:19:11Z",
+  "completed_at": "2026-12-10T10:50:50Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3500,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 48200,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2900,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1600,
+      "command": "make gitleaks",
+      "exit_code": 2,
+      "notes": "Docker Windows path mounting issue: 'unable to load gitleaks config, err: open C:/Program Files/Git/workspace/.gitleaks.toml: no such file or directory'. Docker on Windows cannot resolve mounted paths correctly. Use WSL2 backend or native Linux runner for local Docker secret scanning; CI will re-verify."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 1137460,
+      "command": "make test",
+      "exit_code": 1,
+      "notes": "356 test failures across multiple modules: activity retention config tests, pre-commit hook tests, activity repository tests, MCP auth bridge tests, file processing tests"
+    }
+  ],
+  "failures": {
+    "test": "Test suite failed: 356 failed, 40197 passed, 788 skipped, 5 xfailed, 728 warnings, 53 errors in 1137.46s. Failed test modules include: test_activity_events_retention_config, test_activity_observability, test_activity_repository, test_pre_commit_hook, test_commit_msg_hook, test_ruff_staged_hook, test_pre_push_hook, test_post_auth_401_bridge, test_private_network_allowlist_bridge, test_file_system_tools, test_tool_call_protocol, and others."
+  }
+}

@@ -17,7 +17,7 @@ import inspect
 import pytest
 from pydantic import BaseModel
 
-from codemie.service.activity import activity_models
+from codemie.service.activity import activity_taxonomy
 from codemie.service.activity.activity_models import (
     BudgetManagementEvent,
     ProjectManagementEvent,
@@ -40,10 +40,11 @@ def _event_type_values(event_class):
 
 
 # Discovered rather than listed, so a new `*Event` constants class cannot silently escape the taxonomy check.
+# These classes live in activity_taxonomy (activity_models only re-exports them, AR-1).
 ALL_EVENT_CLASSES = tuple(
     cls
-    for name, cls in inspect.getmembers(activity_models, inspect.isclass)
-    if cls.__module__ == activity_models.__name__ and name.endswith("Event") and not issubclass(cls, BaseModel)
+    for name, cls in inspect.getmembers(activity_taxonomy, inspect.isclass)
+    if cls.__module__ == activity_taxonomy.__name__ and name.endswith("Event") and not issubclass(cls, BaseModel)
 )
 
 
@@ -161,3 +162,17 @@ def test_entity_label_is_truncated_to_column_width():
         domain="x", event_type="project.created", entity_type="project", entity_id="p", entity_label="a" * 300
     )
     assert len(event.entity_label) == 255
+
+
+def test_taxonomy_is_the_source_and_models_reexports_the_same_objects():
+    from codemie.service.activity.activity_taxonomy import ActivityDomain, UserManagementEvent
+    from codemie.service.activity.activity_models import (
+        ActivityDomain as ModelActivityDomain,
+        UserManagementEvent as ModelUserManagementEvent,
+    )
+
+    assert ActivityDomain is ModelActivityDomain
+    assert UserManagementEvent is ModelUserManagementEvent
+    assert ActivityDomain.BUDGET_MANAGEMENT == "budget_management"
+    assert UserManagementEvent.USER_LOGIN == "user.login"
+    assert UserManagementEvent.USER_LOGOUT == "user.logout"

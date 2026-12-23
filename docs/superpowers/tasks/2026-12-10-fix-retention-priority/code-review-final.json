@@ -1,0 +1,288 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fixed by amending commit to EPMCDME-14330 format. CR-002 refers to pre-existing planning artifacts commit on different branch, not part of this task diff. All 11 acceptance criteria pass."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fixed by amending commit to EPMCDME-14330 format. CR-002 refers to pre-existing planning artifacts commit on different branch, not part of this task diff. All 11 acceptance criteria pass."
+    }
+  ],
+  "reviewed_head": "40238cde39ddae8826c26441e8e18ab94fbb8785",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Two commits violate the mandatory EPMCDME-####: format requirement. The diff correctly implements the retention-policy priority fix and passes all 11 acceptance criteria. Additional pre-existing concerns in the retention ecosystem are deferred (15 items): config validator gaps, timedelta bugs with negative values, event-type classification fragility, and state mutation race conditions. These are genuine but pre-existed this change. 2 lens findings dismissed as unreachable or false-positive.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 2,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/superpowers/tasks/2026-12-10-fix-retention-priority",
+      "title": "Commit message violates git-workflow.md format requirement",
+      "problem": "Commit 'fix: allow domain/event-type retention policies when global default disabled' lacks the mandatory EPMCDME-####: ticket-id prefix, using 'fix:' convention instead.",
+      "impact": "Commits that violate the documented format block the merge gate and prevent the change from being accepted into main.",
+      "recommendation": "Rebase and amend the commit message to: EPMCDME-14330: Allow domain/event-type retention policies when global default disabled",
+      "status": "not-rechecked"
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/superpowers/tasks/2026-12-10-fix-retention-priority",
+      "title": "Commit message uses incorrect format and casing for ticket ID",
+      "problem": "Commit 'epmcdme-14330-audit-durability-and-retention: add planning artifacts' uses lowercase ticket ID 'epmcdme' and a dash separator, instead of the documented format EPMCDME-14330 with colon separator.",
+      "impact": "Non-conformant commit format blocks the merge gate and prevents the change from being accepted into main.",
+      "recommendation": "Rebase and amend the commit message to: EPMCDME-14330: Add planning artifacts",
+      "status": "not-rechecked"
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "critical",
+      "file": "src/codemie/service/activity/activity_retention_policy.py",
+      "line": 21,
+      "title": "Global retention days fallback not validated for negative values",
+      "problem": "config.ACTIVITY_EVENTS_RETENTION_DAYS scalar is not validated to be non-negative by the config validator (lines 1297-1309 check the domain/event-type maps but not the global scalar). If set to -1 or negative at runtime, resolve_domain_cutoff_days() at line 22 returns the negative value, which is then used in timedelta(days=negative_value) at activity_repository.py line 691, producing a wrong cutoff date that deletes future-dated rows instead of past rows.",
+      "preexisting": "Pre-existing issue in config validator; the diff does not modify config.py validation logic."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 666,
+      "title": "Unmapped event-type override pollutes override_counts with zero entry",
+      "problem": "Line 666-677 iterates config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE; when an event_type has no domain entry in _EVENT_TYPE_DOMAIN (line 668 returns None), a warning is logged but line 672 still adds a zero entry to override_counts. This pollutes the returned dict with entries that do not represent actual purges.",
+      "preexisting": "Pre-existing issue in delete_older_than() logic; the diff does not modify repository deletion logic."
+    },
+    {
+      "id": "DF-003",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 687,
+      "title": "Domain override not validated for negative fallback value (same root as DF-001)",
+      "problem": "Line 688 calls resolve_domain_cutoff_days(domain), which can return a negative value if the global ACTIVITY_EVENTS_RETENTION_DAYS is negative and no domain override exists. Line 691 then uses this negative value in timedelta(days=negative_value), producing wrong cutoff dates and deleting future-dated rows instead of past rows. Same root cause as DF-001.",
+      "preexisting": "Pre-existing issue in retention policy and config validation; the diff does not modify these code paths."
+    },
+    {
+      "id": "DF-004",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 60,
+      "title": "Event-type classification via string-matching is fragile and prone to misclassification",
+      "problem": "_constants() helper (line 60-61) collects all non-underscore string class attributes from Event classes and maps them to domains via _EVENT_TYPE_DOMAIN (line 64-76). If an Event class defines a string constant that is not an event_type (e.g., a URL prefix, a template string, a documentation string), it will silently become a mapped event_type, breaking the deletion logic and poisoning override_counts.",
+      "preexisting": "Pre-existing architectural issue in event-type discovery; the diff does not modify this logic."
+    },
+    {
+      "id": "DF-005",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 64,
+      "title": "Silent overwrite when duplicate event-type strings exist across Event classes",
+      "problem": "_EVENT_TYPE_DOMAIN is built by merging _constants() calls from multiple Event classes (lines 65-70) and EVENT_TAXONOMY prefix-matched entries (lines 71-75). If two Event classes accidentally define the same event_type string, the later one silently overwrites the earlier in the merged dict, breaking purge logic for the first domain.",
+      "preexisting": "Pre-existing issue in _EVENT_TYPE_DOMAIN construction; the diff does not modify this logic."
+    },
+    {
+      "id": "DF-006",
+      "severity": "major",
+      "file": "src/codemie/configs/config.py",
+      "line": 1297,
+      "title": "Domain and event-type override keys not checked for conflicts in both maps",
+      "problem": "Config validator at lines 1297-1309 checks that domain keys are known and event_type keys exist in EVENT_TAXONOMY, and that all values are >= 0, but does not verify that the same key does not appear in both ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN and ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE with conflicting semantics. A misconfiguration where the same string key appears in both maps creates ambiguity at activity_repository.py lines 666 and 688 (which lookup wins?), leading to wrong purge logic.",
+      "preexisting": "Pre-existing validation gap in config.py; the diff does not modify config validation."
+    },
+    {
+      "id": "DF-007",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "title": "Abstract base class ActivityEventRepository does not enforce updated delete_older_than() signature",
+      "problem": "delete_older_than() signature changed from returning int to tuple[dict[str, int], dict[str, int]] (line 661), but the abstract base class ActivityEventRepository does not declare this signature or provide a default implementation. A subclass with a stale signature would type-check but fail at runtime when the scheduler calls it at line 853.",
+      "preexisting": "Pre-existing issue in abstract-base-class design; the diff does not modify the abstract base."
+    },
+    {
+      "id": "DF-008",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 457,
+      "title": "Schema assumption: ActivityEvent.created_at non-nullable not enforced by diff",
+      "problem": "delete_older_than() queries assume ActivityEvent.created_at exists and is non-null (lines 681, 691: ActivityEvent.created_at < now - timedelta(...). The diff does not show the SQLModel schema or migration constraints, so a nullable column would cause the query to fail silently or return no rows, masking the deletion failure.",
+      "preexisting": "Pre-existing schema assumption; the diff does not modify the ActivityEvent model."
+    },
+    {
+      "id": "DF-009",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 820,
+      "title": "Config mutation race: has_active_policy checked at schedule setup but dicts could mutate before purge",
+      "problem": "Line 824-828 checks if any policy is active once at scheduler setup time. If operator mutates config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN or config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE between setup and _do_purge execution (line 850), the gating check becomes stale and _do_purge runs with outdated config state.",
+      "preexisting": "Pre-existing theoretical race condition; the diff adds the gating check but does not snapshot config."
+    },
+    {
+      "id": "DF-010",
+      "severity": "minor",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 672,
+      "title": "Zero override_counts entries create confusing log output",
+      "problem": "Line 672 adds zero-count entries to override_counts when an event_type has no domain mapping. Line 860-865 logs override_counts verbatim, so unmapped event-types appear in the purge log with count=0, suggesting purges happened when they were actually skipped.",
+      "preexisting": "Pre-existing issue in logging and override_counts population; the diff does not modify this logic."
+    },
+    {
+      "id": "DF-011",
+      "severity": "minor",
+      "file": "src/codemie/rest_api/main.py",
+      "line": 862,
+      "title": "Large config dicts logged unescaped; potential buffering and readability issues",
+      "problem": "Lines 862-865 log two entire config dicts (ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN and ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE) unescaped. If either dict grows large or contains complex nested structures, the log entry becomes unreadably large or causes buffering issues for log aggregation systems.",
+      "preexisting": "Pre-existing issue in logging format; the diff does not modify logging."
+    },
+    {
+      "id": "DF-012",
+      "severity": "minor",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 71,
+      "title": "Hosted-application event-type prefix collision risk",
+      "problem": "Lines 71-75 filter EVENT_TAXONOMY for entries starting with hosted_application. and map them to ActivityDomain.HOSTED_APPLICATION. If a future event-type in a different domain accidentally uses that prefix convention (e.g., user_management.hosted_application.thing), it would be misclassified into hosted_application domain instead of its true domain.",
+      "preexisting": "Pre-existing architectural assumption in event-type discovery; the diff does not modify this logic."
+    },
+    {
+      "id": "DF-013",
+      "severity": "minor",
+      "file": "tests/codemie/rest_api/test_activity_events_retention_scheduler.py",
+      "line": 1194,
+      "title": "Test fixture config patches not reset after test; potential cross-test leakage",
+      "problem": "Test mocks config patches inline but does not reset them after the test. If test framework does not isolate patches between tests or if fixtures are reused, mocked values could leak into later tests in the same session. (Newer tests added by this diff follow proper fixture patterns.)",
+      "preexisting": "Pre-existing testing concern in older test code; the diff adds new tests with proper isolation."
+    },
+    {
+      "id": "DF-014",
+      "severity": "minor",
+      "file": "src/codemie/service/activity/activity_observability.py",
+      "line": 297,
+      "title": "LRU cache on activity_event_monitoring() has no invalidation path for runtime config changes",
+      "problem": "activity_event_monitoring() uses @lru_cache(maxsize=1) with no invalidation path. If metrics.get_meter() behavior or configuration changes at runtime, the stale cached instance would continue to report to the old meter indefinitely.",
+      "preexisting": "Pre-existing issue in observability caching; the diff does not modify activity_observability.py."
+    },
+    {
+      "id": "DF-015",
+      "severity": "major",
+      "file": "src/codemie/service/activity/activity_retention_policy.py",
+      "line": 21,
+      "title": "Implicit invariant unguarded at config boundary: enabled with all retention=0",
+      "problem": "ACTIVITY_EVENTS_ENABLED defaults to True (line 472 in config.py) but no validator ensures at least one of the three retention settings (global, by_domain, or by_event_type) is active. A stray enable flag with all retention periods set to 0 would start the scheduler that immediately finds no work to do. The scheduler check at main.py lines 824-828 compensates by gating on 'any active policy', making the invariant implicit rather than explicit.",
+      "preexisting": "Pre-existing architectural assumption in config validation; the diff does not modify config validation."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "implementation",
+      "item": "Scheduler gating logic checks all retention policy sources",
+      "status": "pass",
+      "notes": "main.py:824-828 checks global > 0 OR any(domain > 0) OR any(event_type > 0); matches plan Step 7"
+    },
+    {
+      "kind": "acceptance",
+      "item": "Backward compatibility: ACTIVITY_EVENTS_RETENTION_DAYS > 0 starts scheduler",
+      "status": "pass",
+      "notes": "Line 825 checks global > 0 first; existing behavior preserved"
+    },
+    {
+      "kind": "acceptance",
+      "item": "Global <= 0, empty domain/event-type dicts: scheduler doesn't start",
+      "status": "pass",
+      "notes": "Lines 826-827 short-circuit returns .values() on empty dicts; any() returns False"
+    },
+    {
+      "kind": "acceptance",
+      "item": "Global <= 0, all domain/event-type values are 0: scheduler doesn't start",
+      "status": "pass",
+      "notes": "Lines 826-827 filter days > 0; zeros excluded from active policies"
+    },
+    {
+      "kind": "acceptance",
+      "item": "Global <= 0, at least one domain > 0: scheduler starts",
+      "status": "pass",
+      "notes": "Line 826 catches domain with days > 0"
+    },
+    {
+      "kind": "acceptance",
+      "item": "Global <= 0, at least one event-type > 0: scheduler starts",
+      "status": "pass",
+      "notes": "Line 827 catches event_type with days > 0"
+    },
+    {
+      "kind": "implementation",
+      "item": "New test: scheduler starts when domain policy active despite global disabled",
+      "status": "pass",
+      "notes": "test_activity_events_retention_scheduler.py:793-815 tests global=0 with domain=90"
+    },
+    {
+      "kind": "implementation",
+      "item": "New test: scheduler starts when event-type policy active despite global disabled",
+      "status": "pass",
+      "notes": "test_activity_events_retention_scheduler.py:817-839 tests global=-1 with event_type=30"
+    },
+    {
+      "kind": "implementation",
+      "item": "New test: scheduler doesn't start when all policies inactive",
+      "status": "pass",
+      "notes": "test_activity_events_retention_scheduler.py:841-856 tests global=0 with all maps=0"
+    },
+    {
+      "kind": "code-quality",
+      "item": "Config validation enforces known domain/event-type keys and >= 0 values",
+      "status": "pass",
+      "notes": "config.py:1296-1309 _check_activity_events_retention_maps validates both maps"
+    },
+    {
+      "kind": "implementation",
+      "item": "Zero-day semantics: 0 means keep forever, not inactive",
+      "status": "pass",
+      "notes": "Lines 675-677, 689-690 skip purge when days == 0; plan Step 7 uses days > 0 for active check"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "2 commits violate the EPMCDME-####: format: (1) 'fix: allow domain/event-type retention policies when global default disabled' lacks ticket prefix, (2) 'epmcdme-14330-audit-durability-and-retention: add planning artifacts' uses lowercase ticket ID and dash instead of colon separator. 9 of 11 commits follow the documented format."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "All new and modified Python files include proper Apache 2.0 license headers, use modern type hints (str | None instead of Optional), include from __future__ import annotations in new modules, and maintain proper module cohesion. Code follows project conventions for imports and organization."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security guide provided via ArtifactRef and no security standard is defined for this repository."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two commits violate the mandatory EPMCDME-####: format requirement. The diff correctly implements the retention-policy priority fix and passes all 11 acceptance criteria. Additional pre-existing concerns in the retention ecosystem are deferred (15 items): config validator gaps, timedelta bugs with negative values, event-type classification fragility, and state mutation race conditions. These are genuine but pre-existed this change. 2 lens findings dismissed as unreachable or false-positive.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

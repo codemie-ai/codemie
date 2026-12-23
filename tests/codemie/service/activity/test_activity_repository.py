@@ -26,6 +26,7 @@ from codemie.service.activity.activity_models import (
     ActivityEventCreate,
     ActivityDomain,
     AssistantEvent,
+    BudgetManagementEvent,
     UserManagementEvent,
     ActivityEntityType,
 )
@@ -170,6 +171,85 @@ def test_insert_domain_level_event_with_no_entity():
     assert result.entity_id is None
 
 
+def test_insert_failure_for_budget_management_logs_enriched_fields():
+    session = MagicMock()
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto(
+        domain=ActivityDomain.BUDGET_MANAGEMENT,
+        event_type=BudgetManagementEvent.BUDGET_CREATED,
+        entity_type=ActivityEntityType.BUDGET,
+        entity_id="budget-uuid-1",
+        actor_id="actor-uuid-1",
+    )
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = _repo().insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id='actor-uuid-1'" in message
+    assert "entity_type='budget'" in message
+    assert "entity_id='budget-uuid-1'" in message
+    assert "RuntimeError" in message
+
+
+def test_insert_failure_for_non_budget_domain_logs_only_domain_and_event_type():
+    session = MagicMock()
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto()  # user_management domain
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = _repo().insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id" not in message
+    assert "entity_type" not in message
+    assert "entity_id" not in message
+    assert "RuntimeError" not in message
+
+
+def test_insert_swallows_monitoring_failure_for_budget_management():
+    """CR-002: a metrics-backend failure must not also discard the enriched log line."""
+    session = MagicMock()
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto(
+        domain=ActivityDomain.BUDGET_MANAGEMENT,
+        event_type=BudgetManagementEvent.BUDGET_CREATED,
+        entity_type=ActivityEntityType.BUDGET,
+        entity_id="budget-uuid-1",
+        actor_id="actor-uuid-1",
+    )
+    fake_monitoring = MagicMock()
+    fake_monitoring.record_save_failure.side_effect = RuntimeError("metrics backend down")
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch(
+            "codemie.service.activity.activity_repository.activity_event_monitoring",
+            return_value=fake_monitoring,
+        ),
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = _repo().insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id='actor-uuid-1'" in message
+    assert "entity_type='budget'" in message
+    assert "entity_id='budget-uuid-1'" in message
+    assert "RuntimeError" in message
+
+
 @pytest.mark.asyncio
 async def test_async_insert_adds_and_flushes_event():
     session = AsyncMock()
@@ -184,6 +264,91 @@ async def test_async_insert_adds_and_flushes_event():
     session.add.assert_called_once()
     assert session.flush.await_count == 2
     assert result.domain == ActivityDomain.USER_MANAGEMENT
+
+
+@pytest.mark.asyncio
+async def test_async_insert_failure_for_budget_management_logs_enriched_fields():
+    session = AsyncMock()
+    session.begin_nested = MagicMock(return_value=AsyncMock())
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto(
+        domain=ActivityDomain.BUDGET_MANAGEMENT,
+        event_type=BudgetManagementEvent.BUDGET_CREATED,
+        entity_type=ActivityEntityType.BUDGET,
+        entity_id="budget-uuid-1",
+        actor_id="actor-uuid-1",
+    )
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = await _repo().async_insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id='actor-uuid-1'" in message
+    assert "entity_type='budget'" in message
+    assert "entity_id='budget-uuid-1'" in message
+    assert "RuntimeError" in message
+
+
+@pytest.mark.asyncio
+async def test_async_insert_failure_for_non_budget_domain_logs_only_domain_and_event_type():
+    session = AsyncMock()
+    session.begin_nested = MagicMock(return_value=AsyncMock())
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto()  # user_management domain
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = await _repo().async_insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id" not in message
+    assert "entity_type" not in message
+    assert "entity_id" not in message
+    assert "RuntimeError" not in message
+
+
+@pytest.mark.asyncio
+async def test_async_insert_swallows_monitoring_failure_for_budget_management():
+    """CR-002: a metrics-backend failure must not also discard the enriched log line."""
+    session = AsyncMock()
+    session.begin_nested = MagicMock(return_value=AsyncMock())
+    session.flush.side_effect = [None, RuntimeError("db down")]
+    dto = _create_dto(
+        domain=ActivityDomain.BUDGET_MANAGEMENT,
+        event_type=BudgetManagementEvent.BUDGET_CREATED,
+        entity_type=ActivityEntityType.BUDGET,
+        entity_id="budget-uuid-1",
+        actor_id="actor-uuid-1",
+    )
+    fake_monitoring = MagicMock()
+    fake_monitoring.record_save_failure.side_effect = RuntimeError("metrics backend down")
+
+    with (
+        patch("codemie.service.activity.activity_repository.config") as mock_config,
+        patch(
+            "codemie.service.activity.activity_repository.activity_event_monitoring",
+            return_value=fake_monitoring,
+        ),
+        patch("codemie.service.activity.activity_repository.logger") as log,
+    ):
+        mock_config.ACTIVITY_EVENTS_ENABLED = True
+        result = await _repo().async_insert(dto, session)
+
+    assert result is None
+    message = log.error.call_args[0][0]
+    assert "actor_id='actor-uuid-1'" in message
+    assert "entity_type='budget'" in message
+    assert "entity_id='budget-uuid-1'" in message
+    assert "RuntimeError" in message
 
 
 @pytest.mark.asyncio

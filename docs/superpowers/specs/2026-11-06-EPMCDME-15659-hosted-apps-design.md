@@ -449,8 +449,8 @@ The creator's own eligibility is not a term: a deactivated creator does not hide
   removed link grant carries `previous_source_link_id`; a link grant carries `source_link_id`.
 - Link events: `hosted_application.share_link.created`, `hosted_application.share_link.revoked`, with `link_id`,
   `resource_type`, `resource_id`, `project`, the actor and `app_id`, never the token.
-- With `ACTIVITY_EVENTS_ENABLED` off (the default) no grant or link change is recorded (NG-6, S-25); the rollout
-  checklist turns it on.
+- With `ACTIVITY_EVENTS_ENABLED` on (the default) grant and link changes are recorded (NG-6, S-25); set it to false to disable
+  activity event recording if operators do not need to track who was given access.
 
 ### 6.3 Share links
 
@@ -925,7 +925,7 @@ rejects; unknown values are ignored. The UI always sorts by `updated_desc` and s
 | Link probing | One 404 for unknown, revoked, garbage, suspended or purging-app tokens (SL-11); no rate limit on open |
 | Recipient search exposure | Any sharing manager can search internal users' names and emails (2-character minimum, 20 results), as in assistant sharing (P-C3) |
 | Grant scope | View only; no level field accepted; edit access waits for RBAC (D9) |
-| Audit | Grant and link changes are strict activity events in the same transaction; nothing is recorded with `ACTIVITY_EVENTS_ENABLED` off (the default) |
+| Audit | Grant and link changes are strict activity events in the same transaction; recorded by default with `ACTIVITY_EVENTS_ENABLED` on (can be disabled if operators do not need to track who was given access) |
 | Independent review | Reinstate refused to the app's creator |
 | Sign-out cutoff | Applies to management writes as well as viewing sessions; a management write with no recorded hosted identity is refused |
 | Unverified forwarded token | A `platform_jwt` token (decoded without signature verification) feeds no hosted identity claim: no `sid`, `iat` or `auth_time`, so a caller who controls the header cannot choose its session id; it binds by its digest (CR-004). A sign-out's per-principal cutoff refuses it for five seconds only, so the session ends when oauth2-proxy stops forwarding the token, a deployment precondition (D2, section 8 Identity) |
@@ -1361,7 +1361,7 @@ and "design" are decisions of the original author's tickets.
 
 ### 16.1 Known limitations
 
-- Grant and link changes are not audited while `ACTIVITY_EVENTS_ENABLED` is off, which is the default.
+- Grant and link changes are audited by default with `ACTIVITY_EVENTS_ENABLED` on; set to false to disable if operators do not need to track who was given access.
 - Share-link tokens are stored in plaintext beside their hash.
 - The share-link token reaches UI nginx / ingress access logs and same-origin Referer before the redirect; redeem on
   load means a prefetch or accidental visit by a signed-in internal user grants view access.

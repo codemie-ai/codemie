@@ -21,9 +21,10 @@ failure of the event row only; a failure of the caller's own pending writes prop
 
 from __future__ import annotations
 
+import contextlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -34,8 +35,47 @@ from sqlmodel import Session, select
 from codemie.configs import config, logger
 from codemie.core.models import Application
 from codemie.rest_api.models.user_management import UserDB
-from codemie.service.activity.activity_models import SYSTEM_ACTOR_ID, ActivityEvent, ActivityEventCreate
-from codemie.service.activity.activity_taxonomy import CATEGORY_EVENT_TYPES
+from codemie.service.activity.activity_models import SYSTEM_ACTOR_ID, ActivityDomain, ActivityEvent, ActivityEventCreate
+from codemie.service.activity.activity_observability import activity_event_monitoring
+from codemie.service.activity.activity_retention_policy import resolve_domain_cutoff_days
+from codemie.service.activity.activity_taxonomy import (
+    CATEGORY_EVENT_TYPES,
+    EVENT_TAXONOMY,
+    AssistantEvent,
+    BudgetManagementEvent,
+    CustomerConfigEvent,
+    IntegrationEvent,
+    MarketplaceModerationEvent,
+    ProjectManagementEvent,
+    UserManagementEvent,
+)
+
+
+# Maps an event_type override to its owning domain, so delete_older_than can scope the override's
+# DELETE to that domain and exclude it from the domain's own remainder delete. Built from the known
+# event constant classes rather than hand-typed, so a renamed/added event_type stays mapped.
+# hosted_application has no dedicated *Event class (its event_types live directly in
+# EVENT_TAXONOMY), so its entries are derived from the "hosted_application." prefix there instead —
+# an override for one of those event_types would otherwise be silently nullified by the domain's own
+# shorter default cutoff.
+def _constants(cls: type) -> list[str]:
+    return [v for k, v in vars(cls).items() if not k.startswith("_") and isinstance(v, str)]
+
+
+_EVENT_TYPE_DOMAIN: dict[str, str] = {
+    **{v: ActivityDomain.USER_MANAGEMENT for v in _constants(UserManagementEvent)},
+    **{v: ActivityDomain.BUDGET_MANAGEMENT for v in _constants(BudgetManagementEvent)},
+    **{v: ActivityDomain.PROJECT_MANAGEMENT for v in _constants(ProjectManagementEvent)},
+    **{v: ActivityDomain.CUSTOMER_CONFIG for v in _constants(CustomerConfigEvent)},
+    **{v: ActivityDomain.ASSISTANT for v in _constants(AssistantEvent)},
+    **{v: ActivityDomain.MARKETPLACE for v in _constants(MarketplaceModerationEvent)},
+    **{v: ActivityDomain.INTERNAL_INTEGRATIONS for v in _constants(IntegrationEvent)},
+    **{
+        event_type: ActivityDomain.HOSTED_APPLICATION
+        for event_type in EVENT_TAXONOMY
+        if event_type.startswith("hosted_application.")
+    },
+}
 
 
 @dataclass
@@ -184,8 +224,19 @@ class ActivityEventRepository(ABC):
         """Return sorted distinct domain values recorded for a project generation."""
 
     @abstractmethod
-    def delete_older_than(self, cutoff: datetime, session: Session) -> int:
-        """Delete events created before cutoff. Returns the count of deleted rows."""
+    def delete_older_than(self, now: datetime, session: Session) -> tuple[dict[str, int], dict[str, int]]:
+        """Delete events past their retention cutoff, computed from `now`.
+
+        Each event_type override in ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE is purged on its own
+        cutoff first; the remainder of its domain is purged on the domain's own cutoff, excluding rows
+        already covered by an override so they are never double-counted. A cutoff of 0 or fewer days means
+        "keep forever" for that group. This applies per group: a non-positive
+        ACTIVITY_EVENTS_RETENTION_DAYS does not disable entries in the per-domain or per-event-type maps.
+
+        Returns (area_counts, override_counts). area_counts maps each domain to every row deleted in
+        that area, overrides included. override_counts maps each override event_type to its own
+        deleted-row count and is a breakdown of area_counts, not an addition to it.
+        """
 
 
 class SQLActivityEventRepository(ActivityEventRepository):
@@ -251,9 +302,19 @@ class SQLActivityEventRepository(ActivityEventRepository):
             )
             return row
         except Exception as exc:
-            logger.error(
-                f"[activity_events] insert failed domain={event.domain!r} event_type={event.event_type!r}: {exc}"
-            )
+            message = f"[activity_events] insert failed domain={event.domain!r} event_type={event.event_type!r}: {exc}"
+            if event.domain == ActivityDomain.BUDGET_MANAGEMENT:
+                # Build the enriched message before touching the metrics backend, so a
+                # record_save_failure failure (the metrics backend itself is unhealthy) never also
+                # discards the enriched log — only the counter call is allowed to be swallowed.
+                message = (
+                    f"[activity_events] insert failed domain={event.domain!r} event_type={event.event_type!r} "
+                    f"actor_id={event.actor_id!r} entity_type={event.entity_type!r} entity_id={event.entity_id!r} "
+                    f"exception_class={type(exc).__name__!r}: {exc}"
+                )
+                with contextlib.suppress(Exception):
+                    activity_event_monitoring().record_save_failure(event.domain, event.event_type)
+            logger.error(message)
             return None
 
     def insert_strict(self, event: ActivityEventCreate, session: Session) -> ActivityEvent | None:
@@ -283,9 +344,21 @@ class SQLActivityEventRepository(ActivityEventRepository):
             )
             return row
         except Exception as exc:
-            logger.error(
+            message = (
                 f"[activity_events] async_insert failed domain={event.domain!r} event_type={event.event_type!r}: {exc}"
             )
+            if event.domain == ActivityDomain.BUDGET_MANAGEMENT:
+                # Same ordering as insert(): build the enriched message first so a metrics-backend
+                # failure in record_save_failure (suppressed below) never also discards it.
+                message = (
+                    f"[activity_events] async_insert failed domain={event.domain!r} "
+                    f"event_type={event.event_type!r} actor_id={event.actor_id!r} "
+                    f"entity_type={event.entity_type!r} entity_id={event.entity_id!r} "
+                    f"exception_class={type(exc).__name__!r}: {exc}"
+                )
+                with contextlib.suppress(Exception):
+                    activity_event_monitoring().record_save_failure(event.domain, event.event_type)
+            logger.error(message)
             return None
 
     async def async_insert_strict(self, event: ActivityEventCreate, session: AsyncSession) -> ActivityEvent | None:
@@ -588,10 +661,45 @@ class SQLActivityEventRepository(ActivityEventRepository):
             is not None
         )
 
-    def delete_older_than(self, cutoff: datetime, session: Session) -> int:
-        stmt = delete(ActivityEvent).where(ActivityEvent.created_at < cutoff)
-        result = session.execute(stmt)
-        return result.rowcount
+    def delete_older_than(self, now: datetime, session: Session) -> tuple[dict[str, int], dict[str, int]]:
+        area_counts: dict[str, int] = dict.fromkeys(_constants(ActivityDomain), 0)
+        override_counts: dict[str, int] = {}
+        override_event_types_by_domain: dict[str, set[str]] = {}
+
+        for event_type, days in config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE.items():
+            owning_domain = _EVENT_TYPE_DOMAIN.get(event_type)
+            if owning_domain is None:
+                logger.warning(
+                    f"[activity_events] retention override for event_type={event_type!r} has no domain; skipped"
+                )
+                override_counts[event_type] = 0
+                continue
+            override_event_types_by_domain.setdefault(owning_domain, set()).add(event_type)
+            if days <= 0:
+                override_counts[event_type] = 0
+                continue
+            stmt = delete(ActivityEvent).where(
+                ActivityEvent.domain == owning_domain,
+                ActivityEvent.event_type == event_type,
+                ActivityEvent.created_at < now - timedelta(days=days),
+            )
+            result = session.execute(stmt)
+            override_counts[event_type] = result.rowcount
+            area_counts[owning_domain] += result.rowcount
+
+        for domain in _constants(ActivityDomain):
+            days = resolve_domain_cutoff_days(domain)
+            if days <= 0:
+                continue
+            conditions = [ActivityEvent.domain == domain, ActivityEvent.created_at < now - timedelta(days=days)]
+            excluded_event_types = override_event_types_by_domain.get(domain)
+            if excluded_event_types:
+                conditions.append(ActivityEvent.event_type.not_in(excluded_event_types))
+            stmt = delete(ActivityEvent).where(*conditions)
+            result = session.execute(stmt)
+            area_counts[domain] += result.rowcount
+
+        return area_counts, override_counts
 
 
 activity_event_repository: ActivityEventRepository = SQLActivityEventRepository()

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-11-25T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Seven changed source modules across config (config.py: new retention map fields and two validators), service (activity_retention_policy.py new resolver, activity_taxonomy.py leaf module, activity_observability.py new save-failure counter), persistence (activity_repository.py delete_older_than now runs per-event-type then per-domain passes) and bootstrap (rest_api/main.py retention scheduler job). Base score L; bumped to XL because config.py and the taxonomy module are core shared utilities imported across the activity package." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are traceable in code and tests (AC10, AC12, AC17 references; 0 means keep forever; validator rules for unknown keys and negative values). Review rounds CR-001 to CR-003 surfaced gaps after first implementation (hosted_application override handling, untested scheduler wiring, monitoring failures discarding the enriched log), so rework risk is real. No open design decisions are visible in the diff." },
+    { "dimension": "technical_risk", "reason": "Irreversible DELETE against audit rows, with cross-domain exclusion logic so override rows are not double-counted in the domain remainder. The purge is default-on (ACTIVITY_EVENTS_RETENTION_DAYS defaults to 90, runs nightly at 02:00 UTC) and has compliance implications for audit history; a staged rollout is advisable. Leader-lock scheduling has precedent in the marketplace audit retention job, but the per-event-type exclusion is new. Irreversibility makes XXL arguable; scored XL. Edge and error-path tests exist (negative values, unknown keys, zero, hosted_application override, failing purge), so no test-template auto-bump applies." },
+    { "dimension": "file_change_estimate", "reason": "14 files in diffstat (7 source, 7 test) across config, service/activity, rest_api and the tests/configs, tests/rest_api and tests/service trees. Without git history the modified/new split is heuristic (about 7 modified, 7 new). Count mapping gives XL. Calibration disagreement: bundled example epmcdme-10303 (14 files, 8 modified and 6 new) scored this dimension L; this assessment follows the explicit file-count mapping. Under the example's score the total would be 23, still L, so the band is unchanged." },
+    { "dimension": "affected_layers", "reason": "Four layers touched: API bootstrap (main.py lifespan scheduler), Service (retention policy, taxonomy, observability), DB-Persistence (repository delete statements) and Infrastructure (config and OpenTelemetry counter). No migration file or db/ path is in the changed list, so schema_migration is false and the score stays L rather than XL. Nearest calibration example epmcdme-10401 (L, total 22) agrees on band; its XL layer score depended on a schema migration this diff does not contain." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (config.py and activity_taxonomy.py)"
+  ],
+  "split_recommendation": null
+}

@@ -21,6 +21,8 @@ from dotenv import load_dotenv
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, computed_field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict, BaseSettings
 
+from codemie.service.activity.activity_taxonomy import ActivityDomain, EVENT_TAXONOMY, UserManagementEvent
+
 
 class PredefinedBudgetConfig(BaseModel):
     """Full definition of a budget that is managed via configuration.
@@ -605,8 +607,22 @@ class Config(BaseSettings):
     SCHEDULER_RUN_QUEUED_TIMEOUT: int = 900  # seconds; unclaimed manual run is failed after this
     SCHEDULER_RUN_MAX_DURATION: int = 21600  # seconds; any running run is failed after this
 
-    ACTIVITY_EVENTS_ENABLED: bool = False
+    ACTIVITY_EVENTS_ENABLED: bool = True
+    # Default retention, in days, for domains without an entry in the maps below; 0 or negative keeps
+    # those forever. It does not disable the maps: to keep everything, also set both maps to {}.
     ACTIVITY_EVENTS_RETENTION_DAYS: int = 90
+    # Per-domain retention, in days; 0 means keep forever. Keys must be a known ActivityDomain value.
+    ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN: dict[str, int] = {
+        ActivityDomain.BUDGET_MANAGEMENT: 2555,
+        ActivityDomain.USER_MANAGEMENT: 2555,
+        ActivityDomain.PROJECT_MANAGEMENT: 2555,
+    }
+    # Per-event-type overrides, in days; 0 means keep forever. Keys must be a known EVENT_TAXONOMY event_type.
+    # An event_type listed here is purged on its own schedule instead of its domain's.
+    ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE: dict[str, int] = {
+        UserManagementEvent.USER_LOGIN: 90,
+        UserManagementEvent.USER_LOGOUT: 90,
+    }
 
     NATS_PLUGIN_KEY_CHECK_ENABLED: bool = False
     NATS_SERVERS_URI: str = "nats://nats:4222"
@@ -1488,6 +1504,21 @@ class Config(BaseSettings):
                 "INTEGRATION_GATEWAY_FAST_AUDIT_RETENTION_DAYS must be between 1 and "
                 "INTEGRATION_GATEWAY_AUDIT_RETENTION_DAYS unless the latter is 0"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_activity_events_retention_maps(self) -> Self:
+        known_domains = {value for name, value in vars(ActivityDomain).items() if not name.startswith("_")}
+        for domain, days in self.ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN.items():
+            if domain not in known_domains:
+                raise ValueError(f"ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN has unknown domain {domain!r}")
+            if days < 0:
+                raise ValueError(f"ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN[{domain!r}] must be >= 0")
+        for event_type, days in self.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE.items():
+            if event_type not in EVENT_TAXONOMY:
+                raise ValueError(f"ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE has unknown event_type {event_type!r}")
+            if days < 0:
+                raise ValueError(f"ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE[{event_type!r}] must be >= 0")
         return self
 
     @model_validator(mode="after")

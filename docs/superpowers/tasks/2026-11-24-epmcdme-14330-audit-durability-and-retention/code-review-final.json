@@ -1,0 +1,323 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-002 and CR-003 verified resolved by the check round. CR-001 approved by user after its scheduler wiring test passed 3/3 on Linux; recorded as accept (not regraded by a check round)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted all recommended dispositions: fix-now on CR-001/CR-002/CR-003 (blocking), fix-later on CR-004/CR-005/CR-006 (advisory). Non-empty fix set (CR-001, CR-002, CR-003) triggers review-fix."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-002 and CR-003 verified resolved by the check round. CR-001 approved by user after its scheduler wiring test passed 3/3 on Linux; recorded as accept (not regraded by a check round)."
+    }
+  ],
+  "reviewed_head": "1aeeab73a5afa86c50f68053d45c1551f80a847b",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-002 and CR-003 are verified resolved: activity_repository.py now builds the enriched budget_management failure message before the suppressed record_save_failure call (both insert() and async_insert()), and hosted_application event-type overrides are now derived from EVENT_TAXONOMY's 'hosted_application.' prefix so they are no longer nullified by the domain's own shorter cutoff; both are backed by new passing-shaped unit/sqlite tests. CR-001 remains unresolved: src/codemie/rest_api/main.py (its cited location) is untouched by this fix-up and is not in changed_files; a test file addressing the scheduler-wiring gap exists on disk (tests/codemie/rest_api/test_activity_events_retention_scheduler.py) but is untracked/uncommitted and outside this round's diff, so it is not part of the verified fix.",
+  "confidence": "high",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/main.py",
+      "line": 842,
+      "title": "Purge scheduler's delete_older_than wiring has zero test coverage",
+      "problem": "_setup_activity_events_retention_scheduler's _do_purge/_purge closure, which calls the rewritten delete_older_than(now, session) and formats the returned counts dict into the nightly log line, is never exercised by any test; test_startup_integration.py mocks _setup_activity_events_retention_scheduler wholesale, and the only test that calls delete_older_than does so directly on the repository, bypassing this glue code entirely.",
+      "impact": "A regression in the main.py-to-repository wiring (an argument/type mismatch, or an exception while formatting the new dict/datetime shapes into the log line) is caught by the broad except Exception in _purge and merely logged as a failure — the nightly purge would silently stop running in production, with every test still green.",
+      "recommendation": "Add a scheduler-firing test analogous to tests/codemie/service/marketplace_management/test_audit_retention_job.py, which calls scheduler.get_job(...).func() directly, asserting delete_older_than is invoked and its counts dict is consumed without error.",
+      "status": "wont-fix",
+      "check_notes": "main.py (the finding's location) is unchanged and not in changed_files; an untracked test file addressing the gap exists on disk but is outside this round's diff and uncommitted, so the fix is not yet verified in scope.",
+      "fix": {
+        "change": "Added tests/codemie/rest_api/test_activity_events_retention_scheduler.py, firing _setup_activity_events_retention_scheduler's job via scheduler.get_job(...).func(), asserting delete_older_than + commit run under leader lock and a repository failure is swallowed without taking the scheduler down.",
+        "test": "poetry run pytest tests/codemie/rest_api/test_activity_events_retention_scheduler.py -v (fails locally only on ModuleNotFoundError: No module named 'fcntl' -- a pre-existing Windows-only environment gap that also breaks the existing tests/codemie/service/marketplace_management/test_audit_retention_job.py and tests/codemie/rest_api/test_main_stale_datasource_setup.py on this machine; not introduced by this change, expected green on the Linux CI/test-harness)"
+      },
+      "disposition": {
+        "rationale": "user-verified: scheduler wiring test passes 3/3 on Linux; not regraded by a check round, which would be a third automated round",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 290,
+      "title": "Enriched failure log is lost when the metrics call itself raises",
+      "problem": "In insert() (lines 290-298) and async_insert() (lines 331-339), the enriched log message (actor_id, entity_type, entity_id, exception_class) is only built inside the same contextlib.suppress(Exception) block that calls activity_event_monitoring().record_save_failure(...), after that call. If record_save_failure itself raises, suppress aborts the block before the message is ever reassigned, so message falls back to the original terse two-field form.",
+      "impact": "Exactly when the metrics backend is unhealthy — the one moment this instrumentation exists to diagnose — the enriched log (actor_id/entity_type/entity_id/exception info) is silently dropped for budget_management save failures, leaving only domain=... event_type=.... test_insert_swallows_monitoring_failure_for_budget_management only asserts result is None; it never checks the logged message content, so this gap is untested.",
+      "recommendation": "Build the enriched message string before calling record_save_failure, or wrap only the counter call in its own suppress, so a metrics failure never also discards the enriched log line. Apply the same fix to both insert() and async_insert().",
+      "status": "resolved",
+      "check_notes": "Enriched message is now built before the suppressed record_save_failure call in insert() and async_insert(); new tests assert actor_id/entity_type/entity_id/exception class survive a metrics-backend failure.",
+      "fix": {
+        "change": "In insert() and async_insert() (activity_repository.py), the enriched budget_management failure message is now built before calling activity_event_monitoring().record_save_failure(), so a metrics-backend exception (suppressed) never also discards the enriched log line.",
+        "test": "poetry run pytest tests/codemie/service/activity/test_activity_repository.py::test_insert_swallows_monitoring_failure_for_budget_management tests/codemie/service/activity/test_activity_repository.py::test_async_insert_swallows_monitoring_failure_for_budget_management -v"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 648,
+      "title": "Event-type override for an unmapped domain is nullified by the domain's own cutoff",
+      "problem": "_EVENT_TYPE_DOMAIN (built from UserManagementEvent/BudgetManagementEvent/ProjectManagementEvent/CustomerConfigEvent/AssistantEvent/MarketplaceModerationEvent) has no entry for hosted_application, the one ActivityDomain with no dedicated *Event class. For any ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE override on a hosted_application.* event_type (a valid EVENT_TAXONOMY key that passes config validation), owning_domain is None, so override_event_types_by_domain never gets a hosted_application entry.",
+      "impact": "The domain-level loop then runs its own default 90-day cutoff for the hosted_application domain with no excluded_event_types set, deleting rows matching that same event_type as soon as they pass 90 days — silently overriding and defeating a longer retention an operator configured specifically for that event_type.",
+      "recommendation": "Add a mapping for hosted_application event_types to _EVENT_TYPE_DOMAIN (or derive the whole map from EVENT_TAXONOMY's domain prefix rather than the six *Event classes), so every event_type with an override is correctly excluded from its domain's remainder delete.",
+      "status": "resolved",
+      "check_notes": "_EVENT_TYPE_DOMAIN now derives hosted_application mappings from EVENT_TAXONOMY's 'hosted_application.' prefix; new sqlite test confirms the override survives the domain's own shorter default cutoff while the unmapped event_type is still purged.",
+      "fix": {
+        "change": "_EVENT_TYPE_DOMAIN in activity_repository.py now includes hosted_application event_types (derived from EVENT_TAXONOMY's 'hosted_application.' prefix), so a hosted_application.* retention override is excluded from that domain's own remainder delete instead of being silently nullified.",
+        "test": "poetry run pytest tests/codemie/service/activity/test_activity_repository_sqlite.py::test_delete_older_than_applies_event_type_override_for_hosted_application -v"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/main.py",
+      "line": 851,
+      "title": "Purge log no longer reports which cutoff/retention was applied",
+      "problem": "The nightly purge log line was rewritten to log only the raw per-domain/event-type counts dict and the run timestamp, losing the explicit cutoff_date/retention=N days detail the previous message carried.",
+      "impact": "Post-hoc auditing of 'what was the cutoff when this ran' is harder than before; no behavior or data consequence, purely an observability regression.",
+      "recommendation": "Include the resolved per-domain/event-type cutoff days (or cutoff dates) alongside the counts dict in the log line.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 654,
+      "title": "Unmapped event-type override deletes without domain scoping",
+      "problem": "When an event_type override has no entry in _EVENT_TYPE_DOMAIN, its DELETE runs with no domain filter at all, assuming event_type strings are globally unique forever. Same root cause as CR-003.",
+      "impact": "If a future domain ever reused an event_type string already used by another domain's override, rows would be deleted under the other domain's override cutoff across domain boundaries. No current domain triggers this; it requires a future string collision.",
+      "recommendation": "Scope the override DELETE to the event_type's actual domain wherever it can be determined (e.g. via EVENT_TAXONOMY's domain prefix), not only via the hand-built _EVENT_TYPE_DOMAIN map.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/activity/activity_repository.py",
+      "line": 661,
+      "title": "Dunder class attributes leak into the per-domain purge loop",
+      "problem": "for domain in vars(ActivityDomain).values(): if not isinstance(domain, str): continue also matches ActivityDomain.__module__ and __qualname__, which are strings, since ActivityDomain is a plain class with no filtering beyond the isinstance check.",
+      "impact": "Two extra no-op DELETE statements run every night (no row ever matches 'ActivityDomain' or the module path as a domain), and the returned/logged counts dict gains two bogus keys alongside the seven real domains; no real purge behavior is affected.",
+      "recommendation": "Filter to the known domain values explicitly (e.g. iterate a tuple of ActivityDomain constants, or skip dunder names) instead of relying on isinstance(value, str) alone.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: retention per ActivityDomain — budget/user/project_management=2555d, others=90d default",
+      "status": "pass",
+      "notes": "BY_DOMAIN sets 2555 for the 3 domains; others fall back to RETENTION_DAYS=90 via resolve_domain_cutoff_days."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: user.login/user.logout purged at 90d despite user_management's 7yr default",
+      "status": "pass",
+      "notes": "BY_EVENT_TYPE overrides login/logout to 90d; delete_older_than deletes them first and excludes them from the domain remainder delete."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: nightly log reports per-domain purge count, login/logout counted separately",
+      "status": "pass",
+      "notes": "delete_older_than returns dict[str,int] keyed by domain/event_type; main.py logs the dict directly instead of one aggregate int."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: enriched failure log+counter only for budget_management; business write still commits if instrumentation faults",
+      "status": "pass",
+      "notes": "insert/async_insert gate enrichment on domain==BUDGET_MANAGEMENT inside contextlib.suppress; covered by paired budget/non-budget tests."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: ACTIVITY_EVENTS_ENABLED defaults to True",
+      "status": "pass",
+      "notes": "config.py: ACTIVITY_EVENTS_ENABLED: bool = True; asserted by test_activity_events_defaults_match_spec."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: with flag False, nothing is recorded, recording_enabled still reports false",
+      "status": "pass",
+      "notes": "insert/async_insert/*_strict unchanged early-return on not ACTIVITY_EVENTS_ENABLED; no regression to the pre-existing gate."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: retention values are configuration, not hardcoded; no DB migration/index",
+      "status": "pass",
+      "notes": "values live in config.py's BY_DOMAIN/BY_EVENT_TYPE dicts; diff has no migration file and no new index."
+    },
+    {
+      "kind": "spec",
+      "item": "No DB migration/index change; purge relies on the existing (domain, created_at) index",
+      "status": "pass",
+      "notes": "no migration files in the diff; delete_older_than's WHERE clauses filter on domain/event_type/created_at only."
+    },
+    {
+      "kind": "spec",
+      "item": "No codemie-ui changes",
+      "status": "pass",
+      "notes": "diff touches only src/codemie/configs, rest_api/main.py, service/activity/** and tests."
+    },
+    {
+      "kind": "spec",
+      "item": "No change to *_many_strict write paths (named_grant_service/share_link_service stay blocking)",
+      "status": "pass",
+      "notes": "insert_many_strict/async_insert_many_strict unchanged; those service files absent from the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "No counter/enriched log for failures in any domain other than budget_management (D10)",
+      "status": "pass",
+      "notes": "gated on domain==BUDGET_MANAGEMENT; test confirms non-budget domains keep the original 2-field message."
+    },
+    {
+      "kind": "spec",
+      "item": "No change to swallow-vs-strict contract or the RETENTION_DAYS<=0 master off-switch in main.py",
+      "status": "pass",
+      "notes": "main.py:821-822 guard untouched by the diff; swallow-vs-raise split structurally unchanged."
+    },
+    {
+      "kind": "spec",
+      "item": "No retroactive recovery of rows already purged under the old global 90-day rule",
+      "status": "na",
+      "notes": "no recovery mechanism is introduced or implied anywhere in the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "No new .env.example keys",
+      "status": "pass",
+      "notes": ".env.example and test_env_example.py are absent from the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "No OTLP metrics path — Prometheus only (D8)",
+      "status": "pass",
+      "notes": "activity_observability.py uses the generic OTel metrics API mirroring the existing hosted_applications pattern; no OTLP exporter added."
+    },
+    {
+      "kind": "spec",
+      "item": "Relocation of ActivityDomain/ActivityEntityType/*Event into activity_taxonomy.py as true leaf; activity_models.py re-exports verbatim",
+      "status": "pass",
+      "notes": "class bodies moved verbatim; activity_models.py re-exports; identity test confirms."
+    },
+    {
+      "kind": "spec",
+      "item": "config.py's new dicts default to the real ActivityDomain/UserManagementEvent attrs, no import cycle",
+      "status": "pass",
+      "notes": "config.py imports directly from activity_taxonomy; activity/__init__.py is empty, confirming no cycle."
+    },
+    {
+      "kind": "spec",
+      "item": "config.py model_validator checks both maps' keys and non-negative values in one place",
+      "status": "pass",
+      "notes": "_check_activity_events_retention_maps performs these checks; covered by 4 dedicated tests."
+    },
+    {
+      "kind": "spec",
+      "item": "activity_retention_policy.py exposes only the two resolve_* functions, no own validation, one-way import",
+      "status": "pass",
+      "notes": "module is exactly these two functions reading config's already-validated dicts with a .get(...,default) fallback."
+    },
+    {
+      "kind": "spec",
+      "item": "Explicit 0 in either override map means keep-forever, independent of the global <=0 master switch",
+      "status": "pass",
+      "notes": "delete_older_than short-circuits to counts[key]=0 and skips the DELETE when days==0 in both loops; config-side test covers it."
+    },
+    {
+      "kind": "spec",
+      "item": "Counter attributes limited to domain+event_type only; no actor_id/entity_id as labels",
+      "status": "pass",
+      "notes": "record_save_failure signature is (domain, event_type) only; test asserts attributes are exactly {domain, event_type}."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 commit subjects match EPMCDME-####: Description format, e.g. 'EPMCDME-14330: Add budget_management save-failure counter and enriched error log'."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New modules follow Module Cohesion; Apache headers present; modern type hints used throughout; pre-existing Optional/Dict usage in activity_models.py predates this change."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No security guide present; reviewed directly: deletes use parameterized SQLAlchemy, error logs include only internal identifiers, never actor_email/attributes."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran cleanly with no coverage gaps; reading the actual source confirmed three major defects (enriched budget_management failure log lost when the metrics call itself raises; hosted_application event-type retention overrides silently nullified by the domain's own shorter default cutoff; the purge scheduler's wiring to delete_older_than has zero test coverage) plus 3 advisory/minor issues. 5 lens-reported items were dismissed, 4 as intended-per-spec (spec.md explicitly accepts the unchanged master off-switch, the ACTIVITY_EVENTS_ENABLED flip, and the budget_management-only scope as deliberate) and 1 as unreachable given config-side validation; nothing was deferred.",
+    "confidence": "high",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

@@ -852,13 +852,23 @@ def _setup_stale_datasource_scheduler(app: FastAPI):
 
 
 def _setup_activity_events_retention_scheduler(app: FastAPI):
-    """Schedule a daily purge of activity events older than ACTIVITY_EVENTS_RETENTION_DAYS."""
+    """Schedule a daily purge of activity events past their retention.
+
+    Not scheduled only when the default and every per-domain and per-event-type value are 0 or negative.
+    """
     if not config.ACTIVITY_EVENTS_ENABLED:
         return
-    if config.ACTIVITY_EVENTS_RETENTION_DAYS <= 0:
+
+    # Check if any retention policy is active (> 0 days)
+    has_active_policy = (
+        config.ACTIVITY_EVENTS_RETENTION_DAYS > 0
+        or any(days > 0 for days in config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN.values())
+        or any(days > 0 for days in config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE.values())
+    )
+    if not has_active_policy:
         return
 
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
 
     from sqlmodel import Session
 
@@ -867,14 +877,11 @@ def _setup_activity_events_retention_scheduler(app: FastAPI):
     from codemie.utils.daily_purge import schedule_daily_purge
 
     def _purge() -> str:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=config.ACTIVITY_EVENTS_RETENTION_DAYS)
+        now = datetime.now(timezone.utc)
         with Session(PostgresClient.get_engine()) as session:
-            deleted = activity_event_repository.delete_older_than(cutoff, session)
+            area_counts, override_counts = activity_event_repository.delete_older_than(now, session)
             session.commit()
-        return (
-            f"[activity_events] retention purge: deleted {deleted} event(s) older than {cutoff.date()} "
-            f"(retention={config.ACTIVITY_EVENTS_RETENTION_DAYS} days)"
-        )
+        return f"[activity_events] retention purge: {area_counts} (overrides: {override_counts}; as of {now.date()})"
 
     schedule_daily_purge(
         app,
@@ -887,7 +894,10 @@ def _setup_activity_events_retention_scheduler(app: FastAPI):
     )
     logger.info(
         f"Activity events retention scheduler started "
-        f"(retention={config.ACTIVITY_EVENTS_RETENTION_DAYS} days, runs daily at 02:00 UTC)"
+        f"(default={config.ACTIVITY_EVENTS_RETENTION_DAYS}d, "
+        f"by_domain={config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_DOMAIN}, "
+        f"by_event_type={config.ACTIVITY_EVENTS_RETENTION_DAYS_BY_EVENT_TYPE}, "
+        f"runs daily at 02:00 UTC)"
     )
 
 
