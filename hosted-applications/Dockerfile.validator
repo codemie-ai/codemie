@@ -29,9 +29,10 @@ COPY hosted-applications/requirements-validator.txt /tmp/requirements-validator.
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements-validator.txt \
     && rm /tmp/requirements-validator.txt \
     && pip uninstall -y pip
-# The base image still ships busybox 1.38.0-r9; upgrade to the fixed Alpine package until the base catches up.
+# The base image still ships busybox 1.38.0-r9 and sqlite-libs 3.54.1-r0; upgrade to the fixed Alpine packages until
+# the base catches up.
 RUN apk add --no-cache chromium=159.0.8154.58-r0 \
-    && apk upgrade --no-cache busybox busybox-binsh ssl_client
+    && apk upgrade --no-cache busybox busybox-binsh ssl_client sqlite-libs
 LABEL org.codemie.chromium-version=159.0.8154.58-r0
 WORKDIR /app
 COPY src/codemie/__init__.py /app/src/codemie/__init__.py
