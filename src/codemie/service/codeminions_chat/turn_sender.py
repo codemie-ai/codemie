@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -78,10 +78,12 @@ from codemie.service.codeminions.sessions.refusals import (
     AlreadyStopping,
     Failed,
     QuestionClosed,
+    QuestionUnknown,
     StopRequested,
     Stopped,
 )
 from codemie.service.codeminions.sessions.service import MAX_START_BYTES
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
 from codemie.service.codeminions_chat.feed_minion_decisions import MINION_DECISIONS
 from codemie.service.codeminions_chat.feed_minion_source import MINION_SOURCE, MinionFeedSource
 from codemie.service.codeminions_chat.history_pairs import ConversationLockPort
@@ -195,6 +197,17 @@ def _model_not_allowed(name: str) -> ExtendedHTTPException:
 
 def _with_options(content: MessageContent, options: dict) -> MessageContent:
     return content.with_options(options) if options else content
+
+
+PENDING_ANSWER_NOTICE = "Your answer is saved and goes to the session when you continue it"
+NOT_KEPT_NOTICE = "An answer is already saved, so this message was not kept: send it again once the session continues"
+
+
+def _limit_question(session: UserSessionView) -> str | None:
+    """The question a session stopped by a limit still waits on (open, or asleep before the stop), else None."""
+    if session.stop_reason != LIMIT_REASON:
+        return None
+    return session.open_question_id or session.asleep_question_id
 
 
 def _question_not_open() -> ExtendedHTTPException:
@@ -366,7 +379,7 @@ class MinionTurnSender:
             task = asyncio.create_task(service.notify_decided(outcome.item.item_id))
             self._tasks.add(task)
             task.add_done_callback(self._notice_done)
-        except Exception as exc:  # noqa: BLE001 - the decision is recorded: the reconcile pass recovers the notice
+        except Exception as exc:  # noqa: BLE001  # the decision is recorded: the reconcile pass recovers the notice
             logger.warning(f"CodeMinion decision recorded but its notice step did not start: {type(exc).__name__}")
 
     async def drain(self, wait_s: float | None = None) -> int:
@@ -593,38 +606,11 @@ class MinionTurnSender:
         await turn.settle_resume()
         await asyncio.to_thread(_register_attachments, message)
         if session.state == SessionState.STOPPED:
-            # The stopped session takes the pending files before the message goes on, as every other branch does (AC5)
-            content = await deliver_before_message(
-                service, user, session.id, message.conversation_id, message.text, turn=turn
-            )
-            await service.continue_(user, session.id, _with_options(_attached(content, message), options), epoch=epoch)
+            await MinionTurnSender._deliver_stopped(service, session, message, turn, epoch, options)
         elif session.open_question_id is not None:
-            content = await deliver_before_message(
-                service, user, session.id, message.conversation_id, message.text, turn=turn
-            )
-            try:
-                await service.answer(user, session.id, session.open_question_id, content.text, epoch=epoch)
-            except QuestionClosed:  # the text goes as a message, which carries the option
-                used_pick = pick or await asyncio.to_thread(MinionTurnSender._pick_model, message)
-                fallback = _with_options(_attached(content, message), MinionTurnSender._model_options(used_pick))
-                await service.message(user, session.id, fallback, epoch=epoch)
+            used_pick = await MinionTurnSender._deliver_open_question(service, session, message, turn, epoch, pick)
         elif session.asleep_question_id is not None:
-            content = await deliver_before_message(
-                service, user, session.id, message.conversation_id, message.text, turn=turn
-            )
-            slot = _PickSlot()
-            try:  # the only QuestionClosed that escapes is "this question is being answered already"
-                await service.answer_after_sleep(
-                    user,
-                    session.id,
-                    session.asleep_question_id,
-                    content.text,
-                    MinionTurnSender._deferred_message(message, _attached(content, message), slot),
-                    epoch=epoch,
-                )
-            except QuestionClosed as exc:
-                raise _question_not_open() from exc
-            used_pick = slot.pick
+            used_pick = await MinionTurnSender._deliver_asleep_question(service, session, message, turn, epoch)
         else:
             content = await deliver_before_message(
                 service, user, session.id, message.conversation_id, message.text, turn=turn
@@ -660,6 +646,140 @@ class MinionTurnSender:
         delivered = await MinionTurnSender._deliver_first_files(service, user, started.id, message, turn, hold)
         turn.add_notices(notes_of(delivered))
         return 0, pick
+
+    @staticmethod
+    async def _deliver_stopped(  # noqa: PLR0913  # session, message, turn sync, Clear epoch and model options
+        service: CodeMinionUserSessions,
+        session: UserSessionView,
+        message: TurnMessage,
+        turn: TurnSync,
+        epoch: int,
+        options: dict,
+    ) -> None:
+        if _limit_question(session) is not None:
+            await MinionTurnSender._answer_limit_stopped(service, message.user, session, message, turn, epoch, options)
+            return
+        await MinionTurnSender._continue_stopped(service, message.user, session, message, turn, epoch, options)
+
+    @staticmethod
+    async def _deliver_open_question(  # noqa: PLR0913  # session, message, turn sync, Clear epoch and fallback pick
+        service: CodeMinionUserSessions,
+        session: UserSessionView,
+        message: TurnMessage,
+        turn: TurnSync,
+        epoch: int,
+        pick: _Pick | None,
+    ) -> _Pick | None:
+        user = message.user
+        content = await deliver_before_message(
+            service, user, session.id, message.conversation_id, message.text, turn=turn
+        )
+        try:
+            await service.answer(user, session.id, session.open_question_id, content.text, epoch=epoch)
+        except QuestionClosed:  # the text goes as a message, which carries the option
+            used_pick = pick or await asyncio.to_thread(MinionTurnSender._pick_model, message)
+            fallback = _with_options(_attached(content, message), MinionTurnSender._model_options(used_pick))
+            await service.message(user, session.id, fallback, epoch=epoch)
+            return used_pick
+        return None
+
+    @staticmethod
+    async def _deliver_asleep_question(
+        service: CodeMinionUserSessions,
+        session: UserSessionView,
+        message: TurnMessage,
+        turn: TurnSync,
+        epoch: int,
+    ) -> _Pick | None:
+        user = message.user
+        content = await deliver_before_message(
+            service, user, session.id, message.conversation_id, message.text, turn=turn
+        )
+        slot = _PickSlot()
+        try:  # the only QuestionClosed that escapes is "this question is being answered already"
+            await service.answer_after_sleep(
+                user,
+                session.id,
+                session.asleep_question_id,
+                content.text,
+                MinionTurnSender._deferred_message(message, _attached(content, message), slot),
+                epoch=epoch,
+            )
+        except QuestionClosed as exc:
+            raise _question_not_open() from exc
+        return slot.pick
+
+    @staticmethod
+    async def _continue_stopped(  # noqa: PLR0913  # session, message, turn sync, Clear epoch and model options
+        service: CodeMinionUserSessions,
+        user: User,
+        session: UserSessionView,
+        message: TurnMessage,
+        turn: TurnSync,
+        epoch: int,
+        options: dict,
+    ) -> None:
+        """The stopped session takes the pending files before the message goes on, as every other branch does (AC5)."""
+        content = await deliver_before_message(
+            service, user, session.id, message.conversation_id, message.text, turn=turn
+        )
+        await service.continue_(user, session.id, _with_options(_attached(content, message), options), epoch=epoch)
+
+    @staticmethod
+    async def _answer_limit_stopped(  # noqa: PLR0913  # session, message, turn sync, Clear epoch and model options
+        service: CodeMinionUserSessions,
+        user: User,
+        session: UserSessionView,
+        message: TurnMessage,
+        turn: TurnSync | None,
+        epoch: int,
+        options: dict,
+    ) -> None:
+        """The message to a limit-stopped session that holds a question. While the limit refuses a turn it is kept as
+        the answer (AC7, AC9) with its attachment names; a message sent after an answer was already kept does not
+        overwrite it: the notice says it was not kept. Once the limit allows a turn the session is continued, which
+        restores the sandbox without replaying the kept answer; the pending files are put into it, and only then is
+        the answer replayed (its put rows precede the answer row in the outbox, so the files are there when the
+        agent reads it). A message that was not kept goes on as an ordinary turn."""
+        refused = await service.limit_refuses(user, session.id)
+        kept = bool(session.answer_saved)
+        if refused:
+            if not kept:
+                await MinionTurnSender._keep_answer(service, user, session, message.text, turn, message.chat.file_names)
+            elif turn is not None:
+                turn.add_notices([NOT_KEPT_NOTICE])
+            return
+        if not kept:
+            await MinionTurnSender._keep_answer(service, user, session, message.text, None, message.chat.file_names)
+        await service.continue_(user, session.id, epoch=epoch, apply_answers=False)
+        content = await deliver_before_message(
+            service, user, session.id, message.conversation_id, message.text, turn=turn
+        )
+        await service.apply_pending_answers(user, session.id)
+        if kept:
+            await service.message(user, session.id, _with_options(_attached(content, message), options), epoch=epoch)
+
+    @staticmethod
+    async def _keep_answer(  # noqa: PLR0913  # the session, the answer, its files and the turn that shows the notice
+        service: CodeMinionUserSessions,
+        user: User,
+        session: UserSessionView,
+        text: str,
+        turn: TurnSync | None,
+        file_names: Sequence[str] | None = None,
+    ) -> None:
+        """The answer to the question a ``limit``-stopped session waits on is kept, not delivered: no sandbox starts
+        and the session gets it when the user continues it (AC9). A question that is not open any more is a 422."""
+        try:
+            stored = await service.store_pending_answer(
+                user, session.id, _limit_question(session) or "", text, list(file_names or [])
+            )
+        except (QuestionClosed, QuestionUnknown) as exc:
+            raise _question_not_open() from exc
+        if stored is False:  # the kept answer was already applied: the question is answered
+            raise _question_not_open()
+        if turn is not None:
+            turn.add_notices([PENDING_ANSWER_NOTICE])
 
     @staticmethod
     async def _deliver_first_files(  # noqa: PLR0913
@@ -714,6 +834,12 @@ class MinionTurnSender:
         question_id = session.open_question_id
         shown = _form_display(message.text, message.chat.a2ui_data_model)
         asked = session.asleep_question_id
+        if session.state == SessionState.STOPPED and _limit_question(session) is not None:
+            waited = _limit_question(session)
+            if surface_id not in (waited, f"{_AGENT_SURFACE_PREFIX}{waited}"):
+                raise _question_not_open()
+            await MinionTurnSender._keep_answer(service, message.user, session, shown, turn)
+            return session.last_seq
         if question_id is None and (asked is not None or session.state == SessionState.SUSPENDED):
             used_pick = await MinionTurnSender._deliver_form_after_sleep(
                 service, message, session, shown, surface_id, turn, epoch
@@ -789,7 +915,7 @@ class MinionTurnSender:
             async for line in lines:
                 try:
                     await turn.drain()
-                except Exception as exc:  # noqa: BLE001 - the chat stream never fails for a file sync
+                except Exception as exc:  # noqa: BLE001  # the chat stream never fails for a file sync
                     logger.warning(f"Workspace sync-in drain failed: {type(exc).__name__}")
                 for notice in turn.take_notices():
                     yield _notice_line(notice)

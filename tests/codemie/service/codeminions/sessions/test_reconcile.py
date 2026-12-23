@@ -18,7 +18,7 @@ failed sessions' actors and the snapshot-row steps (retention, pending, delete f
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID
 
@@ -45,9 +45,10 @@ from codemie.rest_api.models.codeminions import (
     SnapshotRowState,
     utcnow,
 )
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.rest_api.security.user import User
 from codemie.service.codeminions.channel.outbox import checkpoint_retry_message_id, control_message_id
-from codemie.service.codeminions.sessions.reconcile import Reconciler
+from codemie.service.codeminions.sessions.reconcile import PendingAnswerSweep, Reconciler
 from codemie.service.codeminions.sessions.service import CodeMinionsSessionService, StartRequest
 from codemie.service.codeminions.sandbox.errors import NotFound, OutcomeUnknown, ProviderError, ProviderUnavailable
 from codemie.service.codeminions.sandbox.values import Actor, Diff, Readiness, Snapshot
@@ -72,6 +73,7 @@ TABLES = [
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
     CodeMinionsOwnerLease.__table__,
+    CodeMinionsPendingAnswer.__table__,
 ]
 USER = User(id="admin-1", username="admin")
 FLAG = "codemie.configs.customer_config.CustomerConfig.is_feature_enabled"
@@ -1357,6 +1359,25 @@ async def test_reconcile_revoked_step_stops_live_revoked_sessions_before_lost_an
     assert other_id not in stops.stopped
 
 
+async def test_quota_and_limit_steps_run_before_the_idle_step(reconciler):
+    names = [name for name, _ in reconciler._after_diff()]
+
+    assert names.index("quota") < names.index("limit") < names.index("idle")
+
+
+async def test_the_stop_intents_step_runs_after_the_limit_step_it_honours(reconciler):
+    names = [name for name, _ in reconciler._after_diff()]
+
+    assert names[:2] == ["revoked", "lost"]
+    assert names.index("quota") < names.index("limit") < names.index("stop_intents") < names.index("idle")
+
+
+async def test_the_failed_and_stopped_steps_run_before_the_slow_stop_intents_step(reconciler):
+    names = [name for name, _ in reconciler._after_diff()]
+
+    assert names.index("limit") < names.index("failed") < names.index("stopped") < names.index("stop_intents")
+
+
 async def test_a_revoked_session_with_a_missing_actor_is_not_nominated_as_lost(
     service, repo, snapshots, engine, reconciler, fake_port, fake_host
 ):
@@ -1369,3 +1390,118 @@ async def test_a_revoked_session_with_a_missing_actor_is_not_nominated_as_lost(
 
     assert repo.open_binding(session_id).id == old_binding  # the lost path did not replace the actor
     assert fake_port.count("create") == 0
+
+
+# --- the limit-pending warning compares naive and aware times ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aware_stamp", [True, False])
+async def test_count_pending_limits_accepts_mixed_naive_and_aware_times(reconciler, aware_stamp):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
+
+    naive_old = datetime(2020, 1, 1)
+    stamp = naive_old.replace(tzinfo=UTC) if aware_stamp else naive_old
+    now = naive_old.replace(year=2026) if aware_stamp else naive_old.replace(year=2026, tzinfo=UTC)
+    session = SimpleNamespace(
+        id="s1", state=SessionState.WORK, stop_requested_reason=LIMIT_REASON, stop_requested_at=stamp
+    )
+    with (
+        patch.object(reconciler._repo, "get", return_value=session),
+        patch("codemie.service.codeminions.sessions.reconcile.utcnow", return_value=now),
+        patch("codemie.service.codeminions.sessions.reconcile.logger") as log,
+    ):
+        await reconciler._count_pending_limits(["s1"])
+
+    assert [c for c in log.warning.call_args_list if "s1" in str(c)]
+
+
+# --- the answers step: kept answers a lost race left unapplied ------------------------------------------------------
+
+
+def _keep_answer(engine, session_id: str, answer: str | None = "a") -> None:
+    with Session(engine) as db:
+        db.add(CodeMinionsPendingAnswer(session_id=session_id, question_id="q-1", question_text="", answer=answer))
+        db.commit()
+
+
+def _work_row(engine, session_id: str, state: str = "work") -> None:
+    phase = SessionPhase.WORK if state == "work" else None
+    with Session(engine) as db:
+        db.add(CodeMinionsSession(id=session_id, user_id="u", task="t", state=state, phase=phase, size="standard"))
+        db.commit()
+
+
+class _Applier:
+    """Stands for ``apply_pending_answers``: marks the session's rows applied; ``failing`` ids raise."""
+
+    def __init__(self, engine, failing: frozenset[str] = frozenset()) -> None:
+        self.engine = engine
+        self.failing = failing
+        self.calls: list[str] = []
+
+    async def __call__(self, session_id: str) -> None:
+        self.calls.append(session_id)
+        if session_id in self.failing:
+            raise RuntimeError("boom")
+        with Session(self.engine) as db:
+            for row in db.exec(
+                CodeMinionsPendingAnswer.__table__.select().where(CodeMinionsPendingAnswer.session_id == session_id)
+            ).all():
+                db.exec(
+                    update(CodeMinionsPendingAnswer)
+                    .where(CodeMinionsPendingAnswer.id == row.id)
+                    .values(applied_at=utcnow())
+                )
+            db.commit()
+
+
+def _with_answers(repo, fake_runtime, snapshots, apply) -> Reconciler:
+    return Reconciler(repo, fake_runtime, snapshots, pending_answers=PendingAnswerSweep(apply))
+
+
+async def test_the_answers_step_runs_after_the_stop_intents_step(reconciler):
+    names = [name for name, _ in reconciler._after_diff()]
+
+    assert names.index("stop_intents") < names.index("answers") < names.index("idle")
+
+
+async def test_a_stranded_answer_in_a_work_session_is_applied_once_across_passes(engine, repo, fake_runtime, snapshots):
+    _work_row(engine, "w-1")
+    _keep_answer(engine, "w-1")
+    apply = _Applier(engine)
+    reconciler = _with_answers(repo, fake_runtime, snapshots, apply)
+
+    await reconciler.run_pass()
+    await reconciler.run_pass()
+
+    assert apply.calls == ["w-1"]
+
+
+async def test_null_answers_and_sessions_not_in_work_are_never_applied(engine, repo, fake_runtime, snapshots):
+    _work_row(engine, "w-null")
+    _keep_answer(engine, "w-null", answer=None)
+    _work_row(engine, "stopped-1", state="stopped")
+    _keep_answer(engine, "stopped-1")
+    apply = _Applier(engine)
+
+    await _with_answers(repo, fake_runtime, snapshots, apply).run_pass()
+
+    assert apply.calls == []
+
+
+async def test_failing_rows_beyond_a_batch_do_not_starve_a_good_one(engine, repo, fake_runtime, snapshots):
+    bad = frozenset(f"w-{i:02d}" for i in range(21))
+    for name in sorted(bad) + ["w-99"]:
+        _work_row(engine, name)
+        _keep_answer(engine, name)
+    apply = _Applier(engine, failing=bad)
+    reconciler = _with_answers(repo, fake_runtime, snapshots, apply)
+
+    for _ in range(3):
+        await reconciler.run_pass()
+
+    assert "w-99" in apply.calls

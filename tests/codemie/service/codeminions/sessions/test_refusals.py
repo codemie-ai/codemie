@@ -33,13 +33,18 @@ from codemie.rest_api.models.codeminions import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.codeminions.approvals import ApprovalConflict
-from codemie.service.codeminions.sessions.errors import CodeMinionsUnavailable, SessionConflict
+from codemie.service.codeminions.sessions.errors import CodeMinionsSessionError, CodeMinionsUnavailable, SessionConflict
 from codemie.service.codeminions.sessions.refusals import (
+    AdmissionBusy,
     Busy,
     ChatHasSession,
     Failed,
+    MemberConcurrency,
+    MemberQuota,
     NotStopped,
+    ProjectConcurrency,
     ProjectNotEnabled,
+    ProjectQuota,
     QuestionClosed,
     RetentionOver,
     SessionRevoked,
@@ -47,6 +52,7 @@ from codemie.service.codeminions.sessions.refusals import (
     TooManySessions,
     refusal,
 )
+from codemie.service.codeminions_chat.http_errors import http_error
 from codemie.service.codeminions.sessions.service import CodeMinionsSessionService, StartRequest
 from tests.codemie.service.codeminions.sessions.conftest import DrainingSnapshotEngine
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
@@ -91,6 +97,7 @@ def snapshots(repo, fake_runtime, fake_host):
 
 def _session(state: SessionState, *, step_kind=None, continue_until=None) -> CodeMinionsSession:
     return CodeMinionsSession(
+        size="standard",
         id="s-1",
         user_id="u",
         task="t",
@@ -146,7 +153,12 @@ def test_typed_errors_carry_their_reason_and_base():
         QuestionClosed: "question_closed",
         ChatHasSession: "chat_has_session",
         RetentionOver: "retention_over",
-        TooManySessions: "too_many_sessions",
+        TooManySessions: "user_session_ceiling",
+        ProjectConcurrency: "project_concurrency_limit",
+        MemberConcurrency: "member_concurrency_limit",
+        ProjectQuota: "project_monthly_quota",
+        MemberQuota: "member_monthly_quota",
+        AdmissionBusy: "admission_busy",
         ProjectNotEnabled: "project_not_enabled",
         CodeMinionsUnavailable: "unavailable",
         ApprovalConflict: "approval_closed",
@@ -155,6 +167,26 @@ def test_typed_errors_carry_their_reason_and_base():
     for cls in (Busy, Stopped, Failed, NotStopped, QuestionClosed, ChatHasSession):
         assert issubclass(cls, SessionConflict)
     assert not issubclass(RetentionOver, SessionConflict)
+    for cls in (ProjectConcurrency, MemberConcurrency, ProjectQuota, MemberQuota, AdmissionBusy):
+        assert issubclass(cls, CodeMinionsSessionError) and not issubclass(cls, SessionConflict)
+    assert not issubclass(ProjectConcurrency, TooManySessions)  # the per-user ceiling stays its own refusal
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (ProjectConcurrency, 422),
+        (MemberConcurrency, 422),
+        (ProjectQuota, 422),
+        (MemberQuota, 422),
+        (AdmissionBusy, 503),
+        (TooManySessions, 422),
+    ],
+)
+def test_admission_refusals_map_to_their_http_status(error, status):
+    mapped = http_error(error("limit reached"))
+    assert mapped.code == status
+    assert mapped.details == {"reason": error.reason}
 
 
 async def _in_work(service, repo, snapshots) -> str:

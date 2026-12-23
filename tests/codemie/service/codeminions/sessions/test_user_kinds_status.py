@@ -43,7 +43,7 @@ ALLOWED_SNAPSHOT = {
     SessionState.SUSPENDING: {SessionState.SUSPENDED, SessionState.WORK, SessionState.FAILED},
     SessionState.SUSPENDED: {SessionState.RESUMING, SessionState.STOPPING, SessionState.FAILED},
     SessionState.RESUMING: {SessionState.WORK, SessionState.FAILED},
-    SessionState.STOPPING: {SessionState.STOPPED, SessionState.FAILED},
+    SessionState.STOPPING: {SessionState.STOPPED, SessionState.FAILED, SessionState.WORK},
     SessionState.STOPPED: {SessionState.RESUMING},
     SessionState.FAILED: {SessionState.RESUMING},
 }
@@ -66,6 +66,7 @@ EXPECTED_STATUS = {
     (SessionState.RESUMING, SessionState.WORK): "working",
     (SessionState.RESUMING, SessionState.FAILED): "failed",
     (SessionState.STOPPING, SessionState.STOPPED): "stopped",
+    (SessionState.STOPPING, SessionState.WORK): "working",  # a limit stop given up on a busy checkpoint
     (SessionState.STOPPING, SessionState.FAILED): "failed",
     (SessionState.STOPPED, SessionState.RESUMING): "waking",
     (SessionState.FAILED, SessionState.RESUMING): "waking",

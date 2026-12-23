@@ -30,7 +30,7 @@ RECOVERED = SNAPSHOT + timedelta(minutes=5)
 
 
 def view(state: SessionState, setups: dict | None = None, **fields):
-    session = CodeMinionsSession(id="s1", state=state.value, **fields)
+    session = CodeMinionsSession(id="s1", state=state.value, **fields, size="standard")
     return _build(session, 0, 0, None, setups or {})
 
 

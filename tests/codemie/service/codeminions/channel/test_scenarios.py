@@ -41,6 +41,7 @@ from sqlmodel import Session, SQLModel, select
 import tests.codemie.sqlite_harness  # noqa: F401  # registers the JSONB/ARRAY sqlite compilation
 from codemie.service.codeminions.channel.content import MessageContent
 from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepository
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsChannelPosition,
@@ -91,6 +92,7 @@ TABLES = [
     CodeMinionsEventCounter.__table__,
     CodeMinionsOutboxMessage.__table__,
     CodeMinionsOwnerLease.__table__,
+    CodeMinionsPendingAnswer.__table__,
 ]
 PARAMS = OwnerParams(ttl_s=1.0, renew_s=0.2, period_s=0.05, max_sessions=40, router_pool_size=200)
 POLLER = {"wait_s": 1, "idle_s": 0.01, "backoff_s": 0.01, "backoff_max_s": 0.05}

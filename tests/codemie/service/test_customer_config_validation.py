@@ -360,11 +360,59 @@ def test_a_declaration_without_a_validator_is_unchanged():
 )
 def test_public_host_groups_refuses_bad_text(text):
     with pytest.raises(ExtendedHTTPException) as error:
-        validate_and_sanitize(CODEMINIONS, {"enabled": True, "groups": text})
+        validate_and_sanitize(
+            CODEMINIONS, {**CODEMINIONS.empty_value(), "enabled": True, "groups": text, "limitStopGraceSeconds": "60"}
+        )
 
     assert error.value.code == 400
 
 
 @pytest.mark.parametrize("text", ["npm | NPM | registry.npmjs.org", "\n  \n", ""])
 def test_public_host_groups_accepts_good_or_blank_text(text):
-    assert validate_and_sanitize(CODEMINIONS, {"enabled": True, "groups": text}) == {"enabled": True, "groups": text}
+    payload = {**CODEMINIONS.empty_value(), "enabled": True, "groups": text, "limitStopGraceSeconds": "60"}
+
+    assert validate_and_sanitize(CODEMINIONS, payload) == payload
+
+
+@pytest.mark.parametrize("value", ["0", "3601", "99999"])
+def test_limit_stop_grace_refuses_values_outside_one_to_3600(value):
+    with pytest.raises(ExtendedHTTPException) as error:
+        validate_and_sanitize(
+            CODEMINIONS, {**CODEMINIONS.empty_value(), "enabled": True, "groups": "", "limitStopGraceSeconds": value}
+        )
+
+    assert error.value.code == 400
+
+
+@pytest.mark.parametrize("value", ["1", "60", "3600"])
+def test_limit_stop_grace_accepts_values_within_bounds(value):
+    payload = {**CODEMINIONS.empty_value(), "enabled": True, "groups": "", "limitStopGraceSeconds": value}
+
+    assert validate_and_sanitize(CODEMINIONS, payload) == payload
+
+
+def test_limit_stop_grace_error_hook_rejects_out_of_range():
+    from codemie.service.customer_config_declarations import _limit_stop_grace_error
+
+    assert _limit_stop_grace_error("0") is not None
+    assert _limit_stop_grace_error("3601") is not None
+    assert _limit_stop_grace_error("3600") is None
+    assert _limit_stop_grace_error("1") is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("projectConcurrencyLimit", "0"),
+        ("memberConcurrencyLimit", "-1"),
+        ("projectComputeLimitHours", "1.5"),
+        ("memberComputeLimitHours", ""),
+        ("userLiveMax", "0"),
+        ("computeWarningPercent", "100"),
+        ("computeWarningPercent", "0"),
+    ],
+)
+def test_codeminions_quota_validation(key, value):
+    with pytest.raises(ExtendedHTTPException) as error:
+        validate_and_sanitize(CODEMINIONS, {**CODEMINIONS.empty_value(), key: value})
+    assert error.value.code == 400

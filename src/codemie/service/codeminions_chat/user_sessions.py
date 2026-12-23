@@ -36,8 +36,10 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from pydantic import BaseModel, Field
 
 from codemie.chains.base import StreamedGenerationResult
+from codemie.clients.postgres import get_session
 from codemie.configs import config
 from codemie.repository.codeminions_turn_boundaries import open_openers
+from codemie.configs.logger import logger
 from codemie.core.ability import Ability, Action
 from codemie.core.models import ToolCallPolicy
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
@@ -51,10 +53,12 @@ from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
     AGENT_TURN_END,
     MESSAGE_REFUSED,
+    is_shutdown_turn_end,
     USER_ANSWER,
     USER_MESSAGE,
 )
 from codemie.service.codeminions_chat.workspace_instructions import with_workspace_instructions
+from codemie.service import feed_wake
 from codemie.service.codeminions_chat import sleep_answer
 from codemie.service.codeminions_chat.chat_projection import SETUP_DONE, project_page
 from codemie.service.codeminions_chat.page_context import page_context
@@ -63,9 +67,11 @@ from codemie.service.codeminions.channel.reset_marks import ResetStore
 from codemie.service.codeminions.sessions.events import input_epoch_of, refuse_stale_question_in
 from codemie.service.codeminions.projects import is_project_enabled
 from codemie.service.codeminions.sessions.errors import CodeMinionsSessionError, SessionNotFound
+from codemie.service.codeminions.quota import pending_answers
+from codemie.service.codeminions.quota.enforcement import turn_refusal
 from codemie.service.codeminions.sessions.refusals import (
     ProjectNotEnabled,
-    TooManySessions,
+    QuestionClosed,
     stop_requested,
 )
 from codemie.service.codeminions.sessions.messages import SessionMessages
@@ -76,6 +82,7 @@ from codemie.service.codeminions.sessions.user_kinds import (
     FAILURE_MESSAGES,
     AgentContext,
     AgentView,
+    LIMIT_REASON,
     FailureReason,
     agent_view,
     revoked_shape,
@@ -118,7 +125,7 @@ class ChatConversations:
     """``Conversations`` over the application's conversation store."""
 
     def find(self, conversation_id: str) -> Any | None:
-        from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
+        from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415  # keeps the chat models lazy
 
         return Conversation.find_by_id(conversation_id)
 
@@ -169,6 +176,8 @@ class UserSessionView(BaseModel):
     continue_until: datetime | None
     pending_approvals: int
     open_question_id: str | None
+    # Set only while stopped by a limit: whether an answer to the sleeping question is kept for the continue.
+    answer_saved: bool | None = None
     # The newest agent.state snapshot as ``agent_view`` accepts it (None when no live host stands behind it); judged
     # at the projected state, so a revoked session not yet stopped has none. Read by the chat state, not part of the
     # user API.
@@ -297,7 +306,7 @@ class CodeMinionUserSessions:
         hold: bool = False,
         model: str | None = None,
     ) -> UserSessionView:
-        """Checks in order: the CodeMinion (404), its project (403), the live cap (429), the given chat (404, or 422
+        """Checks in order: the CodeMinion (404), its project (403), the given chat (404, or 422
         for another assistant's). Then the chat is created when none is given, named from the text, and the S0 start
         runs with the assistant's configuration and the text as its task; a created chat is deleted when no session
         was inserted for it. The task is stored on the session row as text and sent again to every new binding, so a
@@ -324,12 +333,6 @@ class CodeMinionUserSessions:
     def _admit_start(self, user: User, assistant_id: str, conversation_id: str | None) -> Assistant:
         assistant = self._readable(user, assistant_id)
         self._require_enabled(assistant.project)
-        live = self._sessions.count_live(user.id)
-        if live >= config.CODEMINIONS_USER_LIVE_MAX:
-            raise TooManySessions(
-                f"You already have {live} active CodeMinions sessions, the most allowed is "
-                f"{config.CODEMINIONS_USER_LIVE_MAX}; stop one to start another"
-            )
         if conversation_id is not None:
             conversation = self._conversations.find(conversation_id)
             if conversation is None or conversation.user_id != user.id:
@@ -339,10 +342,14 @@ class CodeMinionUserSessions:
         return assistant
 
     def _discard_chat(self, conversation_id: str) -> None:
-        """Delete the chat start created, unless a session row holds it (the S0 start failed after its insert)."""
-        if self._repo.list(conversation_id=conversation_id):
-            return
-        self._conversations.delete(conversation_id)
+        """Delete the chat start created, unless a session row holds it (the S0 start failed after its insert). A
+        failure is logged and swallowed, so it never masks the refusal that led here."""
+        try:
+            if self._repo.list(conversation_id=conversation_id):
+                return
+            self._conversations.delete(conversation_id)
+        except Exception as exc:  # noqa: BLE001  # the refusal that led here must reach the caller, not this cleanup
+            logger.warning(f"CodeMinions chat discard failed: conversation={conversation_id} {type(exc).__name__}")
 
     # --- owner scope ------------------------------------------------------------------------------------------------
 
@@ -444,6 +451,31 @@ class CodeMinionUserSessions:
         )
         return await asyncio.to_thread(self._view_by_id, session_id)
 
+    async def store_pending_answer(
+        self, user: User, session_id: str, question_id: str, answer: str, file_names: Sequence[str] = ()
+    ) -> bool:
+        """Keep the owner's answer to the question a ``limit``-stopped session waits on (``pending_answers.store``): no
+        sandbox starts and the answer goes to the session when it continues. A session that is not stopped by the
+        limit has no such question (``QuestionClosed``); an unknown id, a closed one and an approval are refused by
+        the store."""
+        session = await asyncio.to_thread(self._owned_readable, user, session_id)
+        if session.state != SessionState.STOPPED or session.stop_reason != LIMIT_REASON:
+            raise QuestionClosed(f"Session {session_id} is not stopped by a limit")
+        return await asyncio.to_thread(self._store_pending, session_id, question_id, answer, file_names)
+
+    async def limit_refuses(self, user: User, session_id: str) -> bool:
+        """Whether a new turn of the session is still refused by a compute limit (``turn_refusal``)."""
+        session = await asyncio.to_thread(self._owned_readable, user, session_id)
+        return await asyncio.to_thread(turn_refusal, session, engine=self._repo.engine) is not None
+
+    def _store_pending(self, session_id: str, question_id: str, answer: str, file_names: Sequence[str] = ()) -> bool:
+        with get_session(self._repo.engine) as db:
+            stored = pending_answers.store(db, session_id, question_id, answer, file_names)
+            if stored:
+                feed_wake.mark(db, feed_wake.session_key(session_id))
+            db.commit()
+        return stored
+
     def _question_state(self, session_id: str, question_id: str) -> bool | None:
         """True when the host's current report holds the question as open, False when it does not, None while there is
         none (``agent_view`` drops a report taken before the wake)."""
@@ -543,14 +575,24 @@ class CodeMinionUserSessions:
         return await asyncio.to_thread(self._view_by_id, session_id)
 
     async def continue_(
-        self, user: User, session_id: str, content: MessageContent | None = None, epoch: int | None = None
+        self,
+        user: User,
+        session_id: str,
+        content: MessageContent | None = None,
+        epoch: int | None = None,
+        apply_answers: bool = True,
     ) -> UserSessionView:
         """The S0 continue of a stopped session, with ``content`` as its message; also re-checks the project's
         enablement (403). ``epoch`` as for ``message``."""
         await asyncio.to_thread(self._owned_readable, user, session_id, project=True)
         epoch = await self.input_epoch(session_id) if epoch is None else epoch
-        await self._sessions.continue_session(session_id, content, epoch=epoch)
+        await self._sessions.continue_session(session_id, content, epoch=epoch, apply_answers=apply_answers)
         return await asyncio.to_thread(self._view_by_id, session_id)
+
+    async def apply_pending_answers(self, user: User, session_id: str) -> None:
+        """Replay the answer kept at a limit stop (the owner only): after ``continue_(apply_answers=False)``."""
+        await asyncio.to_thread(self._owned, user, session_id)
+        await self._sessions.apply_pending_answers(session_id)
 
     def _require_messages(self) -> SessionMessages:
         if self._messages is None:
@@ -610,7 +652,9 @@ def session_views(
     last = events.last_ordinals(ids)
     contexts = events.agent_contexts(ids)
     setups = events.latest_of_kinds(failed, (SETUP_DONE,))
-    asleep = _asleep_questions(events, [s.id for s in sessions if s.state in _SLEEPING], contexts)
+    asleep = _asleep_questions(events, [s.id for s in sessions if _waits_for_answer(s)], contexts)
+    limited = [s.id for s in sessions if _stopped_by_limit(s)]
+    saved = events.saved_answers(limited) if limited else set()
     return [
         _build(
             session,
@@ -619,12 +663,24 @@ def session_views(
             _agent(session, contexts.get(session.id)),
             setups,
             asleep.get(session.id),
+            session.id in saved,
         )
         for session in sessions
     ]
 
 
 _SLEEPING = (SessionState.SUSPENDED, SessionState.RESUMING)
+
+
+def _stopped_by_limit(session: CodeMinionsSession) -> bool:
+    return session.state == SessionState.STOPPED and session.stop_reason == LIMIT_REASON
+
+
+def _waits_for_answer(session: CodeMinionsSession) -> bool:
+    """No host holds the session's question: it is asleep, or stopped by a limit (its answer is kept)."""
+    return session.state in _SLEEPING or _stopped_by_limit(session)
+
+
 # What closes a question the journal shows as open: the user's reply (a message or an answer) or the agent's turn end.
 _QUESTION_CLOSERS = (USER_MESSAGE, USER_ANSWER, AGENT_TURN_END)
 
@@ -633,11 +689,13 @@ def _asleep_questions(
     events: CodeMinionsEventRepository, session_ids: list[str], contexts: Mapping[str, AgentContext]
 ) -> dict[str, str]:
     """Per sleeping session, the id of the question it fell asleep on: the newest ``agent.question`` when no reply and
-    no turn end follows it (one grouped read of the newest event of those kinds; none for a session awake), unless a
+    no non-shutdown turn end follows it (one grouped read for sleeping sessions), unless a
     Clear closed it (``contexts``: the same stale rule as the view's open questions)."""
     if not session_ids:
         return {}
-    newest = events.latest_of_kinds(session_ids, (AGENT_QUESTION, *_QUESTION_CLOSERS))
+    newest = events.latest_of_kinds(
+        session_ids, (AGENT_QUESTION, *_QUESTION_CLOSERS), skip=lambda row: is_shutdown_turn_end(row.kind, row.payload)
+    )
     asked: dict[str, str] = {}
     for session_id, row in newest.items():
         payload = row.payload if row.kind == AGENT_QUESTION and isinstance(row.payload, dict) else {}
@@ -748,13 +806,14 @@ def _stored_reason(value: str | None) -> FailureReason | None:
         return None
 
 
-def _build(  # noqa: PLR0913 - the session and what each grouped read says about it
+def _build(  # noqa: PLR0913  # the session and what each grouped read says about it
     session: CodeMinionsSession,
     pending: int,
     last_seq: int,
     agent: AgentView | None,
     setups: dict[str, Any],
     asleep_question_id: str | None = None,
+    answer_saved: bool = False,
 ) -> UserSessionView:
     revoked = revoked_shape(session)
     stopped = revoked is None and session.state == SessionState.STOPPED
@@ -776,6 +835,7 @@ def _build(  # noqa: PLR0913 - the session and what each grouped read says about
         continue_until=_aware(session.continue_until) if stopped else None,
         pending_approvals=pending,
         open_question_id=agent.open_question_ids[0] if agent and agent.open_question_ids else None,
+        answer_saved=answer_saved if _stopped_by_limit(session) and revoked is None else None,
         agent=agent,
         asleep_question_id=asleep_question_id,
         last_seq=last_seq,

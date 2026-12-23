@@ -1,0 +1,345 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "full roster ran; 0 blocking, 4 advisory"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "full roster ran; 0 blocking, 4 advisory"
+    }
+  ],
+  "reviewed_head": "82db5ed9d53c5fd71406eac88bfe62a0d6dacfc4",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; no blocking findings after reachability checks. 4 advisory findings (inside the findings total), 0 deferred, 15 dismissed (mostly intended per the task: in-place migration, 422 contract, ceiling on wake). Not every candidate was verified at full depth, so confidence is medium.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [
+    "migration",
+    "high-blast-radius",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/admission.py",
+      "line": 88,
+      "title": "Ceiling message reports weight as sandbox count",
+      "problem": "The refusal text says \"You already hold {held} of the {MAX} CodeMinions sandboxes\" but held is now a summed concurrency weight from held_weight.",
+      "impact": "Misleading only once a size has a weight above 1; with the single standard entry weight equals count, so no effect today.",
+      "recommendation": "Reword the message to speak of slots or capacity, or report the sandbox count separately.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/policy.py",
+      "title": "Unknown size aborts every gate and sweep",
+      "problem": "size_factors raises ValueError for a size missing from the dictionary and is called inside usage_per_member and held_weight, so one row with an unrecognised size makes gate, limit-stop and warning passes raise for all users and projects.",
+      "impact": "Reachability unconfirmed: sessions.size is NOT NULL and is only ever written as DEFAULT_SIZE, so it needs a size later removed from the dictionary. AC8 requires the raise; the question is only isolation of the blast radius.",
+      "recommendation": "When more sizes exist, log and skip or isolate the offending row in the sweeps instead of aborting them.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/warning.py",
+      "line": 90,
+      "title": "Warning month key not normalised to UTC",
+      "problem": "warn_quota computes period_start(now) on the raw now while usage_per_member normalises now to UTC, so for a non-UTC aware or naive now the notice month and the usage month can differ. Same normalisation is not applied in both places.",
+      "impact": "Only for a now that is not UTC near a month boundary; callers normally pass UTC. Reachability unconfirmed.",
+      "recommendation": "Normalise now to UTC once at the top of warn_quota and use it for both.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Migration and deployment-order report owner",
+      "problem": "The requirements ask for a closing report on migration changes and deployment-order impact; no artifact carries it. Databases already stamped at d4f1a8c6b329 keep the old schema and need downgrade and re-upgrade.",
+      "impact": "Without the report, an environment already at the revision fails on size columns. The task says released together, so likely moot.",
+      "recommendation": "Confirm who writes the report and when, or note it in the MR description.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: wake, continue, restore refused with user_session_ceiling across projects",
+      "status": "pass",
+      "notes": "admission.gate ceiling over held weight"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: start refused by the ceiling for any caller, leaves no chat, 422",
+      "status": "pass",
+      "notes": "insert_session gate; _discard_chat; http_errors 422"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: project-less session refused by the ceiling only",
+      "status": "pass",
+      "notes": "gate returns after ceiling when project is None"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: recovery and restore-from-work never refused",
+      "status": "pass",
+      "notes": "own-slot check lets them through"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: accrual writes unmultiplied seconds keyed by size",
+      "status": "pass",
+      "notes": "accrual._add_run, add_usage conflict target includes size"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: coefficient change alters usage seen by all readers",
+      "status": "pass",
+      "notes": "all read via usage_per_member"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: concurrency weight change alters slot count",
+      "status": "pass",
+      "notes": "held_weight and candidate weight use size_factors"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: unknown size raises from the factors function",
+      "status": "pass",
+      "notes": "policy.size_factors raises ValueError"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: existing refusal outcomes unchanged at weight 1",
+      "status": "pass",
+      "notes": "identical at weight 1"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: migration edited in place with size column and 4-column unique key",
+      "status": "pass",
+      "notes": "sessions.size backfilled then default dropped"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: five refusal reasons as 422; AdmissionBusy 503",
+      "status": "pass",
+      "notes": "refusals.py and http_errors.py updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: failing chat discard does not mask the refusal",
+      "status": "pass",
+      "notes": "_discard_chat logs and swallows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: answer_saved when stop_reason is limit",
+      "status": "pass",
+      "notes": "saved_session_ids to feed state detail"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: other stop reasons omit answer_saved",
+      "status": "pass",
+      "notes": "emitted only when not None"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: tests updated for touched paths",
+      "status": "pass",
+      "notes": "cases present across quota and chat test modules"
+    },
+    {
+      "kind": "spec",
+      "item": "Process step: closing report on migration and deployment order",
+      "status": "na",
+      "notes": "written outside the code by the implementer"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new module usage.py has license header, is small and cohesive; no Optional[] added; edits to large files stay within their core responsibility"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no dependency or Dockerfile change in range; no f-string SQL or credential logging found in changed src lines"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran; no blocking findings after reachability checks. 4 advisory findings (inside the findings total), 0 deferred, 15 dismissed (mostly intended per the task: in-place migration, 422 contract, ceiling on wake). Not every candidate was verified at full depth, so confidence is medium.",
+    "confidence": "medium",
+    "risk_flags": [
+      "migration",
+      "high-blast-radius",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "quota admission gate, policy, accrual, enforcement, warning",
+        "level": "critical",
+        "why": "the admission gate that refuses activations gains the per-user ceiling and a user lock; usage readers feed refusals and stops",
+        "files": 7
+      },
+      {
+        "name": "migration d4f1a8c6b329",
+        "level": "critical",
+        "why": "edited in place: size column on sessions, size in the usage unique key; databases already at this revision keep the old schema",
+        "files": 1
+      },
+      {
+        "name": "session repository (insert_session, transition)",
+        "level": "medium",
+        "why": "the candidate for the gate carries size; the usage upsert key gains size; count_live is removed",
+        "files": 2
+      },
+      {
+        "name": "chat start",
+        "level": "medium",
+        "why": "the pre-check is removed; a refusal now comes after the chat exists and the chat is discarded",
+        "files": 3
+      },
+      {
+        "name": "sessions service",
+        "level": "medium",
+        "why": "count_live wrapper removed; every non-chat start is now under the ceiling",
+        "files": 2
+      },
+      {
+        "name": "quota models",
+        "level": "medium",
+        "why": "size column on sessions and usage; unique key gains size",
+        "files": 2
+      }
+    ],
+    "critical_hits": [
+      "migration d4f1a8c6b329",
+      "quota admission gate, policy, accrual, enforcement, warning"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/repository/codeminions_event_repository.py",
+      "tests/codemie/repository/test_codeminions_session_repository.py",
+      "tests/codemie/repository/test_codeminions_session_repository_pg.py",
+      "tests/codemie/rest_api/models/test_codeminions_models.py",
+      "tests/codemie/rest_api/routers/test_codeminions_admin_sessions.py",
+      "tests/codemie/service/codeminions/channel/test_delivery.py",
+      "tests/codemie/service/codeminions/channel/test_hello.py",
+      "tests/codemie/service/codeminions/channel/test_owner.py",
+      "tests/codemie/service/codeminions/channel/test_poller.py",
+      "tests/codemie/service/codeminions/quota/test_accrue.py",
+      "tests/codemie/service/codeminions/quota/test_admission.py",
+      "tests/codemie/service/codeminions/quota/test_admission_pg.py",
+      "tests/codemie/service/codeminions/quota/test_limit_stop.py",
+      "tests/codemie/service/codeminions/quota/test_pending_answer.py",
+      "tests/codemie/service/codeminions/quota/test_policy.py",
+      "tests/codemie/service/codeminions/quota/test_usage.py",
+      "tests/codemie/service/codeminions/quota/test_warning.py",
+      "tests/codemie/service/codeminions/sessions/test_callers.py",
+      "tests/codemie/service/codeminions/sessions/test_messages_user.py",
+      "tests/codemie/service/codeminions/sessions/test_reconcile_idle.py",
+      "tests/codemie/service/codeminions/sessions/test_refusals.py",
+      "tests/codemie/service/codeminions/sessions/test_start.py",
+      "tests/codemie/service/codeminions/test_approval_notice.py",
+      "tests/codemie/service/codeminions_chat/test_feed_minion_source.py",
+      "tests/codemie/service/codeminions_chat/test_feed_minion_source_pg.py",
+      "tests/codemie/service/codeminions_chat/test_turn_sender.py",
+      "tests/codemie/service/codeminions_chat/test_user_sessions_lifecycle.py",
+      "tests/codemie/service/codeminions_chat/test_user_sessions_start.py"
+    ],
+    "outside_plan": [
+      "src/codemie/repository/codeminions_event_repository.py",
+      "src/codemie/service/codeminions/quota/admission.py",
+      "src/codemie/service/codeminions/quota/enforcement.py",
+      "src/codemie/service/codeminions/quota/warning.py",
+      "tests/codemie/repository/test_codeminions_session_repository.py",
+      "tests/codemie/repository/test_codeminions_session_repository_pg.py",
+      "tests/codemie/rest_api/models/test_codeminions_models.py",
+      "tests/codemie/rest_api/routers/test_codeminions_admin_sessions.py",
+      "tests/codemie/service/codeminions/channel/test_delivery.py",
+      "tests/codemie/service/codeminions/channel/test_hello.py",
+      "tests/codemie/service/codeminions/channel/test_owner.py",
+      "tests/codemie/service/codeminions/channel/test_poller.py",
+      "tests/codemie/service/codeminions/quota/test_accrue.py",
+      "tests/codemie/service/codeminions/quota/test_limit_stop.py",
+      "tests/codemie/service/codeminions/quota/test_pending_answer.py",
+      "tests/codemie/service/codeminions/quota/test_warning.py",
+      "tests/codemie/service/codeminions/sessions/test_callers.py",
+      "tests/codemie/service/codeminions/sessions/test_messages_user.py",
+      "tests/codemie/service/codeminions/sessions/test_reconcile_idle.py",
+      "tests/codemie/service/codeminions/sessions/test_refusals.py",
+      "tests/codemie/service/codeminions/sessions/test_start.py",
+      "tests/codemie/service/codeminions/test_approval_notice.py",
+      "tests/codemie/service/codeminions_chat/test_turn_sender.py",
+      "tests/codemie/service/codeminions_chat/test_user_sessions_lifecycle.py",
+      "tests/codemie/service/codeminions_chat/test_user_sessions_start.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area migration d4f1a8c6b329, quota admission gate, policy, accrual, enforcement, warning touched"
+  }
+}

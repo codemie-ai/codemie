@@ -27,8 +27,10 @@ from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
 
+from codemie.configs import codeminions_limits as quotas
+from codemie.configs.codeminions_limits import LIMIT_STOP_GRACE_SECONDS_DEFAULT, LIMIT_STOP_GRACE_SECONDS_MAX
 from codemie.configs.public_hosts import (
-    PUBLIC_HOST_GROUPS_COMPONENT_ID,
+    CODEMINIONS_COMPONENT_ID,
     PUBLIC_HOST_GROUPS_FIELD,
     parse_public_host_groups_text,
 )
@@ -260,8 +262,34 @@ def _public_host_groups_error(value: str) -> str | None:
     return None
 
 
+def _limit_stop_grace_error(value: str) -> str | None:
+    """Why the text is not a grace of 1..LIMIT_STOP_GRACE_SECONDS_MAX seconds, or None when it is one."""
+    try:
+        seconds = int(value)
+    except ValueError:
+        return _POSITIVE_INTEGER_MESSAGE
+    if 1 <= seconds <= LIMIT_STOP_GRACE_SECONDS_MAX:
+        return None
+    return f"Must be between 1 and {LIMIT_STOP_GRACE_SECONDS_MAX} seconds"
+
+
+def _quota_input(name: str, label: str, description: str) -> FieldDeclaration:
+    percentage = name == quotas.WARNING_PERCENT
+    return FieldDeclaration(
+        name=name,
+        type=FieldType.INPUT,
+        label=label,
+        description=description,
+        required=name != quotas.USER_LIVE_MAX,
+        default=str(quotas.DEFAULTS.get(name, "")),
+        pattern=r"^[1-9][0-9]?$" if percentage else _POSITIVE_INTEGER_PATTERN,
+        pattern_message="Enter a percentage from 1 to 99" if percentage else _POSITIVE_INTEGER_MESSAGE,
+        max_length=2 if percentage else 9,
+    )
+
+
 CODEMINIONS = SettingDeclaration(
-    component_id=PUBLIC_HOST_GROUPS_COMPONENT_ID,
+    component_id=CODEMINIONS_COMPONENT_ID,
     label="CodeMinions",
     description=("CodeMinions sessions on the sandbox platform and the public hosts a CodeMinion may read."),
     fields=[
@@ -278,6 +306,50 @@ CODEMINIONS = SettingDeclaration(
             max_length=_PUBLIC_HOST_GROUPS_MAX_LENGTH,
             default="",
             validator=_public_host_groups_error,
+        ),
+        _quota_input(
+            quotas.PROJECT_CONCURRENCY,
+            "Concurrent sandboxes per project",
+            "Maximum across all members of each project.",
+        ),
+        _quota_input(
+            quotas.MEMBER_CONCURRENCY,
+            "Concurrent sandboxes per project member",
+            "Maximum for one user within each project.",
+        ),
+        _quota_input(
+            quotas.USER_LIVE_MAX,
+            "Concurrent sandboxes per user",
+            "Across all projects and sessions without a project. Leave blank to inherit CODEMINIONS_USER_LIVE_MAX.",
+        ),
+        _quota_input(
+            quotas.PROJECT_HOURS,
+            "Monthly compute hours per project",
+            "Shared by all project members. Resets on the first day of each month at 00:00 UTC.",
+        ),
+        _quota_input(
+            quotas.MEMBER_HOURS,
+            "Monthly compute hours per project member",
+            "Applies to each user separately within each project. Resets monthly in UTC.",
+        ),
+        _quota_input(
+            quotas.WARNING_PERCENT,
+            "Compute warning threshold (%)",
+            "Warn active users when project or member usage reaches this percentage (1–99).",
+        ),
+        FieldDeclaration(
+            name="limitStopGraceSeconds",
+            type=FieldType.INPUT,
+            label="Limit-stop grace period (seconds)",
+            description=(
+                "Seconds an in-flight agent turn may finish after monthly compute quota is reached "
+                "before soft interrupt and checkpoint."
+            ),
+            default=str(LIMIT_STOP_GRACE_SECONDS_DEFAULT),
+            max_length=5,
+            pattern=_POSITIVE_INTEGER_PATTERN,
+            pattern_message=_POSITIVE_INTEGER_MESSAGE,
+            validator=_limit_stop_grace_error,
         ),
     ],
 )

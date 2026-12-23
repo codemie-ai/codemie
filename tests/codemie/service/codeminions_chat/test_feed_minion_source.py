@@ -84,8 +84,9 @@ def _requested(ordinal: int, approval_id: str) -> SimpleNamespace:
 class _Events:
     """Stored rows of one session; each read behaves like the repository's."""
 
-    def __init__(self, rows: list[SimpleNamespace]) -> None:
+    def __init__(self, rows: list[SimpleNamespace], saved: frozenset[str] = frozenset()) -> None:
         self.rows = rows
+        self.saved = saved
         self.markers_asked: list[tuple[list[str], tuple[str, ...]]] = []
         self.scanned_after: list[int] = []
 
@@ -175,7 +176,10 @@ class _Events:
             for sid in session_ids
         }
 
-    def latest_of_kinds(self, session_ids, kinds) -> dict[str, SimpleNamespace]:
+    def saved_answers(self, session_ids) -> set[str]:
+        return {sid for sid in session_ids if sid in self.saved}
+
+    def latest_of_kinds(self, session_ids, kinds, skip=None) -> dict[str, SimpleNamespace]:
         found = sorted((row for row in self.rows if row.kind in kinds), key=lambda row: row.ordinal)
         return {sid: found[-1] for sid in session_ids} if found else {}
 
@@ -231,6 +235,7 @@ def _session(**fields: Any) -> CodeMinionsSession:
         "conversation_id": _CONVERSATION.id,
         "configuration": {},
         "phase": "work",
+        "size": "standard",
     }
     return CodeMinionsSession(**{**values, **fields})
 
@@ -246,9 +251,14 @@ def _two_turns() -> list[SimpleNamespace]:
     ]
 
 
-def _source(rows: list[SimpleNamespace], sessions: list[SimpleNamespace] | None = None, approvals=None):
+def _source(
+    rows: list[SimpleNamespace],
+    sessions: list[SimpleNamespace] | None = None,
+    approvals=None,
+    saved: frozenset[str] = frozenset(),
+):
     deps = MinionFeedDeps(
-        events=_Events(rows),
+        events=_Events(rows, saved),
         approvals=approvals or _Approvals(),
         sessions=_Sessions([_session()] if sessions is None else sessions),
         aliases=lambda ids: {},
@@ -498,9 +508,14 @@ def test_a_reader_who_is_not_the_session_owner_gets_no_frames():
 # --- the session's part of the conversation state ---------------------------------------------------------------------
 
 
-def _state(rows: list[SimpleNamespace], session: CodeMinionsSession | None = None, pending: int = 0):
+def _state(
+    rows: list[SimpleNamespace],
+    session: CodeMinionsSession | None = None,
+    pending: int = 0,
+    saved: frozenset[str] = frozenset(),
+):
     """The state a page gives the owner."""
-    source = _source(rows, sessions=[session or _session()], approvals=_Approvals(pending))
+    source = _source(rows, sessions=[session or _session()], approvals=_Approvals(pending), saved=saved)
     return source.page(_CONVERSATION, _OWNER, None, 100).state
 
 
@@ -682,6 +697,29 @@ def test_a_stopped_session_is_continued_and_has_nothing_to_stop():
     assert (state.reply, state.can_stop, state.input, state.status) == ("idle", False, "continue", "stopped")
     assert state.detail["stop_reason"] == "user"
     assert state.detail["continue_until"] == until.isoformat()
+
+
+def test_a_limit_stop_with_a_kept_answer_says_the_answer_is_saved():
+    session = _session(state=SessionState.STOPPED, stop_reason="limit")
+
+    state = _state(_two_turns(), session, saved=frozenset({_SESSION}))
+
+    assert state.detail["stop_reason"] == "limit"
+    assert state.detail["answer_saved"] is True
+
+
+def test_a_limit_stop_without_a_kept_answer_says_it_is_not_saved():
+    state = _state(_two_turns(), _session(state=SessionState.STOPPED, stop_reason="limit"))
+
+    assert state.detail["answer_saved"] is False
+
+
+def test_another_stop_reason_omits_answer_saved_even_with_a_kept_answer():
+    session = _session(state=SessionState.STOPPED, stop_reason="user")
+
+    state = _state(_two_turns(), session, saved=frozenset({_SESSION}))
+
+    assert "answer_saved" not in state.detail
 
 
 def test_a_stopped_session_with_an_open_question_is_continued_not_answered():

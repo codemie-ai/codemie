@@ -139,6 +139,11 @@ from codemie.rest_api.models.codeminions import (  # noqa: F401
     CodeMinionsSessionEvent,
     CodeMinionsSessionSnapshot,
 )
+from codemie.rest_api.models.codeminions_quota import (  # noqa: F401
+    CodeMinionsComputeUsage,
+    CodeMinionsPendingAnswer,
+    CodeMinionsQuotaNotice,
+)
 
 target_metadata = SQLModel.metadata
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
+from codemie.service.codeminions.quota import pending_answers
 from codemie.repository import codeminions_outbox_repository as outbox_repo
 from codemie.repository.codeminions_session_repository import lock_conversation_session_in
 from codemie.repository.conversation_decision_repository import CLOSED_BY_RESET, ConversationDecisionRepository
@@ -68,6 +69,7 @@ class CodeMinionClear:
         ConversationDecisionRepository.cancel_pending_in(
             db, CLOSED_BY_RESET, session_id=session_id, include_approved=True
         )
+        pending_answers.drop(db, session_id)
         outbox_repo.lose_inputs(db, session_id)
         outbox_repo.lose_reset_rows(db, session_id)
         row = db.exec(select(_S).where(_S.id == session_id).execution_options(populate_existing=True)).one()

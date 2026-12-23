@@ -30,7 +30,16 @@ from codemie.service.codeminions.sessions.errors import (
     SessionConflict,
     SessionNotFound,
 )
-from codemie.service.codeminions.sessions.refusals import ProjectNotEnabled, RetentionOver, TooManySessions
+from codemie.service.codeminions.sessions.refusals import (
+    AdmissionBusy,
+    MemberConcurrency,
+    MemberQuota,
+    ProjectConcurrency,
+    ProjectNotEnabled,
+    ProjectQuota,
+    RetentionOver,
+    TooManySessions,
+)
 from codemie.service.codeminions.sessions.service import InvalidStartSetup, SessionTooLarge
 from codemie.service.codeminions_chat.user_sessions import ConversationOfAnotherAssistant
 
@@ -38,7 +47,12 @@ _STATUS_BY_ERROR: tuple[tuple[type[Exception], int], ...] = (
     (SessionNotFound, 404),
     (SessionConflict, 409),
     (RetentionOver, 410),
-    (TooManySessions, 429),
+    (TooManySessions, 422),
+    (ProjectConcurrency, 422),
+    (MemberConcurrency, 422),
+    (ProjectQuota, 422),
+    (MemberQuota, 422),
+    (AdmissionBusy, 503),
     (ProjectNotEnabled, 403),
     (MessageTooBig, 413),
     (MessageInvalid, 422),
@@ -53,7 +67,7 @@ _DEFAULT_MESSAGES = {
     410: "Session can no longer be continued",
     413: "Message is too large",
     422: "Request is invalid",
-    429: "Too many sessions",
+    503: "CodeMinions is busy, try again",
 }
 
 

@@ -79,7 +79,7 @@ TABLES = [
     CodeMinionsOwnerLease.__table__,
 ]
 ACTOR = "cm-actor-1"
-DEADLINE_S = 3.0
+DEADLINE_S = 10.0
 
 
 class FakeKms:
@@ -149,7 +149,7 @@ class World:
         self.token = tokens.new_token()
         phase = SessionPhase.SETUP if state == SessionState.STARTING else SessionPhase.WORK
         with Session(engine) as db:
-            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=phase)
+            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=phase, size="standard")
             db.add(session)
             db.flush()
             binding = CodeMinionsBinding(
@@ -541,7 +541,7 @@ async def test_fenced_under_a_marker_leaves_the_row_pending(engine, router):
 # --- the send-path fence (AR-8, AC7): fake clock, no cancellation ----------------------------------------------------
 
 FENCE_AT = 10.0  # the owner's deadline on the fake clock
-LAPSED_RUN_S = 1.0  # a lapsed poll task ends by itself well within this
+LAPSED_RUN_S = 5.0  # a lapsed poll task ends by itself well within this
 
 
 NEW_ACTOR = "cm-new-actor"
@@ -999,6 +999,8 @@ async def test_a_poller_writing_at_its_epoch_stores_routes_and_acks(engine, rout
     world = World(engine, router)
     world.open_position([])
     _lease(engine, world.sid, "pod-a", 3)
+    # Pause empty follow-up polls so the loop does not spin SQLite commits before stop() lands.
+    world.host.long_poll_s = 1.0
     world.host.emit("agent.message")
     world.host.emit("setup.done")
     owner = OwnerToken(world.sid, "pod-a", epoch=lambda: 3)

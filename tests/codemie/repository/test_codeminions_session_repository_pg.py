@@ -160,6 +160,7 @@ def _owner_with_session(engine, tag: str, work_ids: list[str], memberships: int 
     ]
     kbs = [UserKnowledgeBase(user_id=user_id, kb_name=f"kb{i}-{tag}") for i in range(2)]
     session = CodeMinionsSession(
+        size="standard",
         user_id=user_id,
         task="t",
         phase="work",

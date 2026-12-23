@@ -31,7 +31,13 @@ from codemie.service.codeminions import event_kinds
 from codemie.service.codeminions_chat.codeminion_turn_materializer import MARKER_KINDS
 
 # Kinds only the backend writes; the vendored schema does not define them.
-BACKEND_ONLY = {event_kinds.USER_MESSAGE, event_kinds.USER_ANSWER, event_kinds.SESSION_STATUS, event_kinds.LLM_REFUSED}
+BACKEND_ONLY = {
+    event_kinds.USER_MESSAGE,
+    event_kinds.USER_ANSWER,
+    event_kinds.SESSION_STATUS,
+    event_kinds.LLM_REFUSED,
+    event_kinds.QUOTA_WARNING,
+}
 
 
 def _named_kinds() -> list[str]:

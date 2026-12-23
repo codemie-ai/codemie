@@ -68,7 +68,7 @@ class RecordingS0(FakeSessionService):
         self.calls.append(("stop", session_id, stop_reason))
         self.after_step = after_step
 
-    async def continue_session(self, session_id, content=None, *, epoch=None):
+    async def continue_session(self, session_id, content=None, *, epoch=None, apply_answers=True):
         self.calls.append(("continue", session_id, content))
 
 

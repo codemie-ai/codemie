@@ -36,7 +36,9 @@ from codemie.rest_api.models.codeminions import (
 )
 from codemie.rest_api.security.user import User
 from codemie.service.codeminions.sessions.refusals import ChatHasSession
+from codemie.service.codeminions.sessions import service as service_module
 from codemie.service.codeminions.sessions import session_inserted as inserted_module
+from codemie.service.codeminions.sessions.replace import PolicyStep
 from codemie.service.codeminions.sessions.service import CodeMinionsSessionService, StartRequest
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
 
@@ -172,22 +174,6 @@ async def test_list_filters_by_conversation_and_assistant(service):
     assert [v.id for v in service.list(None, assistant_id="a-1")] == [other.id, first.id]
 
 
-async def test_count_live_ignores_stopped_and_failed(service, repo):
-    live = await service.start(USER, _request("c-1"))
-    stopped = await service.start(USER, _request("c-2"))
-    failed = await service.start(USER, _request("c-3"))
-    await service.start(User(id="u-2", username="u2"), _request("c-4"))
-    for sid, state in ((stopped.id, SessionState.STOPPED), (failed.id, SessionState.FAILED)):
-        with Session(repo.engine) as db:
-            row = db.get(CodeMinionsSession, sid)
-            row.state = state
-            db.add(row)
-            db.commit()
-
-    assert repo.count_live(USER.id) == 1
-    assert live.id
-
-
 # --- the session-inserted slot (EPMCDME-17754 AR-2) -------------------------------------------------------------------
 
 
@@ -257,3 +243,33 @@ async def test_set_session_inserted_hook_fills_the_slot(monkeypatch):
     inserted_module.set_session_inserted_hook(hook)
 
     assert inserted_module._session_inserted is hook  # noqa: SLF001
+
+
+# --- a failed egress policy step frees the slot (review item 6) -------------------------------------------------------
+
+
+def _policy_step(monkeypatch, step: PolicyStep) -> None:
+    async def apply(port, session_id, actor):
+        return step
+
+    monkeypatch.setattr(service_module, "apply_egress_policy", apply)
+
+
+async def test_a_failed_policy_step_with_the_actor_deleted_ends_the_binding_and_fails_the_session(
+    service, repo, monkeypatch
+):
+    _policy_step(monkeypatch, PolicyStep.FAILED)
+
+    view = await service.start(USER, _request())
+
+    assert repo.get(view.id).state == SessionState.FAILED
+    assert repo.open_binding(view.id) is None
+
+
+async def test_an_undeleted_policy_step_fails_the_session_but_keeps_the_binding_open(service, repo, monkeypatch):
+    _policy_step(monkeypatch, PolicyStep.UNDELETED)
+
+    view = await service.start(USER, _request())
+
+    assert repo.get(view.id).state == SessionState.FAILED
+    assert repo.open_binding(view.id) is not None

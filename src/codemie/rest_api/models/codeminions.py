@@ -270,6 +270,10 @@ class CodeMinionsSession(SQLModel, table=True):
     stop_requested_reason: str | None = Field(
         default=None, sa_column=Column("stop_requested_reason", Text, nullable=True)
     )
+    # When a Stop was first asked for while a step was live; the grace for a compute-limit stop counts from it.
+    stop_requested_at: datetime | None = Field(
+        default=None, sa_column=Column("stop_requested_at", DateTime(timezone=True), nullable=True)
+    )
     # The random id of the turn in progress; every LLM call of a turn carries it as its codemie_request_id.
     current_turn_id: str | None = Field(default_factory=_new_id)
     # The chat's Clear (``service/codeminions_chat/clear_participant.py``). ``reset_epoch`` counts the Clears and names
@@ -281,6 +285,12 @@ class CodeMinionsSession(SQLModel, table=True):
     # the ``session.agent`` after it) or ``start`` (the reset is confirmed; the next message starts the agent session).
     # The rows of the current epoch in the outbox say how far it went. Delivery reads this column only.
     reset_owed: str | None = Field(default=None, sa_column=Column("reset_owed", Text, nullable=True))
+    # Up to when this session's compute time has been added to the usage counters; null until it first holds a slot.
+    usage_cursor: datetime | None = Field(
+        default=None, sa_column=Column("usage_cursor", DateTime(timezone=True), nullable=True)
+    )
+    # The session size; the quota policy maps it to its compute coefficient and concurrency weight.
+    size: str = Field(sa_column=Column("size", Text, nullable=False, server_default="standard"))
 
 
 class CodeMinionsBinding(SQLModel, table=True):

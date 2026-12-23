@@ -92,7 +92,7 @@ from codemie.rest_api.models.codeminions import (
     SnapshotStep,
     utcnow,
 )
-from codemie.service.codeminions.sessions.user_kinds import FailureReason
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON, FailureReason
 from codemie.service.codeminions.channel.outbox import (
     AGENT_KIND,
     CHECKPOINT_KIND,
@@ -415,10 +415,10 @@ class SnapshotEngine:
             logger.info(f"CodeMinions session {session.id} ignored a busy refusal: not its checkpoint step's message")
             return
         step = await asyncio.to_thread(self.step_of, session)
-        row = step.row if step is not None else None
-        if step is None or row is None:
+        if step is None or step.row is None:
             logger.info(f"CodeMinions session {session.id} ignored a busy refusal: no snapshot row")
             return
+        row = step.row
         if row.reason == SnapshotReason.SUSPEND and session.state == SessionState.SUSPENDING:
             await self._abort_busy_suspend(session.id, step)
             return
@@ -426,14 +426,31 @@ class SnapshotEngine:
             # The phase switch is neither retried nor forced, so its step deadline settles it.
             logger.info(f"CodeMinions session {session.id} {row.reason} snapshot {row.id} refused busy; left as is")
             return
+        await self._handle_busy_forceable(session, step, message_id)
+
+    async def _handle_busy_forceable(self, session: CodeMinionsSession, step: Step, message_id: str) -> None:
+        row = step.row
         since = None
+        limit_stop = row.reason == SnapshotReason.STOP and session.stop_reason == LIMIT_REASON
+        # A limit stop begun inside the grace has no interrupt row: it retries without one, and is never forced.
+        interrupt = await asyncio.to_thread(self._repo.has_interrupt, session.id, message_id) if limit_stop else True
         if row.reason in BUSY_RETRY_REASONS:
             since = utcnow() - timedelta(seconds=config.CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S - HOST_QUIESCE_WAIT_S)
-            retry_id = await asyncio.to_thread(self._repo.retry_checkpoint, session.id, row.id, message_id, since)
+            retry_id = await asyncio.to_thread(
+                self._repo.retry_checkpoint,
+                session.id,
+                row.id,
+                message_id,
+                since,
+                interrupt=interrupt,
+            )
             if retry_id is not None:
                 logger.info(f"CodeMinions session {session.id} stop snapshot {row.id} refused busy; retried")
                 await self.deliver(session.id)
                 return
+        if limit_stop and not interrupt:
+            await self._abort_busy_limit_stop(session.id, step)  # begun inside the grace: never forced
+            return
         # No retry (a pause, or no retry fits before the pre-stop deadline): take the snapshot anyway.
         await self.force_snapshot(session.id, step, message_id, since)
 
@@ -443,6 +460,18 @@ class SnapshotEngine:
         idle step tries again once the session is quiet again."""
         if await asyncio.to_thread(self.end_step, session_id, step, SnapshotRowState.FAILED, None, SessionState.WORK):
             logger.info(f"CodeMinions session {session_id} suspend refused busy; back to work")
+            await self.after_clear(session_id, step.row, SnapshotRowState.FAILED, resumed=True)
+
+    async def _abort_busy_limit_stop(self, session_id: str, step: Step) -> None:
+        """A ``limit`` stop whose checkpoint the host refused ``busy`` (the agent has a turn live) is given up: the
+        sandbox was never paused, so the guarded write ends the step ``stopping -> work`` with the row failed (and
+        ``stop_reason`` cleared), and the limit intent is recorded again. The stop starts anew once the session is
+        quiet; a stop begun inside the grace is never forced."""
+        before = await asyncio.to_thread(self._repo.get, session_id)
+        requested_at = before.stop_requested_at if before is not None else None
+        if await asyncio.to_thread(self.end_step, session_id, step, SnapshotRowState.FAILED, None, SessionState.WORK):
+            await asyncio.to_thread(self._repo.request_stop, session_id, LIMIT_REASON, requested_at)
+            logger.info(f"CodeMinions session {session_id} limit stop refused busy; back to work, intent kept")
             await self.after_clear(session_id, step.row, SnapshotRowState.FAILED, resumed=True)
 
     async def force_snapshot(self, session_id: str, step: Step, attempt_id: str, since: datetime | None) -> bool:
@@ -460,6 +489,15 @@ class SnapshotEngine:
         row = step.row
         if row is None or row.reason not in FORCE_REASONS:
             logger.info(f"CodeMinions session {session_id} {step.kind} step is not forceable; nothing forced")
+            return False
+        session = await asyncio.to_thread(self._repo.get, session_id)
+        if (
+            row.reason == SnapshotReason.STOP
+            and session is not None
+            and session.stop_reason == LIMIT_REASON
+            and not await asyncio.to_thread(self._repo.has_interrupt, session_id, attempt_id)
+        ):
+            await self._abort_busy_limit_stop(session_id, step)  # never interrupted (inside the grace): not forced
             return False
         won = await asyncio.to_thread(self._repo.force_backend, session_id, row.id, attempt_id, since)
         if not won:

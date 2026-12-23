@@ -391,9 +391,11 @@ def test_object_followed_by_garbage():
 
 
 def _stable(events: list[str]) -> list[tuple[str | None, object]]:
-    """Parsed events without the per-converter completion id."""
+    """Parsed events without the per-converter completion id and creation timestamp."""
     parsed = _parse(events)
-    return [(n, {k: v for k, v in d.items() if k != "id"} if isinstance(d, dict) else d) for n, d in parsed]
+    return [
+        (n, {k: v for k, v in d.items() if k not in ("id", "created")} if isinstance(d, dict) else d) for n, d in parsed
+    ]
 
 
 def _answer_frames() -> str:

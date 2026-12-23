@@ -127,10 +127,11 @@ def test_backend_sources_map():
         SESSION_STATUS: "platform",
         LLM_REFUSED: "gateway",
         "message.refused": "platform",
+        "quota.warning": "platform",
     }
 
 
-def test_visible_kinds_are_the_nineteen():
+def test_visible_kinds_are_the_twenty():
     assert {
         "user.message",
         "user.answer",
@@ -151,6 +152,7 @@ def test_visible_kinds_are_the_nineteen():
         "process.ended",
         "session.status",
         "llm.refused",
+        "quota.warning",
     } == VISIBLE_KINDS
 
 

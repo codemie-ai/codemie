@@ -506,7 +506,9 @@ class _Seeded:
     def __init__(self, engine):
         self.engine = engine
         with Session(engine) as db:
-            session = CodeMinionsSession(user_id="u-1", task="t", state=SessionState.WORK, phase=SessionPhase.WORK)
+            session = CodeMinionsSession(
+                user_id="u-1", task="t", state=SessionState.WORK, phase=SessionPhase.WORK, size="standard"
+            )
             db.add(session)
             db.flush()
             db.add(CodeMinionsBinding(session_id=session.id, actor_name=f"actor-{session.id}", claimed_at=utcnow()))

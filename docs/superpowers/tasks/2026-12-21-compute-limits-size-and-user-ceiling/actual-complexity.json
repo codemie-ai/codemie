@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T12:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 26,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 51,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Admission gate (quota/admission.py), usage and accrual writers, enforcement, warning, pending answers, session service and refusals, HTTP error mapping and the event/session/quota repositories all change together; crosses service, API-mapping and persistence layers and touches the shared session-start path. Scored XL." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance is enumerated and the flow is specified, but policy constants are marked TO-BE-CONFIRMED and the size dictionary holds only the 'standard' entry, so open decisions remain. Scored L." },
+    { "dimension": "technical_risk", "reason": "Concurrency-critical: PostgreSQL advisory locks per user and project, lock timeouts, optimistic cursor updates in accrual, and a NOT NULL size column with an in-place backfill of usage_cursor in one migration transaction. No exact precedent for weighted-size admission. Scored XL." },
+    { "dimension": "file_change_estimate", "reason": "51 files changed per diffstat (about 18 source files plus roughly 33 tests, one of them the new alembic revision); well past the 16+ modified threshold. Scored XXL." },
+    { "dimension": "affected_layers", "reason": "Service, API (422 refusal mapping), DB-Persistence (new tables, new session column, migration) and the admission path; schema change present. Scored L." },
+    { "dimension": "red_flags", "reason": "Schema change bumps Affected Layers and Technical Risk; the 27/26 borderline rule applies because Technical Risk is XL, so the total leans to XL." }
+  ],
+  "red_flags_applied": [
+    "Changes database schema (new tables, NOT NULL sessions.size, usage_cursor backfill): Technical Risk and Affected Layers already scored at the schema-change level",
+    "Borderline total 26 leaned to 27 (XL) because Technical Risk is XL (rubric borderline rule)"
+  ],
+  "split_recommendation": "by-dependency (single repo, codemie): slice 1 schema and quota primitives (migration, size dictionary, usage and accrual, models and repositories) -> slice 2 admission gate and enforcement/warning on top of it (per-user ceiling on every activation path, size-weighted slots) -> slice 3 refusal contract and pending answers (422 mapping, answer_saved, http_errors). Each slice is one repo and at least S."
+}

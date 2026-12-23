@@ -44,6 +44,7 @@ from codemie.repository.codeminions_event_repository import CodeMinionsEventRepo
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions.channel.content import MessageContent
 from codemie.service.codeminions.channel.outbox import INTERRUPT_KIND
+from codemie.service.codeminions.quota.enforcement import turn_refusal
 from codemie.service.codeminions.sessions.errors import MessageInvalid, MessageTooBig, message_refusals
 from codemie.service.codeminions.sessions.events import (
     EventRow,
@@ -243,6 +244,9 @@ class SessionMessages:
             raise refused
         if question_id is not None:
             await asyncio.to_thread(self._refuse_stale, session_id, question_id)
+        # A new turn (a message, not the answer to the open question) is refused once the scope used its compute.
+        if question_id is None and (over := await asyncio.to_thread(turn_refusal, session, engine=self._repo.engine)):
+            raise over
         if question_id is not None and question_id not in await asyncio.to_thread(self._open_questions, session_id):
             raise QuestionClosed(f"Question {question_id} of session {session_id} is not open")
         if session.state != SessionState.SUSPENDED:

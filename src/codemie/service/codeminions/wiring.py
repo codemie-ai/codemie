@@ -51,6 +51,7 @@ from codemie.service.codeminions.channel.owner import OwnerSupervisor
 from codemie.service.codeminions.channel.poller import PollerDeps
 from codemie.service.codeminions.channel.routing import EventRouter
 from codemie.service.codeminions.gateway_summary import GatewaySummaries
+from codemie.service.codeminions.quota.admission import gate as admission_gate
 from codemie.service.codeminions.sessions.errors import CodeMinionsUnavailable, SessionConflict, SessionNotFound
 from codemie.service.codeminions.sessions.events import make_status_recorder
 from codemie.service.codeminions.sessions.egress import EgressNotConfigured, egress_policy_from_config
@@ -58,6 +59,7 @@ from codemie.service.codeminions.sessions.messages import SessionMessages
 from codemie.service.codeminions.sessions.reconcile import (
     ChatStops,
     HistoryPairSweep,
+    PendingAnswerSweep,
     Reconciler,
     orphan_delete_precondition,
 )
@@ -159,7 +161,9 @@ class CodeMinionsWiring:
         self._transport = transport
         self.host = OutboxHostChannel(client, address_of, engine=engine)
         self.events = CodeMinionsEventRepository(engine=engine)
-        self.sessions = CodeMinionsSessionRepository(engine=engine, recorder=make_status_recorder(self.events))
+        self.sessions = CodeMinionsSessionRepository(
+            engine=engine, recorder=make_status_recorder(self.events), admit=admission_gate
+        )
         self.approvals = CodeMinionsApprovalRepository(engine=engine)
         self.snapshots = SnapshotEngine(self.sessions, runtime, self.host, self.approvals)
         # Settle runs a recorded stop intent from the first hook on, before any service is built (EPMCDME-17754 F3).
@@ -167,6 +171,8 @@ class CodeMinionsWiring:
         # Set when shutdown begins: the user events long polls answer their current page instead of waiting on.
         self.shutdown = asyncio.Event()
         self._empty_slots_logged: set[str] = set()
+        # One cursor for the process, so the answers step rotates across the per-pass reconcilers.
+        self._pending_answers = PendingAnswerSweep(self._apply_answers)
 
     @classmethod
     def from_config(cls, runtime: CodeMinionsRuntime | None) -> CodeMinionsWiring:
@@ -263,7 +269,12 @@ class CodeMinionsWiring:
             revoked_stops=self.revoked_stops(),
             history_repairs=self.history_repairs(),
             idle_suspend=self.session_service().suspend,
+            limit_stop=self._honour_stop,
+            pending_answers=self._pending_answers,
         )
+
+    async def _apply_answers(self, session_id: str) -> None:
+        await self.session_service().apply_pending_answers(session_id)
 
     async def _honour_stop(self, session_id: str) -> None:
         await self.session_service().honour_stop_intent(session_id)

@@ -44,6 +44,7 @@ from tests.codemie.service.codeminions.sessions.test_service_restore import (
     _stopped,
 )
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,6 +53,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsPendingAnswer.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,

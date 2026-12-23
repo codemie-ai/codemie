@@ -14,6 +14,7 @@
 
 import pytest
 
+from codemie.configs.codeminions_limits import LIMIT_STOP_GRACE_SECONDS_DEFAULT
 from codemie.service.customer_config_declarations import (
     CODEMINIONS,
     DECLARATIONS,
@@ -251,12 +252,36 @@ def test_hosted_applications_is_declared_with_an_enabled_switch():
 def test_codeminions_is_one_block_with_the_switch_and_the_public_host_groups():
     assert by_component_id("features:codeminions") is CODEMINIONS
     assert CODEMINIONS.key == "CUSTOMER_CONFIG__FEATURES__CODEMINIONS"
-    switch, groups = CODEMINIONS.fields
+    switch, groups, *_ = CODEMINIONS.fields
     assert (switch.name, switch.type) == ("enabled", FieldType.SWITCH)
     assert (groups.name, groups.type) == ("groups", FieldType.TEXTAREA)
     assert groups.default == ""
     assert groups.max_length == 10000
-    assert CODEMINIONS.empty_value() == {"enabled": False, "groups": ""}
+    assert CODEMINIONS.empty_value() == {
+        "enabled": False,
+        "groups": "",
+        "projectConcurrencyLimit": "10",
+        "memberConcurrencyLimit": "3",
+        "userLiveMax": "",
+        "projectComputeLimitHours": "1000",
+        "memberComputeLimitHours": "200",
+        "computeWarningPercent": "80",
+        "limitStopGraceSeconds": str(LIMIT_STOP_GRACE_SECONDS_DEFAULT),
+    }
+
+
+def test_codeminions_declares_the_limit_stop_grace_field():
+    field = next(f for f in CODEMINIONS.fields if f.name == "limitStopGraceSeconds")
+
+    assert field.type == FieldType.INPUT
+    assert field.default == str(LIMIT_STOP_GRACE_SECONDS_DEFAULT)
+    assert field.validator is not None
+    assert field.label == "Limit-stop grace period (seconds)"
+    assert field.description == (
+        "Seconds an in-flight agent turn may finish after monthly compute quota is reached "
+        "before soft interrupt and checkpoint."
+    )
+    assert field.pattern == r"^[1-9][0-9]*$"
 
 
 def test_the_public_host_groups_have_no_declaration_of_their_own():
@@ -264,9 +289,9 @@ def test_the_public_host_groups_have_no_declaration_of_their_own():
 
 
 def test_public_host_groups_ids_equal_the_reader_constants():
-    from codemie.configs.public_hosts import PUBLIC_HOST_GROUPS_COMPONENT_ID, PUBLIC_HOST_GROUPS_FIELD
+    from codemie.configs.public_hosts import CODEMINIONS_COMPONENT_ID, PUBLIC_HOST_GROUPS_FIELD
 
-    assert CODEMINIONS.component_id == PUBLIC_HOST_GROUPS_COMPONENT_ID
+    assert CODEMINIONS.component_id == CODEMINIONS_COMPONENT_ID
     assert PUBLIC_HOST_GROUPS_FIELD in CODEMINIONS.field_names
 
 

@@ -43,6 +43,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 TABLES = [
     CodeMinionsSession.__table__,
@@ -72,7 +73,7 @@ def repo(engine):
 def make_session(engine):
     """Create sessions (with an open binding unless asked otherwise); delete them afterwards."""
     created: list[str] = []
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
 
     def make(
         state: str = SessionState.WORK, bound: bool = True, sealed: bool = True, contract_version: int | None = None
@@ -176,7 +177,7 @@ def test_claim_ignores_a_binding_with_no_token(repo, make_session):
 
 def test_claim_ignores_a_session_whose_binding_ended(repo, engine, make_session):
     sid = make_session()
-    CodeMinionsSessionRepository(engine=engine).end_binding(sid)
+    CodeMinionsSessionRepository(engine=engine, admit=no_admit).end_binding(sid)
 
     assert ids(repo.claim("A", 10, TTL, current=CURRENT)) == []
 
@@ -278,7 +279,7 @@ def test_a_session_with_no_version_or_a_retired_one_stays_claimable(repo, make_s
 
 def test_the_newest_open_binding_decides_the_version(repo, engine, make_session):
     sid = make_session(contract_version=CURRENT)  # the old, servable binding
-    CodeMinionsSessionRepository(engine=engine).insert_binding(
+    CodeMinionsSessionRepository(engine=engine, admit=no_admit).insert_binding(
         sid, f"actor-newer-{sid}", token_enc=SEALED, contract_version=CURRENT + 1
     )
 

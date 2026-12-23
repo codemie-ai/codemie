@@ -33,6 +33,7 @@ from codemie.repository.codeminions_approval_repository import CodeMinionsApprov
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import CodeMinionsOutboxMessage, CodeMinionsSession
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.service.codeminions import feature
 from codemie.service.codeminions_chat.feed_minion_source import MinionFeedDeps, MinionFeedSource
 from codemie.service.feed_wake import session_key
@@ -55,7 +56,13 @@ def engine():
     with engine.begin() as conn:  # the lock keeps parallel workers from racing on a fresh database
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('feed_minion_source_pg'))"))
         # the real conversations table first: a shared database must never keep the decisions' key-only stub
-        for table in [Conversation.__table__, *EVENT_TABLES, CodeMinionsOutboxMessage.__table__, *DECISION_TABLES]:
+        for table in [
+            Conversation.__table__,
+            *EVENT_TABLES,
+            CodeMinionsOutboxMessage.__table__,
+            CodeMinionsPendingAnswer.__table__,
+            *DECISION_TABLES,
+        ]:
             table.create(conn, checkfirst=True)
     yield engine
     engine.dispose()

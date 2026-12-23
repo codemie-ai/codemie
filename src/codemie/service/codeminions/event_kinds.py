@@ -47,3 +47,10 @@ USER_MESSAGE = "user.message"
 USER_ANSWER = "user.answer"
 SESSION_STATUS = "session.status"
 LLM_REFUSED = "llm.refused"
+QUOTA_WARNING = "quota.warning"
+
+
+def is_shutdown_turn_end(kind: str, payload: object) -> bool:
+    """A turn end the runtime emits when its sandbox shuts down (``stopReason: cancelled``): it answers nothing, so it
+    never closes a question the agent is waiting on."""
+    return kind == AGENT_TURN_END and isinstance(payload, dict) and payload.get("stopReason") == "cancelled"

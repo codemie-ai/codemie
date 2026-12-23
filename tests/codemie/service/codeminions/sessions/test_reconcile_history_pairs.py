@@ -50,6 +50,7 @@ from tests.codemie.service.codeminions.sessions.conftest import DrainingSnapshot
 from tests.codemie.service.codeminions_chat.test_history_pairs import CHAT_TABLES, EVENT_TABLES, _Feed
 from tests.codemie.service.codeminions_chat.store_support import json_serializer
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,7 +76,7 @@ def flag_on():
 def repo():
     engine = constrained_sqlite_engine()
     SQLModel.metadata.create_all(engine, tables=TABLES)
-    yield CodeMinionsSessionRepository(engine=engine)
+    yield CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     engine.dispose()
 
 
@@ -206,7 +207,7 @@ def _history_len(engine) -> int:
 
 
 async def test_a_pair_dropped_by_a_whole_history_write_is_back_after_one_pass(chat_engine, fake_runtime, fake_host):
-    sessions = CodeMinionsSessionRepository(engine=chat_engine)
+    sessions = CodeMinionsSessionRepository(engine=chat_engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=chat_engine)
     session = sessions.insert_session(
         user_id="u-1", task="t", configuration={}, assistant_id="a-1", conversation_id="chat-1"
@@ -264,7 +265,7 @@ async def test_a_chat_the_writer_refuses_is_not_named_missing(chat_engine):
     _chat_row(chat_engine, "finished", finished_at=datetime(2026, 1, 2))
     _chat_row(chat_engine, "foreign", user_id="u-2")
     _chat_row(chat_engine, "other-assistant", assistant_id="a-2")
-    sessions = CodeMinionsSessionRepository(engine=chat_engine)
+    sessions = CodeMinionsSessionRepository(engine=chat_engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=chat_engine)
     candidates = []
     for chat in ("open", "finished", "foreign", "other-assistant"):
@@ -281,7 +282,7 @@ async def test_a_chat_the_writer_refuses_is_not_named_missing(chat_engine):
 
 def _minion_chat(chat_engine, *messages: str):
     """A session of chat-1 whose inputs are ``messages`` (a turn end after each), with every pair written."""
-    sessions = CodeMinionsSessionRepository(engine=chat_engine)
+    sessions = CodeMinionsSessionRepository(engine=chat_engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=chat_engine)
     session = sessions.insert_session(
         user_id="u-1", task="t", configuration={}, assistant_id="a-1", conversation_id="chat-1"
@@ -357,7 +358,7 @@ class _Settle:
 
 
 async def test_a_turn_end_that_failed_is_sent_by_the_next_pass_and_settled_once(chat_engine, fake_runtime, fake_host):
-    sessions = CodeMinionsSessionRepository(engine=chat_engine)
+    sessions = CodeMinionsSessionRepository(engine=chat_engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=chat_engine)
     session = sessions.insert_session(
         user_id="u-1", task="t", configuration={}, assistant_id="a-1", conversation_id="chat-1"
@@ -399,7 +400,7 @@ def _turn_end_chat(
 ) -> tuple[CodeMinionsSession, CodeMinionsEventRepository, HistoryPairRepair, list[SweepCandidate]]:
     """A session of chat-1 with one input per payload in ``turn_ends`` (its ``agent.turn_end`` after it), every pair
     written and every turn end marked done, but no turn id on any entry (as after a whole-history write)."""
-    sessions = CodeMinionsSessionRepository(engine=chat_engine)
+    sessions = CodeMinionsSessionRepository(engine=chat_engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=chat_engine)
     session = sessions.insert_session(
         user_id="u-1", task="t", configuration={}, assistant_id="a-1", conversation_id="chat-1"

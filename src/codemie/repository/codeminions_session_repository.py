@@ -83,6 +83,10 @@ from codemie.service.codeminions.channel.outbox import (
     interrupt_message_id,
     stop_step_message_id,
 )
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
+from codemie.service.codeminions.quota.accrual import accrue
+from codemie.service.codeminions.quota.admission import gate
+from codemie.service.codeminions.quota.policy import DEFAULT_SIZE, SLOT_HOLDING_STATES
 from codemie.service.codeminions.sessions.states import STEP_KINDS_BY_STATE, allowed
 from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
@@ -116,9 +120,11 @@ def _transition_guards(session_id: str, version: int, from_states: list[str], to
 
 def _after_transition(db: Session, session_id: str, old: str | None, to: str) -> None:
     """What a won transition writes after its update: the channel position's retire mark on entering ``resuming``
-    from another state, then the session's touch."""
+    from another state, the compute accrual up to now (sets or clears the usage cursor from the new state), then the
+    session's touch."""
     if to == SessionState.RESUMING and old != SessionState.RESUMING:
         _retire_channel_position(db, session_id)
+    accrue(db, session_id, utcnow())
     _touched(db, session_id)
 
 
@@ -190,10 +196,12 @@ class SweepCandidate:
         return self.created_at, self.session_id
 
 
-def _idle_time_candidates(quiet_before: datetime, limit: int, after: tuple[datetime, str] | None) -> Any:
+def _idle_time_candidates(
+    quiet_before: datetime, limit: int, after: tuple[datetime, str] | None, session_id: str | None = None
+) -> Any:
     """One keyset page (``(stored_at, id)`` after ``after``) of the ``work`` sessions quiet since before
     ``quiet_before`` (``idle_candidate_ids``): rows of session id ``sid``, the newest activity event's ``kind`` and
-    ``stored_at``."""
+    ``stored_at``; only ``session_id``'s when given (``is_quiet``)."""
     work = select(_S.id).where(_work_without_step())
     newest = (
         select(_EV.session_id.label("sid"), func.max(_EV.ordinal).label("top"))
@@ -229,9 +237,21 @@ def _idle_time_candidates(quiet_before: datetime, limit: int, after: tuple[datet
         .order_by(_EV.stored_at, _S.id)
         .limit(limit)
     )
+    if session_id is not None:
+        statement = statement.where(_S.id == session_id)
     if after is not None:
         statement = statement.where(or_(_EV.stored_at > after[0], and_(_EV.stored_at == after[0], _S.id > after[1])))
     return statement
+
+
+def _without_open_turns(db: Session, page: list[Any], backstop_before: datetime) -> list[str]:
+    """Ids of the ``page`` rows (``_idle_time_candidates``) not held by an open turn: a row whose newest event is a
+    turn end is held while the turn pairing has an open opener and its newest host event (else that turn end) is not
+    before ``backstop_before``."""
+    ended = [row for row in page if row.kind == AGENT_TURN_END]
+    busy = {sid for sid in (row.sid for row in ended) if read_pairing(db, sid).open}
+    host = _newest_host_events(db, busy)
+    return [row.sid for row in page if row.sid not in busy or host.get(row.sid, row.stored_at) < backstop_before]
 
 
 def _newest_host_events(db: Session, session_ids: Collection[str]) -> dict[str, datetime]:
@@ -335,6 +355,12 @@ STOP_INTENT_RUN_STATES = (SessionState.STARTING, SessionState.WORK, SessionState
 def _intent_end(to: str | None) -> dict[str, Any]:
     """The column write that clears the stop intent of a move into ``to``; nothing for any other move."""
     return {"stop_requested_reason": None} if to in _INTENT_ENDING_STATES else {}
+
+
+def _stop_at_end(to: str | None) -> dict[str, Any]:
+    """The column write that ends the stop clock (``stop_requested_at``) of a move into ``to``: ``stopped`` and
+    ``failed`` end it; ``stopping`` keeps it (the stop it belongs to is running), as does any other move."""
+    return {"stop_requested_at": None} if to in (SessionState.STOPPED, SessionState.FAILED) else {}
 
 
 def _states_for(kind: str) -> list[SessionState]:
@@ -486,14 +512,24 @@ class StatusRecorder(Protocol):
     ) -> None: ...
 
 
+# The admission gate: runs on the writer's db before it commits and raises a refusal to stop the write. Takes the
+# session (a row or its id, project and user) and the time.
+Admit = Callable[[Session, Any, datetime], None]
+
+
 class CodeMinionsSessionRepository:
     """Reads and guarded writes of CodeMinions sessions, bindings and snapshot rows. Stateless."""
 
-    def __init__(self, engine: Engine | None = None, recorder: StatusRecorder | None = None) -> None:
+    def __init__(
+        self, engine: Engine | None = None, recorder: StatusRecorder | None = None, admit: Admit = gate
+    ) -> None:
         # None means the application engine (``get_session`` default); tests pass their own.
         self._engine = engine
         # None: the writers record nothing (the repository does not import the event module that implements it).
         self._recorder = recorder
+        # The admission gate, by default the quota gate. Run on the writer's own db before it commits, for a write
+        # that takes a slot.
+        self._admit = admit
 
     @property
     def recorder(self) -> StatusRecorder | None:
@@ -532,16 +568,6 @@ class CodeMinionsSessionRepository:
             statement = statement.where(_S.assistant_id.is_not(None))
         with get_session(self._engine) as db:
             return list(db.exec(statement).all())
-
-    def count_live(self, user_id: str) -> int:
-        """The user's sessions that are neither stopped nor failed."""
-        statement = (
-            select(func.count())
-            .select_from(_S)
-            .where(_S.user_id == user_id, _S.state.not_in((SessionState.STOPPED, SessionState.FAILED)))
-        )
-        with get_session(self._engine) as db:
-            return db.exec(statement).one()
 
     def live_in_deleted_chats(self, conversation_ids: Collection[str] | None = None) -> list[CodeMinionsSession]:
         """Sessions neither stopped nor failed whose chat row is gone, oldest first; ``conversation_ids`` narrows
@@ -806,22 +832,24 @@ class CodeMinionsSessionRepository:
         for _ in range(IDLE_PAGES):
             with get_session(self._engine) as db:
                 page = list(db.exec(_idle_time_candidates(quiet_before, limit, after)).all())
-                ended = [row for row in page if row.kind == AGENT_TURN_END]
-                busy = {sid for sid in (row.sid for row in ended) if read_pairing(db, sid).open}
-                host = _newest_host_events(db, busy)
-            for row in page:
-                if row.sid in busy and host.get(row.sid, row.stored_at) >= backstop_before:
-                    held += 1
-                    continue
-                found.append(row.sid)
-                if len(found) == limit:
-                    break
+                unheld = _without_open_turns(db, page, backstop_before)
+            held += len(page) - len(unheld)
+            found.extend(unheld[: limit - len(found)])
             if len(found) == limit or len(page) < limit:
                 break
             after = (page[-1].stored_at, page[-1].sid)
         if held:
             logger.info(f"CodeMinions idle candidates: {held} filtered out by an open turn")
         return found
+
+    def is_quiet(self, session_id: str, now: datetime) -> bool:
+        """True when ``session_id`` would be an idle candidate with no time bound (a turn that ended, or a question or
+        approval awaited; no turn in flight): the idle query of ``idle_candidate_ids`` filtered by id. ``now`` plus
+        a second is the bound, so the newest event and the state change count whatever their age."""
+        backstop_before = now - timedelta(seconds=IDLE_BACKSTOP_FACTOR * config.CODEMINIONS_IDLE_S)
+        with get_session(self._engine) as db:
+            page = list(db.exec(_idle_time_candidates(now + timedelta(seconds=1), 1, None, session_id)).all())
+            return bool(_without_open_turns(db, page, backstop_before))
 
     def checkpoint_step_session_ids(self, *states: SessionState) -> list[str]:
         """Ids of sessions in one of ``states`` whose live step is a ``session.checkpoint`` in phase ``host``: in
@@ -900,6 +928,18 @@ class CodeMinionsSessionRepository:
         with get_session(self._engine) as db:
             return list(db.exec(statement).all())
 
+    def usage_cursor_session_ids(self) -> list[str]:
+        """Ids of the sessions whose compute is still being counted (``usage_cursor`` set); the reconcile ``quota``
+        step accrues each, which also clears the cursor of one whose binding ended outside ``transition``."""
+        with get_session(self._engine) as db:
+            return list(db.exec(select(_S.id).where(_S.usage_cursor.is_not(None))).all())
+
+    def accrue_usage(self, session_id: str) -> None:
+        """Accrue one session's compute up to now in its own transaction."""
+        with get_session(self._engine) as db:
+            accrue(db, session_id, utcnow())
+            db.commit()
+
     def session_ids_with_rows(self, state: str) -> list[str]:
         """Ids of sessions that have at least one snapshot row in ``state``."""
         statement = select(_R.session_id).where(_R.state == state).distinct().order_by(_R.session_id)
@@ -933,6 +973,7 @@ class CodeMinionsSessionRepository:
         conversation_id: str | None = None,
         model: str | None = None,
         in_transaction: Callable[[Session, CodeMinionsSession], None] | None = None,
+        admit: Admit | None = None,
     ) -> CodeMinionsSession:
         """Insert a ``starting(setup)`` session and, when ``actor_name`` is given, its binding in one transaction. The
         binding holds ``token_enc`` and a ``bound_session_id`` that defaults to the new session's own id.
@@ -944,6 +985,9 @@ class CodeMinionsSessionRepository:
         ``assistant_id``, ``conversation_id`` and ``model`` are the owner chat's; a second session on one
         ``conversation_id`` is an ``IntegrityError`` (the unique index). ``in_transaction(db, row)``, when given, runs
         after the rows are flushed and before the commit, for a write that must land with the insert.
+
+        ``admit`` (default: the repository's) runs on the insert's db before the row is added, so a refusal it raises
+        leaves nothing behind.
 
         The actor name is recorded here, before the create call (C108). The insert is no state change, so it
         hands nothing to the status recorder.
@@ -957,6 +1001,7 @@ class CodeMinionsSessionRepository:
             assistant_id=assistant_id,
             conversation_id=conversation_id,
             model=model,
+            size=DEFAULT_SIZE,
         )
         if setting_ids is not None:
             row.setting_ids = setting_ids
@@ -966,6 +1011,7 @@ class CodeMinionsSessionRepository:
             if conversation_id is not None:
                 # Serialize with CodeMinionClear.clear_in even before the session row commits.
                 lock_conversation_session_in(db, conversation_id)
+            (admit or self._admit)(db, row, utcnow())
             db.add(row)
             if actor_name is not None:
                 db.flush()
@@ -982,6 +1028,7 @@ class CodeMinionsSessionRepository:
                 db.flush()
                 in_transaction(db, row)
             db.flush()
+            accrue(db, row.id, utcnow())  # a start holds a slot: sets the first usage cursor
             _touched(db, row.id)
             if conversation_id is not None:
                 # A feed waiting on a conversation with no session yet re-reads the conversation's sessions.
@@ -1130,13 +1177,14 @@ class CodeMinionsSessionRepository:
 
     # --- guarded session updates ------------------------------------------------------------------------------------
 
-    def transition(
+    def transition(  # noqa: PLR0913  # the guarded update: ids, states, message, admission and the fields
         self,
         session_id: str,
         version: int,
         from_states: Iterable[str],
         to: str,
         message: ControlMessage | None = None,
+        admit: Admit | None = None,
         **fields: Any,
     ) -> bool:
         """Move the session to ``to`` iff it is at ``version`` in one of ``from_states`` with no live step; ``fields``
@@ -1146,6 +1194,10 @@ class CodeMinionsSessionRepository:
         outbox row without a snapshot is written in the same SAVEPOINT: both commit or neither. A win hands the
         state change and ``fields`` to the status recorder as the transaction's last write. Entering ``resuming`` from
         another state also stamps ``resuming_since``.
+
+        Entering ``resuming`` from a state that holds no slot runs ``admit`` (default: the repository's) on the same
+        db before the update; a refusal it raises rolls the transaction back and leaves the row as it was. A lost
+        version race never reaches it. The gate takes its locks in the order user, project, session row.
 
         A revoked session is never revived: entering ``resuming`` and leaving ``resuming`` for ``work`` both lose
         for a revoked row, like a version race (False). ``resuming`` → ``failed`` and every other edge are unaffected.
@@ -1158,10 +1210,12 @@ class CodeMinionsSessionRepository:
         with get_session(self._engine) as db:
             # The state at ``version``: when the version guard wins, the row moved from exactly this state.
             old = db.exec(select(_S.state).where(_S.id == session_id, _S.version == version)).first()
-            values = {**_intent_end(to), **fields}
+            self._run_admission(db, session_id, (old, to), admit or self._admit, now)
+            values = {**_intent_end(to), **_stop_at_end(to), **fields}
             if to == SessionState.RESUMING and old != SessionState.RESUMING:
                 # Stamped on entering ``resuming`` only: a retry or ``take_over`` never moves the deadline's start.
                 values["resuming_since"] = now
+                values["stop_requested_at"] = None  # a resumed session starts a new stop clock
             statement = (
                 update(_S)
                 .where(*_transition_guards(session_id, version, from_states, to))
@@ -1186,6 +1240,17 @@ class CodeMinionsSessionRepository:
                 _after_transition(db, session_id, old, to)
             db.commit()
             return won
+
+    @staticmethod
+    def _run_admission(db: Session, session_id: str, edge: tuple[str | None, str], admit: Admit, now: datetime):
+        """Run ``admit`` on ``db`` when the move ``edge`` (``(old, to)``) enters ``resuming`` from a state that holds
+        no slot."""
+        old, to = edge
+        # State only, not ``holds_slot``: a session already in a slot-holding state never needs the gate, and a
+        # stopped one with an open binding that does reaches it and is let through at its own-slot check.
+        if to == SessionState.RESUMING and old not in (None, *SLOT_HOLDING_STATES):
+            candidate = db.exec(select(_S.id, _S.project, _S.user_id, _S.size).where(_S.id == session_id)).one()
+            admit(db, candidate, now)
 
     def _record(self, db: Session, session_id: str, old: str | None, new: str, fields: dict[str, Any]) -> None:
         """The writer's last write, after its guarded update won: hand a real state change to the recorder. A write
@@ -1372,6 +1437,7 @@ class CodeMinionsSessionRepository:
                 return None
             values["state"] = to_state
             values.update(_intent_end(to_state))
+            values.update(_stop_at_end(to_state))
             conditions.append(_S.state == current)
         else:
             conditions.append(_S.state.in_(_states_for(CHECKPOINT_KIND)))
@@ -1541,10 +1607,11 @@ class CodeMinionsSessionRepository:
             db.commit()
             return _won(result)
 
-    def request_stop(self, session_id: str, stop_reason: str) -> bool:
+    def request_stop(self, session_id: str, stop_reason: str, at: datetime | None = None) -> bool:
         """Record a stop intent: ``stop_requested_reason = stop_reason`` iff the session is in ``STOP_INTENT_STATES``
-        and has none yet (the first reason holds). Does not bump ``version`` (like ``revoke``: a concurrent step's
-        guarded write must not lose to it) and changes no state; marks the session's wake key so a feed shows it.
+        and has none yet (the first reason holds). ``stop_requested_at`` is written with it: an existing value stays
+        (set once), else ``at`` (default now, ``utcnow()``). Does not bump ``version`` (like ``revoke``: a concurrent
+        step's guarded write must not lose to it) and changes no state; marks the session's wake key so a feed shows it.
         True when written."""
         with get_session(self._engine) as db:
             won = _won(
@@ -1555,7 +1622,10 @@ class CodeMinionsSessionRepository:
                         _S.state.in_(STOP_INTENT_STATES),
                         _S.stop_requested_reason.is_(None),
                     )
-                    .values(stop_requested_reason=stop_reason)
+                    .values(
+                        stop_requested_reason=stop_reason,
+                        stop_requested_at=func.coalesce(_S.stop_requested_at, at or utcnow()),
+                    )
                     .execution_options(synchronize_session=False)
                 )
             )
@@ -1563,6 +1633,51 @@ class CodeMinionsSessionRepository:
                 _touched(db, session_id)
             db.commit()
             return won
+
+    def stamp_stop_requested_at(self, session_id: str, now: datetime) -> bool:
+        """Stamp ``stop_requested_at = now`` on a stop intent that has none (one recorded before the clock existed),
+        at first sight. Guarded on a reason being set and the clock empty; True when written. No ``version`` bump."""
+        return self._guarded_write(
+            session_id,
+            {"stop_requested_at": now},
+            _S.stop_requested_reason.is_not(None),
+            _S.stop_requested_at.is_(None),
+        )
+
+    def clear_limit_intent(self, session_id: str) -> bool:
+        """Drop a limit stop intent (reason and clock) once the cap no longer applies. Guarded on the limit reason, so
+        a user's or admin's intent stays; True when cleared. No ``version`` bump."""
+        return self._guarded_write(
+            session_id,
+            {"stop_requested_reason": None, "stop_requested_at": None},
+            _S.stop_requested_reason == LIMIT_REASON,
+        )
+
+    def _guarded_write(self, session_id: str, values: dict[str, Any], *guards: Any) -> bool:
+        with get_session(self._engine) as db:
+            won = _won(
+                db.exec(
+                    update(_S)
+                    .where(_S.id == session_id, *guards)
+                    .values(**values)
+                    .execution_options(synchronize_session=False)
+                )
+            )
+            if won:
+                _touched(db, session_id)
+            db.commit()
+            return won
+
+    def has_interrupt(self, session_id: str, step_message_id: str) -> bool:
+        """Whether the checkpoint step ``step_message_id`` was begun with an interrupt: its stored
+        ``session.interrupt`` row (``interrupt_message_id(step_message_id)``) exists."""
+        statement = select(CodeMinionsOutboxMessage.message_id).where(
+            CodeMinionsOutboxMessage.session_id == session_id,
+            CodeMinionsOutboxMessage.message_id == interrupt_message_id(step_message_id),
+            CodeMinionsOutboxMessage.kind == INTERRUPT_KIND,
+        )
+        with get_session(self._engine) as db:
+            return db.exec(statement).first() is not None
 
     def stop_intent_ids(self) -> list[str]:
         """Ids of sessions with a stop intent and no live step, in a state their stop runs from
@@ -1638,6 +1753,7 @@ class CodeMinionsSessionRepository:
                     .values(
                         **fields,
                         **_intent_end(SessionState.FAILED),
+                        **_stop_at_end(SessionState.FAILED),
                         state=SessionState.FAILED,
                         version=_S.version + 1,
                         state_since=now,
@@ -1695,6 +1811,10 @@ class CodeMinionsSessionRepository:
         if failure_reason is not None:
             values["failure_reason"] = failure_reason
         values.update(_intent_end(to_state))
+        values.update(_stop_at_end(to_state))
+        if current == SessionState.STOPPING and to_state == SessionState.WORK:
+            values["stop_reason"] = None  # a stop given up (limit, busy checkpoint) leaves no stop behind
+            values["stop_requested_at"] = None  # and its clock: a later limit stop starts a new one
         marker = (
             _S.snapshot_in_progress.is_(None) if row_end is None else _S.snapshot_in_progress == row_end.snapshot_id
         )
@@ -1799,7 +1919,9 @@ class CodeMinionsSessionRepository:
             db.commit()
             return message_id
 
-    def retry_checkpoint(self, session_id: str, snapshot_id: str, refused_id: str, since: datetime) -> str | None:
+    def retry_checkpoint(
+        self, session_id: str, snapshot_id: str, refused_id: str, since: datetime, *, interrupt: bool = True
+    ) -> str | None:
         """Write the retry of a pre-stop checkpoint the host refused ``busy``, in one guarded write: the session is
         ``stopping`` with ``snapshot_id`` as its marker, its live step's message is ``refused_id`` in phase ``host``
         (a stale refusal of an older attempt writes nothing) and ``step_since`` is not before ``since`` (more than
@@ -1807,7 +1929,8 @@ class CodeMinionsSessionRepository:
         (``checkpoint_retry_message_id(refused_id)``) repeats the snapshot's first checkpoint payload and becomes the
         step's ``step_message_id``, preceded by the new attempt's ``session.interrupt`` row (only a pre-stop checkpoint
         is retried, ``BUSY_RETRY_REASONS``); ``version`` is bumped (the step's identity changed). ``step_since`` is
-        left alone: the deadline keeps counting from ``work -> stopping``.
+        left alone: the deadline keeps counting from ``work -> stopping``. ``interrupt`` False (the ``limit`` stop,
+        which lets the running turn end) writes no ``session.interrupt`` row.
         Returns the new message id, or None when nothing was written."""
         message_id = checkpoint_retry_message_id(refused_id)
         now = utcnow()
@@ -1840,7 +1963,7 @@ class CodeMinionsSessionRepository:
                     ).first()
                     if (
                         first is None
-                        or not _write_interrupt(db, session_id, snapshot_id, message_id)
+                        or (interrupt and not _write_interrupt(db, session_id, snapshot_id, message_id))
                         or not insert_message(
                             db, session_id, message_id, CHECKPOINT_KIND, first.payload, snapshot_id=snapshot_id
                         )

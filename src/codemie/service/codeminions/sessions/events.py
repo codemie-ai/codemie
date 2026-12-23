@@ -42,6 +42,7 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsSession,
     CodeMinionsSessionEvent,
     EventOrigin,
+    SessionState,
     utcnow,
 )
 from codemie.service.codeminions.channel.answers import contract_for, speaking_version
@@ -201,6 +202,11 @@ def append_user_event_in(  # noqa: PLR0913  # the event plus the caller's transa
     )
 
 
+def _stored_stop_reason(db: Session, session_id: str) -> str | None:
+    """The ``stop_reason`` stamped on the session when its stop began (every ``-> stopped`` path reads it so)."""
+    return db.exec(select(CodeMinionsSession.stop_reason).where(CodeMinionsSession.id == session_id)).first()
+
+
 def make_status_recorder(
     events: CodeMinionsEventRepository | None = None,
 ) -> Callable[[Session, str, str, str, dict[str, Any]], None]:
@@ -219,6 +225,7 @@ def make_status_recorder(
             fields.get("failure_reason"),
             fields.get("continue_until"),
             revoked=bool(fields.get("revoked")),
+            stop_reason=_stored_stop_reason(db, session_id) if new_state == SessionState.STOPPED else None,
         )
         if payload is not None:
             append_user_event_in(db, session_id, SESSION_STATUS, payload, events=events)

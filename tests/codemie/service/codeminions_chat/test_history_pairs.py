@@ -60,6 +60,7 @@ from codemie.service.spend.spend_service import MarkRead
 from tests.codemie.service.codeminions_chat.store_support import TABLES as CHAT_TABLES
 from tests.codemie.service.codeminions_chat.store_support import json_serializer
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 _USER = "u-1"
 _ASSISTANT = "a-1"
@@ -149,7 +150,7 @@ def _shape(engine) -> list[tuple[str, int, str]]:
 
 @pytest.fixture
 def world(engine):
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     events = CodeMinionsEventRepository(engine=engine)
     session = sessions.insert_session(
         user_id=_USER, task="fix the bug", configuration={}, assistant_id=_ASSISTANT, conversation_id=_CHAT

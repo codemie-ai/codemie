@@ -29,6 +29,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 TABLES = [CodeMinionsSession.__table__, CodeMinionsSessionSnapshot.__table__, CodeMinionsOutboxMessage.__table__]
 
@@ -49,7 +50,11 @@ def db(engine):
 
 @pytest.fixture
 def sid(engine):
-    return CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    return (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
 
 
 def _add(db, sid, message_id, kind="session.message"):

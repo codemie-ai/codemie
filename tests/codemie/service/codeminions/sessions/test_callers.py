@@ -79,7 +79,7 @@ def repository(engine):
 
 
 def _session(engine, tag, **fields) -> CodeMinionsSession:
-    row = CodeMinionsSession(user_id=f"u-{tag}", task="t", **fields)
+    row = CodeMinionsSession(user_id=f"u-{tag}", task="t", **fields, size="standard")
     with Session(engine) as db:
         db.add(row)
         db.commit()
@@ -147,7 +147,7 @@ async def test_defaults_are_enums_and_empty_tuples(engine, tag):
     ],
 )
 async def test_caller_resolves_the_stored_policy_strictly(stored, expected):
-    row = CodeMinionsSession(user_id="u", task="t", tool_call_policy=stored)
+    row = CodeMinionsSession(user_id="u", task="t", tool_call_policy=stored, size="standard")
 
     assert callers._caller(row).tool_call_policy is expected
 
@@ -235,6 +235,7 @@ def _user_row(**fields) -> UserDB:
 
 def _rows(**fields) -> CallerRows:
     session = CodeMinionsSession(
+        size="standard",
         id="s-1",
         user_id="owner",
         task="t",

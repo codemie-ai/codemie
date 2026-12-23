@@ -35,9 +35,12 @@ Logs carry ids, states and error type names only.
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions.sessions.settle import ActorUnsettled
@@ -142,12 +145,18 @@ class ChannelSteps:
 
     # --- stop intents -----------------------------------------------------------------------------------------------
 
-    async def stop_intents(self) -> None:
-        """Settle each session holding a stop intent with no live step; settle runs the stop. One failure is logged
-        and the next session goes on."""
+    async def stop_intents(self, budget_s: float = math.inf, clock: Callable[[], float] = time.monotonic) -> None:
+        """Settle each session holding a stop intent with no live step; settle runs the stop, bounded by
+        ``CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S``. No new stop starts once ``budget_s`` is spent (a stop already
+        started is not cut), and the rest wait for the next call. One failure is logged and the next session goes on."""
+        deadline = clock() + budget_s
         for session_id in await asyncio.to_thread(self._repo.stop_intent_ids):
+            if clock() >= deadline:
+                return
             try:
-                await self._snapshots.settle(session_id)
+                await asyncio.wait_for(
+                    self._snapshots.settle(session_id), timeout=config.CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S
+                )
             except Exception as exc:  # noqa: BLE001 - one session's failure must not end the step
                 logger.warning(f"CodeMinions reconcile stop intent failed for {session_id}: {type(exc).__name__}")
 

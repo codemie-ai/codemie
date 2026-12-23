@@ -290,6 +290,26 @@ async def test_every_move_into_failed_clears_the_intent(service, repo, snapshots
     assert repo.get(session_id).stop_requested_reason is None
 
 
+async def test_the_intent_clock_is_written_with_the_reason_and_ends_with_the_session(
+    service, repo, snapshots, fake_port, fake_host
+):
+    session_id, _ = await _in_work(service, repo, snapshots, fake_port, fake_host)
+    assert repo.request_stop(session_id, STOP_REASON_USER)
+    session = repo.get(session_id)
+    assert session.stop_requested_at is not None
+
+    assert repo.transition(
+        session_id,
+        session.version,
+        [SessionState.WORK],
+        SessionState.FAILED,
+        failure_reason=FailureReason.UNRECOVERABLE,
+    )
+
+    session = repo.get(session_id)
+    assert (session.stop_requested_reason, session.stop_requested_at) == (None, None)
+
+
 async def test_a_move_into_failed_without_a_hello_clears_the_intent(service, repo, snapshots, fake_port, fake_host):
     session_id, _ = await _in_work(service, repo, snapshots, fake_port, fake_host)
     assert repo.request_stop(session_id, STOP_REASON_USER)

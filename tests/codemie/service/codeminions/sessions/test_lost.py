@@ -52,6 +52,7 @@ from tests.codemie.service.codeminions.sessions.conftest import (
 )
 from tests.codemie.service.codeminions.loop_guard import watch_loop
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,6 +62,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsPendingAnswer.__table__,
 ]
 USER = User(id="admin-1", username="admin")
 

@@ -139,7 +139,7 @@ class World:
         self.token = tokens.new_token()
         phase = SessionPhase.SETUP if state == SessionState.STARTING else SessionPhase.WORK
         with Session(engine) as db:
-            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=phase)
+            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=phase, size="standard")
             db.add(session)
             db.flush()
             binding = CodeMinionsBinding(
@@ -267,6 +267,7 @@ async def test_changed_stream_opens_generation_at_zero_and_resends_after_checkpo
 
 def _session(state=SessionState.WORK, marker=None, step=None):
     return CodeMinionsSession(
+        size="standard",
         user_id="u",
         task="t",
         state=state,

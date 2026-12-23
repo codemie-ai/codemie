@@ -41,6 +41,7 @@ from codemie.service.live_wake import hub as live_hub
 from codemie.service.live_wake.hub import WakeHub
 from codemie.service.feed_wake import conversation_key, mark, session_key, take
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,7 +71,11 @@ def repo(engine):
 
 @pytest.fixture
 def sid(engine):
-    session_id = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    session_id = (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
     yield session_id
     with Session(engine) as db:
         db.exec(delete(CodeMinionsSession).where(CodeMinionsSession.id == session_id))

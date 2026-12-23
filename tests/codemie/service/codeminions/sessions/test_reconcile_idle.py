@@ -144,7 +144,9 @@ def _event(engine, session_id: str, kind: str, age: int = QUIET, payload: dict |
 
 def _bare_work_session(engine) -> str:
     """A ``work`` session row (phase work, no step) with nothing else: enough for the candidate query."""
-    session = CodeMinionsSession(user_id="u", task="t", state=SessionState.WORK, phase=SessionPhase.WORK)
+    session = CodeMinionsSession(
+        user_id="u", task="t", state=SessionState.WORK, phase=SessionPhase.WORK, size="standard"
+    )
     session.state_since = utcnow() - timedelta(seconds=QUIET * 3)
     with Session(engine) as db:
         db.add(session)
@@ -507,3 +509,31 @@ async def test_fifty_filtered_candidates_leave_room_for_the_fifty_first(reconcil
     assert repo.get(session_id).state == SessionState.SUSPENDING
     assert all(repo.get(sid).state == SessionState.WORK for sid in held)
     assert any("50" in str(call.args[0]) and "filtered" in str(call.args[0]) for call in log.info.call_args_list)
+
+
+# --- is_quiet: the per-session guard of a limit stop (AC5) -------------------------------------------------------
+
+
+def test_is_quiet_holds_while_a_turn_is_open_with_a_recent_host_event(engine, repo):
+    session_id = _open_after_turn_end(engine)
+    _host_event(engine, session_id, QUIET)
+
+    assert repo.is_quiet(session_id, utcnow()) is False
+
+
+def test_is_quiet_releases_an_open_turn_whose_host_event_is_past_the_backstop(engine, repo):
+    session_id = _open_after_turn_end(engine, age=BACKSTOP + 120)
+    _host_event(engine, session_id, BACKSTOP + 60)
+
+    assert repo.is_quiet(session_id, utcnow()) is True
+
+
+def test_is_quiet_answers_for_its_own_session_not_for_another_quiet_one(engine, repo):
+    own = _open_after_turn_end(engine)
+    _host_event(engine, own, QUIET)
+    other = _bare_work_session(engine)
+    _event(engine, other, "user.message", payload={"message_id": "m-1"})
+    _event(engine, other, "agent.turn_end", payload={"input_message_id": "m-1"})
+
+    assert repo.is_quiet(other, utcnow()) is True
+    assert repo.is_quiet(own, utcnow()) is False

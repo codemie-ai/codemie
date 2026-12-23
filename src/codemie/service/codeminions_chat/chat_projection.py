@@ -88,6 +88,7 @@ from codemie.service.codeminions.event_kinds import (
     MESSAGE_REFUSED,
     PROCESS_ENDED,
     PROCESS_STARTED,
+    QUOTA_WARNING,
     SESSION_STATUS,
     SETUP_DONE,
     SETUP_LOG,
@@ -147,6 +148,7 @@ _MESSAGE_CHUNK = "agent_message_chunk"
 _STATUS_STOPPED = "stopped"
 _STATUS_FAILED = "failed"
 _STATUS_REVOKED = "revoked"
+_STATUS_LIMIT = "limit"
 
 
 @dataclass
@@ -290,7 +292,7 @@ def project(event: ProjectedEvent, ctx: PageContext, *, closing_only: bool = Fal
     try:
         frames = _turn_end(event, ctx, note=False) if closing_only and event.kind == TURN_END else _dispatch(event, ctx)
         placed = _nest(event, frames, ctx)
-    except Exception as exc:  # noqa: BLE001 - no payload shape may fail the page (AC12)
+    except Exception as exc:  # noqa: BLE001  # no payload shape may fail the page (AC12)
         logger.warning(f"CodeMinions chat projection failed for an event: {type(exc).__name__}")
         frames = [_placeholder(f"error:{event.seq}", _ERROR_MESSAGE)]
         placed = {}
@@ -973,25 +975,31 @@ def _session_status(event: ProjectedEvent, ctx: PageContext) -> Frames | None:
     return frames
 
 
+def _quota_warning(event: ProjectedEvent, ctx: PageContext) -> Frames | None:  # noqa: ARG001  # shared handler signature
+    """The compute warning as one system text of the chat (it stays in the history, so it is there on reopen)."""
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    message = platform_note(payload, kind=QUOTA_WARNING)
+    if message is None:
+        return None
+    return [
+        thought_frame(_SYSTEM_AUTHOR, ThoughtAuthorType.System, message, id=f"quota:{event.seq}", in_progress=False)
+    ]
+
+
 def is_closing_status(payload: dict[str, Any]) -> bool:
     """Whether a ``session.status`` payload ends the turn that was running: the session failed or stopped."""
     return _str(payload.get("status")) in (_STATUS_FAILED, _STATUS_STOPPED)
 
 
-def platform_note(payload: dict[str, Any]) -> str | None:
-    """The text of a ``session.status`` payload that is a platform note, or None for a plain status change."""
+def platform_note(payload: dict[str, Any], *, kind: str = SESSION_STATUS) -> str | None:
+    """The text of a platform note: a ``session.status`` payload that is one (None for a plain status change) or,
+    with ``kind`` ``quota.warning``, the compute warning naming its scope."""
+    if kind == QUOTA_WARNING:
+        return _quota_warning_note(payload)
     status, reason = _str(payload.get("status")), _str(payload.get("reason"))
     snapshot = _str(payload.get("snapshot_time"))
     if status == _STATUS_STOPPED:
-        if reason == _STATUS_REVOKED:
-            return "The session was stopped: access to it was revoked."
-        until = _str(payload.get("continue_until"))
-        notice = (
-            f" Work that was not pushed is kept until {until}; send a message to continue."
-            if until
-            else " Work that was not pushed may be lost."
-        )
-        return f"The session stopped.{notice}"
+        return _stopped_note(payload, reason)
     if status == _STATUS_FAILED:
         try:
             detail = FAILURE_MESSAGES[FailureReason(reason)]
@@ -1002,6 +1010,36 @@ def platform_note(payload: dict[str, Any]) -> str | None:
         source = f" from the snapshot of {snapshot}" if snapshot else ""
         return f"The session was recovered{source}; work after that point was lost."
     return None
+
+
+def _stopped_note(payload: dict[str, Any], reason: str | None) -> str:
+    """The note of a ``stopped`` status: revoked, limit or a plain stop, each with what happens to unpushed work."""
+    if reason == _STATUS_REVOKED:
+        return "The session was stopped: access to it was revoked."
+    until = _str(payload.get("continue_until"))
+    if reason == _STATUS_LIMIT:
+        tail = f" Work that was not pushed is kept until {until}." if until else ""
+        return (
+            "The session was stopped: the monthly compute limit was reached. "
+            f"Send a message to continue once the limit allows (a new UTC month).{tail}"
+        )
+    notice = (
+        f" Work that was not pushed is kept until {until}; send a message to continue."
+        if until
+        else " Work that was not pushed may be lost."
+    )
+    return f"The session stopped.{notice}"
+
+
+def _quota_warning_note(payload: dict[str, Any]) -> str | None:
+    project, scope = _str(payload.get("project")), _str(payload.get("scope"))
+    used, limit = payload.get("used_seconds"), payload.get("limit_seconds")
+    if not project or scope not in ("project", "member") or not isinstance(used, int | float) or not limit:
+        return None
+    percent = int(100 * used / limit)
+    if scope == "project":
+        return f"Compute warning: project {project} has used {percent}% of its monthly compute limit."
+    return f"Compute warning: you have used {percent}% of your monthly compute limit in project {project}."
 
 
 # approval.requested, approval.decided, gateway.decision (source: gateway only)
@@ -1249,6 +1287,7 @@ _KINDS: dict[str, Callable[[ProjectedEvent, PageContext], Frames | None]] = {
     _APPROVAL_DECIDED: _approval_decided,
     _GATEWAY_DECISION: _gateway_decision,
     _LLM_REFUSED: _llm_refused,
+    QUOTA_WARNING: _quota_warning,
     _GATEWAY_SUMMARY: _gateway_summary,
     _PROCESS_STARTED: _process_started,
     _PROCESS_ENDED: _process_ended,

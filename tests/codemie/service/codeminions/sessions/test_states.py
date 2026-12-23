@@ -43,6 +43,7 @@ EDGES = [
     (S.WORK, S.STOPPING),
     (S.SUSPENDED, S.STOPPING),
     (S.STOPPING, S.STOPPED),
+    (S.STOPPING, S.WORK),  # a limit stop whose checkpoint is busy is given up
     (S.WORK, S.RESUMING),
     (S.FAILED, S.RESUMING),
     (S.STOPPED, S.RESUMING),
@@ -64,8 +65,8 @@ def test_suspend_failure_returns_to_work():
     assert allowed(S.SUSPENDING, S.WORK)
 
 
-def test_stopping_cannot_return_to_work():
-    assert not allowed(S.STOPPING, S.WORK)
+def test_stopping_returns_to_work_only_when_its_checkpoint_is_given_up():
+    assert allowed(S.STOPPING, S.WORK)
 
 
 def test_stopped_and_failed_cannot_restart():

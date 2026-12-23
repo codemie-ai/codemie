@@ -22,6 +22,7 @@ defaults, foreign keys, CHECK constraints, unique constraints and index predicat
 from __future__ import annotations
 
 import importlib
+import re
 from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock
@@ -32,6 +33,8 @@ from sqlalchemy.dialects import postgresql
 
 from codemie.rest_api.models import codeminions as models
 from codemie.rest_api.models.integration_gateway_audit import IntegrationGatewayAudit
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
+from codemie.service.codeminions.quota.policy import COMPUTE_STATES
 
 GATEWAY_AUDIT = "external.alembic.versions.3f7a91c2d4e8_integration_gateway_audit"
 CODEMINIONS_SCHEMA = "external.alembic.versions.8b1d5e6f2a90_codeminions_schema"
@@ -60,6 +63,9 @@ LATER_REVISION_COLUMNS = {
         "reset_epoch",
         "reset_seq",
         "reset_owed",
+        "size",
+        "usage_cursor",
+        "stop_requested_at",
     },
 }
 
@@ -193,3 +199,54 @@ def test_gateway_audit_table_matches_model(monkeypatch: pytest.MonkeyPatch) -> N
     assert recorded.indexes == model_indexes(expected) | {
         "ix_integration_gateway_audit_time": (expected.name, ("time",), False, "")
     }
+
+
+COMPUTE_LIMITS = "external.alembic.versions.d4f1a8c6b329_codeminions_compute_limits"
+
+
+def record_compute_limits(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    module = importlib.import_module(COMPUTE_LIMITS)
+    stand_in = MagicMock()
+    monkeypatch.setattr(module, "op", stand_in)
+    module.upgrade()
+    return stand_in
+
+
+def test_compute_limits_keeps_the_size_server_default_for_old_replicas(monkeypatch: pytest.MonkeyPatch) -> None:
+    op = record_compute_limits(monkeypatch)
+
+    added = {c.args[1].name: c.args[1] for c in op.add_column.call_args_list if c.args[0] == "codeminions_sessions"}
+    assert added["size"].server_default.arg == "standard"
+    assert not any(c.args[:2] == ("codeminions_sessions", "size") for c in op.alter_column.call_args_list)
+    assert models.CodeMinionsSession.__table__.c.size.server_default.arg == "standard"
+
+
+def test_compute_limits_insert_without_size_yields_standard(monkeypatch: pytest.MonkeyPatch) -> None:
+    op = record_compute_limits(monkeypatch)
+    engine = sa.create_engine("sqlite://")
+    table = sa.Table("codeminions_sessions", sa.MetaData(), sa.Column("id", sa.String(), primary_key=True))
+    for call in op.add_column.call_args_list:
+        column = call.args[1]
+        table.append_column(column.copy())
+    with engine.begin() as connection:
+        table.create(connection)
+        connection.execute(sa.text("INSERT INTO codeminions_sessions (id) VALUES ('s1')"))
+        assert connection.execute(sa.text("SELECT size FROM codeminions_sessions")).scalar_one() == "standard"
+
+
+def test_compute_limits_pending_answers_carry_nullable_file_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    op = record_compute_limits(monkeypatch)
+
+    created = {c.args[0]: c.args[1:] for c in op.create_table.call_args_list}
+    columns = {e.name: e for e in created["codeminions_pending_answers"] if isinstance(e, sa.Column)}
+    assert columns["file_names"].nullable is True
+    assert CodeMinionsPendingAnswer.__table__.c.file_names.nullable is True
+
+
+def test_compute_limits_backfill_uses_the_compute_states_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    op = record_compute_limits(monkeypatch)
+
+    statements = [str(c.args[0]) for c in op.execute.call_args_list]
+    backfill = next(s for s in statements if "usage_cursor" in s)
+    assert sorted(re.findall(r"'(\w+)'", backfill)) == sorted(s.value for s in COMPUTE_STATES)
+    assert "codeminions_bindings" not in backfill

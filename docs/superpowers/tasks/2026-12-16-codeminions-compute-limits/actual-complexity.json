@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 29,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 36,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the quota package, the session repository, the core session service and reconciler (sessions/service.py, sessions/reconcile.py, sessions/refusals.py), the wiring, the chat bridge (codeminions_chat turn_sender, user_sessions, http_errors, chat_projection) and the alembic env. Core shared session writers gain an admission gate and an accrual hook in their guarded transitions, so the core shared utilities bump applies (5 to 6)." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria are enumerated, but the thresholds and the size and rate coefficients are marked TO-BE-CONFIRMED in quota/policy.py, and the pending-answer drop is not wired to the session reset flow (EPMCDME-19144). Design decisions are still open, so L." },
+    { "dimension": "technical_risk", "reason": "Concurrency admission on PostgreSQL advisory locks with a lock timeout, optimistic version guards on the session state machine, and a compute accrual cursor with UTC month splitting. Authorization-adjacent (admission and quota refusals). The migration backfills usage_cursor on live sessions. Nearest calibration example epmcdme-10303 (XL, TR 5) with the migration and admission bumps applied gives XXL, so TR is 6." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 36 files changed (3049 insertions, 39 deletions), which maps to 16+ and XXL per the file change mapping. Six quota modules, a new repository and a new model module, a migration and 10 test files are new or substantially new." },
+    { "dimension": "dependencies", "reason": "No dependency manifest (package.json, pyproject, requirements, lock files) is in the changed files, and no new packages are imported. Only config constants and one alembic revision are added, so S." },
+    { "dimension": "affected_layers", "reason": "Service (quota and sessions), DB-Persistence (three new tables, a column on codeminions_sessions, an alembic revision with backfill), API models (rest_api/models/codeminions_quota.py), chat bridge surfaces and alembic infrastructure. Schema change plus migration bumps Affected Layers from L to XL." }
+  ],
+  "red_flags_applied": [
+    "Changes database schema significantly: Affected Layers bumped from L to XL and Technical Risk raised (new tables, usage_cursor column, backfill)",
+    "Requires data migration: Technical Risk bumped (backfill of usage_cursor on live sessions)",
+    "Affects authorization (quota and concurrency admission gate): Technical Risk bumped",
+    "Touches core shared utilities (sessions service, session repository, reconciler): Component Scope bumped from XL to XXL"
+  ],
+  "split_recommendation": "by-dependency (single repo codemie, so G0 is satisfied with one component per slice). Slices: (1) quota-schema: migration d4f1a8c6b329, the three quota tables, the session usage_cursor column, the quota and session repositories; depends on none. (2) quota-engine: policy, accrual, admission gate, enforcement, warning and pending answers over the schema; depends on slice 1. (3) session-chat-integration: admission wiring in the session repository and service, reconciler quota and limit steps, refusals and HTTP mapping, chat projection and turn sender for limit stops and quota warnings; depends on slice 2. Each slice is in the codemie repository."
+}

@@ -46,6 +46,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.rest_api.models import codeminions as codeminions_models
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.service.codeminions.channel import pending_reset, reset_marks, tokens
 from codemie.service.codeminions.channel.hello import HelloOutcome, HelloRunner
 from codemie.service.codeminions.channel.host_channel import OutboxHostChannel
@@ -1797,7 +1798,7 @@ async def test_a_start_owed_with_no_row_starts_the_next_message_and_settles(worl
 
 def _clear(world, engine) -> None:
     """The Clear of the chat (``CodeMinionClear``) on the world's session, in its own transaction."""
-    SQLModel.metadata.create_all(engine, tables=DECISION_TABLES)
+    SQLModel.metadata.create_all(engine, tables=[*DECISION_TABLES, CodeMinionsPendingAnswer.__table__])
     with engine.begin() as connection:
         connection.exec_driver_sql("INSERT OR IGNORE INTO conversations (id) VALUES ('c-walk')")
     world.update_session(conversation_id="c-walk")

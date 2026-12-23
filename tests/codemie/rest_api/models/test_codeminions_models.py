@@ -58,7 +58,7 @@ def db():
 
 
 def _session(**fields) -> CodeMinionsSession:
-    values = {"user_id": "u1", "task": "do it", "configuration": {"k": "v"}}
+    values = {"user_id": "u1", "task": "do it", "configuration": {"k": "v"}, "size": "standard"}
     values.update(fields)
     return CodeMinionsSession(**values)
 

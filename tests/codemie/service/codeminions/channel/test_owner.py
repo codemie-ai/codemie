@@ -234,7 +234,7 @@ class World:
     def add_session(self, actor: str):
         token = tokens.new_token()
         with Session(self.engine) as db:
-            session = CodeMinionsSession(user_id="u", task="t", state=SessionState.WORK, phase="work")
+            session = CodeMinionsSession(user_id="u", task="t", state=SessionState.WORK, phase="work", size="standard")
             db.add(session)
             db.flush()
             binding = CodeMinionsBinding(

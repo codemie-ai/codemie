@@ -1,0 +1,473 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: all 5 blocking resolved; CR-002 closed by recorded decision (Clear wiring waits on EPMCDME-19144)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "5 blocking: CR-002 Clear drop unwired (decision), CR-003 apply failure swallowed, CR-004/005 chat paths, CR-001 untested accrual; full roster ran"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: all 5 blocking resolved; CR-002 closed by recorded decision (Clear wiring waits on EPMCDME-19144)"
+    }
+  ],
+  "reviewed_head": "9a3fc92fd9f607ff2ead0f98e277569a32ba1cd6",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All five fix-set findings are resolved or accounted for: CR-001/003/004/005 confirmed in current source and tests, CR-002 closed by the recorded decision that Clear wiring waits on EPMCDME-19144. Tests were not run (user decision); CR-001 rests on reading the added tests.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "migration",
+    "high-blast-radius",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_session_repository.py",
+      "line": 117,
+      "title": "Accrual seams and reconcile quota step untested",
+      "problem": "The repo seams that start and stop accrual (_after_transition and insert_session calling accrue) and the reconcile _quota step are never asserted: test_accrue.py calls accrue() directly with a hand-set cursor, and limit-stop tests seed usage via add_usage.",
+      "impact": "If either accrue call or the quota step is dropped or mis-ordered, usage stays 0, so quota, the 80% warning and limit stops never fire, and every existing test still passes.",
+      "recommendation": "Add tests through insert_session/transition asserting usage_cursor is set and cleared and usage rows written, plus a Reconciler.run_pass test asserting accrual, cursor clearing and a quota.warning event.",
+      "status": "resolved",
+      "check_notes": "test_limit_stop.py adds tests through repo.transition and Reconciler.run_pass/_quota asserting cursor set/cleared, usage written, warn_quota called; read, not run.",
+      "fix": {
+        "change": "tests for start/transition accrual seams and reconcile quota step",
+        "test": "quota/test_limit_stop.py accrual seam tests"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/codeminions/quota/pending_answers.py",
+      "title": "Clear does not drop pending answers",
+      "problem": "The spec says Clear on a limit-stopped session deletes that session's pending answers. pending_answers.drop exists and is unit-tested, but no production code calls it; only the FK cascade on session deletion removes rows. Reset hook (EPMCDME-19144) is not in the diff.",
+      "impact": "User answers (user content) outlive a Clear. A partial on a spec requirement.",
+      "recommendation": "Wire drop into the Clear/reset flow, or the product owner records that it waits on EPMCDME-19144.",
+      "status": "decided",
+      "check_notes": "Decision mapped: drop stays unwired, Clear flow belongs to EPMCDME-19144 (merges first); drop documented as public for that flow.",
+      "fix": {
+        "change": "drop documented as public, to be called by 19144 reset; wiring deferred by decision",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "(b) leave drop unwired; Clear wiring waits on EPMCDME-19144",
+        "rationale": "No Clear/reset entry point exists in this tree; 19144 adds session.reset and merges first, and this branch rebases onto it."
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/service.py",
+      "line": 693,
+      "title": "Pending answer apply failure swallowed",
+      "problem": "_apply_pending_answers logs and swallows any failure after the restore. The answer stays unapplied and nothing retries it until the next continue, which only happens after another stop.",
+      "impact": "AC9 is only partly met: the session resumes and may ask the same question again while the saved answer is stranded.",
+      "recommendation": "Retry the apply (next reconcile pass or before the next delivery) or surface the failure, so a saved answer is never stranded after the restore.",
+      "status": "resolved",
+      "check_notes": "service._apply_pending_answers now retries 3 times and re-raises; test covers retry then surfacing.",
+      "fix": {
+        "change": "apply retried 3 times then raised, never swallowed",
+        "test": "test_a_failed_pending_answer_apply_is_retried_then_surfaced"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/turn_sender.py",
+      "line": 468,
+      "title": "Limit-stopped session with open question cannot continue from chat",
+      "problem": "While a limit-stopped session has an open or asleep question, every chat message goes to _keep_answer, even after the quota resets. The stop note tells the user to send a message to continue. Reachability of another continue path from chat was not confirmed.",
+      "impact": "A new message is treated as the question's answer and the session never continues from chat, contradicting AC7 and the note.",
+      "recommendation": "Store the message as the answer only while turn_refusal still refuses; once admission passes, deliver the stored answer and call continue_.",
+      "status": "resolved",
+      "check_notes": "turn_sender._answer_limit_stopped keeps the answer then calls continue_ once limit_refuses is false; test added.",
+      "fix": {
+        "change": "chat keeps answer only while limit refuses; else stores and continues",
+        "test": "test_the_chat_continues_a_limit_stopped_session_once_the_limit_allows_a_turn"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/turn_sender.py",
+      "line": 506,
+      "title": "Repeat answer silently dropped",
+      "problem": "pending_answers.store returns False for a repeat answer to the same question; _keep_answer ignores the return and still adds the 'Your answer is saved' notice.",
+      "impact": "A corrected second answer is discarded and a stale first answer is delivered while the chat claims it is saved.",
+      "recommendation": "Update the stored answer while applied_at is null, or report the kept first answer to the user instead of the saved notice.",
+      "status": "resolved",
+      "check_notes": "pending_answers.store replaces an unapplied answer; _keep_answer raises question_not_open when store returns False; tests added.",
+      "fix": {
+        "change": "repeat answer replaces unapplied one; applied one reports question not open",
+        "test": "test_a_repeat_submission_replaces_the_kept_answer_until_it_is_applied"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/admission.py",
+      "line": 103,
+      "title": "RESET lock_timeout drops caller's own timeout",
+      "problem": "_lock_project sets SET LOCAL lock_timeout then RESET lock_timeout, which discards any timeout the caller's transaction already had rather than restoring it.",
+      "impact": "Only when the caller already set a lock_timeout in the same transaction; it falls back to the server default for the rest of it.",
+      "recommendation": "Read current_setting('lock_timeout') first and restore that value.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/warning.py",
+      "title": "warn_quota lacks per-recipient isolation",
+      "problem": "warn_quota's docstring says one refusal does not undo the others, but _warn_one has no try/except, so one DB error aborts the remaining recipients.",
+      "impact": "Trigger is a DB error mid-loop; the remaining warnings wait for the next pass, which retries.",
+      "recommendation": "Catch and log per recipient in the warn_quota loop.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/quota/warning.py",
+      "title": "warn_quota month key assumes naive UTC",
+      "problem": "warn_quota uses period_start(now) without normalising, unlike enforcement and admission, which normalise to aware UTC. The reconcile caller passes utcnow(), which is naive UTC.",
+      "impact": "Reachability unconfirmed: warnings would miss only if usage months are stored aware while the caller is naive.",
+      "recommendation": "Normalise now the same way as enforcement.py and admission.py.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/service.py",
+      "line": 678,
+      "title": "Continue applying pending answers untested",
+      "problem": "No test exercises _continue_from_stop calling _apply_pending_answers; tests call pending_answers.apply directly.",
+      "impact": "Removing the call would not fail any test; the cost is low once CR-003 is fixed and tested.",
+      "recommendation": "Test continue_ with a stored answer: applied_at set and an outbox row enqueued.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/user_sessions.py",
+      "line": 396,
+      "title": "store_pending_answer and form branch untested",
+      "problem": "The real store_pending_answer and the sender's form-submit branch (surface_id check) are stubbed or unexercised in tests.",
+      "impact": "An inverted ownership, stop_reason or surface_id guard would pass the suite.",
+      "recommendation": "Test store_pending_answer on sqlite and the form branch with matching and mismatched surface ids.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/d4f1a8c6b329_codeminions_compute_limits.py",
+      "line": 60,
+      "title": "5s lock_timeout leaks into later revisions",
+      "problem": "The migration runs SET LOCAL lock_timeout = '5s' and never resets it, so it lasts until the upgrade transaction commits.",
+      "impact": "Only when later revisions run in the same transaction; long DDL there could fail with a lock timeout.",
+      "recommendation": "Run RESET lock_timeout at the end of upgrade().",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/d4f1a8c6b329_codeminions_compute_limits.py",
+      "line": 28,
+      "title": "Backfill predicate untested against holds_slot",
+      "problem": "No test runs the revision; quota tests build tables with create_all, bypassing the backfill.",
+      "impact": "If the backfill drifts from holds_slot, sessions live at deploy time accrue nothing.",
+      "recommendation": "Add an upgrade test seeding live and parked sessions and asserting usage_cursor only for slot holders.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: project and member concurrency admission on every start/wake/continue/recovery path",
+      "status": "pass",
+      "notes": "admission gate under advisory lock at the repo transition seam"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: usage accrual, coefficient 1, per project and owner",
+      "status": "pass",
+      "notes": "policy.py constants; accrual.py"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: UTC month split and idempotent accrual",
+      "status": "pass",
+      "notes": "guarded cursor update"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: 80% warning via chat, deduplicated per recipient, scope, month",
+      "status": "pass",
+      "notes": "warning.py with unique notice key"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: cap reached refuses new activations with quota reason",
+      "status": "pass",
+      "notes": "ProjectQuota/MemberQuota"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: no new turns at cap, in-flight finishes, stop reason limit",
+      "status": "pass",
+      "notes": "turn_refusal, stop_exhausted"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: limit-stopped session continues after new month",
+      "status": "pass",
+      "notes": "service path passes; chat path blocked for sessions with an open question, see CR-004"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: slot frees only when cleanup confirms resource absent",
+      "status": "pass",
+      "notes": "policy.holds_slot"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: answer stored durably while stopped, applied once on resume",
+      "status": "partial",
+      "notes": "apply failure swallowed in service._apply_pending_answers, answer stranded"
+    },
+    {
+      "kind": "spec",
+      "item": "Policy constants module, not env-configurable",
+      "status": "pass",
+      "notes": "quota/policy.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Admission gate at repo seam, AdmissionBusy as 503",
+      "status": "pass",
+      "notes": "admission._lock_project, http_errors"
+    },
+    {
+      "kind": "spec",
+      "item": "Per-user ceiling TooManySessions unchanged",
+      "status": "pass",
+      "notes": "no change"
+    },
+    {
+      "kind": "spec",
+      "item": "Clear on a limit-stopped session deletes its pending answers",
+      "status": "partial",
+      "notes": "pending_answers.drop has no production caller"
+    },
+    {
+      "kind": "spec",
+      "item": "Migration d4f1a8c6b329: three tables, usage_cursor, backfill",
+      "status": "pass",
+      "notes": "additive revision"
+    },
+    {
+      "kind": "spec",
+      "item": "Limit stop retries on busy, keeps slot, never releases without checkpoint",
+      "status": "pass",
+      "notes": "retry_checkpoint(interrupt=False)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in the range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new source files carry the Apache header; new concerns live in new quota/ modules; additions to large existing files are thin wiring; no Optional[] or untyped public signatures seen in sampled added lines"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "adjudicated against .ai-run/guides/development/security-patterns.md: no secrets logged, no hand-rolled auth; the one f-string SQL interpolates a module constant int LOCK_TIMEOUT_MS"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "AC9 is partial (apply failure strands saved answers), the spec's Clear-drops-answers requirement is unwired (decision needed), a limit-stopped session with an open question cannot continue from chat, and the accrual seams have no test; confidence is low because a decision_needed remains. 3 dismissed as noise, 0 deferred, 7 advisory (inside the 12 findings).",
+    "confidence": "low",
+    "risk_flags": [
+      "migration",
+      "high-blast-radius",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Quota policy, admission and accrual (new)",
+        "level": "critical",
+        "why": "the admission gate that refuses activations across replicas and the compute accounting that stops sessions at the cap",
+        "files": 7
+      },
+      {
+        "name": "Session repository and transition seam",
+        "level": "critical",
+        "why": "the state transition every activation goes through gets the gate and the cursor update; new usage, notice and pending-answer tables",
+        "files": 2
+      },
+      {
+        "name": "Database migration",
+        "level": "critical",
+        "why": "one revision adds three tables and a session column and backfills the cursor on running sessions",
+        "files": 0
+      },
+      {
+        "name": "Session lifecycle, stop and answer paths",
+        "level": "critical",
+        "why": "limit stop, reconcile accrual and storing and replaying answers while stopped touch access to the sandbox",
+        "files": 7
+      },
+      {
+        "name": "Refusals, event kinds and chat projection",
+        "level": "medium",
+        "why": "four new refusal reasons, a new warning event and its chat text",
+        "files": 2
+      }
+    ],
+    "critical_hits": [
+      "Quota policy, admission and accrual (new)",
+      "Session lifecycle, stop and answer paths",
+      "Session repository and transition seam"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/rest_api/models/codeminions.py",
+      "src/codemie/rest_api/models/codeminions_quota.py",
+      "src/codemie/service/codeminions_chat/chat_projection.py",
+      "src/codemie/service/codeminions_chat/http_errors.py",
+      "src/codemie/service/codeminions_chat/turn_sender.py",
+      "src/codemie/service/codeminions_chat/user_sessions.py",
+      "src/external/alembic/env.py",
+      "src/external/alembic/versions/d4f1a8c6b329_codeminions_compute_limits.py",
+      "tests/codemie/service/codeminions/quota/__init__.py",
+      "tests/codemie/service/codeminions/quota/test_accrue.py",
+      "tests/codemie/service/codeminions/quota/test_admission.py",
+      "tests/codemie/service/codeminions/quota/test_admission_pg.py",
+      "tests/codemie/service/codeminions/quota/test_limit_stop.py",
+      "tests/codemie/service/codeminions/quota/test_pending_answer.py",
+      "tests/codemie/service/codeminions/quota/test_policy.py",
+      "tests/codemie/service/codeminions/quota/test_warning.py",
+      "tests/codemie/service/codeminions/sessions/test_refusals.py",
+      "tests/codemie/service/codeminions/sessions/test_user_events_append.py"
+    ],
+    "outside_plan": [
+      "src/codemie/service/codeminions/event_kinds.py",
+      "src/codemie/service/codeminions/quota/accrual.py",
+      "src/codemie/service/codeminions/quota/admission.py",
+      "src/codemie/service/codeminions/quota/enforcement.py",
+      "src/codemie/service/codeminions/quota/pending_answers.py",
+      "src/codemie/service/codeminions/quota/policy.py",
+      "src/codemie/service/codeminions/quota/warning.py",
+      "src/codemie/service/codeminions/sessions/events.py",
+      "src/codemie/service/codeminions/sessions/messages.py",
+      "src/codemie/service/codeminions/sessions/service.py",
+      "src/codemie/service/codeminions/sessions/snapshots.py",
+      "src/codemie/service/codeminions/sessions/user_kinds.py",
+      "src/codemie/service/codeminions/wiring.py",
+      "src/codemie/service/codeminions_chat/chat_projection.py",
+      "src/codemie/service/codeminions_chat/turn_sender.py",
+      "src/codemie/service/codeminions_chat/user_sessions.py",
+      "src/external/alembic/env.py",
+      "src/external/alembic/versions/d4f1a8c6b329_codeminions_compute_limits.py",
+      "tests/codemie/service/codeminions/quota/__init__.py",
+      "tests/codemie/service/codeminions/quota/test_admission.py",
+      "tests/codemie/service/codeminions/sessions/test_user_events_append.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Quota policy, admission and accrual (new), Session lifecycle, stop and answer paths, Session repository and transition seam touched"
+  }
+}

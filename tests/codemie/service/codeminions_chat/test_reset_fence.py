@@ -109,7 +109,7 @@ async def test_message_and_answer_and_continue_carry_the_epoch_captured_at_their
 
     service._messages.send_message.assert_awaited_once_with("s-1", content, record=True, epoch=4)
     service._messages.send_answer.assert_awaited_once_with("s-1", "q-1", "yes", record=True, epoch=4)
-    service._sessions.continue_session.assert_awaited_once_with("s-1", content, epoch=4)
+    service._sessions.continue_session.assert_awaited_once_with("s-1", content, epoch=4, apply_answers=True)
 
 
 @pytest.mark.asyncio

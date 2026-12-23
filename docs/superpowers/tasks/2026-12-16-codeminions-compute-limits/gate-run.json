@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19131-CodeMinions-Compute-Limits",
+  "head": "df50164ecbdada8bb20bdbf8a99272daa7dc1ffe",
+  "runner": "poetry",
+  "started_at": "2026-12-16T14:55:30Z",
+  "completed_at": "2026-12-16T15:00:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 900,
+      "command": "$V/lint-imports --config .importlinter && $V/ruff format --check && $V/ruff check  (V = poetry venv bin; PYTHONPATH=<repo>/src; make ruff run with venv binaries)",
+      "exit_code": 0,
+      "notes": "poetry run is broken here (user decision), so the make ruff steps ran with venv binaries. lint-imports: 3 kept, 0 broken. format: 5012 files already formatted. ruff check: All checks passed. ruff format and ruff check --fix were not needed to change any file in this run."
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "$V/python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "make license-check with the venv python. Checked 4654 files, 0 missing license headers."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "Body of the make build target, run directly because poetry run is broken; poetry build works. Built codemie-0.8.0 sdist and wheel into dist/. dist/ is gitignored and not tracked (git ls-files dist is empty), so git status shows nothing for it."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker available. gitleaks dir over the full working tree, 109 MB scanned, no leaks found."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-pg",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. The branch adds an Alembic migration, so PostgreSQL-only tests are unverified locally."
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-acs",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make sonar-local",
+      "exit_code": null,
+      "notes": "outside the requested scope (cheap gates only). It depends on a coverage run and a SonarQube server."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. verify includes the test gate; its ruff, license and gitleaks parts ran as separate gates."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "needs the running app"
+    },
+    {
+      "id": "pre-commit-ruff-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "RUFF_CMD=$V/ruff bash scripts/git-hooks/pre_commit.sh (staged format step)",
+      "exit_code": 0,
+      "notes": "Skip signal quoted: \"[pre-commit] No staged Python files - skipping Ruff format/fix check.\" Nothing is staged, so the staged step had nothing to check. Enable locally by staging .py changes and rerunning the hook."
+    },
+    {
+      "id": "pre-commit-ruff-check",
+      "source": "hook",
+      "status": "PASS",
+      "command": "RUFF_CMD=$V/ruff bash scripts/git-hooks/pre_commit.sh (ruff check step)",
+      "exit_code": 0,
+      "notes": "Run via pre_commit.sh with venv env overrides. All checks passed."
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "command": "$V/python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0,
+      "notes": "strict ruff: no new issue (26 changed Python files checked against a2a14d3ab727; 0 pre-existing issues counted). This supersedes the earlier FAIL, which was fixed by the qa-fix."
+    },
+    {
+      "id": "pre-commit-license",
+      "source": "hook",
+      "status": "PASS",
+      "command": "$V/python scripts/license_headers/check_license_headers.py --check --quiet (via pre_commit.sh)",
+      "exit_code": 0,
+      "notes": "Checked 4654 files, 0 missing license headers."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "command": "CODEMIE_PREPUSH_ENABLED=false bash scripts/git-hooks/pre_push.sh (alembic heads step)",
+      "exit_code": 0,
+      "notes": "244 version files in src/external/alembic/versions OK; 17 in src/external/alembic_cli_analytics OK. Heavy steps were off (CODEMIE_PREPUSH_ENABLED=false), see pre-push-pytest and pre-push-sonar."
+    },
+    {
+      "id": "pre-push-pytest",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/pre_push.sh (pytest step, opt-in)",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. The opt-in heavy checks are off (CODEMIE_PREPUSH_ENABLED=false)."
+    },
+    {
+      "id": "pre-push-sonar",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/pre_push.sh (sonar step, opt-in)",
+      "exit_code": null,
+      "notes": "opt-in step that follows pytest, off with it; outside the requested scope."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Gitleaks ran but scanned 0 commits and 0 bytes: nothing is staged, so this hook did no scanning. The full working tree was covered by the gitleaks gate (PASS). Enable locally by staging changes and rerunning the hook."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "command": "bash scripts/git-hooks/commit_msg.sh <file holding HEAD commit message>",
+      "exit_code": 0,
+      "notes": "Checked HEAD's commit message, not a pending commit. Subject starts with EPMCDME-19131:."
+    },
+    {
+      "id": "pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".gitlab-ci.yml pre-ci-guard (remote template epm-cdme/codemie-gitlab-templates@0.1.2)",
+      "exit_code": null,
+      "notes": "remote template that cannot be read or run locally; only CI can settle it."
+    }
+  ],
+  "failures": {},
+  "status_note": "BLOCKED only by test gates skipped per user decision (tests run on CI); every executed gate passed"
+}

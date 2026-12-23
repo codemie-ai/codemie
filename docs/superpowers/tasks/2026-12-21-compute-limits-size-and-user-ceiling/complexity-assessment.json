@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "task": "Follow-up to CodeMinions compute limits: per-user live-session ceiling on every activation path, size dictionary with read-time multipliers, size columns on usage and sessions, and in-place edit of the unreleased migration d4f1a8c6b329.",
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Quota package (policy, accrual, admission, enforcement, warning), session repository (insert_session, transition, count_live), sessions service activation paths (start, wake, continue, restore, recovery) and chat start (user_sessions._admit_start) all change. The usage reader is a shared utility used by four readers. Bumped from L to XL for touching core shared utilities and multiple activation workflows." },
+    { "dimension": "requirements_clarity", "reason": "User decisions are explicit, but the technical analysis leaves open decisions: whether recovery and restore-from-work need a ceiling check (they skip the gate today), whether the ceiling set stays count_live or moves to holds_slot, the source of size for a new session (no size parameter exists in StartRequest or insert_session), and the project-less gate path. Partially clear, several gaps." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for a cross-project per-user ceiling. The advisory lock is per project only, so two concurrent activations in different projects can both pass (race). Ceiling set change from count_live to holds_slot. In-place edit of migration d4f1a8c6b329 does not reach databases already stamped at that revision. Bumped for the schema change and for the data backfill (size set on all existing rows), reaching XXL." },
+    { "dimension": "file_change_estimate", "reason": "About 10 source files modified plus 8-10 test files, with the usage unique key repeated across four places (model, migration, add_usage._SCOPE, ON CONFLICT). Well over 16 modified files, so XXL. Few new files expected." },
+    { "dimension": "affected_layers", "reason": "Persistence (migration, SQLModel models, quota repository), service (quota, session repository, sessions service, chat service) and the HTTP mapping of TooManySessions. Schema change on two tables and a changed unique key bumps Affected Layers from L to XL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (single compute usage reader) and multiple activation workflows (start, wake, continue, restore, recovery)",
+    "Technical Risk bumped for changing database schema significantly (new size columns, unique key change on usage) and for requiring data migration (size backfill on existing session rows)",
+    "Affected Layers bumped from L to XL: changes database schema significantly",
+    "File Changes bumped for requiring data migration (already at XXL cap)"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": null,
+    "ordering_note": "Size foundation (dictionary, size columns, unique key, migration edit, single usage reader) lands first; the per-user ceiling on all activation paths depends on the size-grouped slot weights and the single reader.",
+    "slices": [
+      {
+        "title": "Size dictionary, size columns and single usage reader",
+        "slice_slug": "size-foundation",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Add the size dictionary in policy.py (one entry, coefficient 1, concurrency weight 1) with one factors function; add size columns to codeminions_compute_usage (unique key with size) and codeminions_sessions; accrual writes raw seconds under the session's size; edit migration d4f1a8c6b329 in place; route all four usage readers through one function returning seconds x compute coefficient per user.",
+        "depends_on": null
+      },
+      {
+        "title": "Per-user ceiling on every activation path",
+        "slice_slug": "user-ceiling",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Move the per-user slot-holding ceiling (CODEMINIONS_USER_LIVE_MAX, TooManySessions) into the admission gate so it applies on start, wake, continue, restore and recovery, including project-less sessions; sum concurrency weight of slot-holding sessions grouped by user and size; keep project and member limits skipped for project-less sessions; update tests and add dictionary-change cases.",
+        "depends_on": "Size dictionary, size columns and single usage reader"
+      }
+    ]
+  }
+}

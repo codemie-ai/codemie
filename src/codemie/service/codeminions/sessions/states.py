@@ -29,7 +29,7 @@ ALLOWED: dict[State, frozenset[State]] = {
     State.SUSPENDING: frozenset({State.SUSPENDED, State.WORK, State.FAILED}),
     State.SUSPENDED: frozenset({State.RESUMING, State.STOPPING, State.FAILED}),
     State.RESUMING: frozenset({State.WORK, State.FAILED}),
-    State.STOPPING: frozenset({State.STOPPED, State.FAILED}),
+    State.STOPPING: frozenset({State.STOPPED, State.FAILED, State.WORK}),
     State.STOPPED: frozenset({State.RESUMING}),
     State.FAILED: frozenset({State.RESUMING}),
 }

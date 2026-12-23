@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -120,3 +120,17 @@ async def test_the_wiring_engine_runs_stop_intents_through_a_session_service_fro
     await built.snapshots._honour_stop("s-1")
 
     assert honoured == [(built.snapshots, "s-1")]
+
+
+@pytest.mark.asyncio
+async def test_reconciler_carries_the_answers_sweep_that_applies_through_the_session_service():
+    built = wiring.CodeMinionsWiring.from_config(MagicMock())
+    service = MagicMock()
+    service.apply_pending_answers = AsyncMock()
+    built.session_service = MagicMock(return_value=service)
+
+    reconciler = built.reconciler()
+
+    assert reconciler._pending_answers is not None
+    await reconciler._pending_answers.apply("s1")
+    service.apply_pending_answers.assert_awaited_once_with("s1")

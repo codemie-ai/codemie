@@ -38,6 +38,7 @@ from codemie.rest_api.models.codeminions import (
 )
 from codemie.rest_api.models.integration_gateway_audit import IntegrationGatewayAudit
 from codemie.service.codeminions.gateway_summary import GatewaySummaries
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -77,7 +78,9 @@ class World:
         self.engine = engine
         self.events = CodeMinionsEventRepository(engine=engine)
         self.sid = (
-            CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u", task="t", configuration={}).id
+            CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+            .insert_session(user_id="u", task="t", configuration={})
+            .id
         )
         self.summaries = GatewaySummaries(self.events, engine=engine)
         self.generation = 1

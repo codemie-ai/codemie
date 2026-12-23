@@ -34,6 +34,7 @@ from codemie.rest_api.models.codeminions import (
     OutboxState,
     utcnow,
 )
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.rest_api.models.conversation_decision import ConversationDecision, DecisionSource, DecisionState
 from codemie.service.codeminions import feature
 from codemie.service.codeminions.channel.outbox import epoch_reset_message_id, interrupt_message_id
@@ -47,6 +48,7 @@ from tests.codemie.sqlite_harness import constrained_sqlite_engine
 _CHAT = "c-1"
 _TABLES = [
     CONVERSATIONS_STUB,
+    CodeMinionsPendingAnswer.__table__,
     CodeMinionsSession.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsChannelPosition.__table__,
@@ -280,3 +282,12 @@ def test_clear_and_first_session_insert_serialize_on_a_conversation_advisory_loc
     assert executed[0][0] == "SELECT pg_advisory_xact_lock(:k1, :k2)"
     assert executed[0] == executed[2]  # Clear and first session insert take the exact same key
     assert "FOR UPDATE" in str(executed[1][0]) or "codeminions_sessions" in str(executed[1][0])
+
+
+def test_clear_removes_answers_saved_during_a_quota_stop(engine, sid):
+    with Session(engine) as db:
+        db.add(CodeMinionsPendingAnswer(session_id=sid, question_id="q", question_text="Where?", answer="local"))
+        db.commit()
+    _clear(engine)
+    with Session(engine) as db:
+        assert db.exec(select(CodeMinionsPendingAnswer)).first() is None

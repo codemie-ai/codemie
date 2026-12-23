@@ -24,7 +24,6 @@ import pytest
 from sqlmodel import Session, SQLModel
 
 from codemie.service.codeminions.channel.content import MessageContent
-from codemie.configs import config
 from codemie.core.models import ToolCallPolicy
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
@@ -127,6 +126,7 @@ class FakeSessionService:
         if self.fail is not None:
             raise self.fail
         row = CodeMinionsSession(
+            size="standard",
             user_id=user.id,
             task=request.task,
             project=request.project,
@@ -139,9 +139,6 @@ class FakeSessionService:
             db.commit()
             db.refresh(row)
         return SimpleNamespace(id=row.id)
-
-    def count_live(self, user_id):
-        return self.repo.count_live(user_id)
 
 
 @pytest.fixture
@@ -181,6 +178,7 @@ def world(engine):
 def _row(engine, **fields) -> CodeMinionsSession:
     fields.setdefault("user_id", USER.id)
     fields.setdefault("task", "t")
+    fields.setdefault("size", "standard")
     row = CodeMinionsSession(**fields)
     with Session(engine) as db:
         db.add(row)
@@ -229,11 +227,6 @@ def _disabled(world):
     world.enabled.clear()
 
 
-def _at_cap(world):
-    for index in range(config.CODEMINIONS_USER_LIVE_MAX):
-        _row(world.repo.engine, assistant_id="a-1", conversation_id=f"live-{index}")
-
-
 @pytest.mark.parametrize(
     ("arrange", "conversation_id", "expected"),
     [
@@ -241,12 +234,11 @@ def _at_cap(world):
         (_not_codeminion, None, SessionNotFound),
         (_unreadable, None, SessionNotFound),
         (_disabled, None, ProjectNotEnabled),
-        (_at_cap, None, TooManySessions),
         (lambda w: w.conversations.add("c-x", OTHER.id, "a-1"), "c-x", SessionNotFound),
         (lambda w: w.conversations.add("c-x", USER.id, "a-2"), "c-x", ConversationOfAnotherAssistant),
         (lambda _w: None, "c-none", SessionNotFound),
     ],
-    ids=["missing", "not-codeminion", "unreadable", "disabled", "cap", "foreign-chat", "other-assistant", "no-chat"],
+    ids=["missing", "not-codeminion", "unreadable", "disabled", "foreign-chat", "other-assistant", "no-chat"],
 )
 async def test_start_refusals(world, arrange, conversation_id, expected):
     arrange(world)
@@ -255,7 +247,29 @@ async def test_start_refusals(world, arrange, conversation_id, expected):
         await world.service.start(USER, "a-1", MessageContent.of_text("do it"), conversation_id)
 
     assert world.s0.requests == []
-    assert all(c.startswith(("c-", "live-")) for c in world.conversations.rows)
+    assert all(c.startswith("c-") for c in world.conversations.rows)
+
+
+async def test_start_refused_by_the_ceiling_discards_the_chat_it_created(world):
+    world.s0.fail = TooManySessions("most allowed is 3")
+
+    with pytest.raises(TooManySessions):
+        await world.service.start(USER, "a-1", MessageContent.of_text("do it"), None)
+
+    assert world.conversations.deleted == ["conv-1"]
+    assert world.conversations.rows == {}
+
+
+async def test_failing_chat_discard_does_not_mask_the_ceiling_refusal(world):
+    world.s0.fail = TooManySessions("most allowed is 3")
+
+    def broken_delete(conversation_id):
+        raise RuntimeError("db down")
+
+    world.conversations.delete = broken_delete
+
+    with pytest.raises(TooManySessions):
+        await world.service.start(USER, "a-1", MessageContent.of_text("do it"), None)
 
 
 async def test_start_without_conversation_creates_named_chat(world):

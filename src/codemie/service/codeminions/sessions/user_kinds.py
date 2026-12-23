@@ -14,11 +14,11 @@
 
 """The kinds the backend writes for the user-facing session API, and the kinds a user may see.
 
-``user.message``, ``user.answer``, ``session.status`` and ``llm.refused`` are backend-only: they never travel on the
-host channel (E2), carry no E3 schema, and are stored with source ``user``, ``platform`` or (backend-only kinds the
-gateway itself observes, ``llm.refused``) ``gateway``. ``VISIBLE_KINDS`` is the contract's §3.4 list
-the user events page returns; every other kind is hidden. ``status_of`` is the user-facing status name of a session
-state, shared by the session view and the status events.
+``user.message``, ``user.answer``, ``session.status``, ``llm.refused`` and ``quota.warning`` are backend-only: they
+never travel on the host channel (E2), carry no E3 schema, and are stored with source ``user``, ``platform`` or
+(backend-only kinds the gateway itself observes, ``llm.refused``) ``gateway``. ``VISIBLE_KINDS`` is the contract's
+§3.4 list the user events page returns; every other kind is hidden. ``status_of`` is the user-facing status name of a
+session state, shared by the session view and the status events.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ from codemie.service.codeminions.event_kinds import (
     MESSAGE_REFUSED,
     PROCESS_ENDED,
     PROCESS_STARTED,
+    QUOTA_WARNING,
     SESSION_PHASE,
     SESSION_STATUS,
     SETUP_DONE,
@@ -140,6 +141,7 @@ BACKEND_SOURCES: dict[str, str] = {
     SESSION_STATUS: "platform",
     LLM_REFUSED: "gateway",
     MESSAGE_REFUSED: "platform",  # the backend's own failure of an input (``pending_reset.fail_held``)
+    QUOTA_WARNING: "platform",
 }
 
 VISIBLE_KINDS: frozenset[str] = frozenset(
@@ -163,6 +165,7 @@ VISIBLE_KINDS: frozenset[str] = frozenset(
         PROCESS_ENDED,
         SESSION_STATUS,
         LLM_REFUSED,
+        QUOTA_WARNING,
     }
 )
 
@@ -178,6 +181,8 @@ _STATUS_NAMES: dict[str, str] = {
 
 STATUS_RECOVERING = "recovering"
 RECOVERED_REASON = "recovered"
+# The status ``reason`` of a session stopped for its monthly compute (the stop reason ``limit``).
+LIMIT_REASON = "limit"
 REVOKED_REASON = "revoked"
 STATUS_STOPPED = "stopped"
 
@@ -294,6 +299,20 @@ def _revoked_event(new_state: SessionState) -> dict[str, Any] | None:
     return None
 
 
+def _stopped_fields(
+    new_state: SessionState, continue_until: datetime | None, stop_reason: str | None
+) -> dict[str, Any]:
+    """The ``continue_until`` window and the ``limit`` reason a ``stopped`` status carries; else empty."""
+    if new_state != SessionState.STOPPED:
+        return {}
+    fields: dict[str, Any] = {}
+    if continue_until is not None:
+        fields["continue_until"] = _iso(continue_until)
+    if stop_reason == LIMIT_REASON:
+        fields["reason"] = LIMIT_REASON
+    return fields
+
+
 def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
     old: str,
     new: str,
@@ -302,6 +321,7 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
     failure_reason: FailureReason | str | None,
     continue_until: datetime | None = None,
     revoked: bool = False,
+    stop_reason: str | None = None,
 ) -> dict[str, Any] | None:
     """The ``session.status`` payload of the transition ``old -> new``, or None when the state did not change.
 
@@ -312,7 +332,8 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
 
     A ``revoked`` session ends as ``{"status": "stopped", "reason": "revoked"}`` with no window, when ``new`` is
     ``stopped`` or ``failed`` and even when the state did not change (the revoke's own event); a revoked session's
-    move into any other state emits nothing, so no ``stopping`` follows the revoke's ``stopped``.
+    move into any other state emits nothing, so no ``stopping`` follows the revoke's ``stopped``. A ``stopped`` that
+    carries ``stop_reason`` ``limit`` also has ``reason`` ``limit`` (the chat tells the owner why).
     """
     old_state, new_state = SessionState(old), SessionState(new)
     if revoked:
@@ -332,6 +353,5 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
         event["reason"] = RECOVERED_REASON
         if recovery_snapshot_time is not None:
             event["snapshot_time"] = _iso(recovery_snapshot_time)
-    if new_state == SessionState.STOPPED and continue_until is not None:
-        event["continue_until"] = _iso(continue_until)
+    event.update(_stopped_fields(new_state, continue_until, stop_reason))
     return event

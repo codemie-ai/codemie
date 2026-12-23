@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "task": "Backend CodeMinions compute limits in the codemie repo: project and member concurrency admission across start/continue/wake/recovery, UTC-month compute accounting, 80% warnings, limit stop with reason `limit`, and durable answer to a pending question while stopped.",
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 30,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Activation paths span the chat bridge (user_sessions.py, turn_sender.py, chat_projection.py), the session engine (service.py, messages.py, replace.py, snapshots.py, reconcile.py) and the repository (codeminions_session_repository.py, repo.transition). Start, resume, continue, restore, actor_lost replace and reconcile all need admission, and new abstractions are required (admission gate, usage accrual, quota refusal). Bumped to XXL for touching the shared repo.transition convergence point that affects multiple workflows. Not cross-service, so not higher." },
+    { "dimension": "requirements_clarity", "reason": "ACs and decisions D5-D9 are detailed, but several design choices are open: warning event shape (no existing event path for a warning without a state change), the durable no-sandbox answer store for stopped sessions (the sleep-answer path assumes suspended), where policy constants live (no policy-constants module exists), and the Clear behaviour, which depends on EPMCDME-19144 not present in this tree. Bumped to XL for multiple stakeholders (parallel coordinator EPMCDME-19144 with conflicting expectations on the same files)." },
+    { "dimension": "technical_risk", "reason": "No exact precedent: multi-replica admission atomicity (existing ceiling is check-then-insert with no lock; LeaderLockContext and version-guarded UPDATE are only partial precedents), idempotent UTC-month accrual derived from lifecycle transitions (no transition log or usage table exists), and pending/uncertain allocation release tied to binding ended_at and OutcomeUnknown. Security-adjacent: protected-action approval must stay under ordinary authorization (bump). Acceptance criteria enumerate many edge cases (month boundary, duplicate lifecycle update, backend restart, replica race, pending allocations) with no existing parameterized or concurrency test template covering them (bump). Capped at XXL." },
+    { "dimension": "file_change_estimate", "reason": "About 16+ modified files across the chat bridge, session engine, repository, models, config, refusals, http_errors and events, plus new files for the Alembic migration, usage/accrual model and admission/quota service (6+ new). Touches shared foundations (models/codeminions.py and the single Alembic head 5b8e3a7c9d14, which EPMCDME-19144 also edits)." },
+    { "dimension": "dependencies", "reason": "No new third-party packages identified. Config additions (CODEMINIONS_* thresholds and warning percent) and one migration. Overlapping edits with EPMCDME-19144 are a coordination risk, not a dependency change." },
+    { "dimension": "affected_layers", "reason": "API/router (chat bridge), Service (session engine), DB-Persistence (new usage and admission state, Alembic migration) and Infrastructure (config). Sandbox port and outbox are touched as integration points. Schema change is significant (new usage table and columns on codeminions_sessions), so bumped from L to XL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: touches core shared utility repo.transition and affects multiple workflows (start, resume, continue, restore, recovery)",
+    "Requirements Clarity bumped from L to XL: multiple stakeholders with different expectations (EPMCDME-19144 coordinator on the same files)",
+    "Technical Risk bumped for security/authorization: protected-action approval must stay under ordinary authorization",
+    "Technical Risk bumped for edge-case enumeration: ACs list month-boundary, duplicate-update, restart and replica-race cases with no existing covering test template",
+    "Affected Layers bumped from L to XL: significant database schema change (usage accounting and session columns)"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": null,
+    "ordering_note": "Single repo (codemie), so by-component is not mandatory; split along dependency seams: accounting foundation first, then admission and enforcement that consume it, then the stopped-session answer that depends on the limit stop.",
+    "slices": [
+      {
+        "title": "Usage accounting foundation",
+        "slice_slug": "accounting",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Alembic migration and persistence for UTC-month compute usage per project and per member, coefficient 1, idempotent accrual from lifecycle transitions with split across month boundaries, and reconcile-restart safety. No admission or stop behaviour yet.",
+        "depends_on": null
+      },
+      {
+        "title": "Project and member concurrency admission",
+        "slice_slug": "admission",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Admission gate for start, continue, wake and recovery paths enforcing project and member concurrency thresholds with race-safe counting across replicas, counting running sessions from rollout (D6), refusal with the limit reason, and preservation of the installation-wide per-user ceiling with its own refusal reason. Slots freed only on confirmed resource absence (AC8).",
+        "depends_on": "Usage accounting foundation"
+      },
+      {
+        "title": "Monthly limit enforcement, 80% warnings and limit stop",
+        "slice_slug": "enforcement",
+        "component": "codemie",
+        "feature": null,
+        "scope": "80% warning delivered once per recipient, scope and month via the existing chat projection, monthly and project cap refusal of new activations, in-flight turn finishes then checkpoint and release with stop reason limit, idle or waiting sessions stop immediately (D8), and continuation after the new UTC month when access and retention checks pass.",
+        "depends_on": "Project and member concurrency admission"
+      },
+      {
+        "title": "Durable answer while stopped for limit",
+        "slice_slug": "stopped-answer",
+        "component": "codemie",
+        "feature": null,
+        "scope": "Store the owner's answer durably against a pending question on a limit-stopped session without starting a sandbox, apply it once on later resume, keep Clear possible and drop the stored answer on Clear, and require fresh approval for protected actions (D9).",
+        "depends_on": "Monthly limit enforcement, 80% warnings and limit stop"
+      }
+    ]
+  }
+}

@@ -39,6 +39,7 @@ from sqlmodel import Session
 from codemie.clients.postgres import get_session
 from codemie.configs import logger
 from codemie.repository import codeminions_agent_contexts
+from codemie.repository.codeminions_quota_repository import saved_session_ids
 from codemie.repository.codeminions_turn_boundaries import (
     TURN_END,
     Boundary,
@@ -455,14 +456,39 @@ class CodeMinionsEventRepository:
         with get_session(self._engine) as db:
             return dict(db.exec(statement).all())
 
-    def latest_of_kinds(self, session_ids: list[str], kinds: tuple[str, ...]) -> dict[str, CodeMinionsSessionEvent]:
-        """Per session, its newest event (by ordinal) whose kind is one of ``kinds``, in one grouped query; a session
-        with none is absent."""
-        if not session_ids:
-            return {}
+    def latest_of_kinds(
+        self,
+        session_ids: list[str],
+        kinds: tuple[str, ...],
+        skip: Callable[[CodeMinionsSessionEvent], bool] | None = None,
+    ) -> dict[str, CodeMinionsSessionEvent]:
+        """Per session, its newest event (by ordinal) whose kind is one of ``kinds`` and that ``skip`` does not
+        reject, in one grouped query per round (a round repeats only for sessions whose newest row was skipped); a
+        session with none is absent."""
+        found: dict[str, CodeMinionsSessionEvent] = {}
+        below: dict[str, int] = {}
+        pending = list(session_ids)
+        while pending:
+            rows = self._newest_rows(pending, kinds, below)
+            pending = []
+            for session_id, row in rows.items():
+                if skip is not None and skip(row):
+                    below[session_id] = row.ordinal
+                    pending.append(session_id)
+                else:
+                    found[session_id] = row
+        return found
+
+    def _newest_rows(
+        self, session_ids: list[str], kinds: tuple[str, ...], below: dict[str, int]
+    ) -> dict[str, CodeMinionsSessionEvent]:
+        """Per session, its newest event of ``kinds`` under the session's ``below`` ordinal bound, one grouped query."""
+        bounds = [and_(_E.session_id == sid, _E.ordinal < below[sid]) for sid in session_ids if sid in below]
+        unbounded = [sid for sid in session_ids if sid not in below]
+        scope = or_(_E.session_id.in_(unbounded), *bounds)
         newest = (
             select(_E.session_id.label("sid"), func.max(_E.ordinal).label("top"))
-            .where(_E.session_id.in_(session_ids), _E.kind.in_(kinds))
+            .where(scope, _E.kind.in_(kinds))
             .group_by(_E.session_id)
             .subquery()
         )
@@ -474,6 +500,11 @@ class CodeMinionsEventRepository:
         """``codeminions_agent_contexts.agent_contexts_in`` in a session of its own."""
         with get_session(self._engine) as db:
             return codeminions_agent_contexts.agent_contexts_in(db, session_ids)
+
+    def saved_answers(self, session_ids: Collection[str]) -> set[str]:
+        """``codeminions_quota_repository.saved_session_ids`` in a session of its own."""
+        with get_session(self._engine) as db:
+            return saved_session_ids(db, session_ids)
 
     def newest_checkpoint(
         self, session_id: str, generation: int, upto_seq: int | None = None

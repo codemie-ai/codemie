@@ -195,7 +195,7 @@ class FakeUserSessions:
         self.epochs.append(epoch)
         return self._go("answer", session_id, question_id, answer)
 
-    async def continue_(self, user, session_id, content=None, epoch=None):
+    async def continue_(self, user, session_id, content=None, epoch=None, apply_answers=True):
         self.epochs.append(epoch)
         return self._go("continue", session_id, content)
 
@@ -440,7 +440,7 @@ class _SleptEvents:
     def last_ordinals(self, session_ids):
         return dict.fromkeys(session_ids, 12)
 
-    def latest_of_kinds(self, session_ids, kinds):
+    def latest_of_kinds(self, session_ids, kinds, skip=None):
         return {}
 
     def agent_contexts(self, session_ids):
@@ -461,21 +461,24 @@ class _NoApprovals:
 class _AskedThenSleptEvents(_SleptEvents):
     """The journal of that session: the newest of its question, message, answer and turn-end events is ``kind``."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, payload: dict | None = None) -> None:
         self.kind = kind
+        self.payload = {"question_id": "q-1"} if payload is None else payload
 
-    def latest_of_kinds(self, session_ids, kinds):
+    def latest_of_kinds(self, session_ids, kinds, skip=None):
         if self.kind not in kinds:
             return {}
-        row = SimpleNamespace(kind=self.kind, payload={"question_id": "q-1"})
+        row = SimpleNamespace(kind=self.kind, payload=self.payload)
+        if skip is not None and skip(row):
+            row = SimpleNamespace(kind="agent.question", payload={"question_id": "q-1"})  # the question under it
         return dict.fromkeys(session_ids, row)
 
 
-def _slept_view(kind: str, state: str = "suspended"):
+def _slept_view(kind: str, state: str = "suspended", payload: dict | None = None):
     slept = CodeMinionsSession(
-        id="s-1", user_id="u-1", task="t", assistant_id="a-minion", conversation_id="c-1", state=state
+        size="standard", id="s-1", user_id="u-1", task="t", assistant_id="a-minion", conversation_id="c-1", state=state
     )
-    return session_views(_NoApprovals(), _AskedThenSleptEvents(kind), [slept])[0]
+    return session_views(_NoApprovals(), _AskedThenSleptEvents(kind, payload), [slept])[0]
 
 
 def test_the_question_a_session_fell_asleep_on_is_still_asked_of_the_user():
@@ -489,6 +492,12 @@ def test_the_question_a_session_fell_asleep_on_is_still_asked_of_the_user():
 @pytest.mark.parametrize("kind", ["user.message", "user.answer", "agent.turn_end"])
 def test_a_question_that_was_answered_or_whose_turn_moved_on_is_not_asked_again(kind):
     assert _slept_view(kind).asleep_question_id is None
+
+
+def test_a_shutdown_turn_end_leaves_the_question_asked_of_a_limit_stopped_session():
+    for stop_reason, expected in (("cancelled", "q-1"), ("end_turn", None)):
+        view = _slept_view("agent.turn_end", "suspended", {"stopReason": stop_reason})
+        assert view.asleep_question_id == expected
 
 
 @pytest.mark.parametrize("state", ["work", "stopped", "failed"])
@@ -568,7 +577,13 @@ async def test_a_reply_to_a_slept_sessions_question_is_sent_as_a_message(monkeyp
     """EPMCDME-17754 AC1: the view of a slept session shows no open question, so the text goes as session.message
     (the restored host would refuse session.answer with unknown_question)."""
     slept = CodeMinionsSession(
-        id="s-1", user_id="u-1", task="t", assistant_id="a-minion", conversation_id="c-1", state="suspended"
+        size="standard",
+        id="s-1",
+        user_id="u-1",
+        task="t",
+        assistant_id="a-minion",
+        conversation_id="c-1",
+        state="suspended",
     )
     [view] = session_views(_NoApprovals(), _SleptEvents(), [slept])
     service = FakeUserSessions([view])

@@ -93,7 +93,7 @@ kubectl -n "$BS_NS" port-forward --address 127.0.0.1 "svc/$BS_SVC" ":$BS_SVC_POR
 pf=$!
 port=
 for _ in $(seq 1 "$BS_FORWARD_TIMEOUT"); do
-  port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) .*/\1/p' "$d/pf.log" | head -n 1)
+  port=$(sed -n '/^Forwarding from 127\.0\.0\.1:[0-9][0-9]* /{s/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) .*/\1/p;q;}' "$d/pf.log")
   [ -z "$port" ] || break
   if ! kill -0 "$pf" 2>/dev/null; then
     echo "bootstrap: kubectl port-forward svc/$BS_SVC ended: $(tail -n 1 "$d/pf.log")" >&2
@@ -107,7 +107,7 @@ if [ -z "$port" ]; then
 fi
 export BS_BASE="http://127.0.0.1:$port"
 python3 -I - <<'PY'
-import json, os, sys, urllib.error, urllib.request
+import json, os, sys, time, urllib.error, urllib.request
 
 E = os.environ
 
@@ -127,13 +127,16 @@ def call(method, path, body=None, tok=None):
         headers["Authorization"] = "Bearer " + tok
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(E["BS_BASE"] + path, data, headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status, resp.read().decode(errors="replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="replace")
-    except urllib.error.URLError as e:
-        fail(f"{method} {path}: no answer from the backend ({e.reason})")
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, resp.read().decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(errors="replace")
+        except urllib.error.URLError as e:
+            if attempt == 4:
+                fail(f"{method} {path}: no answer from the backend ({e.reason})")
+            time.sleep(0.2)
 
 
 def short(text):

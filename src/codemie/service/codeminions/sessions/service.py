@@ -61,6 +61,10 @@ from codemie.rest_api.models.codeminions import (
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import STOP_INTENT_RUN_STATES, BindActor, SnapshotStart
 from codemie.service.codeminions.channel import answers, tokens
+from codemie.configs.codeminions_limits import read_limit_stop_grace_seconds
+from codemie.service.codeminions.quota import pending_answers
+from codemie.service.codeminions.quota.enforcement import still_exhausted
+from codemie.service.codeminions.quota.policy import StopDecision, stop_policy
 from codemie.service.codeminions.sessions.agent_load_timeout import agent_load_timeout_s
 from codemie.service.codeminions.sessions.refusals import (
     AlreadyStopping,
@@ -94,7 +98,7 @@ from codemie.service.codeminions.sessions.events import append_user_event_in, in
 from codemie.service.codeminions.sessions.session_inserted import after_insert
 from codemie.service.codeminions.sessions.settings_prefixes import check_session_prefixes
 from codemie.service.codeminions.sessions.start_setup import validate_start_setup
-from codemie.service.codeminions.sessions.user_kinds import USER_MESSAGE, FailureReason, revoked_shape
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON, USER_MESSAGE, FailureReason, revoked_shape
 from codemie.service.codeminions.sessions.replace import PolicyStep, ReplaceRequest, apply_egress_policy, delete_actor
 from codemie.service.codeminions.sessions.snapshots import (
     KIND_CHECKPOINT,
@@ -149,6 +153,10 @@ _OPERATION_BY_VERB = {"stopped": "stop", "continued": "continue"}
 _WAKE: dict[str, Any] = {"recovery_snapshot_time": None, "recovered_at": None}
 
 KIND_START = "session.start"
+
+
+_APPLY_ATTEMPTS = 3
+_APPLY_RETRY_DELAY_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -319,10 +327,6 @@ class CodeMinionsSessionService:
         )
         return [self._view(session) for session in sessions]
 
-    def count_live(self, user_id: str) -> int:
-        """The user's sessions that are neither stopped nor failed."""
-        return self._repo.count_live(user_id)
-
     # --- start ------------------------------------------------------------------------------------------------------
 
     async def start(self, user: User, request: StartRequest) -> SessionView:
@@ -362,10 +366,8 @@ class CodeMinionsSessionService:
             logger.warning(f"CodeMinions session {session.id} create of {name} failed: {cause}")
             return
 
-        if await apply_egress_policy(port, session.id, actor) != PolicyStep.APPLIED:
-            # The helper deleted the actor by uid (or could not); the start fails like a failed create, and the
-            # binding keeps the name either way.
-            await asyncio.to_thread(self._fail_starting, session)
+        if (step := await apply_egress_policy(port, session.id, actor)) != PolicyStep.APPLIED:
+            await asyncio.to_thread(self._fail_policy_step, session, step)
             return
 
         if not await asyncio.to_thread(self._record_actor, session, actor):
@@ -417,6 +419,13 @@ class CodeMinionsSessionService:
             model=request.model,
             in_transaction=in_transaction,
         )
+
+    def _fail_policy_step(self, session: CodeMinionsSession, step: PolicyStep) -> None:
+        """A failed egress policy step: ``FAILED`` means the actor is gone, so its binding is ended and frees the slot;
+        ``UNDELETED`` keeps the binding naming the live actor for settle and the reconciler."""
+        if step == PolicyStep.FAILED and (binding := self._repo.open_binding(session.id)) is not None:
+            self._repo.end_binding_by_id(binding.id)
+        self._fail_starting(session)
 
     def _fail_starting(self, session: CodeMinionsSession) -> None:
         """The guarded ``starting -> failed`` of a failed create or policy step; the binding keeps its name."""
@@ -622,7 +631,12 @@ class CodeMinionsSessionService:
         return await self._replace_from(session, source)
 
     async def continue_session(
-        self, session_id: str, content: MessageContent | None = None, *, epoch: int | None = None
+        self,
+        session_id: str,
+        content: MessageContent | None = None,
+        *,
+        epoch: int | None = None,
+        apply_answers: bool = True,
     ) -> SessionView:
         """Continue a ``stopped`` session before ``continue_until`` by same-session restore from its continue source
         (AC7): work stops and suspend stops take the same path (``_continue_from_stop``), with no ``session.start``.
@@ -631,7 +645,7 @@ class CodeMinionsSessionService:
         message is (413/422) before anything changes and, after the continue's own transition (never ``busy``), is
         stored as ``user.message`` with its ``session.message`` outbox row in one transaction; the row waits until
         the new binding is claimed. ``epoch`` is the Clear epoch the content was admitted at (``StaleAfterReset`` when a
-        Clear began since; None: read now)."""
+        Clear began since; None: read now). Set apply_answers=False to deliver files before replay."""
         self._admit_egress_policy()
         if content is not None and epoch is None:
             epoch = await asyncio.to_thread(input_epoch_of, ResetStore(self._repo.engine), session_id)
@@ -639,7 +653,7 @@ class CodeMinionsSessionService:
         if message is not None:
             with message_refusals():
                 self._host.check(*message)
-        view = await self._continue(session_id)
+        view = await self._continue(session_id, apply_answers)
         if message is None:
             return view
         with message_refusals():
@@ -656,7 +670,7 @@ class CodeMinionsSessionService:
             record_user_input_in(db, self._host, session_id, (USER_MESSAGE, content.stored()), message, epoch=epoch)
             db.commit()
 
-    async def _continue(self, session_id: str) -> SessionView:
+    async def _continue(self, session_id: str, apply_answers: bool = True) -> SessionView:
         """The continue itself: admission, the typed 409/410, the leftover actor, then the restore."""
         session = await self._admissible(session_id, (SessionState.STOPPED,), "continued")
         if (stale := refusal(session, None, "continue")) is not None:
@@ -664,9 +678,9 @@ class CodeMinionsSessionService:
         # A stop that could not confirm its delete before the deadline left the binding open on the live actor
         # (stand fix 1); delete it first, as restore does for a failed continue, or the replace would orphan it.
         await self._release_failed_attempt(session)
-        return await self._continue_from_stop(session)
+        return await self._continue_from_stop(session, apply_answers)
 
-    async def _continue_from_stop(self, session: CodeMinionsSession) -> SessionView:
+    async def _continue_from_stop(self, session: CodeMinionsSession, apply_answers: bool = True) -> SessionView:
         """From ``stopped`` (inside its window, checked at admission): the continue source chosen at the stop
         (``continue_source``), its ``uncertain`` and ``pending`` rows re-read first unless it is ``ready``. ``ready``
         is restored; still ``pending`` or ``uncertain`` is 409 (its tag may yet exist, so no older row is taken);
@@ -685,7 +699,36 @@ class CodeMinionsSessionService:
             if source is None:
                 raise SessionConflict(f"Session {session.id} has no ready snapshot to continue from")
         self._require_served_version(session, source)
-        return await self._replace_from(session, source, continue_until=None)
+        view = await self._replace_from(session, source, continue_until=None)
+        if apply_answers:
+            await self.apply_pending_answers(session.id)
+        return view
+
+    async def apply_pending_answers(self, session_id: str) -> None:
+        """After the restore: the answers kept while the session was stopped by a limit go to it, each once
+        (``pending_answers.apply``: claim and outbox row in one transaction, so a crash retries it). A failed write is
+        retried ``_APPLY_ATTEMPTS`` times (each attempt is rolled back whole); when all fail the failure is logged by
+        type only (the answer is user content) and raised, so a kept answer is never silently stranded."""
+        for attempt in range(1, _APPLY_ATTEMPTS + 1):
+            try:
+                written = await asyncio.to_thread(self._write_pending_answers, session_id)
+                break
+            except Exception as exc:  # noqa: BLE001  # logged by type, retried, then surfaced
+                logger.warning(
+                    f"CodeMinions session {session_id} pending answers not applied "
+                    f"(attempt {attempt}/{_APPLY_ATTEMPTS}): {type(exc).__name__}"
+                )
+                if attempt == _APPLY_ATTEMPTS:
+                    raise
+                await asyncio.sleep(_APPLY_RETRY_DELAY_S * attempt)
+        if written:
+            await self._host.deliver(UUID(session_id))
+
+    def _write_pending_answers(self, session_id: str) -> int:
+        with get_session(self._repo.engine) as db:
+            written = pending_answers.apply(db, self._host, session_id)
+            db.commit()
+        return written
 
     def _replaced_by_settle(self, session: CodeMinionsSession, before: CodeMinionsBinding | None) -> bool:
         """True when settling inside admission finished a replace: ``work`` on a bound open binding that is not the one
@@ -858,20 +901,51 @@ class CodeMinionsSessionService:
             return
         if session.state not in STOP_INTENT_RUN_STATES:
             return
+        interrupt = True  # every other reason keeps its interrupt
+        if (
+            session.state in (SessionState.WORK, SessionState.STARTING, SessionState.SUSPENDED)
+            and session.stop_requested_reason == LIMIT_REASON
+        ):
+            decision = await self._limit_decision(session)
+            if decision == StopDecision.WAIT or await self._withdraw_if_restored(session, decision):
+                return
+            interrupt = decision == StopDecision.STOP_INTERRUPT
         logger.info(f"CodeMinions session {session_id} runs the stop recorded during its step, from {session.state}")
         try:
-            await self._stop_admitted(session, session.stop_requested_reason)
+            await self._stop_admitted(session, session.stop_requested_reason, interrupt=interrupt)
         except CodeMinionsSessionError as exc:
             logger.info(f"CodeMinions session {session_id} recorded stop not run yet: {type(exc).__name__}")
             return
         await self._close_pending_approvals(session_id, "stopped")
+
+    async def _limit_decision(self, session: CodeMinionsSession) -> StopDecision:
+        """The ``stop_policy`` verdict for a ``limit`` intent on a WORK session. A null clock is stamped first, so
+        the grace counts from first sight; the grace is read once."""
+        now = utcnow()
+        if session.stop_requested_at is None:
+            await asyncio.to_thread(self._repo.stamp_stop_requested_at, session.id, now)
+            session = await asyncio.to_thread(self._repo.get, session.id) or session
+        quiet = await asyncio.to_thread(self._repo.is_quiet, session.id, now)
+        grace_s = await asyncio.to_thread(read_limit_stop_grace_seconds)
+        return stop_policy(session, now, grace_s, quiet)
+
+    async def _withdraw_if_restored(self, session: CodeMinionsSession, decision: StopDecision) -> bool:
+        """True after dropping the ``limit`` intent of a session about to be stopped whose cap no longer
+        applies: nothing is sent. Every stop is re-checked, a quiet one too: an intent recorded in a transient state
+        settles to WORK or SUSPENDED later, when the cap may be lifted."""
+        if decision == StopDecision.WAIT:
+            return False
+        if await asyncio.to_thread(still_exhausted, self._repo, session, utcnow()):
+            return False
+        await asyncio.to_thread(self._repo.clear_limit_intent, session.id)
+        return True
 
     async def _close_pending_approvals(self, session_id: str, reason: CloseReason) -> None:
         """EPMCDME-17376 AR-1: a stopped or revoked session's pending approvals are closed through the injected hook
         (AR-19); never fails the caller."""
         try:
             await self._close_pending(session_id, reason)
-        except Exception as exc:  # noqa: BLE001 - best effort; the approvals' read side closes them too
+        except Exception as exc:  # noqa: BLE001  # best effort; the approvals' read side closes them too
             logger.warning(f"CodeMinions session approvals not closed: session={session_id} error={type(exc).__name__}")
 
     def _failed_from_starting(self, before: CodeMinionsSession | None) -> bool:
@@ -881,19 +955,25 @@ class CodeMinionsSessionService:
         current = self._repo.get(before.id)
         return current is not None and current.state == SessionState.FAILED
 
-    async def _stop_admitted(self, session: CodeMinionsSession, stop_reason: str) -> SessionView:
+    async def _stop_admitted(
+        self, session: CodeMinionsSession, stop_reason: str, *, interrupt: bool = True
+    ) -> SessionView:
         if session.revoked:
             return await self._hard_stop(session, STOP_REASON_REVOKED, "stopped as revoked")
         if session.state == SessionState.STARTING:
             return await self._hard_stop(session, stop_reason, "stopped during setup")
         if session.state == SessionState.WORK:
-            return await self._stop_from_work(session, stop_reason)
+            return await self._stop_from_work(session, stop_reason, interrupt=interrupt)
         return await self._stop_suspended(session, stop_reason)
 
-    async def _stop_from_work(self, session: CodeMinionsSession, stop_reason: str) -> SessionView:
+    async def _stop_from_work(
+        self, session: CodeMinionsSession, stop_reason: str, *, interrupt: bool = True
+    ) -> SessionView:
         """``work -> stopping`` with the pre-stop snapshot: a ``stop`` marker carrying ``session.interrupt`` then
-        ``session.checkpoint`` (marker ``host``), then re-read pending rows. Its ``checkpoint_done`` drives durable
-        suspend -> tag -> resume, then the ``session.stop`` step (no marker, no row) whose ``session_stopped`` drives
+        ``session.checkpoint`` (marker ``host``). ``interrupt`` follows the ``stop_policy`` decision: False for a
+        ``limit`` stop of a quiet session (nothing runs), True after the grace and for every other reason. Then
+        re-read pending rows. Its ``checkpoint_done`` drives durable suspend -> tag -> resume, then
+        the ``session.stop`` step (no marker, no row) whose ``session_stopped`` drives
         the delete -> ``stopped`` (``SnapshotEngine``). The session reads ``stopping`` throughout. A lost actor is
         replaced first (``_unless_actor_lost``) and the stop runs on the new sandbox."""
         session = await self._unless_actor_lost(session, "stopped")
@@ -903,7 +983,7 @@ class CodeMinionsSessionService:
             SnapshotReason.STOP,
             SessionState.STOPPING,
             ControlMessage(KIND_CHECKPOINT, {"reason": SnapshotReason.STOP.value}),
-            interrupt=True,
+            interrupt=interrupt,
             stop_reason=stop_reason,
         )
         await self._snapshots.deliver(session.id)

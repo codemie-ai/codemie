@@ -48,7 +48,11 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.rest_api.security.user import User
-from codemie.service.codeminions.sessions.service import CodeMinionsSessionService, StartRequest
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
+from codemie.service.codeminions.sessions.service import (
+    CodeMinionsSessionService,
+    StartRequest,
+)
 from codemie.service.codeminions.channel.outbox import (
     agent_message_id,
     control_message_id,
@@ -79,6 +83,7 @@ from tests.codemie.service.codeminions.sessions.conftest import (
 from tests.codemie.service.codeminions.loop_guard import watch_loop
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
 from tests.codemie.codeminions_approval_rows import DECISION_TABLES
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 
 pytestmark = pytest.mark.asyncio
 
@@ -88,6 +93,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsPendingAnswer.__table__,
     *DECISION_TABLES,
 ]
 USER = User(id="admin-1", username="admin")
@@ -1066,6 +1072,155 @@ async def test_busy_prestop_refusal_without_a_retry_forces_the_snapshot(
     view = await service.continue_session(session_id)
     assert view.state == SessionState.WORK
     assert fake_port.actors[view.actor_name].source_snapshot == stop_row.tag_name
+
+
+async def _limit_stop_past_its_retry_window(
+    service, repo, snapshots, engine, fake_port, fake_host, *, interrupted: bool = False
+):
+    """A ``limit`` stop whose pre-stop checkpoint is live in phase ``host`` with no retry left before its deadline.
+    By default it was begun inside the grace (no ``session.interrupt`` row); ``interrupted`` begins it after the grace."""
+    session_id, actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
+    if interrupted:
+        await service.stop(session_id, LIMIT_REASON)
+    else:
+        await service._stop_from_work(repo.get(session_id), LIMIT_REASON, interrupt=False)
+    session = repo.get(session_id)
+    assert (session.state, session.stop_reason) == (SessionState.STOPPING, LIMIT_REASON)
+    row_id = session.snapshot_in_progress
+    _set_step_left(engine, session_id, -60)
+    fake_port.calls.clear()
+    return session_id, actor, row_id
+
+
+def _assert_back_in_work_with_the_limit_intent(repo, fake_port, session_id, row_id) -> None:
+    assert _mutations(fake_port) == []  # no suspend, no snapshot: nothing was forced
+    session = repo.get(session_id)
+    assert (session.state, session.step_kind, session.snapshot_in_progress) == (SessionState.WORK, None, None)
+    assert (session.stop_reason, session.stop_requested_reason) == (None, LIMIT_REASON)
+    assert repo.get_snapshot(row_id).state == SnapshotRowState.FAILED
+
+
+async def test_busy_limit_stop_begun_inside_grace_goes_back_to_work_and_is_never_forced(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """A ``limit`` stop begun inside the grace (no interrupt row) is never forced: with no retry left the refused
+    checkpoint is given up (``stopping -> work``), the limit intent is recorded again and ``force_snapshot`` is not
+    called."""
+    session_id, actor, row_id = await _limit_stop_past_its_retry_window(
+        service, repo, snapshots, engine, fake_port, fake_host
+    )
+
+    with patch.object(snapshots, "force_snapshot", new=AsyncMock()) as force:
+        await snapshots.checkpoint_busy(actor, control_message_id(row_id))
+        await snapshots.drain()
+
+    force.assert_not_called()
+    _assert_back_in_work_with_the_limit_intent(repo, fake_port, session_id, row_id)
+    checkpoints = [r for r in outbox_rows(engine, session_id, kind=KIND_CHECKPOINT) if r.snapshot_id == row_id]
+    assert len(checkpoints) == 1  # no retry
+
+
+async def test_redrive_of_a_busy_limit_stop_reaches_the_same_abort(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """Step 4: ``redrive_busy`` goes through ``_checkpoint_busy``, so a stored busy refusal of a limit stop ends the
+    same way as the live hook."""
+    session_id, _, row_id = await _limit_stop_past_its_retry_window(
+        service, repo, snapshots, engine, fake_port, fake_host
+    )
+
+    with patch.object(snapshots._events, "busy_refusal_for", return_value=True):
+        await snapshots.redrive_busy(session_id)
+        await snapshots.drain()
+
+    _assert_back_in_work_with_the_limit_intent(repo, fake_port, session_id, row_id)
+
+
+async def test_settle_of_an_expired_limit_stop_checkpoint_does_not_force_it(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """Step 4: settle does not reach ``_checkpoint_busy``; it calls ``force_snapshot`` itself, which gives a limit stop
+    up (back to work, intent recorded again) instead of forcing it."""
+    session_id, _, row_id = await _limit_stop_past_its_retry_window(
+        service, repo, snapshots, engine, fake_port, fake_host
+    )
+
+    await snapshots.settle(session_id)
+    await snapshots.drain()
+
+    _assert_back_in_work_with_the_limit_intent(repo, fake_port, session_id, row_id)
+
+
+async def test_abort_of_a_limit_stop_keeps_the_original_stop_requested_at(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """The give-up records the limit intent again with the old ``stop_requested_at``, so the grace keeps counting."""
+    session_id, actor, row_id = await _limit_stop_past_its_retry_window(
+        service, repo, snapshots, engine, fake_port, fake_host
+    )
+    old = utcnow() - timedelta(hours=3)
+    with Session(engine) as db:
+        db.exec(update(CodeMinionsSession).where(CodeMinionsSession.id == session_id).values(stop_requested_at=old))
+        db.commit()
+
+    await snapshots.checkpoint_busy(actor, control_message_id(row_id))
+    await snapshots.drain()
+
+    after = repo.get(session_id)
+    assert after.stop_requested_reason == LIMIT_REASON
+    assert abs((after.stop_requested_at.replace(tzinfo=None) - old.replace(tzinfo=None)).total_seconds()) < 1
+
+
+async def test_busy_interrupted_limit_stop_retries_with_an_interrupt(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """A ``limit`` stop begun with an interrupt row retries the refused checkpoint with a new interrupt row."""
+    session_id, actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
+    await service.stop(session_id, LIMIT_REASON)
+    row_id = repo.get(session_id).snapshot_in_progress
+    assert len(outbox_rows(engine, session_id, kind="session.interrupt")) == 1
+
+    await snapshots.checkpoint_busy(actor, control_message_id(row_id))
+    await snapshots.drain()
+
+    assert len(outbox_rows(engine, session_id, kind="session.interrupt")) == 2
+    assert repo.get(session_id).state == SessionState.STOPPING
+
+
+async def test_busy_limit_stop_without_interrupt_retries_without_one(
+    service, repo, snapshots, engine, fake_port, fake_host
+):
+    """A ``limit`` stop begun inside the grace retries without an interrupt row."""
+    session_id, actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
+    await service._stop_from_work(repo.get(session_id), LIMIT_REASON, interrupt=False)
+    row_id = repo.get(session_id).snapshot_in_progress
+
+    await snapshots.checkpoint_busy(actor, control_message_id(row_id))
+    await snapshots.drain()
+
+    assert outbox_rows(engine, session_id, kind="session.interrupt") == []
+    checkpoints = [r for r in outbox_rows(engine, session_id, kind=KIND_CHECKPOINT) if r.snapshot_id == row_id]
+    assert len(checkpoints) == 2
+
+
+@pytest.mark.parametrize("via", ["busy", "settle"])
+async def test_interrupted_limit_stop_without_a_retry_is_forced(
+    via, service, repo, snapshots, engine, fake_port, fake_host
+):
+    """A ``limit`` stop that was interrupted is forced like any other stop once no retry fits."""
+    _ready_on_tag(fake_port)
+    session_id, actor, row_id = await _limit_stop_past_its_retry_window(
+        service, repo, snapshots, engine, fake_port, fake_host, interrupted=True
+    )
+
+    if via == "busy":
+        await snapshots.checkpoint_busy(actor, control_message_id(row_id))
+    else:
+        await snapshots.settle(session_id)
+    await snapshots.drain()
+
+    assert fake_port.count("snapshot") == 1
+    assert repo.get(session_id).state == SessionState.STOPPING
 
 
 async def test_busy_suspend_refusal_aborts_the_sleep_and_returns_to_work(

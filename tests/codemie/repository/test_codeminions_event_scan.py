@@ -31,6 +31,7 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsSessionSnapshot,
 )
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 TABLES = [
     CodeMinionsSession.__table__,
@@ -60,7 +61,11 @@ def repo(engine):
 
 @pytest.fixture
 def sid(engine):
-    session_id = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    session_id = (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
     yield session_id
     with Session(engine) as db:
         db.exec(delete(CodeMinionsSession).where(CodeMinionsSession.id == session_id))
@@ -109,7 +114,11 @@ def test_scan_visible_with_nothing_after_returns_after(repo, sid):
 
 
 def test_count_kinds_before_counts_each_kind_below_ordinal(repo, sid, engine):
-    other = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    other = (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
     ordinals = _append(repo, sid, ["agent.turn_end", "setup.done", "agent.turn_end", VISIBLE, "agent.turn_end"])
     _append(repo, other, ["agent.turn_end", "setup.done"])
     kinds = ("agent.turn_end", "setup.done", "agent.missing")
@@ -128,7 +137,11 @@ def test_count_kinds_before_counts_each_kind_below_ordinal(repo, sid, engine):
 
 
 def test_latest_setup_event_is_the_newest_setup_event_below_the_ordinal(repo, sid, engine):
-    other = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    other = (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
     with repo.unit_of_work() as db:
         ordinals = [
             repo.insert_gateway_event_in(db, sid, kind, payload, TIME).ordinal
@@ -165,7 +178,7 @@ def test_session_events_turn_kinds_index_declared():
 
 
 def test_turn_start_ordinal_and_sweep_candidates_order_and_counts(engine, repo):
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     old = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-old").id
     new = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-new").id
     no_chat = sessions.insert_session(user_id="u1", task="t", configuration={}).id
@@ -204,7 +217,7 @@ def _store(repo, sid: str, kinds: list[str]) -> None:
 
 
 def test_sweep_candidates_count_a_turn_ended_by_a_stop(engine, repo):
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     stopped = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-stop").id
     only_stop = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-only").id
     _store(repo, stopped, [VISIBLE, "agent.turn_end", "user.message", VISIBLE, "session.stopped"])
@@ -216,7 +229,7 @@ def test_sweep_candidates_count_a_turn_ended_by_a_stop(engine, repo):
 
 
 def test_sweep_candidates_skip_a_stop_right_after_a_turn_end(engine, repo):
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     sid = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-1").id
     _store(repo, sid, [VISIBLE, "agent.turn_end", "session.stopped"])
 
@@ -228,7 +241,7 @@ def test_sweep_candidates_skip_a_stop_right_after_a_turn_end(engine, repo):
 
 def test_a_stop_stored_before_turn_ids_keeps_the_copied_turn_indexes(engine, repo):
     """A pre-change session's stop carries no turn id: its turns stay numbered by ``agent.turn_end`` alone, as copied."""
-    sessions = CodeMinionsSessionRepository(engine=engine)
+    sessions = CodeMinionsSessionRepository(engine=engine, admit=no_admit)
     sid = sessions.insert_session(user_id="u1", task="t", configuration={}, conversation_id="c-old").id
     _append(repo, sid, [VISIBLE, "agent.turn_end", "user.message", VISIBLE, "session.stopped"])
 
@@ -253,7 +266,11 @@ def _tool(update_kind: str, tool_call_id) -> tuple[str, dict, str]:
 
 
 def test_tool_call_ordinals_min_per_id(repo, sid, engine):
-    other = CodeMinionsSessionRepository(engine=engine).insert_session(user_id="u1", task="t", configuration={}).id
+    other = (
+        CodeMinionsSessionRepository(engine=engine, admit=no_admit)
+        .insert_session(user_id="u1", task="t", configuration={})
+        .id
+    )
     ordinals = _write(
         repo,
         sid,

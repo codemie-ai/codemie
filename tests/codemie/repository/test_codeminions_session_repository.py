@@ -69,6 +69,7 @@ from codemie.service.codeminions.channel.outbox import (
     stop_step_message_id,
 )
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 TABLES = [
     CodeMinionsSession.__table__,
@@ -92,7 +93,7 @@ def engine():
 
 @pytest.fixture
 def repo(engine):
-    return CodeMinionsSessionRepository(engine=engine)
+    return CodeMinionsSessionRepository(engine=engine, admit=no_admit)
 
 
 def assert_marker_invariant(engine) -> None:
@@ -1910,7 +1911,7 @@ def _recording_repo(engine) -> CodeMinionsSessionRepository:
     from codemie.service.codeminions.sessions.events import make_status_recorder
 
     return CodeMinionsSessionRepository(
-        engine=engine, recorder=make_status_recorder(CodeMinionsEventRepository(engine=engine))
+        engine=engine, recorder=make_status_recorder(CodeMinionsEventRepository(engine=engine)), admit=no_admit
     )
 
 
@@ -1979,7 +1980,9 @@ def test_revoke_appends_one_revoked_status_and_keeps_the_version(engine):
 
 def test_live_revoked_selects_revoked_rows_not_stopped_or_failed_oldest_first(repo, engine):
     def add(state: str, revoked: bool) -> str:
-        row = CodeMinionsSession(user_id="u", task="t", state=state, phase=SessionPhase.WORK, revoked=revoked)
+        row = CodeMinionsSession(
+            user_id="u", task="t", state=state, phase=SessionPhase.WORK, revoked=revoked, size="standard"
+        )
         with Session(engine) as db:
             db.add(row)
             db.commit()

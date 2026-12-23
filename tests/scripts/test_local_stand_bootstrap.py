@@ -60,6 +60,7 @@ class StubBackend:
     def __init__(self, admin_pw: str) -> None:
         self.admin_pw = admin_pw
         self.requests: list[dict[str, object]] = []
+        self._lock = threading.Lock()
         self.overrides: dict[tuple[str, str], tuple[int, object]] = {}
         stub = self
 
@@ -71,9 +72,15 @@ class StubBackend:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 body = json.loads(raw) if raw else None
-                stub.requests.append(
-                    {"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"), "body": body}
-                )
+                with stub._lock:
+                    stub.requests.append(
+                        {
+                            "method": self.command,
+                            "path": self.path,
+                            "auth": self.headers.get("Authorization"),
+                            "body": body,
+                        }
+                    )
                 status, answer = stub.answer(self.command, self.path, body, self.headers.get("Authorization"))
                 data = json.dumps(answer).encode()
                 self.send_response(status)
@@ -86,7 +93,8 @@ class StubBackend:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self._thread.start()
 
     def answer(self, method: str, path: str, body: object, auth: str | None) -> tuple[int, object]:
         if (method, path) in self.overrides:
@@ -102,10 +110,13 @@ class StubBackend:
         return 200, {}
 
     def calls(self, method: str, path: str) -> list[dict[str, object]]:
-        return [r for r in self.requests if r["method"] == method and r["path"] == path]
+        with self._lock:
+            return [r for r in self.requests if r["method"] == method and r["path"] == path]
 
     def close(self) -> None:
         self.server.shutdown()
+        self.server.server_close()
+        self._thread.join(timeout=5)
 
 
 @pytest.fixture
@@ -182,6 +193,7 @@ def _run(
     env = {
         "PATH": f"{fx['bin']}:/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
         "STAND_PLATFORM_FILE": str(fx["platform"]),
         "FAKE_STATE": str(fx["state"]),
         "FAKE_LOG": str(tmp_path / "fake.log"),

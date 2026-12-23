@@ -129,7 +129,7 @@ class World:
         self.engine = engine
         token = tokens.new_token()
         with Session(engine) as db:
-            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=SessionPhase.WORK)
+            session = CodeMinionsSession(user_id="u", task="t", state=state, phase=SessionPhase.WORK, size="standard")
             db.add(session)
             db.flush()
             binding = CodeMinionsBinding(

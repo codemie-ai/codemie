@@ -12,16 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AC3 on PostgreSQL: a step begun by the real repository writers, committed between ``_next_step``'s reads of the
-rows and of the session, leaves its control row held, then sent.
-
-Needs an isolated PostgreSQL database in ``HOSTED_TEST_DATABASE_URL``: sqlite's one shared connection cannot commit
-another transaction in the middle of ``_next_step``'s. Missing tables are created; each test's session is deleted.
+"""AC3 on PostgreSQL. Delivery holds the session lock while reading pending rows. A concurrent step waits for
+that transaction and leaves its control row ready for the next delivery pass.
 """
 
 from __future__ import annotations
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
@@ -87,13 +86,37 @@ def _version(world) -> int:
         return db.get(CodeMinionsSession, world.sid).version
 
 
+async def _deliver_with_writer(world, monkeypatch, position, begin):
+    """Wait for PostgreSQL to confirm the writer is blocked, then let delivery release its lock."""
+    writes = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def start_writer(db):
+            writer = pool.submit(begin)
+            writes.append(writer)
+            deadline = time.monotonic() + 5
+            blocked = text(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+            )
+            while not db.execute(blocked).scalar_one():
+                assert not writer.done(), "Writer finished while delivery held the session lock"
+                assert time.monotonic() < deadline, "Writer did not reach the session lock"
+                time.sleep(0.01)
+
+        cases._between_reads(monkeypatch, position, start_writer)
+        first = await world.channel.deliver(world.uid)
+        [write] = writes
+        write.result(timeout=5)
+        return first
+
+
 @pytest.mark.parametrize("position", ["before-rows", "after-rows"])
 async def test_begin_snapshot_between_the_reads_leaves_its_control_row_held_then_sent(world, monkeypatch, position):
     repo = CodeMinionsSessionRepository(engine=world.engine)
     version = _version(world)
     began: list[str] = []
 
-    def begin(_db):
+    def begin():
         began.append(
             repo.begin_snapshot(
                 world.sid,
@@ -104,9 +127,7 @@ async def test_begin_snapshot_between_the_reads_leaves_its_control_row_held_then
             )
         )
 
-    cases._between_reads(monkeypatch, position, begin)
-
-    first = await world.channel.deliver(world.uid)
+    first = await _deliver_with_writer(world, monkeypatch, position, begin)
 
     (snapshot_id,) = began
     message_id = control_message_id(snapshot_id)
@@ -130,14 +151,12 @@ async def test_begin_stop_step_between_the_reads_leaves_its_control_row_held_the
     assert (await world.channel.deliver(world.uid)).accepted == (control_message_id(snapshot_id),)
     began: list[str] = []
 
-    def begin(_db):
+    def begin():
         began.append(
             repo.begin_stop_step(world.sid, snapshot_id, SnapshotRowState.READY, "uid-s", ControlMessage(STOP_KIND))
         )
 
-    cases._between_reads(monkeypatch, position, begin)
-
-    first = await world.channel.deliver(world.uid)
+    first = await _deliver_with_writer(world, monkeypatch, position, begin)
 
     stop_id = repo.get(world.sid).step_message_id
     assert began != [None] and first.lost == ()

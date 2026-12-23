@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import Literal
 
 from codemie.rest_api.models.codeminions import CodeMinionsBinding, CodeMinionsSession, SessionState, utcnow
-from codemie.service.codeminions.sessions.errors import CodeMinionsSessionError, SessionConflict
+from codemie.service.codeminions.sessions.errors import CodeMinionsSessionError, SessionConflict, SessionNotFound
 
 Operation = Literal["message", "stop", "continue"] | str
 
@@ -93,6 +93,18 @@ class QuestionClosed(SessionConflict):
     reason = "question_closed"
 
 
+class QuestionUnknown(SessionNotFound):
+    """The session has no question with that id (404)."""
+
+    reason = "question_unknown"
+
+
+class ApprovalNotStorable(SessionConflict):
+    """A protected-action approval is never stored for later: it needs a fresh approval once the session runs (409)."""
+
+    reason = "approval_not_storable"
+
+
 class ChatHasSession(SessionConflict):
     """The chat already has a session (409)."""
 
@@ -106,9 +118,39 @@ class RetentionOver(CodeMinionsSessionError):
 
 
 class TooManySessions(CodeMinionsSessionError):
-    """The user has the most live sessions allowed (429)."""
+    """The user has the most live sessions allowed (422)."""
 
-    reason = "too_many_sessions"
+    reason = "user_session_ceiling"
+
+
+class ProjectConcurrency(CodeMinionsSessionError):
+    """The project has the most concurrent sandboxes allowed (422)."""
+
+    reason = "project_concurrency_limit"
+
+
+class MemberConcurrency(CodeMinionsSessionError):
+    """The member has the most concurrent sandboxes allowed in the project (422)."""
+
+    reason = "member_concurrency_limit"
+
+
+class ProjectQuota(CodeMinionsSessionError):
+    """The project has used its compute for the UTC month (422)."""
+
+    reason = "project_monthly_quota"
+
+
+class MemberQuota(CodeMinionsSessionError):
+    """The member has used their compute in the project for the UTC month (422)."""
+
+    reason = "member_monthly_quota"
+
+
+class AdmissionBusy(CodeMinionsSessionError):
+    """The admission lock of the project could not be taken in time; nothing was decided, try again (503)."""
+
+    reason = "admission_busy"
 
 
 class ProjectNotEnabled(CodeMinionsSessionError):

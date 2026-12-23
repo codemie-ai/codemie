@@ -407,6 +407,13 @@ components:
       enabled: false
       name: "CodeMinions"
       description: "CodeMinions sessions on the sandbox substrate"
+      projectConcurrencyLimit: "10"
+      memberConcurrencyLimit: "3"
+      userLiveMax: ""
+      projectComputeLimitHours: "1000"
+      memberComputeLimitHours: "200"
+      computeWarningPercent: "80"
+      limitStopGraceSeconds: "60"
 
 preconfigured_assistants:
   # Optional settings.llm_model_type overrides the assistant model on creation and every deployment.

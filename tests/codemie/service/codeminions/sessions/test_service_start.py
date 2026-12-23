@@ -65,6 +65,7 @@ from tests.codemie.service.codeminions.sessions.conftest import (
 )
 from tests.codemie.service.codeminions.loop_guard import watch_loop
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from tests.codemie.service.codeminions._support.admission import no_admit
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,7 +93,7 @@ def engine():
 
 @pytest.fixture
 def repo(engine):
-    return CodeMinionsSessionRepository(engine=engine)
+    return CodeMinionsSessionRepository(engine=engine, admit=no_admit)
 
 
 @pytest.fixture

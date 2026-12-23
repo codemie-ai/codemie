@@ -141,6 +141,8 @@ def _state_detail(view: UserSessionView, supports_files: bool) -> dict[str, Any]
         detail["continue_until"] = view.continue_until.isoformat()
     if view.stop_reason is not None:
         detail["stop_reason"] = view.stop_reason
+    if view.answer_saved is not None:
+        detail["answer_saved"] = view.answer_saved
     detail["recovery"] = _recovery(view)
     detail["agent"] = _agent(view)
     return detail

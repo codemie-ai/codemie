@@ -43,6 +43,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from codemie.configs import component_resolution
+from codemie.configs.component_settings import override_setting
 from codemie.configs.logger import logger
 
 # A group id: lower-case, starts with a letter or digit, at most 64 characters.
@@ -75,7 +76,8 @@ def check_host(value: str) -> str:
     return value
 
 
-PUBLIC_HOST_GROUPS_COMPONENT_ID = "features:codeminions"
+CODEMINIONS_COMPONENT_ID = "features:codeminions"  # the component of FEATURE in service/codeminions/feature.py
+PUBLIC_HOST_GROUPS_COMPONENT_ID = CODEMINIONS_COMPONENT_ID
 PUBLIC_HOST_GROUPS_FIELD = "groups"
 _TEXT_PARTS = 3
 
@@ -146,7 +148,7 @@ def parse_public_host_groups_text(text: str) -> list[PublicHostGroup]:
 
 def _override_raw(snapshot: Mapping[str, Mapping[str, object]]) -> str | None:
     """The admin's text from the snapshot, or None when nothing (or only blank space) is set."""
-    value = snapshot.get(PUBLIC_HOST_GROUPS_COMPONENT_ID, {}).get(PUBLIC_HOST_GROUPS_FIELD)
+    value = override_setting(snapshot, PUBLIC_HOST_GROUPS_COMPONENT_ID, PUBLIC_HOST_GROUPS_FIELD)
     if not isinstance(value, str) or not value.strip():
         return None
     return value

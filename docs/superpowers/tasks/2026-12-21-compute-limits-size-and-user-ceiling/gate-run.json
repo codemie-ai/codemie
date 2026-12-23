@@ -1,0 +1,170 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19131-CodeMinions-Compute-Limits",
+  "head": "cdbd3e9fbd4a2c61bebcabf94d18424f4eee0247",
+  "runner": "poetry",
+  "started_at": "2026-12-21T12:05:00Z",
+  "completed_at": "2026-12-21T12:08:39Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint-imports",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "PYTHONPATH=<repo>/src <venv>/bin/lint-imports --config .importlinter",
+      "exit_code": 0,
+      "notes": "make lint-imports uses poetry run, which is broken here; venv binary used instead"
+    },
+    {
+      "id": "ruff-format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "<venv>/bin/ruff format --check .",
+      "exit_code": 0,
+      "notes": "Check-only over the whole tree (make ruff formats in place); 5014 files already formatted"
+    },
+    {
+      "id": "ruff-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "<venv>/bin/ruff check .",
+      "exit_code": 0,
+      "notes": "Check-only (make ruff runs ruff check --fix first); no fixes applied, all checks passed"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "<venv>/bin/python scripts/check_ruff_changed.py --base origin/main",
+      "exit_code": 0,
+      "notes": "29 changed Python files checked against merge base a2a14d3ab727; no new issues"
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "<venv>/bin/python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "4656 files checked, 0 missing license headers"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5000,
+      "command": "poetry build",
+      "exit_code": 0,
+      "notes": "Built codemie-0.8.0 sdist and wheel; dist/ removed afterwards to leave no build artifacts"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 11000,
+      "command": "docker run --rm -v \"./:/workspace\" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 0,
+      "notes": "scanned 109.58 MB in 10.7s; no leaks found"
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "Not run: staged-only scan (gitleaks protect --staged) at commit time; the full-tree gitleaks gate above covers the same content"
+    },
+    {
+      "id": "ruff-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/_ruff_staged.sh",
+      "notes": "Not run: staged-only check at commit time; ruff-format and ruff-check over the whole tree cover the same content"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "<venv>/bin/python scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Both migration trees OK (244 and 17 version files) against origin/main; origin/main ref used as present locally, not fetched"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "notes": "Not run: checks a commit message, and no commit is made by this run"
+    },
+    {
+      "id": "pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": "remote template epm-cdme/codemie-gitlab-templates@0.1.2 (/templates/pre-ci-guard.yml)",
+      "notes": "Not runnable locally: remote GitLab CI template, executes only in the GitLab pipeline"
+    },
+    {
+      "id": "pytest-prepush",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "poetry run pytest tests/ --ignore=tests/enterprise/ -W ignore::DeprecationWarning --cov --cov-report=xml:coverage.xml",
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "sonar-local",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make sonar-local",
+      "notes": "user decision: tests run on CI (sonar consumes test coverage)"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test",
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"<files>\"",
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-acs",
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "user decision: tests run on CI"
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "user decision: tests run on CI (verify includes the test step; its ruff, license and gitleaks parts ran as separate gates above)"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "user decision: tests run on CI (also needs the running app; not deferred to feature-verification per user decision)"
+    }
+  ],
+  "failures": {},
+  "status_note": "BLOCKED only by test gates skipped per user decision (tests run on CI); every executed gate passed"
+}

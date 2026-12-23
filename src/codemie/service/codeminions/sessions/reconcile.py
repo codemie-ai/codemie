@@ -21,7 +21,9 @@ logged with the step, the id and the error type, and the pass goes on. A failed 
 ``PassView``; they skip what needs it.
 
 The loop never restores a ``suspended`` or ``failed`` session: the lost step nominates ``work`` sessions only. The
-idle step, right after it, suspends through ``service.suspend`` each ``work`` session quiet for ``CODEMINIONS_IDLE_S``
+quota step (accrual and warnings) and the limit step (the ``limit`` stop of every running or suspended session of an
+exhausted scope) come next, so an exhausted session is stopped rather than suspended by the idle step, which follows
+and suspends through ``service.suspend`` each ``work`` session quiet for ``CODEMINIONS_IDLE_S``
 (``idle_candidate_ids``: the turn ended and the turn pairing holds no open opener, or the agent waits on a question or
 an approval); a refused (409), gone or
 unavailable (503) suspend is left for the next pass. The orphans step deletes, by uid, ``cm-`` actors and tags CodeMie
@@ -54,10 +56,17 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from codemie.configs import config
+from codemie.configs.codeminions_limits import read_limit_stop_grace_seconds
+from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
+from codemie.repository.codeminions_quota_repository import stranded_answer_session_ids
 from codemie.rest_api.models.codeminions import SessionPhase, SessionState, SnapshotRowState, utcnow
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.codeminions import feature
+from codemie.service.codeminions.quota.enforcement import stop_exhausted
+from codemie.service.codeminions.quota.policy import LIMIT_PENDING_MARGIN_SECONDS, as_utc
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
+from codemie.service.codeminions.quota.warning import warn_quota
 from codemie.service.codeminions.sessions.errors import CodeMinionsUnavailable, SessionConflict, SessionNotFound
 from codemie.service.codeminions.sessions.reconcile_channel import ChannelSteps
 from codemie.service.codeminions.sessions.reconcile_rows import SnapshotRowSteps, row_key
@@ -74,6 +83,11 @@ if TYPE_CHECKING:
 ORPHANS_OBSERVED_METRIC = "codeminions_orphans_observed"
 PAIR_SWEEP_PAGE = 100  # sessions per ``sweep_candidates`` page of the history pairs step
 PAIR_SWEEP_BUDGET_S = 20.0  # the most one pass spends on the history pairs step before it yields to the next steps
+# The most one pass spends starting stops in the stop intents step; the stops left over are honoured on the next pass.
+# A stop already started is not cut by it, so the worst case of the step is this budget plus the per-stop deadline
+# (``CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S``, 300 s by default). Stops run one after another, never concurrently.
+LIMIT_STOP_BUDGET_S = 120.0
+PENDING_APPLY_BATCH = 20  # kept answers the answers step applies per pass; a failing one never starves the rest
 
 T = TypeVar("T")
 
@@ -138,6 +152,17 @@ class HistoryPairSweep:
         self.clock = clock
 
 
+class PendingAnswerSweep:
+    """The applier, batch size and cursor of the answers step: ``apply`` is ``apply_pending_answers`` (its atomic claim
+    covers a race with the turn sender). The table has no last-attempt column, so ``after`` (the last session id of the
+    previous batch; None: from the first) rotates the batches across passes. Outlives the per-pass reconciler."""
+
+    def __init__(self, apply: Callable[[str], Awaitable[object]], *, batch: int = PENDING_APPLY_BATCH) -> None:
+        self.apply = apply
+        self.batch = batch
+        self.after: str | None = None
+
+
 @dataclass(frozen=True)
 class BoundActor:
     """An open binding as the diff saw it: the session it serves and the binding's id."""
@@ -165,7 +190,7 @@ class _Orphan:
 
 def _as_utc(stamp: datetime) -> datetime:
     """The provider reports aware UTC times; a naive one is read as UTC."""
-    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
+    return as_utc(stamp)
 
 
 def _deletable_orphans(diff: Diff, now: datetime) -> list[_Orphan]:
@@ -197,7 +222,9 @@ class Reconciler:
     ``channel`` None runs stray wake only (no approval notices are recovered without an ``ApprovalNotices``).
     ``chat_stops`` None skips the deleted chats step; ``revoked_stops`` None skips the revoked step;
     ``history_repairs`` None skips the history pairs step; ``idle_suspend`` (``CodeMinionsSessionService.suspend``)
-    None skips the idle step.
+    None skips the idle step; ``limit_stop`` None skips the limit step (it only records the intents; the stop intents
+    step honours them through the settle); ``pending_answers`` None skips the answers step; ``clock`` times the stop
+    intents budget.
     """
 
     def __init__(  # noqa: PLR0913  # collaborators injected explicitly
@@ -211,9 +238,15 @@ class Reconciler:
         revoked_stops: RevokedStops | None = None,
         history_repairs: HistoryPairSweep | None = None,
         idle_suspend: Callable[[str], Awaitable[object]] | None = None,
+        limit_stop: Callable[[str], Awaitable[object]] | None = None,
+        pending_answers: PendingAnswerSweep | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._repo = repository
         self._idle_suspend = idle_suspend
+        self._limit_stop = limit_stop
+        self._pending_answers = pending_answers
+        self._clock = clock
         self._chat_stops = chat_stops
         self._revoked = revoked_stops
         self._history_repairs = history_repairs
@@ -247,12 +280,15 @@ class Reconciler:
         """The steps after the diff, in order; each takes the pass view (None when the diff failed)."""
         return (
             ("revoked", self._revoked_sessions),
-            ("stop_intents", self._stop_intents),
             ("lost", self._lost),
-            ("idle", self._idle),
-            ("orphans", self._orphans),
+            ("quota", self._quota),
+            ("limit", self._limit),
             ("failed", self._failed),
             ("stopped", self._stopped),
+            ("stop_intents", self._stop_intents),
+            ("answers", self._answers),
+            ("idle", self._idle),
+            ("orphans", self._orphans),
             ("retention", self._retention),
             ("pending", self._pending),
             ("delete_failed", self._delete_failed),
@@ -409,7 +445,24 @@ class Reconciler:
         await self._each("revoked", [s.id for s in sessions], self._revoked.stop_one)
 
     async def _stop_intents(self, _view: PassView | None) -> None:
-        await self._channel.stop_intents()
+        """Honour the recorded stop intents (after the limit step recorded this pass's), within
+        ``LIMIT_STOP_BUDGET_S``; the rest wait for the next pass."""
+        await self._channel.stop_intents(LIMIT_STOP_BUDGET_S, self._clock)
+
+    async def _answers(self, _view: PassView | None) -> None:
+        """Apply the kept answers a lost race left unapplied in ``work`` sessions, at most ``PENDING_APPLY_BATCH`` per
+        pass, each on its own. No age margin: the atomic claim in ``apply_pending_answers`` covers a race with the turn
+        sender. The cursor moves past the batch, so failing rows never starve the others; a short batch wraps it."""
+        sweep = self._pending_answers
+        if sweep is None:
+            return
+        ids = await asyncio.to_thread(self._stranded_ids, sweep.after, sweep.batch)
+        sweep.after = ids[-1] if len(ids) == sweep.batch else None
+        await self._each("answers", ids, sweep.apply)
+
+    def _stranded_ids(self, after: str | None, limit: int) -> list[str]:
+        with get_session(self._repo.engine) as db:
+            return stranded_answer_session_ids(db, after, limit)
 
     async def _orphans(self, view: PassView | None) -> None:
         """Delete orphans past the grace by uid, unless the switch is off or the brake holds (then only log)."""
@@ -492,6 +545,43 @@ class Reconciler:
     async def _pending(self, _view: PassView | None) -> None:
         sessions = await asyncio.to_thread(self._repo.session_ids_with_rows, SnapshotRowState.PENDING)
         await self._each("pending", sessions, self._rows.reread)
+
+    async def _quota(self, _view: PassView | None) -> None:
+        """Accrue compute for every session with a usage cursor (a binding that ended outside ``transition`` shows
+        up here as a session that no longer holds its slot, and the accrual clears its cursor), then warn the
+        recipients whose usage crossed the configured warning threshold."""
+        sessions = await asyncio.to_thread(self._repo.usage_cursor_session_ids)
+        await self._each("quota", sessions, lambda sid: asyncio.to_thread(self._repo.accrue_usage, sid))
+        await asyncio.to_thread(warn_quota, utcnow())
+
+    async def _limit(self, _view: PassView | None) -> None:
+        """Record the ``limit`` stop intent on the sessions of every exhausted scope, after the accrual brought the
+        usage up to date; the ``stop_intents`` step honours it (grace, re-check) in the same pass. A step of its own
+        so a failed warning never skips it."""
+        if self._limit_stop is not None:
+            await self._count_pending_limits(await stop_exhausted(self._repo))
+
+    async def _count_pending_limits(self, handled: Sequence[str]) -> None:
+        """Warn about each handled session still holding its limit intent in ``work`` (a turn keeps it from
+        starting its stop) past the grace plus ``LIMIT_PENDING_MARGIN_SECONDS``; the grace is read once."""
+        sessions = await asyncio.gather(*(asyncio.to_thread(self._repo.get, sid) for sid in handled))
+        pending = [
+            s
+            for s in sessions
+            if s is not None and s.state == SessionState.WORK and s.stop_requested_reason == LIMIT_REASON
+        ]
+        if not pending:
+            return
+        now = utcnow()
+        allowed = timedelta(
+            seconds=await asyncio.to_thread(read_limit_stop_grace_seconds) + LIMIT_PENDING_MARGIN_SECONDS
+        )
+        for session in pending:
+            if session.stop_requested_at is not None and as_utc(now) - as_utc(session.stop_requested_at) > allowed:
+                logger.warning(
+                    f"CodeMinions limit stop of session {session.id} "
+                    f"pending since {session.stop_requested_at.isoformat()}"
+                )
 
     async def _delete_failed(self, _view: PassView | None) -> None:
         rows = await asyncio.to_thread(self._repo.rows_in_state, SnapshotRowState.DELETE_FAILED)

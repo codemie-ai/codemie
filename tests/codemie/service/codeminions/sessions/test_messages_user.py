@@ -54,6 +54,7 @@ from codemie.service.codeminions.sessions.refusals import Busy, QuestionClosed, 
 from tests.codemie.service.codeminions.channel.fake_host import FakeRouter
 from tests.codemie.service.codeminions.sessions import test_service_restore as restore
 from tests.codemie.sqlite_harness import constrained_sqlite_engine
+from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,6 +67,7 @@ TABLES = [
     CodeMinionsChannelPosition.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsOutboxMessage.__table__,
+    CodeMinionsPendingAnswer.__table__,
 ]
 TIME = "2026-11-22T10:00:00Z"
 
@@ -96,7 +98,9 @@ def sessions(engine):
 def sid(engine):
     """A ``work`` session with a claimed open binding."""
     with Session(engine) as db:
-        session = CodeMinionsSession(user_id="u1", task="t", state=SessionState.WORK, phase=SessionPhase.WORK)
+        session = CodeMinionsSession(
+            user_id="u1", task="t", state=SessionState.WORK, phase=SessionPhase.WORK, size="standard"
+        )
         db.add(session)
         db.flush()
         db.add(CodeMinionsBinding(session_id=session.id, actor_name=f"actor-{uuid4().hex[:12]}", claimed_at=utcnow()))
